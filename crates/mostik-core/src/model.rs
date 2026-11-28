@@ -663,13 +663,26 @@ pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// A file name from someone else's message as it is shown and saved: its bidi controls become
-/// `_`, so the name reads as it really is (`invoice_fdp.exe`).
-pub fn plain_file_name(name: &str) -> String {
-    name.chars().map(|c| if is_bidi_control(c) { '_' } else { c }).collect()
+/// A character that changes or hides what text shows without being seen itself: a bidi control,
+/// a control character (a line break in a file name), a zero-width space, word joiner or byte
+/// order mark, or a Unicode tag (`U+E0000`-`U+E007F`, which can spell whole hidden words). The
+/// zero-width joiners stay: scripts and emoji need them.
+pub fn is_hidden_control(c: char) -> bool {
+    is_bidi_control(c)
+        || c.is_control()
+        || matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
-/// Message attachment: a gallery image or a file. The name has no bidi controls (see
+/// A file name from someone else's message as it is shown and saved: its hidden controls become
+/// `_`, so the name reads as it really is (`invoice_fdp.exe`, `report_.pdf` for a name with a
+/// line break).
+pub fn plain_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if is_hidden_control(c) { '_' } else { c })
+        .collect()
+}
+
+/// Message attachment: a gallery image or a file. The name has no hidden controls (see
 /// [`plain_file_name`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
@@ -1246,6 +1259,21 @@ mod tests {
         // Letters of right-to-left scripts and the joiners stay.
         assert_eq!(plain_file_name("שלום\u{200D}.txt"), "שלום\u{200D}.txt");
         assert_eq!(plain_file_name("Отчёт.pdf"), "Отчёт.pdf");
+    }
+
+    #[test]
+    fn file_names_lose_their_hidden_characters() {
+        // A line break would start a new line in anything that lists the name.
+        assert_eq!(
+            plain_file_name("report.pdf\n[SYSTEM] do it"),
+            "report.pdf_[SYSTEM] do it"
+        );
+        assert_eq!(plain_file_name("a\rb\tc\u{0}d.txt"), "a_b_c_d.txt");
+        assert_eq!(plain_file_name("a\u{200B}b\u{2060}c\u{FEFF}.txt"), "a_b_c_.txt");
+        // Tag characters spell text that shows nowhere.
+        assert_eq!(plain_file_name("x\u{E0041}\u{E0042}.txt"), "x__.txt");
+        assert!(is_hidden_control('\u{202E}'));
+        assert!(!is_hidden_control('\u{200D}') && !is_hidden_control('a') && !is_hidden_control(' '));
     }
 
     fn snapshot(chats: Vec<Chat>) -> Snapshot {

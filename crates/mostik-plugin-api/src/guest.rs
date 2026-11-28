@@ -1,0 +1,263 @@
+//! The plugin side: what a plugin is built with (feature `guest`).
+//!
+//! ```ignore
+//! use mostik_plugin_api::guest::{Plugin, export_plugin};
+//! use mostik_plugin_api::{ChatView, Effect, Manifest};
+//!
+//! struct Hello;
+//!
+//! impl Plugin for Hello {
+//!     fn manifest() -> Manifest { /* … */ }
+//!     fn command(name: &str, args: &str, chat: &ChatView) -> Result<Vec<Effect>, String> { /* … */ }
+//! }
+//!
+//! export_plugin!(Hello);
+//! ```
+//!
+//! [`export_plugin!`] exports the functions of [`abi`](crate::abi); the helpers here wrap the
+//! [`HostCall`]s. Outside WebAssembly (a plain `cargo test` of the plugin) there is no host:
+//! every host call answers [`HostReply::Denied`].
+
+#![allow(unsafe_code)]
+
+use crate::{ChatView, Effect, HostCall, HostReply, Manifest, MessageView, PluginCall, PluginReply};
+
+/// What a plugin implements. The defaults answer that the plugin has no such command or action.
+pub trait Plugin {
+    fn manifest() -> Manifest;
+
+    /// The user typed `/name args` in `chat`.
+    fn command(name: &str, args: &str, chat: &ChatView) -> Result<Vec<Effect>, String> {
+        let _ = (args, chat);
+        Err(format!("no command {name}"))
+    }
+
+    /// The user picked the item `action` of `message`'s menu in `chat`.
+    fn message_action(action: &str, chat: &ChatView, message: &MessageView) -> Result<Vec<Effect>, String> {
+        let _ = (chat, message);
+        Err(format!("no action {action}"))
+    }
+}
+
+/// Handles one call: what `mostik_call` of [`export_plugin!`] runs.
+pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
+    let call: PluginCall = match serde_json::from_slice(input) {
+        Ok(c) => c,
+        Err(e) => {
+            return PluginReply::Error {
+                message: format!("bad call: {e}"),
+            };
+        }
+    };
+    let result = match call {
+        PluginCall::Manifest => {
+            return PluginReply::Manifest {
+                manifest: P::manifest(),
+            };
+        }
+        PluginCall::Command { name, args, chat } => P::command(&name, &args, &chat),
+        PluginCall::MessageAction { action, chat, message } => P::message_action(&action, &chat, &message),
+    };
+    match result {
+        Ok(effects) => PluginReply::Effects { effects },
+        Err(message) => PluginReply::Error { message },
+    }
+}
+
+/// Sends a [`HostCall`] and returns Mostik's answer.
+pub fn call(request: &HostCall) -> HostReply {
+    let Ok(bytes) = serde_json::to_vec(request) else {
+        return denied("the call does not serialize");
+    };
+    let Some(reply) = imp::host_call(&bytes) else {
+        return denied("no host");
+    };
+    serde_json::from_slice(&reply).unwrap_or_else(|_| denied("the reply does not parse"))
+}
+
+fn denied(reason: &str) -> HostReply {
+    HostReply::Denied { reason: reason.into() }
+}
+
+/// A value of the plugin's storage.
+pub fn storage_get(key: &str) -> Result<Option<String>, String> {
+    match call(&HostCall::StorageGet { key: key.into() }) {
+        HostReply::Value { value } => Ok(value),
+        other => Err(reason(other)),
+    }
+}
+
+/// Sets (`Some`) or removes (`None`) a value of the plugin's storage.
+pub fn storage_set(key: &str, value: Option<&str>) -> Result<(), String> {
+    match call(&HostCall::StorageSet {
+        key: key.into(),
+        value: value.map(str::to_owned),
+    }) {
+        HostReply::Done => Ok(()),
+        other => Err(reason(other)),
+    }
+}
+
+/// Up to `limit` messages of a chat the user granted the plugin, newest first.
+pub fn read_history(chat: &str, before: Option<u64>, limit: u16) -> Result<Vec<MessageView>, String> {
+    match call(&HostCall::ReadHistory {
+        chat: chat.into(),
+        before,
+        limit,
+    }) {
+        HostReply::Messages { messages } => Ok(messages),
+        other => Err(reason(other)),
+    }
+}
+
+/// A line for the developer log.
+pub fn log(message: &str) {
+    call(&HostCall::Log {
+        message: message.into(),
+    });
+}
+
+fn reason(reply: HostReply) -> String {
+    match reply {
+        HostReply::Denied { reason } => reason,
+        other => format!("unexpected reply {other:?}"),
+    }
+}
+
+/// Room for `len` bytes that outlives the call: the instance is dropped after it anyway.
+pub fn alloc(len: u32) -> *mut u8 {
+    let mut buf = Vec::<u8>::with_capacity(len as usize);
+    let ptr = buf.as_mut_ptr();
+    std::mem::forget(buf);
+    ptr
+}
+
+/// Leaves `bytes` in memory and packs where they are for `mostik_call`.
+pub fn leak(bytes: Vec<u8>) -> u64 {
+    let bytes = bytes.into_boxed_slice();
+    let len = bytes.len() as u64;
+    let ptr = Box::into_raw(bytes) as *mut u8 as usize as u64;
+    (ptr << 32) | len
+}
+
+/// The body of `mostik_call`: reads the call at `ptr..ptr+len`, handles it, leaves the reply.
+///
+/// # Safety
+///
+/// `ptr..ptr+len` must be memory the host wrote a call to, as `mostik_alloc` gave it out.
+pub unsafe fn dispatch<P: Plugin>(ptr: *mut u8, len: u32) -> u64 {
+    // SAFETY: the caller vouches for the range.
+    let input = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+    let reply = handle::<P>(input);
+    let bytes = serde_json::to_vec(&reply).unwrap_or_else(|_| br#"{"reply":"error","message":"reply"}"#.to_vec());
+    leak(bytes)
+}
+
+/// Exports the functions Mostik calls (see [`abi`](crate::abi)) for the [`Plugin`] type given.
+#[macro_export]
+macro_rules! export_plugin {
+    ($plugin:ty) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn mostik_api_version() -> u32 {
+            $crate::API_VERSION
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn mostik_alloc(len: u32) -> *mut u8 {
+            $crate::guest::alloc(len)
+        }
+
+        /// # Safety
+        ///
+        /// Called by Mostik with a range `mostik_alloc` gave out.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn mostik_call(ptr: *mut u8, len: u32) -> u64 {
+            // SAFETY: Mostik passes the range it wrote the call to.
+            unsafe { $crate::guest::dispatch::<$plugin>(ptr, len) }
+        }
+    };
+}
+
+pub use crate::export_plugin;
+
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    #[link(wasm_import_module = "mostik")]
+    unsafe extern "C" {
+        #[link_name = "host_call"]
+        fn raw_host_call(ptr: *const u8, len: u32) -> u32;
+        #[link_name = "host_take"]
+        fn raw_host_take(ptr: *mut u8);
+    }
+
+    pub fn host_call(request: &[u8]) -> Option<Vec<u8>> {
+        // SAFETY: the host reads `request` and remembers its reply; `host_take` writes exactly the
+        // length `host_call` returned into a buffer of that length.
+        unsafe {
+            let len = raw_host_call(request.as_ptr(), request.len() as u32) as usize;
+            let mut reply = vec![0u8; len];
+            raw_host_take(reply.as_mut_ptr());
+            Some(reply)
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    /// Outside WebAssembly there is no host.
+    pub fn host_call(_request: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CommandDecl, Permission};
+
+    struct Echo;
+
+    impl Plugin for Echo {
+        fn manifest() -> Manifest {
+            Manifest {
+                id: "org.example.echo".into(),
+                name: "Echo".into(),
+                version: "1".into(),
+                description: String::new(),
+                permissions: vec![Permission::Commands, Permission::Notices],
+                commands: vec![CommandDecl {
+                    name: "echo".into(),
+                    description: "Echoes".into(),
+                    usage: String::new(),
+                }],
+                message_actions: vec![],
+            }
+        }
+
+        fn command(_name: &str, args: &str, _chat: &ChatView) -> Result<Vec<Effect>, String> {
+            Ok(vec![Effect::Notice { text: args.into() }])
+        }
+    }
+
+    #[test]
+    fn calls_are_dispatched() {
+        assert!(matches!(
+            handle::<Echo>(br#"{"call":"manifest"}"#),
+            PluginReply::Manifest { .. }
+        ));
+        assert_eq!(
+            handle::<Echo>(br#"{"call":"command","name":"echo","args":"hi","chat":{"id":"c","title":"t"}}"#),
+            PluginReply::Effects {
+                effects: vec![Effect::Notice { text: "hi".into() }]
+            }
+        );
+        assert!(matches!(handle::<Echo>(b"nonsense"), PluginReply::Error { .. }));
+        assert!(matches!(
+            handle::<Echo>(
+                br#"{"call":"message_action","action":"x","chat":{"id":"c","title":"t"},"message":{"chat":"c","ts":1,"author":"a","text":"t"}}"#
+            ),
+            PluginReply::Error { .. }
+        ));
+        assert_eq!(storage_get("k"), Err("no host".into()));
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "mostik-plugin-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The contract between Mostik and its WebAssembly plugins: manifest, calls, effects and limits"
+
+[features]
+# The glue a plugin is built with: the host imports, `export_plugin!` and typed host calls.
+guest = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -113,6 +113,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+      # The plugin runtime's tests load the example plugin built for WebAssembly.
+      - name: Build the example plugin (wasm)
+        run: |
+          cargo clippy --locked -p mostik-plugin-hello --target wasm32-unknown-unknown -- -D warnings
+          cargo build --locked -p mostik-plugin-hello --release --target wasm32-unknown-unknown
+
       - name: Run tests
         run: cargo test --locked --workspace --all-features
 

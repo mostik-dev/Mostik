@@ -1,0 +1,482 @@
+//! The contract between Mostik and its plugins.
+//!
+//! A plugin is a WebAssembly module built for `wasm32-unknown-unknown`. It imports nothing but the
+//! two host functions of [`abi`] (no WASI: no files, network, clock or environment) and exports a
+//! memory and the three functions of [`abi`]. Mostik runs it in an interpreter with a fuel and a
+//! memory limit, in a fresh instance for every call, so nothing survives a call but what the
+//! plugin keeps in its [storage](HostCall::StorageSet).
+//!
+//! A plugin runs only when the user asks for it: a slash command typed in a chat
+//! ([`PluginCall::Command`]) or an item of a message's menu ([`PluginCall::MessageAction`]). It
+//! answers with [`Effect`]s that Mostik carries out: a draft offered above the message field
+//! (the user inserts it), a short notice, a link opened once the user agrees. While it runs it
+//! may ask the host for its storage and for the history of the chats the user granted it
+//! ([`HostCall`]). Every ability needs a [`Permission`] the manifest declares and the user
+//! approves when installing the plugin.
+//!
+//! Messages both ways are JSON, at most [`limits::MAX_MESSAGE_BYTES`] long.
+
+#![deny(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "guest")]
+pub mod guest;
+
+/// The version of this contract. A plugin built for another one is refused.
+pub const API_VERSION: u32 = 1;
+
+/// The names of the WebAssembly imports and exports.
+pub mod abi {
+    /// The module the host functions are imported from.
+    pub const MODULE: &str = "mostik";
+    /// `host_call(ptr: i32, len: i32) -> i32`: sends the [`HostCall`](crate::HostCall) JSON at
+    /// `ptr..ptr+len` of the plugin's memory and returns the length of the
+    /// [`HostReply`](crate::HostReply) JSON, which `host_take` then copies.
+    pub const HOST_CALL: &str = "host_call";
+    /// `host_take(ptr: i32)`: copies the reply of the last `host_call` to `ptr` of the plugin's
+    /// memory, where the plugin has room for it.
+    pub const HOST_TAKE: &str = "host_take";
+    /// The exported memory.
+    pub const MEMORY: &str = "memory";
+    /// `mostik_api_version() -> i32`: [`API_VERSION`](crate::API_VERSION) of the plugin.
+    pub const API_VERSION: &str = "mostik_api_version";
+    /// `mostik_alloc(len: i32) -> i32`: room for `len` bytes the host writes a call to.
+    pub const ALLOC: &str = "mostik_alloc";
+    /// `mostik_call(ptr: i32, len: i32) -> i64`: handles the [`PluginCall`](crate::PluginCall)
+    /// JSON at `ptr..ptr+len` and returns where its [`PluginReply`](crate::PluginReply) JSON is:
+    /// the pointer in the high 32 bits, the length in the low ones.
+    pub const CALL: &str = "mostik_call";
+}
+
+/// How much a plugin may declare, send and keep.
+pub mod limits {
+    /// The longest JSON message between Mostik and a plugin, either way.
+    pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+    /// The largest plugin module.
+    pub const MAX_MODULE_BYTES: usize = 8 * 1024 * 1024;
+    /// The longest plugin ID, name and version.
+    pub const MAX_ID: usize = 64;
+    pub const MAX_NAME: usize = 64;
+    pub const MAX_VERSION: usize = 32;
+    /// The longest plugin, command or action description, in characters.
+    pub const MAX_DESCRIPTION: usize = 500;
+    /// How many commands and message actions a plugin may declare.
+    pub const MAX_COMMANDS: usize = 16;
+    pub const MAX_ACTIONS: usize = 8;
+    /// The longest command name and action ID.
+    pub const MAX_COMMAND: usize = 32;
+    /// How many effects one reply may have.
+    pub const MAX_EFFECTS: usize = 4;
+    /// The longest draft and notice, in characters.
+    pub const MAX_DRAFT: usize = 4000;
+    pub const MAX_NOTICE: usize = 300;
+    /// The longest link.
+    pub const MAX_URL: usize = 2048;
+    /// Storage: the longest key and value, how many keys, and all values together.
+    pub const MAX_STORAGE_KEY: usize = 128;
+    pub const MAX_STORAGE_VALUE: usize = 16 * 1024;
+    pub const MAX_STORAGE_KEYS: usize = 256;
+    pub const MAX_STORAGE_BYTES: usize = 256 * 1024;
+    /// The most messages one [`HostCall::ReadHistory`](crate::HostCall::ReadHistory) returns.
+    pub const MAX_HISTORY: u16 = 50;
+}
+
+/// What a plugin is and what it asks for: the answer to [`PluginCall::Manifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    /// A stable ID: lowercase letters, digits, `.` and `-`, such as `org.example.hello`.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
+    /// Slash commands: `/name args` typed at the start of a message runs the plugin instead of
+    /// sending the text. Needs [`Permission::Commands`].
+    #[serde(default)]
+    pub commands: Vec<CommandDecl>,
+    /// Items of a message's menu. Needs [`Permission::MessageActions`].
+    #[serde(default)]
+    pub message_actions: Vec<ActionDecl>,
+}
+
+/// An ability a plugin asks for. The user sees the list before installing it, and a plugin can do
+/// nothing that is not on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    /// Slash commands from the manifest; the plugin gets the command's arguments and the chat's
+    /// title.
+    Commands,
+    /// Items in a message's menu; the plugin gets that one message when the user picks it.
+    MessageActions,
+    /// Offering drafts above the message field; the user inserts them or not.
+    Drafts,
+    /// Short notices in the app.
+    Notices,
+    /// A small private storage of its own.
+    Storage,
+    /// Reading the history of chats, and only of those the user grants it, for a limited time.
+    ReadChats,
+    /// Asking to open links; each one opens only once the user agrees.
+    OpenLinks,
+}
+
+impl Permission {
+    pub const ALL: [Permission; 7] = [
+        Permission::Commands,
+        Permission::MessageActions,
+        Permission::Drafts,
+        Permission::Notices,
+        Permission::Storage,
+        Permission::ReadChats,
+        Permission::OpenLinks,
+    ];
+}
+
+/// A slash command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandDecl {
+    /// Without the slash: lowercase letters, digits and `-`.
+    pub name: String,
+    pub description: String,
+    /// What follows the name, for the hint: `[name]`.
+    #[serde(default)]
+    pub usage: String,
+}
+
+/// An item of a message's menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionDecl {
+    /// Lowercase letters, digits and `-`.
+    pub id: String,
+    pub title: String,
+}
+
+impl Manifest {
+    /// Whether the manifest is well formed: IDs and names of the allowed characters and lengths,
+    /// no duplicate commands or actions, and the permissions its commands and actions need.
+    pub fn validate(&self) -> Result<(), String> {
+        use limits::*;
+        let id_ok = (3..=MAX_ID).contains(&self.id.len())
+            && self.id.starts_with(|c: char| c.is_ascii_lowercase())
+            && self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
+        if !id_ok {
+            return Err(format!("bad plugin id {:?}", self.id));
+        }
+        text_ok("name", &self.name, MAX_NAME, false)?;
+        text_ok("version", &self.version, MAX_VERSION, false)?;
+        text_ok("description", &self.description, MAX_DESCRIPTION, true)?;
+        let mut seen = self.permissions.clone();
+        seen.sort();
+        seen.dedup();
+        if seen.len() != self.permissions.len() {
+            return Err("a permission is listed twice".into());
+        }
+        if self.commands.len() > MAX_COMMANDS || self.message_actions.len() > MAX_ACTIONS {
+            return Err("too many commands or message actions".into());
+        }
+        if !self.commands.is_empty() && !self.has(Permission::Commands) {
+            return Err("commands need the commands permission".into());
+        }
+        if !self.message_actions.is_empty() && !self.has(Permission::MessageActions) {
+            return Err("message actions need the message_actions permission".into());
+        }
+        let mut names = Vec::new();
+        for c in &self.commands {
+            if !slug_ok(&c.name) || names.contains(&&c.name) {
+                return Err(format!("bad or repeated command {:?}", c.name));
+            }
+            names.push(&c.name);
+            text_ok("command description", &c.description, MAX_DESCRIPTION, true)?;
+            text_ok("command usage", &c.usage, MAX_NAME, true)?;
+        }
+        let mut ids = Vec::new();
+        for a in &self.message_actions {
+            if !slug_ok(&a.id) || ids.contains(&&a.id) {
+                return Err(format!("bad or repeated action {:?}", a.id));
+            }
+            ids.push(&a.id);
+            text_ok("action title", &a.title, MAX_NAME, false)?;
+        }
+        Ok(())
+    }
+
+    pub fn has(&self, p: Permission) -> bool {
+        self.permissions.contains(&p)
+    }
+}
+
+/// A command name or an action ID: 1 to 32 lowercase letters, digits and `-`, starting with a
+/// letter.
+pub fn slug_ok(s: &str) -> bool {
+    (1..=limits::MAX_COMMAND).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A text shown to the user: within `max` characters, not empty unless `empty` allows it, and
+/// with no control or hidden characters that could make it read as something else.
+fn text_ok(what: &str, s: &str, max: usize, empty: bool) -> Result<(), String> {
+    if (!empty && s.trim().is_empty()) || s.chars().count() > max || s.chars().any(hidden) {
+        return Err(format!("bad {what}"));
+    }
+    Ok(())
+}
+
+/// A character a plugin's own texts (names, titles, descriptions) may not have: controls, bidi
+/// controls, zero-width spaces, word joiners, byte order marks and Unicode tags. Zero-width
+/// joiners stay: emoji and scripts need them.
+pub fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+/// A call from Mostik to a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginCall {
+    /// What the plugin is and asks for: answered with [`PluginReply::Manifest`].
+    Manifest,
+    /// The user typed `/name args` in a chat.
+    Command { name: String, args: String, chat: ChatView },
+    /// The user picked the plugin's item in a message's menu.
+    MessageAction {
+        action: String,
+        chat: ChatView,
+        message: MessageView,
+    },
+}
+
+/// The chat a call comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatView {
+    pub id: String,
+    pub title: String,
+}
+
+/// A message as a plugin sees it: its text and file names cleaned of hidden characters, a link
+/// whose caption differs from its address written as `caption (address)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MessageView {
+    pub chat: String,
+    /// Its timestamp in the chat, microseconds.
+    pub ts: u64,
+    /// The author's name.
+    pub author: String,
+    pub text: String,
+    /// The names of its files and pictures.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// A plugin's answer to a [`PluginCall`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginReply {
+    Manifest {
+        manifest: Manifest,
+    },
+    /// What Mostik is to do; at most [`limits::MAX_EFFECTS`].
+    Effects {
+        effects: Vec<Effect>,
+    },
+    /// The call failed: the user sees the message.
+    Error {
+        message: String,
+    },
+}
+
+/// Something a plugin asks Mostik to do in answer to a call. Each needs its permission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "effect", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Effect {
+    /// Offers a text above the message field of the chat the call came from ([`Permission::Drafts`]).
+    /// Nothing is sent: the user inserts it into the field or dismisses it.
+    Draft { text: String },
+    /// Shows a short notice with the plugin's name ([`Permission::Notices`]).
+    Notice { text: String },
+    /// Asks to open an `http` or `https` link ([`Permission::OpenLinks`]); Mostik shows the
+    /// whole address and opens it in the browser only if the user agrees.
+    OpenLink { url: String },
+}
+
+/// A request from a plugin to Mostik while it handles a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostCall {
+    /// A value of its storage ([`Permission::Storage`]).
+    StorageGet { key: String },
+    /// Sets (`Some`) or removes (`None`) a value of its storage ([`Permission::Storage`]).
+    StorageSet { key: String, value: Option<String> },
+    /// The keys of its storage ([`Permission::Storage`]).
+    StorageKeys,
+    /// Up to `limit` messages of a chat the user granted it, newest first, older than `before`
+    /// when given ([`Permission::ReadChats`]).
+    ReadHistory {
+        chat: String,
+        before: Option<u64>,
+        limit: u16,
+    },
+    /// A line for the developer log (debug builds print it).
+    Log { message: String },
+}
+
+/// Mostik's answer to a [`HostCall`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostReply {
+    Done,
+    Value {
+        value: Option<String>,
+    },
+    Keys {
+        keys: Vec<String>,
+    },
+    Messages {
+        messages: Vec<MessageView>,
+    },
+    /// Not allowed or failed; the plugin may go on without it.
+    Denied {
+        reason: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn manifest() -> Manifest {
+        Manifest {
+            id: "org.example.hello".into(),
+            name: "Hello".into(),
+            version: "1.0.0".into(),
+            description: "Says hello.".into(),
+            permissions: vec![Permission::Commands, Permission::Drafts],
+            commands: vec![CommandDecl {
+                name: "hello".into(),
+                description: "Greets someone".into(),
+                usage: "[name]".into(),
+            }],
+            message_actions: vec![],
+        }
+    }
+
+    #[test]
+    fn a_good_manifest_passes() {
+        assert_eq!(manifest().validate(), Ok(()));
+    }
+
+    #[test]
+    fn bad_manifests_are_refused() {
+        let cases: Vec<fn(&mut Manifest)> = vec![
+            |m| m.id = "Org.Example".into(),
+            |m| m.id = "ab".into(),
+            |m| m.id = "1abc".into(),
+            |m| m.name = " ".into(),
+            |m| m.name = "Hello\u{202E}olleH".into(),
+            |m| m.description = "line\nbreak".into(),
+            |m| m.permissions = vec![Permission::Drafts],
+            |m| m.permissions.push(Permission::Drafts),
+            |m| m.commands[0].name = "Hello".into(),
+            |m| m.commands[0].name = "-x".into(),
+            |m| m.commands.push(m.commands[0].clone()),
+            |m| {
+                m.message_actions.push(ActionDecl {
+                    id: "count".into(),
+                    title: "Count".into(),
+                })
+            },
+        ];
+        for (i, change) in cases.into_iter().enumerate() {
+            let mut m = manifest();
+            change(&mut m);
+            assert!(m.validate().is_err(), "case {i}");
+        }
+    }
+
+    #[test]
+    fn the_wire_format_is_pinned() {
+        assert_eq!(
+            serde_json::to_value(PluginCall::Command {
+                name: "hello".into(),
+                args: "Anna".into(),
+                chat: ChatView {
+                    id: "c".into(),
+                    title: "#dev".into()
+                },
+            })
+            .unwrap(),
+            json!({"call": "command", "name": "hello", "args": "Anna", "chat": {"id": "c", "title": "#dev"}})
+        );
+        assert_eq!(
+            serde_json::to_value(PluginReply::Effects {
+                effects: vec![Effect::Draft { text: "Hi".into() }]
+            })
+            .unwrap(),
+            json!({"reply": "effects", "effects": [{"effect": "draft", "text": "Hi"}]})
+        );
+        assert_eq!(
+            serde_json::from_value::<HostCall>(
+                json!({"call": "read_history", "chat": "c", "before": null, "limit": 5})
+            )
+            .unwrap(),
+            HostCall::ReadHistory {
+                chat: "c".into(),
+                before: None,
+                limit: 5
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(HostReply::Value { value: None }).unwrap(),
+            json!({"result": "value", "value": null})
+        );
+        let m: Manifest = serde_json::from_value(json!({
+            "id": "org.example.x", "name": "X", "version": "1", "description": "",
+            "permissions": ["read_chats", "open_links"], "messageActions": [{"id": "a", "title": "A"}]
+        }))
+        .unwrap();
+        assert_eq!(m.permissions, vec![Permission::ReadChats, Permission::OpenLinks]);
+        // An unknown field is a mistake of the plugin, not something to ignore.
+        assert!(serde_json::from_value::<HostCall>(json!({"call": "storage_get", "key": "k", "extra": 1})).is_err());
+    }
+
+    #[test]
+    fn hidden_characters_are_caught() {
+        for c in [
+            '\n',
+            '\u{0}',
+            '\u{202E}',
+            '\u{200B}',
+            '\u{2066}',
+            '\u{FEFF}',
+            '\u{E0041}',
+        ] {
+            assert!(hidden(c), "{:?}", c);
+        }
+        for c in ['a', 'я', ' ', '😀', '\u{200C}', '\u{200D}'] {
+            assert!(!hidden(c), "{:?}", c);
+        }
+    }
+}

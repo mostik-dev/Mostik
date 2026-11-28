@@ -1,0 +1,94 @@
+//! A plugin's private storage: string keys and values with fixed quotas, kept by the app as JSON.
+
+use std::collections::BTreeMap;
+
+use mostik_plugin_api::limits::{MAX_STORAGE_BYTES, MAX_STORAGE_KEY, MAX_STORAGE_KEYS, MAX_STORAGE_VALUE};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginStorage {
+    values: BTreeMap<String, String>,
+}
+
+impl PluginStorage {
+    /// The storage from its file; an unreadable one starts empty.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        self.values.keys().cloned().collect()
+    }
+
+    /// Sets (`Some`) or removes (`None`) a value, within the quotas: a key of 1 to
+    /// [`MAX_STORAGE_KEY`] bytes, a value of at most [`MAX_STORAGE_VALUE`], at most
+    /// [`MAX_STORAGE_KEYS`] keys and [`MAX_STORAGE_BYTES`] in all. A refused change changes nothing.
+    pub fn set(&mut self, key: &str, value: Option<&str>) -> Result<(), String> {
+        if key.is_empty() || key.len() > MAX_STORAGE_KEY {
+            return Err("bad key".into());
+        }
+        let Some(value) = value else {
+            self.values.remove(key);
+            return Ok(());
+        };
+        if value.len() > MAX_STORAGE_VALUE {
+            return Err(format!("a value is over {MAX_STORAGE_VALUE} bytes"));
+        }
+        let mut next = self.values.clone();
+        next.insert(key.to_owned(), value.to_owned());
+        if next.len() > MAX_STORAGE_KEYS {
+            return Err(format!("more than {MAX_STORAGE_KEYS} keys"));
+        }
+        let bytes: usize = next.iter().map(|(k, v)| k.len() + v.len()).sum();
+        if bytes > MAX_STORAGE_BYTES {
+            return Err(format!("the storage is over {MAX_STORAGE_BYTES} bytes"));
+        }
+        self.values = next;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_stay_within_the_quotas() {
+        let mut s = PluginStorage::default();
+        assert_eq!(s.set("a", Some("1")), Ok(()));
+        assert_eq!(s.get("a"), Some("1"));
+        assert!(s.set("", Some("1")).is_err());
+        assert!(s.set(&"k".repeat(MAX_STORAGE_KEY + 1), Some("1")).is_err());
+        assert!(s.set("big", Some(&"v".repeat(MAX_STORAGE_VALUE + 1))).is_err());
+        for i in 0..MAX_STORAGE_KEYS - 1 {
+            s.set(&format!("k{i}"), Some("")).unwrap();
+        }
+        assert!(s.set("one-too-many", Some("")).is_err());
+        assert_eq!(s.keys().len(), MAX_STORAGE_KEYS);
+        s.set("a", None).unwrap();
+        assert_eq!(s.get("a"), None);
+        let back = PluginStorage::from_bytes(&s.to_bytes());
+        assert_eq!(back, s);
+        assert_eq!(PluginStorage::from_bytes(b"junk"), PluginStorage::default());
+    }
+
+    #[test]
+    fn the_total_is_bounded() {
+        let mut s = PluginStorage::default();
+        let value = "v".repeat(MAX_STORAGE_VALUE);
+        let fits = MAX_STORAGE_BYTES / (MAX_STORAGE_VALUE + 4);
+        for i in 0..fits {
+            s.set(&format!("k{i:03}"), Some(&value)).unwrap();
+        }
+        assert!(s.set("over", Some(&value)).is_err());
+        assert!(s.get("over").is_none());
+    }
+}

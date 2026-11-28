@@ -1,0 +1,336 @@
+use std::sync::{Arc, Mutex};
+
+use mostik_plugin_api::{ChatView, CommandDecl};
+
+use super::*;
+
+const MANIFEST: &str = r#"{"reply":"manifest","manifest":{"id":"org.example.test","name":"Test","version":"1","description":"","permissions":["commands","notices"],"commands":[{"name":"go","description":"Goes"}]}}"#;
+const NOTICE: &str = r#"{"reply":"effects","effects":[{"effect":"notice","text":"done"}]}"#;
+
+/// Escapes a string for a WebAssembly text data segment.
+fn wat_string(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// A plugin module in WebAssembly text: the manifest call gets `manifest`, any other call runs
+/// `body` and then gets `reply`. Calls are written at 64 KiB, the second page.
+fn module(version: i32, manifest: &str, reply: &str, imports: &str, body: &str, memory: u32) -> Vec<u8> {
+    let text = format!(
+        r#"(module
+  (import "mostik" "host_call" (func $host_call (param i32 i32) (result i32)))
+  (import "mostik" "host_take" (func $host_take (param i32)))
+  {imports}
+  (memory (export "memory") {memory})
+  (data (i32.const 1024) "{m}")
+  (data (i32.const 8192) "{r}")
+  (data (i32.const 16384) "{{\"call\":\"storage_keys\"}}")
+  (func (export "mostik_api_version") (result i32) (i32.const {version}))
+  (func (export "mostik_alloc") (param i32) (result i32) (i32.const 65536))
+  (func (export "mostik_call") (param $p i32) (param $l i32) (result i64)
+    (if (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 9))) (i32.const 109))
+      (then (return (i64.or (i64.shl (i64.const 1024) (i64.const 32)) (i64.const {ml})))))
+    {body}
+    (i64.or (i64.shl (i64.const 8192) (i64.const 32)) (i64.const {rl}))))"#,
+        m = wat_string(manifest),
+        r = wat_string(reply),
+        ml = manifest.len(),
+        rl = reply.len(),
+    );
+    wat::parse_str(text).expect("test module")
+}
+
+fn plugin(body: &str) -> Vec<u8> {
+    module(1, MANIFEST, NOTICE, "", body, 2)
+}
+
+fn command() -> PluginCall {
+    PluginCall::Command {
+        name: "go".into(),
+        args: String::new(),
+        chat: ChatView {
+            id: "c".into(),
+            title: "t".into(),
+        },
+    }
+}
+
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<HostCall>>>);
+
+impl Host for Recorder {
+    fn call(&mut self, call: HostCall) -> HostReply {
+        self.0.lock().unwrap().push(call);
+        HostReply::Keys { keys: vec!["k".into()] }
+    }
+}
+
+#[test]
+fn a_plugin_loads_and_answers() {
+    let rt = Runtime::default();
+    let p = rt.load(&plugin("")).expect("loads");
+    assert_eq!(p.manifest.id, "org.example.test");
+    assert_eq!(p.sha256.len(), 64);
+    assert_eq!(
+        p.call(&command(), Box::new(NoHost)).unwrap(),
+        PluginReply::Effects {
+            effects: vec![Effect::Notice { text: "done".into() }]
+        }
+    );
+}
+
+#[test]
+fn host_calls_reach_the_host() {
+    let rt = Runtime::default();
+    let body = "(drop (call $host_call (i32.const 16384) (i32.const 23))) (call $host_take (i32.const 32768))";
+    let p = rt.load(&plugin(body)).unwrap();
+    let rec = Recorder::default();
+    p.call(&command(), Box::new(rec.clone())).unwrap();
+    assert_eq!(*rec.0.lock().unwrap(), vec![HostCall::StorageKeys]);
+}
+
+#[test]
+fn only_the_host_functions_may_be_imported() {
+    let rt = Runtime::default();
+    let wasi = r#"(import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))"#;
+    let err = rt.load(&module(1, MANIFEST, NOTICE, wasi, "", 2)).err().unwrap();
+    assert!(
+        matches!(err, Error::Invalid(ref e) if e.contains("wasi_snapshot_preview1")),
+        "{err:?}"
+    );
+    let other = r#"(import "mostik" "secret" (func))"#;
+    assert!(matches!(
+        rt.load(&module(1, MANIFEST, NOTICE, other, "", 2)),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn another_contract_version_is_refused() {
+    let err = Runtime::default()
+        .load(&module(2, MANIFEST, NOTICE, "", "", 2))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, Error::Invalid(ref e) if e.contains("version 2")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_bad_manifest_is_refused() {
+    let bad = MANIFEST.replace("org.example.test", "Not An Id");
+    assert!(matches!(
+        Runtime::default().load(&module(1, &bad, NOTICE, "", "", 2)),
+        Err(Error::Invalid(_))
+    ));
+    let not_manifest = Runtime::default().load(&module(1, NOTICE, NOTICE, "", "", 2));
+    assert!(matches!(not_manifest, Err(Error::Invalid(_))));
+}
+
+#[test]
+fn not_a_module_is_refused() {
+    assert!(matches!(Runtime::default().load(b"\0asm junk"), Err(Error::Invalid(_))));
+    let huge = vec![0u8; limits::MAX_MODULE_BYTES + 1];
+    assert!(matches!(Runtime::default().load(&huge), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn an_endless_loop_runs_out_of_fuel() {
+    let p = Runtime::with_fuel(5_000_000)
+        .load(&plugin("(loop $l (br $l))"))
+        .unwrap();
+    assert_eq!(p.call(&command(), Box::new(NoHost)), Err(Error::OutOfFuel));
+}
+
+#[test]
+fn memory_is_bounded() {
+    // 1000 pages are 64 MB: more than a plugin may have.
+    assert!(
+        Runtime::default()
+            .load(&module(1, MANIFEST, NOTICE, "", "", 1000))
+            .is_err()
+    );
+    let grow = "(drop (memory.grow (i32.const 1000)))";
+    let p = Runtime::default().load(&plugin(grow)).unwrap();
+    assert!(matches!(p.call(&command(), Box::new(NoHost)), Err(Error::Failed(_))));
+}
+
+#[test]
+fn host_calls_are_bounded() {
+    let body = "(loop $l (drop (call $host_call (i32.const 16384) (i32.const 23))) (br $l))";
+    let p = Runtime::default().load(&plugin(body)).unwrap();
+    let rec = Recorder::default();
+    assert!(matches!(
+        p.call(&command(), Box::new(rec.clone())),
+        Err(Error::Failed(_))
+    ));
+    assert_eq!(rec.0.lock().unwrap().len(), MAX_HOST_CALLS as usize);
+}
+
+#[test]
+fn a_reply_outside_memory_fails() {
+    let body = "(return (i64.or (i64.shl (i64.const 1000000) (i64.const 32)) (i64.const 10)))";
+    let p = Runtime::default().load(&plugin(body)).unwrap();
+    assert!(matches!(p.call(&command(), Box::new(NoHost)), Err(Error::Failed(_))));
+    let huge = format!(
+        "(return (i64.or (i64.shl (i64.const 8192) (i64.const 32)) (i64.const {})))",
+        MAX_MESSAGE_BYTES + 1
+    );
+    let p = Runtime::default().load(&plugin(&huge)).unwrap();
+    assert!(matches!(p.call(&command(), Box::new(NoHost)), Err(Error::Failed(_))));
+}
+
+#[test]
+fn calls_do_not_share_state() {
+    // The first call stores a byte at 40000, the next reads it: a fresh instance has 0 there.
+    let body = "(if (i32.load8_u (i32.const 40000)) (then (unreachable))) (i32.store8 (i32.const 40000) (i32.const 1))";
+    let p = Runtime::default().load(&plugin(body)).unwrap();
+    assert!(p.call(&command(), Box::new(NoHost)).is_ok());
+    assert!(p.call(&command(), Box::new(NoHost)).is_ok());
+}
+
+fn manifest(permissions: Vec<Permission>) -> Manifest {
+    Manifest {
+        id: "org.example.test".into(),
+        name: "Test".into(),
+        version: "1".into(),
+        description: String::new(),
+        permissions,
+        commands: vec![CommandDecl {
+            name: "go".into(),
+            description: String::new(),
+            usage: String::new(),
+        }],
+        message_actions: vec![],
+    }
+}
+
+#[test]
+fn effects_need_their_permissions() {
+    let none = manifest(vec![Permission::Commands]);
+    let all = manifest(Permission::ALL.to_vec());
+    for e in [
+        Effect::Draft { text: "hi".into() },
+        Effect::Notice { text: "hi".into() },
+        Effect::OpenLink {
+            url: "https://example.org".into(),
+        },
+    ] {
+        assert!(checked_effects(&none, vec![e.clone()]).is_err(), "{e:?}");
+        assert!(checked_effects(&all, vec![e.clone()]).is_ok(), "{e:?}");
+    }
+}
+
+#[test]
+fn effects_are_checked() {
+    let all = manifest(Permission::ALL.to_vec());
+    let bad = [
+        Effect::Draft { text: " ".into() },
+        Effect::Draft {
+            text: "a".repeat(limits::MAX_DRAFT + 1),
+        },
+        Effect::Draft {
+            text: "pay \u{202E}gnp.exe".into(),
+        },
+        Effect::Notice {
+            text: "two\nlines".into(),
+        },
+        Effect::Notice {
+            text: "x\u{E0041}".into(),
+        },
+        Effect::OpenLink {
+            url: "javascript:alert(1)".into(),
+        },
+        Effect::OpenLink {
+            url: "file:///etc/passwd".into(),
+        },
+        Effect::OpenLink {
+            url: "https://bank.example@evil.example/".into(),
+        },
+        Effect::OpenLink {
+            url: "https://exa mple.org".into(),
+        },
+        Effect::OpenLink { url: "https://".into() },
+    ];
+    for e in bad {
+        assert!(checked_effects(&all, vec![e.clone()]).is_err(), "{e:?}");
+    }
+    let ok = Effect::Draft {
+        text: "line one\nline two\twith a tab".into(),
+    };
+    assert!(checked_effects(&all, vec![ok]).is_ok());
+    let many = vec![Effect::Notice { text: "x".into() }; limits::MAX_EFFECTS + 1];
+    assert!(checked_effects(&all, many).is_err());
+    assert!(link_ok("http://example.org/a?b=c#d"));
+}
+
+/// How long a plugin that loops runs before its fuel ends: `cargo test --release -- --ignored`.
+#[test]
+#[ignore]
+fn the_full_fuel_ends_soon() {
+    let p = Runtime::default().load(&plugin("(loop $l (br $l))")).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(p.call(&command(), Box::new(NoHost)), Err(Error::OutOfFuel));
+    let took = start.elapsed();
+    eprintln!("{FUEL_PER_CALL} fuel took {took:?}");
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+}
+
+/// The example plugin built for WebAssembly loads and answers: after
+/// `cargo build -p mostik-plugin-hello --release --target wasm32-unknown-unknown`.
+#[test]
+fn the_example_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../target/wasm32-unknown-unknown/release/mostik_plugin_hello.wasm"
+    );
+    let Ok(wasm) = std::fs::read(path) else {
+        eprintln!("the example plugin is not built: skipped");
+        return;
+    };
+    #[derive(Default)]
+    struct Memory(std::collections::BTreeMap<String, String>);
+    impl Host for Memory {
+        fn call(&mut self, call: HostCall) -> HostReply {
+            match call {
+                HostCall::StorageGet { key } => HostReply::Value {
+                    value: self.0.get(&key).cloned(),
+                },
+                HostCall::StorageSet { key, value } => {
+                    match value {
+                        Some(v) => self.0.insert(key, v),
+                        None => self.0.remove(&key),
+                    };
+                    HostReply::Done
+                }
+                _ => HostReply::Denied { reason: "no".into() },
+            }
+        }
+    }
+    let p = Runtime::default().load(&wasm).expect("the example loads");
+    assert_eq!(p.manifest.id, "org.example.hello");
+    let call = PluginCall::Command {
+        name: "hello".into(),
+        args: "Anna".into(),
+        chat: ChatView {
+            id: "c".into(),
+            title: "#dev".into(),
+        },
+    };
+    let PluginReply::Effects { effects } = p.call(&call, Box::new(Memory::default())).unwrap() else {
+        panic!("no effects");
+    };
+    let effects = checked_effects(&p.manifest, effects).unwrap();
+    assert_eq!(
+        effects[0],
+        Effect::Draft {
+            text: "Hello, Anna!".into()
+        }
+    );
+    assert_eq!(
+        effects[1],
+        Effect::Notice {
+            text: "Greeting number 1 is ready to insert".into()
+        }
+    );
+}

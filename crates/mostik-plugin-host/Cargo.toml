@@ -1,0 +1,23 @@
+[package]
+name = "mostik-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Runs Mostik plugins: loads and checks a WebAssembly module, runs a call in a sandbox, checks what it returns"
+
+[dependencies]
+mostik-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Already in the tree through Tauri.
+sha2 = "0.10"
+# An interpreter, no JIT: deterministic fuel metering, no executable memory, small. Validation is
+# on: plugin modules are untrusted. auto-dispatch: tail-call dispatch only where the build makes
+# it safe (optimized), a loop otherwise; tail calls in a debug build overflow the stack.
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+
+[dev-dependencies]
+# Test modules written as WebAssembly text.
+wat = "1"

@@ -74,7 +74,8 @@ const UNANSWERED_SILENCE_MS: u64 = 15_000;
 
 /// Requests in a row with no answer that make a connection dead, whatever else comes in: seen
 /// at night, a socket where each heartbeat got a 6-byte frame that does not decode instead of
-/// its answer, and the pings kept it looking alive.
+/// its answer, and the pings kept it looking alive. In a row means one after another: requests
+/// that waited at the same time count once (see [`Liveness::check_unanswered`]).
 const UNANSWERED_IN_ROW: u64 = 2;
 
 /// Finds a connection that died without closing (sleep, a network change, a dropped NAT
@@ -89,6 +90,9 @@ struct Liveness {
     last_frame: Arc<AtomicU64>,
     /// Requests that went unanswered since the last answer.
     unanswered: Arc<AtomicU64>,
+    /// Timeouts counted in `unanswered` over the connection's life, never reset: a request
+    /// remembers it when sent, to tell whether it waited alongside a counted one.
+    timeouts: Arc<AtomicU64>,
     ping_interval_ms: Arc<AtomicU64>,
     kill: Arc<Notify>,
 }
@@ -112,9 +116,27 @@ impl Liveness {
     /// heartbeat waits its 20 s in vain, and the reset comes a minute later, which the ping
     /// check above would wait 90 s for. A live socket brings something every second or two
     /// (other people's heartbeats), and the answer itself would have been a frame.
-    fn check_unanswered(&self, waited_ms: u64) {
+    ///
+    /// Also drops it after [`UNANSWERED_IN_ROW`] requests in a row went unanswered. A request
+    /// counts towards that only if it was sent after the previous counted timeout
+    /// (`timeouts_at_send` is [`Self::timeouts`] when it was sent): two history requests sent
+    /// together on a slow network that both time out are one late answer, not two.
+    fn check_unanswered(&self, waited_ms: u64, timeouts_at_send: u64) {
         let silent = now_ms().saturating_sub(self.last_frame.load(Ordering::SeqCst));
-        let in_row = self.unanswered.fetch_add(1, Ordering::SeqCst) + 1;
+        let counts = self
+            .timeouts
+            .compare_exchange(
+                timeouts_at_send,
+                timeouts_at_send + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok();
+        let in_row = if counts {
+            self.unanswered.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            self.unanswered.load(Ordering::SeqCst)
+        };
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
@@ -124,7 +146,7 @@ impl Liveness {
                 silent / 1000
             );
             self.kill.notify_one();
-        } else if in_row >= UNANSWERED_IN_ROW {
+        } else if counts && in_row >= UNANSWERED_IN_ROW {
             eprintln!("xiva: {in_row} requests in a row got no answer, the connection is dropped");
             self.kill.notify_one();
         } else {
@@ -214,6 +236,7 @@ impl XivaClient {
             closed: closed.clone(),
             last_frame: Arc::new(AtomicU64::new(now_ms())),
             unanswered: Arc::default(),
+            timeouts: Arc::default(),
             ping_interval_ms: Arc::new(AtomicU64::new(DEFAULT_PING_INTERVAL_MS)),
             kill: Arc::default(),
         };
@@ -391,6 +414,7 @@ impl XivaClient {
             }));
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_s);
+        let timeouts_at_send = self.liveness.timeouts.load(Ordering::SeqCst);
         let sent = match xiva::encode_rpc(seq, method, body) {
             Ok(bytes) => {
                 let send = async { self.writer.lock().await.send(WsMessage::Binary(bytes.into())).await };
@@ -421,7 +445,8 @@ impl XivaClient {
                 );
                 self.forget(seq);
                 // Maybe the connection is dead: then it is dropped and made again.
-                self.liveness.check_unanswered(timeout_s.saturating_mul(1000));
+                self.liveness
+                    .check_unanswered(timeout_s.saturating_mul(1000), timeouts_at_send);
                 Err(XivaError::Timeout(method.to_owned(), timeout_s))
             }
         }
@@ -506,31 +531,55 @@ mod tests {
         assert!(dead_after_unanswered(15_000, 5_000));
     }
 
-    /// Frames keep coming, yet two requests in a row went unanswered: the connection is dead.
-    #[tokio::test]
-    async fn two_unanswered_requests_in_a_row_mean_it_is_dead() {
-        let live = Liveness {
+    /// A connection that has just received a frame.
+    fn fresh_liveness() -> Liveness {
+        Liveness {
             closed: Arc::default(),
             last_frame: Arc::new(AtomicU64::new(now_ms())),
             unanswered: Arc::default(),
+            timeouts: Arc::default(),
             ping_interval_ms: Arc::new(AtomicU64::new(DEFAULT_PING_INTERVAL_MS)),
             kill: Arc::default(),
-        };
-        let dropped = |live: &Liveness| {
-            let kill = live.kill.clone();
-            async move {
-                tokio::time::timeout(Duration::from_millis(50), kill.notified())
-                    .await
-                    .is_ok()
-            }
-        };
-        live.check_unanswered(20_000);
+        }
+    }
+
+    /// Whether the connection was told to drop.
+    async fn dropped(live: &Liveness) -> bool {
+        tokio::time::timeout(Duration::from_millis(50), live.kill.notified())
+            .await
+            .is_ok()
+    }
+
+    /// What a request sent now remembers.
+    fn send(live: &Liveness) -> u64 {
+        live.timeouts.load(Ordering::SeqCst)
+    }
+
+    /// Frames keep coming, yet two requests in a row went unanswered: the connection is dead.
+    #[tokio::test]
+    async fn two_unanswered_requests_in_a_row_mean_it_is_dead() {
+        let live = fresh_liveness();
+        live.check_unanswered(20_000, send(&live));
         assert!(!dropped(&live).await, "one late answer is no reason yet");
         // An answer in between starts the count again.
         live.unanswered.store(0, Ordering::SeqCst);
-        live.check_unanswered(20_000);
+        live.check_unanswered(20_000, send(&live));
         assert!(!dropped(&live).await);
-        live.check_unanswered(20_000);
+        live.check_unanswered(20_000, send(&live));
+        assert!(dropped(&live).await);
+    }
+
+    /// Two requests that waited at the same time and both went unanswered are one late answer:
+    /// one sent after them makes it two in a row.
+    #[tokio::test]
+    async fn requests_waiting_together_count_once() {
+        let live = fresh_liveness();
+        // Two chats opened one after the other: both history requests go before either times out.
+        let (one, other) = (send(&live), send(&live));
+        live.check_unanswered(12_000, one);
+        live.check_unanswered(12_000, other);
+        assert!(!dropped(&live).await, "requests sent together are one late answer");
+        live.check_unanswered(12_000, send(&live));
         assert!(dropped(&live).await);
     }
 

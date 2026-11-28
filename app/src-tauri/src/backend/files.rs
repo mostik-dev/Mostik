@@ -314,15 +314,25 @@ impl FileCache {
     }
 }
 
-/// The `Content-Type` an attachment of type `kind` goes out with over `mostikfile`: a picture keeps
-/// its own, anything else is plain bytes (`application/octet-stream`), so no page, script or
-/// document of a message ever runs as one.
+/// Raster picture types an attachment may go out as over `mostikfile`.
+const RASTER_TYPES: [&str; 8] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "image/bmp",
+    "image/heic",
+    "image/heif",
+];
+
+/// The `Content-Type` an attachment of type `kind` goes out with over `mostikfile`: a raster
+/// picture keeps its own, anything else is plain bytes (`application/octet-stream`), so no page,
+/// script or document of a message ever runs as one. SVG is a document that may carry scripts
+/// and links, and whoever uploaded a file chose its type: it goes as bytes too.
 pub fn served_type(kind: &str) -> &str {
     let essence = kind.split(';').next().unwrap_or_default().trim();
-    let image = essence
-        .get(.."image/".len())
-        .is_some_and(|t| t.eq_ignore_ascii_case("image/"));
-    if image && essence.len() > "image/".len() {
+    if RASTER_TYPES.iter().any(|t| t.eq_ignore_ascii_case(essence)) {
         kind
     } else {
         "application/octet-stream"
@@ -1899,6 +1909,9 @@ mod tests {
             "imagé/x",
             "",
             "application/javascript",
+            "image/svg+xml",
+            "IMAGE/SVG+XML; charset=utf-8",
+            "image/x-unknown",
         ] {
             assert_eq!(served_type(other), "application/octet-stream", "{other:?}");
         }

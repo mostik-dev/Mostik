@@ -136,13 +136,21 @@ pub async fn send(
 fn keep_unsent(c: Ctx, chat: &ChatId, thread: Option<Timestamp>, sent: &str, reply: Option<&ReplyTarget>, rest: &str) {
     let key = crate::app::drafts::DraftKey::field(chat.clone(), thread);
     let draft = crate::app::drafts::get(c, &key);
-    if with_mention_ids(c, draft.text.trim()) != sent {
+    let typed = with_mention_ids(c, draft.text.trim());
+    // `//text` in the field went as `/text`.
+    let escaped = typed.strip_prefix('/').is_some_and(|t| t.starts_with('/') && t == sent);
+    if typed != sent && !escaped {
         return;
     }
     let (rest, named) = c.snap.with_untracked(|s| {
         s.mention_names()
             .with(|who| mostik_core::markup::ids_to_names(rest, who))
     });
+    // The rest goes as a text too: a `/` it starts with would make it a plugin's command.
+    let rest = match rest.trim_start().strip_prefix('/') {
+        Some(after) => format!("//{after}"),
+        None => rest,
+    };
     c.picked.update(|p| {
         for (name, id) in named {
             p.insert(name, UserId(id));

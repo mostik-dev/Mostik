@@ -15,6 +15,7 @@ use crate::settings::{
 use crate::{bridge, ops};
 
 use super::org::current_org;
+use super::plugins::PrefPlugins;
 use super::state::{Ctx, ctx};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -29,6 +30,7 @@ pub enum PrefTab {
     Advanced,
     Updates,
     Emoji,
+    Plugins,
 }
 
 /// "Preferences" modelled on Slack's Preferences (only what applies to Telemost).
@@ -57,6 +59,7 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
         (PrefTab::Accessibility, I::Users, tr().p_accessibility),
         (PrefTab::Advanced, I::Kebab, tr().p_advanced),
         (PrefTab::Emoji, I::Smile, tr().custom_emoji),
+        (PrefTab::Plugins, I::Puzzle, tr().p_plugins),
         (PrefTab::Updates, I::Download, tr().p_updates),
     ];
     view! {
@@ -87,6 +90,7 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
                         PrefTab::Advanced => view! { <PrefAdvanced/> }.into_any(),
                         PrefTab::Updates => view! { <PrefUpdates/> }.into_any(),
                         PrefTab::Emoji => view! { <PrefEmoji/> }.into_any(),
+                        PrefTab::Plugins => view! { <PrefPlugins/> }.into_any(),
                     }}
                 </section>
             </div>

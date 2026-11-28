@@ -1,10 +1,11 @@
 //! The text of a message field in the DOM: its selection, markup around the selection, insertion,
-//! and the `@` and `:` suggestions. What these do to the text is in [`crate::text_edit`].
+//! and the `@`, `:` and `/` suggestions. What these do to the text is in [`crate::text_edit`].
 
 use mostik_core::markup::MENTION_ALL;
 use mostik_core::*;
 
 use super::state::ctx;
+use crate::bridge::PluginsState;
 use crate::text_edit::{insert_into, utf16_to_byte, wrap_text};
 
 /// Selection of the message field as UTF-16 offsets of its text (see [`crate::editor`]).
@@ -69,7 +70,51 @@ pub(super) fn mention_query(area: &web_sys::HtmlElement) -> Option<String> {
     mention_query_before(&crate::editor::value(area), caret)
 }
 
-/// What the composer suggests while typing: an emoji after `:` or a mention after `@`.
+/// The command name typed after the `/` that starts the field, while the cursor is in that first
+/// word, for the suggestions of plugin commands; may be empty. Lowercase, as command names are.
+fn command_query_before(value: &str, caret: u32) -> Option<String> {
+    let before = &value[..utf16_to_byte(value, Some(caret))];
+    let typed = before.trim_start().strip_prefix('/')?;
+    typed
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '-')
+        .then(|| typed.to_lowercase())
+}
+
+/// `/name` at the start of the field, with the cursor in it, for plugin command suggestions.
+pub(super) fn command_query(area: &web_sys::HtmlElement) -> Option<String> {
+    let caret = selection(area).0?;
+    command_query_before(&crate::editor::value(area), caret)
+}
+
+/// The commands of the enabled plugins that start with `query`, by name; none in safe mode.
+pub(super) fn command_suggestions(p: &PluginsState, query: &str, limit: usize) -> Vec<Suggestion> {
+    if p.safe_mode {
+        return vec![];
+    }
+    let mut found: Vec<Suggestion> = p
+        .plugins
+        .iter()
+        .filter(|p| p.enabled)
+        .flat_map(|p| p.commands.iter().map(move |c| (p, c)))
+        .filter(|(_, c)| c.name.starts_with(query))
+        .map(|(p, c)| Suggestion::Command {
+            name: c.name.clone(),
+            usage: c.usage.clone(),
+            description: c.description.clone(),
+            plugin: p.name.clone(),
+        })
+        .collect();
+    found.sort_by(|a, b| match (a, b) {
+        (Suggestion::Command { name: a, .. }, Suggestion::Command { name: b, .. }) => a.cmp(b),
+        _ => std::cmp::Ordering::Equal,
+    });
+    found.truncate(limit);
+    found
+}
+
+/// What the composer suggests while typing: an emoji after `:`, a mention after `@` or a plugin
+/// command after the `/` that starts the field.
 #[derive(Clone)]
 pub(super) enum Suggestion {
     Emoji {
@@ -83,6 +128,13 @@ pub(super) enum Suggestion {
     Channel(String),
     /// `@all`: everyone in the chat.
     All,
+    /// A command of an enabled plugin: inserted as `/name `. Its texts are the plugin's.
+    Command {
+        name: String,
+        usage: String,
+        description: String,
+        plugin: String,
+    },
 }
 
 /// How well `name` matches the lowercase `query`: 0 if it starts with it, 1 if one of its words does.
@@ -157,6 +209,63 @@ mod tests {
         assert_eq!(mention_query_before("mail a@b", 8), None);
         assert_eq!(mention_query_before("@one two three four", 19), None);
         assert_eq!(mention_query_before("@a\nb", 4), None);
+    }
+
+    #[test]
+    fn command_query_is_the_first_word() {
+        assert_eq!(command_query_before("/", 1).as_deref(), Some(""));
+        assert_eq!(command_query_before("/Ech", 4).as_deref(), Some("ech"));
+        assert_eq!(command_query_before("  /echo", 7).as_deref(), Some("echo"));
+        // The cursor inside the word: what is before it.
+        assert_eq!(command_query_before("/echo hi", 3).as_deref(), Some("ec"));
+        // Past the first word, before the slash, `//` and a slash later in the text: none.
+        assert_eq!(command_query_before("/echo hi", 8), None);
+        assert_eq!(command_query_before("/echo", 0), None);
+        assert_eq!(command_query_before("//echo", 6), None);
+        assert_eq!(command_query_before("hi /echo", 8), None);
+    }
+
+    #[test]
+    fn command_suggestions_are_of_enabled_plugins() {
+        use crate::bridge::{PluginInfo, PluginsState};
+        use mostik_ipc::plugins::{CommandDecl, Permission};
+        let plugin = |id: &str, enabled: bool, commands: &[&str]| PluginInfo {
+            id: id.into(),
+            name: id.to_uppercase(),
+            version: "1.0".into(),
+            description: String::new(),
+            sha256: "00".into(),
+            permissions: vec![Permission::Commands],
+            commands: commands
+                .iter()
+                .map(|n| CommandDecl {
+                    name: (*n).into(),
+                    description: String::new(),
+                    usage: String::new(),
+                })
+                .collect(),
+            message_actions: vec![],
+            enabled,
+            grants: vec![],
+            problem: None,
+        };
+        let mut state = PluginsState {
+            safe_mode: false,
+            plugins: vec![plugin("one", true, &["echo", "time"]), plugin("two", false, &["ech"])],
+        };
+        let names = |state: &PluginsState, q: &str| -> Vec<(String, String)> {
+            command_suggestions(state, q, 8)
+                .into_iter()
+                .filter_map(|s| match s {
+                    Suggestion::Command { name, plugin, .. } => Some((name, plugin)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(names(&state, "e"), [("echo".to_owned(), "ONE".to_owned())]);
+        assert_eq!(names(&state, "").len(), 2);
+        state.safe_mode = true;
+        assert!(names(&state, "").is_empty());
     }
 
     #[test]

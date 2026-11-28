@@ -22,6 +22,13 @@ impl PluginsState {
             .filter(|p| p.enabled)
             .find(|p| p.commands.iter().any(|c| c.name == name))
     }
+
+    /// The plugin that has slash command `name`, an enabled one first: a command of a plugin that
+    /// is off is still a command, not a text to send.
+    pub fn command_plugin(&self, name: &str) -> Option<&PluginInfo> {
+        self.command_owner(name)
+            .or_else(|| self.plugins.iter().find(|p| p.commands.iter().any(|c| c.name == name)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

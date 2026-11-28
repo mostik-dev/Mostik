@@ -152,6 +152,10 @@ pub struct Ctx {
     pub voice: RwSignal<Option<super::voice::VoiceNow>>,
     /// Ticks while a voice message plays, to move its player on.
     pub voice_clock: RwSignal<f64>,
+    /// The installed plugins, as the backend last told.
+    pub plugins: RwSignal<bridge::PluginsState>,
+    /// Texts plugins offer for the message fields, at most one per field; in memory only.
+    pub offers: RwSignal<Vec<crate::ops::Offer>>,
 }
 
 /// What the section name dialog does.

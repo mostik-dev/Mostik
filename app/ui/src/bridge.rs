@@ -4,6 +4,7 @@ pub use mostik_core::event::LiveEvent;
 use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
+pub use mostik_ipc::plugins::{ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginsState};
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, Dropped, FoundMessages, HistoryPage, OpenTarget,
     PendingFile, Ring, Sent, Threads, UpdateStatus, UploadProgress, VoiceEnded,
@@ -644,6 +645,77 @@ pub async fn delete_custom_emoji(
         ts,
     };
     call::<cmd::DeleteCustomEmoji>(args).await
+}
+
+/// News of the plugins: [`PluginEvent`].
+pub const PLUGINS_EVENT: &str = "mostik://plugins";
+
+/// The installed plugins.
+pub async fn plugins() -> Result<PluginsState, String> {
+    call::<cmd::Plugins>(()).await
+}
+
+/// Installs a plugin the user picks and approves in windows of the system; returns the plugins.
+pub async fn install_plugin() -> Result<PluginsState, String> {
+    call::<cmd::InstallPlugin>(()).await
+}
+
+/// Turns plugin `id` off, or on once the user approves it again; returns the plugins.
+pub async fn set_plugin_enabled(id: &str, enabled: bool) -> Result<PluginsState, String> {
+    let args = cmd::PluginToggleArgs { id: id.into(), enabled };
+    call::<cmd::SetPluginEnabled>(args).await
+}
+
+/// Removes plugin `id` with its data, once the user agrees; returns the plugins.
+pub async fn remove_plugin(id: &str) -> Result<PluginsState, String> {
+    call::<cmd::RemovePlugin>(cmd::PluginIdArgs { id: id.into() }).await
+}
+
+/// Lets plugin `id` read `chats` for `hours`, once the user agrees; returns the plugins.
+pub async fn grant_plugin_chats(id: &str, chats: Vec<ChatId>, hours: u8) -> Result<PluginsState, String> {
+    let args = cmd::PluginGrantArgs {
+        id: id.into(),
+        chats,
+        hours,
+    };
+    call::<cmd::GrantPluginChats>(args).await
+}
+
+/// Ends every chat grant of plugin `id`; returns the plugins.
+pub async fn revoke_plugin_chats(id: &str) -> Result<PluginsState, String> {
+    call::<cmd::RevokePluginChats>(cmd::PluginIdArgs { id: id.into() }).await
+}
+
+/// Turns every plugin off and ends their grants; returns the plugins.
+pub async fn disable_all_plugins() -> Result<PluginsState, String> {
+    call::<cmd::DisableAllPlugins>(()).await
+}
+
+/// The latest lines of the plugins' log, newest first.
+pub async fn plugin_audit() -> Result<Vec<AuditEntry>, String> {
+    call::<cmd::PluginAudit>(()).await
+}
+
+/// Runs the plugin command `text` (`/name args`) typed in `chat`, in the thread of `thread`.
+pub async fn run_plugin_command(chat: &ChatId, thread: Option<Timestamp>, text: &str) -> Result<(), String> {
+    let args = cmd::PluginCommandArgs {
+        chat_id: chat.clone(),
+        thread,
+        text: text.into(),
+    };
+    call::<cmd::RunPluginCommand>(args).await
+}
+
+/// Runs `action` of plugin `id` on message `m`, picked in its menu in the thread of `thread`.
+pub async fn run_plugin_action(id: &str, action: &str, thread: Option<Timestamp>, m: &Message) -> Result<(), String> {
+    let args = cmd::PluginActionArgs {
+        id: id.into(),
+        action: action.into(),
+        chat_id: m.chat_id.clone(),
+        thread,
+        message: m.clone(),
+    };
+    call::<cmd::RunPluginAction>(args).await
 }
 
 /// A file the user has just picked, for a preview: the backend serves only picked files.

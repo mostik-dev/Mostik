@@ -26,6 +26,7 @@ pub fn apply_boot(c: Ctx, boot: Result<bridge::Boot, String>) {
             c.online.set(true);
             refresh_presence(c);
             load_threads(c);
+            super::plugins::load_plugins(c);
             if let Some(id) = first {
                 open_chat(c, id);
             }
@@ -162,7 +163,13 @@ pub fn subscribe(c: Ctx) {
             c.ring.set(ring);
         }
         bridge::listen(bridge::SIGNED_OUT_EVENT, move |reason: String| {
+            // What plugins offered for the chats goes with the session.
+            c.offers.set(vec![]);
             c.phase.set(Phase::Login { reason: Some(reason) });
+        })
+        .await;
+        bridge::listen(bridge::PLUGINS_EVENT, move |ev: bridge::PluginEvent| {
+            super::plugins::plugin_event(c, ev)
         })
         .await;
         bridge::listen(bridge::SNAPSHOT_EVENT, move |snapshot: Snapshot| {

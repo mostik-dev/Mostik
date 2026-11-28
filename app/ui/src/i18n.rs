@@ -5,6 +5,7 @@
 //! components read strings non-reactively via [`tr`].
 
 use mostik_core::{NotifyLevel, SystemNote, UserId};
+use mostik_ipc::plugins::Permission;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{SidebarFilter, SidebarSort};
@@ -528,6 +529,36 @@ pub struct Tr {
     pub err_search: &'static str,
     pub only_admins_edit: &'static str,
     pub in_app_only_groups: &'static str,
+    // Plugins
+    pub p_plugins: &'static str,
+    pub plugins_hint: &'static str,
+    pub plugins_safe_mode: &'static str,
+    pub install_plugin: &'static str,
+    pub disable_all_plugins: &'static str,
+    pub no_plugins: &'static str,
+    pub only_in_app_plugins: &'static str,
+    pub plugin_on: &'static str,
+    pub remove_plugin: &'static str,
+    pub plugin_can: &'static str,
+    pub plugin_commands: &'static str,
+    pub plugin_actions: &'static str,
+    pub plugin_chat_access: &'static str,
+    pub plugin_no_grants: &'static str,
+    pub revoke_access: &'static str,
+    pub grant_chats: &'static str,
+    pub grant_find_chat: &'static str,
+    pub grant_no_chats: &'static str,
+    pub grant_for: &'static str,
+    pub grant_allow: &'static str,
+    pub plugin_log: &'static str,
+    pub plugin_log_hint: &'static str,
+    pub plugin_log_empty: &'static str,
+    pub all_plugins: &'static str,
+    pub offer_insert: &'static str,
+    pub offer_hide: &'static str,
+    pub plugin_running: &'static str,
+    pub err_plugin_command: &'static str,
+    pub err_plugin_action: &'static str,
 }
 
 /// Russian strings.
@@ -1003,6 +1034,36 @@ pub static RU: Tr = Tr {
     err_search: "Не удалось найти людей",
     only_admins_edit: "Менять название и участников могут только администраторы.",
     in_app_only_groups: "Управление каналами работает только в приложении",
+    // Plugins
+    p_plugins: "Плагины",
+    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Они действуют, только когда вы их вызываете: командой вида /команда в поле сообщения или пунктом в меню сообщения. Разрешения плагина вы подтверждаете в системном окне.",
+    plugins_safe_mode: "Мостик запущен в безопасном режиме, плагины выключены. Чтобы они работали, запустите Мостик без --safe-mode.",
+    install_plugin: "Установить плагин…",
+    disable_all_plugins: "Отключить все плагины",
+    no_plugins: "Плагины не установлены.",
+    only_in_app_plugins: "Плагины работают только в приложении",
+    plugin_on: "Включён",
+    remove_plugin: "Удалить",
+    plugin_can: "Плагин может:",
+    plugin_commands: "Команды",
+    plugin_actions: "В меню сообщения",
+    plugin_chat_access: "Доступ к чатам",
+    plugin_no_grants: "Сейчас плагин не может читать ни один чат.",
+    revoke_access: "Отозвать доступ",
+    grant_chats: "Разрешить чтение чатов…",
+    grant_find_chat: "Найти чат",
+    grant_no_chats: "Чаты не найдены",
+    grant_for: "На время:",
+    grant_allow: "Разрешить",
+    plugin_log: "Журнал",
+    plugin_log_hint: "Что делали плагины и в чём им было отказано. Текст сообщений сюда не попадает.",
+    plugin_log_empty: "Записей нет.",
+    all_plugins: "Все плагины",
+    offer_insert: "Вставить",
+    offer_hide: "Скрыть",
+    plugin_running: "Плагин работает…",
+    err_plugin_command: "Команда не выполнена",
+    err_plugin_action: "Действие плагина не выполнено",
 };
 
 /// English strings.
@@ -1478,6 +1539,36 @@ pub static EN: Tr = Tr {
     err_search: "Couldn't search people",
     only_admins_edit: "Only admins can change the name and members.",
     in_app_only_groups: "Channel management works only in the desktop app",
+    // Plugins
+    p_plugins: "Plugins",
+    plugins_hint: "Plugins run in a sandbox, without access to files, the network or your Telemost session. They act only when you call them: with a /command in the message field or an item of a message's menu. You approve a plugin's permissions in a system window.",
+    plugins_safe_mode: "Mostik runs in safe mode, plugins are off. To use them, start Mostik without --safe-mode.",
+    install_plugin: "Install a plugin…",
+    disable_all_plugins: "Turn off all plugins",
+    no_plugins: "No plugins installed.",
+    only_in_app_plugins: "Plugins work only in the desktop app",
+    plugin_on: "On",
+    remove_plugin: "Remove",
+    plugin_can: "The plugin can:",
+    plugin_commands: "Commands",
+    plugin_actions: "In the message menu",
+    plugin_chat_access: "Chat access",
+    plugin_no_grants: "The plugin cannot read any chat now.",
+    revoke_access: "Revoke access",
+    grant_chats: "Allow reading chats…",
+    grant_find_chat: "Find a chat",
+    grant_no_chats: "No chats found",
+    grant_for: "For:",
+    grant_allow: "Allow",
+    plugin_log: "Log",
+    plugin_log_hint: "What plugins did and what they were refused. No message text gets here.",
+    plugin_log_empty: "No entries.",
+    all_plugins: "All plugins",
+    offer_insert: "Insert",
+    offer_hide: "Hide",
+    plugin_running: "The plugin is working…",
+    err_plugin_command: "The command failed",
+    err_plugin_action: "The plugin action failed",
 };
 
 thread_local! {
@@ -2044,6 +2135,123 @@ impl Tr {
             x => format!("{:.1} {mb}", x as f64 / 1024.0 / 1024.0),
         }
     }
+
+    /// What a plugin's permission lets it do, in the words of the window that approves it.
+    pub fn permission(&self, p: Permission) -> &'static str {
+        let (ru, en) = match p {
+            Permission::Commands => (
+                "выполнять свои слэш-команды и видеть их аргументы и название чата",
+                "run its slash commands and see their arguments and the chat's title",
+            ),
+            Permission::MessageActions => (
+                "добавлять пункты в меню сообщения и получать выбранное сообщение",
+                "add items to a message's menu and get the message picked",
+            ),
+            Permission::Drafts => (
+                "предлагать текст над полем ввода (вставляете его вы)",
+                "offer text above the message field (you insert it)",
+            ),
+            Permission::Notices => ("показывать короткие уведомления", "show short notices"),
+            Permission::Storage => ("хранить свои данные", "keep data of its own"),
+            Permission::ReadChats => (
+                "читать историю чатов, которые вы разрешите, на время",
+                "read the history of chats you allow, for a while",
+            ),
+            Permission::OpenLinks => (
+                "просить открыть ссылку (каждую вы подтверждаете)",
+                "ask to open links (you confirm each one)",
+            ),
+        };
+        match self.lang {
+            Lang::Ru => ru,
+            Lang::En => en,
+        }
+    }
+
+    /// What a line of the plugins' log is about, by its event; one not known here as it came.
+    pub fn plugin_event(&self, event: &str) -> String {
+        let (ru, en) = match event {
+            "install" => ("установка", "install"),
+            "enable" => ("включение", "turn on"),
+            "disable" => ("выключение", "turn off"),
+            "disable_all" => ("выключение всех", "turn all off"),
+            "remove" => ("удаление", "remove"),
+            "grant" => ("доступ к чату", "chat access"),
+            "revoke" => ("отзыв доступа", "access revoked"),
+            "command" => ("команда", "command"),
+            "action" => ("пункт меню сообщения", "message menu item"),
+            "draft" => ("предложен текст", "text offered"),
+            "read" => ("чтение истории", "history read"),
+            "open_link" => ("открытие ссылки", "link opening"),
+            _ => return event.to_owned(),
+        };
+        match self.lang {
+            Lang::Ru => ru,
+            Lang::En => en,
+        }
+        .to_owned()
+    }
+
+    /// How a line of the plugins' log ended; one not known here as it came.
+    pub fn plugin_outcome(&self, outcome: &str) -> String {
+        let (ru, en) = match outcome {
+            "ok" => ("выполнено", "done"),
+            "denied" => ("отказано", "denied"),
+            "failed" => ("ошибка", "failed"),
+            "cancelled" => ("отменено", "cancelled"),
+            _ => return outcome.to_owned(),
+        };
+        match self.lang {
+            Lang::Ru => ru,
+            Lang::En => en,
+        }
+        .to_owned()
+    }
+
+    /// How long a plugin may read the chats it is allowed: "4 часа", "4 hours".
+    pub fn hours(&self, n: u8) -> String {
+        match self.lang {
+            Lang::Ru => format!("{n} {}", ru_plural(n.into(), "час", "часа", "часов")),
+            Lang::En if n == 1 => "1 hour".to_owned(),
+            Lang::En => format!("{n} hours"),
+        }
+    }
+
+    /// When a plugin's access to a chat ends: `when` is "сегодня в 15:30", "today at 15:30".
+    pub fn grant_expires(&self, when: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("истекает {when}"),
+            Lang::En => format!("expires {when}"),
+        }
+    }
+
+    /// How many chats are picked for a plugin to read, of the most it may get at once.
+    pub fn grant_selected(&self, n: usize, max: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("Выбрано: {n} из {max}"),
+            Lang::En => format!("Selected: {n} of {max}"),
+        }
+    }
+
+    /// A slash command of a plugin that is off: the text stays in the field.
+    pub fn plugin_is_off(&self, plugin: &str, command: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!(
+                "Плагин {plugin} выключен, команда /{command} не выполнена. Чтобы отправить текст как есть, начните его с //"
+            ),
+            Lang::En => format!(
+                "Plugin {plugin} is off, so /{command} did not run. To send the text as it is, start it with //"
+            ),
+        }
+    }
+
+    /// Above a text a plugin offers for the message field.
+    pub fn plugin_offers(&self, plugin: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("{plugin} предлагает текст:"),
+            Lang::En => format!("{plugin} suggests:"),
+        }
+    }
 }
 
 /// The Russian word form for `n`: `one` for 1, 21, 101…, `few` for 2–4, 22–24…, `many` for the
@@ -2192,5 +2400,32 @@ mod tests {
         assert_eq!(EN.window_title(2), "(2) Mostik | unofficial Telemost client");
         assert_eq!(RU.window_title(0), "Мостик | неофициальный клиент Телемост");
         assert_eq!(RU.section("dms", "x"), "Личные сообщения");
+    }
+
+    #[test]
+    fn plugin_texts() {
+        assert_eq!([1, 4, 8].map(|n| RU.hours(n)), ["1 час", "4 часа", "8 часов"]);
+        assert_eq!([1, 4].map(|n| EN.hours(n)), ["1 hour", "4 hours"]);
+        assert_eq!(RU.plugin_event("grant"), "доступ к чату");
+        // A new event of the backend shows as it came.
+        assert_eq!(EN.plugin_event("something_new"), "something_new");
+        assert_eq!(EN.plugin_outcome("denied"), "denied");
+        assert_eq!(RU.plugin_offers("Echo"), "Echo предлагает текст:");
+        assert_eq!(
+            EN.plugin_is_off("Echo", "echo"),
+            "Plugin Echo is off, so /echo did not run. To send the text as it is, start it with //"
+        );
+        // No dashes in the texts of the plugins (the interface writes with colons and commas).
+        for t in [&RU, &EN] {
+            let mut all = vec![
+                t.p_plugins,
+                t.plugins_hint,
+                t.plugins_safe_mode,
+                t.plugin_no_grants,
+                t.plugin_log_hint,
+            ];
+            all.extend(Permission::ALL.map(|p| t.permission(p)));
+            assert!(all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}'])), "{all:?}");
+        }
     }
 }

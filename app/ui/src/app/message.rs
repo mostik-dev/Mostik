@@ -841,6 +841,8 @@ pub(super) fn message_menu_items(
             </button>
         }
     });
+    // The plugins' items, before your own message's edit and delete.
+    let plugin_items = super::plugins::plugin_menu_items(c, &msg, in_pane);
     view! {
         {replies}
         {audience}
@@ -871,6 +873,7 @@ pub(super) fn message_menu_items(
                 {if pinned { menu_item(I::PinOff, tr().unpin_message) } else { menu_item(I::Pin, tr().pin_message) }}
             </button>
         })}
+        {plugin_items}
         {mine.then(|| view! {
             <div class="menu-sep"></div>
             {may_edit.then(|| view! {

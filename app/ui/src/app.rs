@@ -11,6 +11,7 @@ mod files;
 mod menus;
 mod message;
 mod org;
+mod plugins;
 mod preferences;
 mod profile;
 mod rail;
@@ -166,6 +167,8 @@ pub fn App() -> impl IntoView {
         audience: RwSignal::new(None),
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
+        plugins: RwSignal::new(Default::default()),
+        offers: RwSignal::new(vec![]),
     };
     provide_context(c);
     apply_settings(&c.settings.get_untracked());

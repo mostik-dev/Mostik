@@ -24,6 +24,8 @@ test = false
 selftest = []
 
 [build-dependencies]
+# The command list for the app's permissions (see build.rs).
+mostik-ipc.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-typing"
+description = "Enables the typing command without any pre-configured scope."
+commands.allow = ["typing"]
+
+[[permission]]
+identifier = "deny-typing"
+description = "Denies the typing command without any pre-configured scope."
+commands.deny = ["typing"]

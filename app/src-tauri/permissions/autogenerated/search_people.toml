@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-search-people"
+description = "Enables the search_people command without any pre-configured scope."
+commands.allow = ["search_people"]
+
+[[permission]]
+identifier = "deny-search-people"
+description = "Denies the search_people command without any pre-configured scope."
+commands.deny = ["search_people"]

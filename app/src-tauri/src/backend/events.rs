@@ -287,11 +287,19 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
     if let Some((chat, _)) = &fetched
         && service::is_service_chat(chat)
     {
-        if let Ok(mut sh) = shared.lock() {
-            sh.pending.remove(&chat_id);
+        // Only a service chat the user made or the organization's alias leads to: a look-alike
+        // someone added the user to shows as an ordinary chat.
+        let vouched = match live(&state).await {
+            Ok(live) => service::vouched_new(&app, &live, chat).await,
+            Err(_) => false,
+        };
+        if vouched {
+            if let Ok(mut sh) = shared.lock() {
+                sh.pending.remove(&chat_id);
+            }
+            service::adopt(&app, &shared, chat);
+            return;
         }
-        service::adopt(&app, &shared, chat);
-        return;
     }
     let held = {
         let Ok(mut sh) = shared.lock() else { return };

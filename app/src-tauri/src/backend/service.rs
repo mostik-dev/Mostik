@@ -77,6 +77,12 @@ struct Disk {
     /// Service chats that hold the alias of their organization: of several service chats of one
     /// organization every client uses that one.
     aliased: BTreeSet<String>,
+    /// The organization a chat was found for by its alias: once joined, the chat must belong to
+    /// it, or it is someone's look-alike that took the alias first.
+    expected: BTreeMap<String, u64>,
+    /// Chats with the service name and marker that turned out not to be trusted (see
+    /// [`vouched`]): never joined, hidden or read again.
+    foreign: BTreeSet<String>,
 }
 
 impl Disk {
@@ -256,13 +262,19 @@ pub async fn detect(app: &AppHandle, web: &mut WebClient, list: &Value, me: &Use
         .map(|s| s.id.clone())
         .collect();
     if !unconfirmed.is_empty() {
-        let confirmed: BTreeSet<String> = match web.rpc("get_chats_info", json!({ "chat_ids": unconfirmed })).await {
-            Ok(v) => marked_chats(&v).into_iter().map(|(id, _)| id).collect(),
+        let marked = match web.rpc("get_chats_info", json!({ "chat_ids": unconfirmed })).await {
+            Ok(v) => marked_chats(&v),
             Err(e) => {
                 eprintln!("service chat: {e}");
-                BTreeSet::new()
+                vec![]
             }
         };
+        let mut confirmed = BTreeSet::new();
+        for (id, orgs, admin) in marked {
+            if vouched(app, web, &id, &orgs, admin).await {
+                confirmed.insert(id);
+            }
+        }
         found.retain(|s| known.contains(&s.id) || confirmed.contains(&s.id));
     }
     eprintln!(
@@ -293,8 +305,9 @@ pub async fn detect(app: &AppHandle, web: &mut WebClient, list: &Value, me: &Use
     found
 }
 
-/// Service chats in a `get_chats_info` answer: `(chat_id, organization_ids)`.
-fn marked_chats(v: &Value) -> Vec<(String, Vec<u64>)> {
+/// Service chats in a `get_chats_info` answer: `(chat_id, organization_ids, admin)`, where `admin`
+/// says the user may change the chat (its creator is its admin).
+fn marked_chats(v: &Value) -> Vec<(String, Vec<u64>, bool)> {
     v.pointer("/data/chats")
         .and_then(Value::as_array)
         .into_iter()
@@ -309,9 +322,69 @@ fn marked_chats(v: &Value) -> Vec<(String, Vec<u64>)> {
             Some((
                 c.get("chat_id")?.as_str()?.to_owned(),
                 u64_list(c.get("organization_ids")),
+                may_change(c),
             ))
         })
         .collect()
+}
+
+/// Whether a `get_chats_info` chat gives the user the `change` right: they are its admin.
+fn may_change(c: &Value) -> bool {
+    c.get("rights")
+        .and_then(Value::as_array)
+        .is_some_and(|r| r.iter().any(|x| x == "change"))
+}
+
+/// Whether a chat with the service name and marker that the cache does not know may be used as a
+/// service chat: the user is its admin (they created it), or the alias of one of its
+/// organizations leads to it. Anyone can make a chat with that name and marker and add the user
+/// to it: such a chat stays an ordinary chat the user sees and can leave, and its emoji are not
+/// used.
+pub(super) async fn vouched(app: &AppHandle, web: &mut WebClient, id: &str, orgs: &[u64], admin: bool) -> bool {
+    let (known, foreign) = with_disk(app, |d| {
+        (
+            d.sets.iter().any(|c| c.set.chat_id.0 == id) || d.aliased.contains(id),
+            d.foreign.contains(id),
+        )
+    });
+    if foreign {
+        return false;
+    }
+    if known || admin {
+        return true;
+    }
+    for &org in orgs {
+        let Some(alias) = ce::service_alias(org) else { continue };
+        if let Ok(v) = web.rpc("get_chats_info", json!({ "alias": alias })).await
+            && aliased_chat(&v, org).is_some_and(|a| a.id == id)
+        {
+            with_disk(app, |d| {
+                d.aliased.insert(id.to_owned());
+                d.expected.insert(id.to_owned(), org);
+            });
+            save(app);
+            return true;
+        }
+    }
+    eprintln!(
+        "service chat {}: not vouched for, left as an ordinary chat",
+        id_pattern(id)
+    );
+    false
+}
+
+/// Whether a chat that turned up in the list after the start (the user joined it elsewhere or
+/// was added to it) is a service chat to use: see [`vouched`].
+pub(super) async fn vouched_new(app: &AppHandle, live: &Live, chat: &Chat) -> bool {
+    let mut web = live.web.clone_light();
+    let admin = match web.rpc("get_chats_info", json!({ "chat_ids": [chat.id.0] })).await {
+        Ok(v) => v.pointer("/data/chats/0").is_some_and(may_change),
+        Err(e) => {
+            eprintln!("service chat {}: {e}", id_pattern(&chat.id.0));
+            false
+        }
+    };
+    vouched(app, &mut web, &chat.id.0, &chat.organizations, admin).await
 }
 
 /// Takes the service chats out of the snapshot; returns them with their mute state from it.
@@ -404,6 +477,18 @@ fn schedule(app: &AppHandle, chat: String) {
         }
         emit(&app);
     });
+}
+
+/// Whether the message `ts` of service chat `chat` is a custom emoji the user `me` posted, taken
+/// names included.
+fn own_emoji(app: &AppHandle, chat: &str, ts: Timestamp, me: &UserId) -> bool {
+    with_disk(app, |d| {
+        d.sets
+            .iter()
+            .filter(|c| c.set.chat_id.0 == chat)
+            .flat_map(|c| c.set.emoji.iter().chain(&c.set.taken))
+            .any(|e| e.ts == ts && &e.owner == me)
+    })
 }
 
 fn organizations_of(app: &AppHandle, chat: &str) -> Vec<u64> {
@@ -510,10 +595,14 @@ async fn discover(app: &AppHandle, live: &Live) -> Vec<(String, Vec<u64>)> {
             name_own(app, &mut web, org, &alias).await;
             continue;
         };
+        if with_disk(app, |d| d.foreign.contains(&id)) {
+            continue;
+        }
         // Whether the user is in the chat is Telemost's word, not the disk's: a chat they left or
         // were removed from may still be cached.
         let cached = with_disk(app, |d| {
             d.aliased.insert(id.clone());
+            d.expected.insert(id.clone(), org);
             d.sets.iter().any(|c| c.set.chat_id.0 == id)
         });
         eprintln!(
@@ -680,10 +769,40 @@ fn forget(app: &AppHandle, chat: &str) {
     with_disk(app, |d| {
         d.sets.retain(|c| c.set.chat_id.0 != chat);
         d.aliased.remove(chat);
+        d.expected.remove(chat);
         d.looked_ms = 0;
     });
     save(app);
     eprintln!("service chat {}: not a member, forgotten", id_pattern(chat));
+}
+
+/// Stops using a chat that is not a service chat of its organization after all: its set and marks
+/// go, it is never used again, it shows in the list from the next start, and the client leaves it,
+/// as it joined it by itself.
+async fn distrust(app: &AppHandle, live: &Live, chat: &str) {
+    with_disk(app, |d| {
+        d.sets.retain(|c| c.set.chat_id.0 != chat);
+        d.aliased.remove(chat);
+        d.expected.remove(chat);
+        d.foreign.insert(chat.to_owned());
+    });
+    save(app);
+    if let Ok(mut sh) = live.shared.lock() {
+        sh.service.remove(chat);
+    }
+    let mut web = live.web.clone_light();
+    let version = web
+        .rpc("get_chats_info", json!({ "chat_ids": [chat] }))
+        .await
+        .ok()
+        .and_then(|v| v.pointer("/data/chats/0/version").and_then(Value::as_u64));
+    if let Some(version) = version {
+        let left = web.rpc("leave", json!({ "chat_id": chat, "version": version })).await;
+        if let Err(e) = left.as_ref().map_err(ToString::to_string).and_then(rpc_ok) {
+            eprintln!("service chat {} leave: {e}", id_pattern(chat));
+        }
+    }
+    eprintln!("service chat {}: not of its organization, left", id_pattern(chat));
 }
 
 /// Reads the whole service chat, rebuilds its set, keeps it on disk and marks the chat read.
@@ -704,6 +823,16 @@ async fn refresh(app: &AppHandle, live: &Arc<Live>, chat: &str, mut orgs: Vec<u6
             last_edit_ts = c.get("LastEditTsMcs").and_then(Value::as_u64).unwrap_or(0);
             last_seq = c.get("LastSeqNo").and_then(Value::as_u64).unwrap_or(0);
             let o = u64_list(c.pointer("/ChatInfo/OrganizationIds"));
+            // The alias is global in Telemost and its preview may lack the organizations: only a
+            // member sees them. A chat found for an organization it does not belong to is a
+            // look-alike: the client leaves it and never uses it.
+            let expected = with_disk(app, |d| d.expected.get(chat).copied());
+            if let Some(org) = expected
+                && !o.contains(&org)
+            {
+                distrust(app, live, chat).await;
+                return Err("the chat behind the alias is not one of the organization".to_owned());
+            }
             if !o.is_empty() {
                 orgs = o;
             }
@@ -1123,6 +1252,10 @@ pub async fn delete_custom_emoji(
     } = args;
     let live = live(&state).await?;
     let _busy = hold(&state, &live).await.ok_or("signed out")?;
+    // Only an emoji of the user's own in a service chat: the command deletes nothing else.
+    if !own_emoji(&app, &chat_id, ts, &live.me) {
+        return Err("not an own custom emoji".into());
+    }
     push(&live, wire::delete(&chat_id, ts)).await?;
     let orgs = organizations_of(&app, &chat_id);
     refresh(&app, &live, &chat_id, orgs).await?;
@@ -1186,7 +1319,7 @@ mod tests {
             {"chat_id": "0/0/b", "name": SERVICE_CHAT_NAME, "description": "someone's group"},
             {"chat_id": "0/0/c", "name": "other", "description": SERVICE_MARKER},
         ]}});
-        assert_eq!(marked_chats(&v), vec![("0/0/a".to_owned(), vec![7])]);
+        assert_eq!(marked_chats(&v), vec![("0/0/a".to_owned(), vec![7], false)]);
     }
 
     #[test]

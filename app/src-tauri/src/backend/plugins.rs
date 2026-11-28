@@ -270,9 +270,10 @@ fn snapshot(app: &AppHandle) -> PluginsState {
             .iter()
             .map(|e| {
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
+                let approved = approved_manifest(e);
                 PluginInfo {
                     id: e.record.id.clone(),
-                    name: m
+                    name: approved
                         .map(|m| m.name.clone())
                         .or_else(|| Some(e.record.name.clone()).filter(|n| !n.is_empty()))
                         .unwrap_or_else(|| e.record.id.clone()),
@@ -280,7 +281,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                     description: m.map(|m| m.description.clone()).unwrap_or_default(),
                     sha256: e.record.sha256.clone(),
                     permissions: e.record.permissions.clone(),
-                    commands: m.map_or_else(|| e.record.commands.clone(), |m| m.commands.clone()),
+                    commands: approved.map_or_else(|| e.record.commands.clone(), |m| m.commands.clone()),
                     message_actions: m.map(|m| m.message_actions.clone()).unwrap_or_default(),
                     enabled: e.record.enabled,
                     grants: inner
@@ -300,6 +301,12 @@ fn snapshot(app: &AppHandle) -> PluginsState {
             })
             .collect(),
     }
+}
+
+/// The manifest of the module when it is the approved one. A module that is not does not name the
+/// plugin or its commands: the approved commands (kept in the record) stay commands, not texts to send.
+fn approved_manifest(e: &Entry) -> Option<&Manifest> {
+    e.plugin.as_ref().map(|p| &p.manifest).filter(|_| e.problem.is_none())
 }
 
 fn alive(g: &Grant, now: Instant, generation: u64) -> bool {
@@ -1350,7 +1357,11 @@ mod tests {
             enabled: true,
             installed_ms: 0,
             name: String::new(),
-            commands: vec![],
+            commands: vec![CommandDecl {
+                name: "approved".into(),
+                description: String::new(),
+                usage: String::new(),
+            }],
         };
         let ok = load_entry(&runtime, &dir, approved.clone());
         assert!(ok.record.enabled && ok.problem.is_none());
@@ -1363,6 +1374,10 @@ mod tests {
             },
         );
         assert!(!other.record.enabled && other.problem.is_some());
+        assert!(approved_manifest(&ok).is_some_and(|m| m.commands == ok.record.commands));
+        // A changed module keeps the approved commands, not its own.
+        assert!(approved_manifest(&other).is_none());
+        assert_eq!(other.record.commands, approved.commands);
         let fewer = load_entry(
             &runtime,
             &dir,

@@ -35,11 +35,17 @@ pub fn load_plugins(c: Ctx) {
     let heard = CHANGES.with(Cell::get);
     spawn_local(async move {
         match bridge::plugins().await {
-            Ok(state) if CHANGES.with(Cell::get) == heard => c.plugins.set(state),
+            Ok(state) if CHANGES.with(Cell::get) == heard => set_plugins(c, state),
             Ok(_) => {}
             Err(e) => leptos::logging::warn!("plugins: {e}"),
         }
     });
+}
+
+/// The plugins as the backend tells them: from now on the composer knows their commands.
+pub fn set_plugins(c: Ctx, state: bridge::PluginsState) {
+    c.plugins.set(state);
+    c.plugins_known.set(true);
 }
 
 /// News of the plugins: a new list, an offered text, a notice shown with the plugin's name.
@@ -47,7 +53,7 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
     match ev {
         PluginEvent::Changed { state } => {
             CHANGES.with(|n| n.set(n.get() + 1));
-            c.plugins.set(state);
+            set_plugins(c, state);
         }
         PluginEvent::Draft {
             plugin,

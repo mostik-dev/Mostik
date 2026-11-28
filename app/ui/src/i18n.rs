@@ -559,6 +559,7 @@ pub struct Tr {
     pub plugin_running: &'static str,
     pub err_plugin_command: &'static str,
     pub err_plugin_action: &'static str,
+    pub plugins_not_known: &'static str,
 }
 
 /// Russian strings.
@@ -1064,6 +1065,7 @@ pub static RU: Tr = Tr {
     plugin_running: "Плагин работает…",
     err_plugin_command: "Команда не выполнена",
     err_plugin_action: "Действие плагина не выполнено",
+    plugins_not_known: "Плагины ещё не загрузились, текст не отправлен. Повторите через секунду или начните текст с //, чтобы отправить его как есть.",
 };
 
 /// English strings.
@@ -1569,6 +1571,7 @@ pub static EN: Tr = Tr {
     plugin_running: "The plugin is working…",
     err_plugin_command: "The command failed",
     err_plugin_action: "The plugin action failed",
+    plugins_not_known: "The plugins have not loaded yet, so the text was not sent. Try again in a second, or start it with // to send it as it is.",
 };
 
 thread_local! {
@@ -2423,6 +2426,7 @@ mod tests {
                 t.plugins_safe_mode,
                 t.plugin_no_grants,
                 t.plugin_log_hint,
+                t.plugins_not_known,
             ];
             all.extend(Permission::ALL.map(|p| t.permission(p)));
             assert!(all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}'])), "{all:?}");

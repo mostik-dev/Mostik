@@ -154,6 +154,9 @@ pub struct Ctx {
     pub voice_clock: RwSignal<f64>,
     /// The installed plugins, as the backend last told.
     pub plugins: RwSignal<bridge::PluginsState>,
+    /// The backend has told the plugins (always so in the browser demo, which has none): until
+    /// then a `/command` is not sent as text, it may be a plugin's.
+    pub plugins_known: RwSignal<bool>,
     /// Texts plugins offer for the message fields, at most one per field; in memory only.
     pub offers: RwSignal<Vec<crate::ops::Offer>>,
 }

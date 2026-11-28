@@ -429,8 +429,13 @@ fn MessageField(thread: bool) -> impl IntoView {
             return;
         }
         // Telemost has no commands: any other `/text` goes as it is, and `//text` as `/text`. A
-        // command of a plugin that is off (or of any in safe mode) stays in the field, not sent.
+        // command of a plugin that is off (or of any in safe mode) stays in the field, not sent, and
+        // so does any `/command` until the plugins are known.
         let text = match ops::slash(&typed) {
+            ops::Slash::Command(_) if !c.plugins_known.get_untracked() => {
+                ops::load_plugins(c);
+                return ops::report(c, tr().plugins_not_known.to_owned());
+            }
             ops::Slash::Command(name) => {
                 let owner = c.plugins.with_untracked(|p| {
                     p.command_plugin(name)

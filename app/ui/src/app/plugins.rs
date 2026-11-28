@@ -48,7 +48,7 @@ fn act(
         match ask.await {
             Ok(state) => {
                 then(&state);
-                c.plugins.set(state);
+                ops::set_plugins(c, state);
             }
             Err(e) => {
                 error.try_set(Some(e));

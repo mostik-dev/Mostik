@@ -168,6 +168,7 @@ pub fn App() -> impl IntoView {
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
         plugins: RwSignal::new(Default::default()),
+        plugins_known: RwSignal::new(!live),
         offers: RwSignal::new(vec![]),
     };
     provide_context(c);

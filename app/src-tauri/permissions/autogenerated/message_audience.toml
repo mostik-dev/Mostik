@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-message-audience"
+description = "Enables the message_audience command without any pre-configured scope."
+commands.allow = ["message_audience"]
+
+[[permission]]
+identifier = "deny-message-audience"
+description = "Denies the message_audience command without any pre-configured scope."
+commands.deny = ["message_audience"]

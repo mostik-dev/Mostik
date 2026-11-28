@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ring-info"
+description = "Enables the ring_info command without any pre-configured scope."
+commands.allow = ["ring_info"]
+
+[[permission]]
+identifier = "deny-ring-info"
+description = "Denies the ring_info command without any pre-configured scope."
+commands.deny = ["ring_info"]

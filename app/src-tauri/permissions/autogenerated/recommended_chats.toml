@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recommended-chats"
+description = "Enables the recommended_chats command without any pre-configured scope."
+commands.allow = ["recommended_chats"]
+
+[[permission]]
+identifier = "deny-recommended-chats"
+description = "Denies the recommended_chats command without any pre-configured scope."
+commands.deny = ["recommended_chats"]

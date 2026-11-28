@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-members"
+description = "Enables the chat_members command without any pre-configured scope."
+commands.allow = ["chat_members"]
+
+[[permission]]
+identifier = "deny-chat-members"
+description = "Denies the chat_members command without any pre-configured scope."
+commands.deny = ["chat_members"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-focus-call"
+description = "Enables the focus_call command without any pre-configured scope."
+commands.allow = ["focus_call"]
+
+[[permission]]
+identifier = "deny-focus-call"
+description = "Denies the focus_call command without any pre-configured scope."
+commands.deny = ["focus_call"]

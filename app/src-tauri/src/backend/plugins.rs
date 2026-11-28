@@ -482,6 +482,23 @@ fn command_clash(inner: &Inner, m: &Manifest) -> Option<String> {
         .map(|c| c.name.clone())
 }
 
+/// Why a file is not a plugin, in the words of the interface when it is the contract's version.
+fn load_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
+    match e {
+        mostik_plugin_host::Error::Version(v) if v > mostik_plugin_api::API_VERSION => t(
+            app,
+            "Плагину нужна более новая версия Мостика".into(),
+            "The plugin needs a newer version of Mostik".into(),
+        ),
+        mostik_plugin_host::Error::Version(_) => t(
+            app,
+            "Плагин собран для старой версии Мостика: его нужно пересобрать".into(),
+            "The plugin is built for an older version of Mostik and needs a rebuild".into(),
+        ),
+        e => e.to_string(),
+    }
+}
+
 fn refuse_in_safe_mode(app: &AppHandle) -> Result<(), String> {
     if app.state::<AppState>().plugins.safe_mode {
         return Err(t(
@@ -530,7 +547,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     let plugin = tauri::async_runtime::spawn_blocking(move || runtime.load(&bytes))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| load_error(&app, e))?;
     let m = plugin.manifest.clone();
     let clash = {
         let state = app.state::<AppState>();

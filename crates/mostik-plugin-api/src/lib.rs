@@ -27,7 +27,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "guest")]
 pub mod guest;
 
-/// The version of this contract. A plugin built for another one is refused.
+/// The version of this contract. A plugin built for another one is refused, with whether it needs
+/// a newer Mostik or a rebuild.
+///
+/// Raised by every change a released Mostik or plugin could not read: a new field of the manifest,
+/// a declaration, a call or a reply, a new call, effect or host call (the messages refuse unknown
+/// fields). Wording and checks that keep the messages as they are leave it.
 pub const API_VERSION: u32 = 1;
 
 /// The names of the WebAssembly imports and exports.

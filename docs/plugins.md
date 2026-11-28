@@ -173,6 +173,9 @@ module must:
   and `mostik_call(ptr: i32, len: i32) -> i64` (the reply's pointer in the high 32 bits, its
   length in the low ones).
 
+The contract version must match Mostik's: a plugin built for a newer contract asks for a newer
+Mostik, one built for an older contract needs a rebuild against the current `mostik-plugin-api`.
+
 Calls, replies, host calls and their answers are JSON of at most 256 KB, defined in
 [`crates/mostik-plugin-api`](../crates/mostik-plugin-api/src/lib.rs). A host call writes its
 request, gets the reply's length from `host_call`, then `host_take` copies the reply to room the

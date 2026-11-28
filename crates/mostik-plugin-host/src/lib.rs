@@ -38,8 +38,11 @@ pub trait Host {
 /// Why a module is not a plugin, or why a call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// The module breaks the contract: size, imports, exports, version, manifest.
+    /// The module breaks the contract: size, imports, exports, manifest.
     Invalid(String),
+    /// The module is built for contract version `.0`, not [`API_VERSION`]: higher needs a newer
+    /// Mostik, lower a rebuild of the plugin.
+    Version(u32),
     /// The plugin used up its fuel: an endless loop or too much work.
     OutOfFuel,
     /// The plugin trapped, ran out of memory or answered something that is not a reply.
@@ -50,6 +53,14 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Invalid(e) => write!(f, "not a valid plugin: {e}"),
+            Error::Version(v) if *v > API_VERSION => write!(
+                f,
+                "the plugin needs a newer Mostik (contract version {v}, this Mostik has {API_VERSION})"
+            ),
+            Error::Version(v) => write!(
+                f,
+                "the plugin is built for an older Mostik and needs a rebuild (contract version {v}, this Mostik has {API_VERSION})"
+            ),
             Error::OutOfFuel => write!(f, "the plugin took too long"),
             Error::Failed(e) => write!(f, "the plugin failed: {e}"),
         }
@@ -140,9 +151,7 @@ impl Runtime {
         };
         let version = plugin.api_version()?;
         if version != API_VERSION {
-            return Err(Error::Invalid(format!(
-                "the plugin is built for contract version {version}, Mostik speaks {API_VERSION}"
-            )));
+            return Err(Error::Version(version));
         }
         let manifest = match plugin.call(&PluginCall::Manifest, Box::new(NoHost))? {
             PluginReply::Manifest { manifest } => manifest,

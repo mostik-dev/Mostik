@@ -106,14 +106,18 @@ fn only_the_host_functions_may_be_imported() {
 
 #[test]
 fn another_contract_version_is_refused() {
-    let err = Runtime::default()
-        .load(&module(2, MANIFEST, NOTICE, "", "", 2))
-        .err()
-        .unwrap();
-    assert!(
-        matches!(err, Error::Invalid(ref e) if e.contains("version 2")),
-        "{err:?}"
-    );
+    let load = |version| {
+        Runtime::default()
+            .load(&module(version, MANIFEST, NOTICE, "", "", 2))
+            .err()
+            .unwrap()
+    };
+    let newer = load(API_VERSION as i32 + 1);
+    assert_eq!(newer, Error::Version(API_VERSION + 1));
+    assert!(newer.to_string().contains("needs a newer Mostik"), "{newer}");
+    let older = load(API_VERSION as i32 - 1);
+    assert_eq!(older, Error::Version(API_VERSION - 1));
+    assert!(older.to_string().contains("needs a rebuild"), "{older}");
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! The commands themselves, their names, arguments and results, are in [`cmd`].
 
 pub mod cmd;
+pub mod plugins;
 
 use serde::{Deserialize, Serialize};
 

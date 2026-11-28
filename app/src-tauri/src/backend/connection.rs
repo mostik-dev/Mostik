@@ -179,8 +179,8 @@ pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result
 /// accepts; the caller has started a new generation already, so the work of the old one stops.
 /// What the session holds in memory goes: the connection (returned, for a sign-out to reach
 /// Yandex ID with its cookies), the call and its browser profile with the cookies, the voice
-/// player, the incoming ring, the files the user allowed for sending and saving, and the people
-/// fetched.
+/// player, the incoming ring, the files the user allowed for sending and saving, the people
+/// fetched and the chats plugins were allowed to read.
 async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
     super::voice::forget();
     let live = state.live.lock().await.take();
@@ -200,12 +200,13 @@ async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
     if let Ok(mut profiles) = state.profiles.lock() {
         *profiles = super::ProfileCache::default();
     }
+    super::plugins::end_session(state);
     live
 }
 
 /// Removes what the signed-out account left on this computer: the diagnostic probes (they name
 /// its cookies and chats), the custom emoji cache, the list of where its attachments were saved,
-/// and the cookies and caches of the main window. The UI clears its own `localStorage` keys.
+/// the plugins' storage and log, and the cookies and caches of the main window. The UI clears its own `localStorage` keys.
 async fn forget_local_data(app: &AppHandle) {
     if let Ok(dir) = app.path().app_data_dir()
         && let Ok(entries) = std::fs::read_dir(dir)
@@ -220,6 +221,7 @@ async fn forget_local_data(app: &AppHandle) {
         }
     }
     service::forget_account(app).await;
+    super::plugins::forget_account(app);
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::forget_site_data(&main, crate::webview::SiteData::CookiesAndCaches);
     }

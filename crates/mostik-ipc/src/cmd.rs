@@ -493,6 +493,52 @@ pub struct DeleteEmojiArgs {
     pub ts: Timestamp,
 }
 
+// Plugins.
+
+/// A plugin by its ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginIdArgs {
+    pub id: String,
+}
+
+/// Turns a plugin on (the backend asks the user first) or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginToggleArgs {
+    pub id: String,
+    pub enabled: bool,
+}
+
+/// Lets a plugin read `chats` for `hours` (the backend asks the user first).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginGrantArgs {
+    pub id: String,
+    pub chats: Vec<ChatId>,
+    pub hours: u8,
+}
+
+/// A slash command typed in a chat or thread: `/name args`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCommandArgs {
+    pub chat_id: ChatId,
+    pub thread: Option<Timestamp>,
+    pub text: String,
+}
+
+/// A plugin's item picked in the menu of `message`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginActionArgs {
+    pub id: String,
+    pub action: String,
+    pub chat_id: ChatId,
+    pub thread: Option<Timestamp>,
+    pub message: Message,
+}
+
 // Updates.
 
 /// Background update checks on or off.
@@ -652,6 +698,19 @@ commands! {
     // Help.
     /// "Report a bug": the address of a new GitHub issue with the version and system filled in.
     BugReport = "bug_report", () => String;
+
+    // Plugins. Installing, turning on, removing and granting chats ask the user in a window of
+    // the system, which the page cannot answer for them.
+    Plugins = "plugins", () => crate::plugins::PluginsState;
+    InstallPlugin = "install_plugin", () => crate::plugins::PluginsState;
+    SetPluginEnabled = "set_plugin_enabled", PluginToggleArgs => crate::plugins::PluginsState;
+    RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;
+    GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
+    RevokePluginChats = "revoke_plugin_chats", PluginIdArgs => crate::plugins::PluginsState;
+    DisableAllPlugins = "disable_all_plugins", () => crate::plugins::PluginsState;
+    PluginAudit = "plugin_audit", () => Vec<crate::plugins::AuditEntry>;
+    RunPluginCommand = "run_plugin_command", PluginCommandArgs => ();
+    RunPluginAction = "run_plugin_action", PluginActionArgs => ();
 
     // Updates.
     UpdateStatus = "update_status", () => crate::UpdateStatus;

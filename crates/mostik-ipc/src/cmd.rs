@@ -510,6 +510,15 @@ pub struct PluginToggleArgs {
     pub enabled: bool,
 }
 
+/// Turns switch `setting` of a plugin's section of Preferences on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSettingArgs {
+    pub id: String,
+    pub setting: String,
+    pub on: bool,
+}
+
 /// Lets a plugin read `chats` for `hours` (the backend asks the user first).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -704,6 +713,7 @@ commands! {
     Plugins = "plugins", () => crate::plugins::PluginsState;
     InstallPlugin = "install_plugin", () => crate::plugins::PluginsState;
     SetPluginEnabled = "set_plugin_enabled", PluginToggleArgs => crate::plugins::PluginsState;
+    SetPluginSetting = "set_plugin_setting", PluginSettingArgs => crate::plugins::PluginsState;
     RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;
     GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
     RevokePluginChats = "revoke_plugin_chats", PluginIdArgs => crate::plugins::PluginsState;

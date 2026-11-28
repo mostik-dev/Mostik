@@ -134,6 +134,7 @@ impl Runtime {
                 permissions: vec![],
                 commands: vec![],
                 message_actions: vec![],
+                settings: vec![],
             },
             sha256,
         };

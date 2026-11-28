@@ -12,11 +12,15 @@
 //! (the user inserts it), a short notice, a link opened once the user agrees. While it runs it
 //! may ask the host for its storage and for the history of the chats the user granted it
 //! ([`HostCall`]). Every ability needs a [`Permission`] the manifest declares and the user
-//! approves when installing the plugin.
+//! approves when installing the plugin. A plugin may also have switches of its own
+//! ([`SettingDecl`]) in a section of Mostik's Preferences: the user turns them on and off, the
+//! plugin reads them.
 //!
 //! Messages both ways are JSON, at most [`limits::MAX_MESSAGE_BYTES`] long.
 
 #![deny(unsafe_code)]
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +70,8 @@ pub mod limits {
     pub const MAX_ACTIONS: usize = 8;
     /// The longest command name and action ID.
     pub const MAX_COMMAND: usize = 32;
+    /// How many switches a plugin may have in its section of Preferences.
+    pub const MAX_SETTINGS: usize = 8;
     /// How many effects one reply may have.
     pub const MAX_EFFECTS: usize = 4;
     /// The longest draft and notice, in characters.
@@ -100,6 +106,10 @@ pub struct Manifest {
     /// Items of a message's menu. Needs [`Permission::MessageActions`].
     #[serde(default)]
     pub message_actions: Vec<ActionDecl>,
+    /// Switches in the plugin's own section of Preferences. Need no permission: only the user
+    /// changes them, and they change nothing but what the plugin itself does.
+    #[serde(default)]
+    pub settings: Vec<SettingDecl>,
 }
 
 /// An ability a plugin asks for. The user sees the list before installing it, and a plugin can do
@@ -146,6 +156,9 @@ pub struct CommandDecl {
     /// What follows the name, for the hint: `[name]`.
     #[serde(default)]
     pub usage: String,
+    /// The ID of a switch of [`Manifest::settings`]: the command is there only while it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
 }
 
 /// An item of a message's menu.
@@ -155,6 +168,24 @@ pub struct ActionDecl {
     /// Lowercase letters, digits and `-`.
     pub id: String,
     pub title: String,
+    /// The ID of a switch of [`Manifest::settings`]: the item is there only while it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+/// A switch in the plugin's section of Preferences. The plugin reads it with
+/// [`HostCall::Settings`]; a command or menu item may depend on it (`when`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingDecl {
+    /// Lowercase letters, digits and `-`.
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Whether it is on until the user changes it.
+    #[serde(default)]
+    pub default: bool,
 }
 
 impl Manifest {
@@ -180,9 +211,22 @@ impl Manifest {
         if seen.len() != self.permissions.len() {
             return Err("a permission is listed twice".into());
         }
-        if self.commands.len() > MAX_COMMANDS || self.message_actions.len() > MAX_ACTIONS {
-            return Err("too many commands or message actions".into());
+        if self.commands.len() > MAX_COMMANDS
+            || self.message_actions.len() > MAX_ACTIONS
+            || self.settings.len() > MAX_SETTINGS
+        {
+            return Err("too many commands, message actions or settings".into());
         }
+        let mut switches = Vec::new();
+        for s in &self.settings {
+            if !slug_ok(&s.id) || switches.contains(&&s.id) {
+                return Err(format!("bad or repeated setting {:?}", s.id));
+            }
+            switches.push(&s.id);
+            text_ok("setting title", &s.title, MAX_NAME, false)?;
+            text_ok("setting description", &s.description, MAX_DESCRIPTION, true)?;
+        }
+        let switch_ok = |when: &Option<String>| when.as_ref().is_none_or(|w| switches.contains(&w));
         if !self.commands.is_empty() && !self.has(Permission::Commands) {
             return Err("commands need the commands permission".into());
         }
@@ -191,7 +235,7 @@ impl Manifest {
         }
         let mut names = Vec::new();
         for c in &self.commands {
-            if !slug_ok(&c.name) || names.contains(&&c.name) {
+            if !slug_ok(&c.name) || names.contains(&&c.name) || !switch_ok(&c.when) {
                 return Err(format!("bad or repeated command {:?}", c.name));
             }
             names.push(&c.name);
@@ -200,7 +244,7 @@ impl Manifest {
         }
         let mut ids = Vec::new();
         for a in &self.message_actions {
-            if !slug_ok(&a.id) || ids.contains(&&a.id) {
+            if !slug_ok(&a.id) || ids.contains(&&a.id) || !switch_ok(&a.when) {
                 return Err(format!("bad or repeated action {:?}", a.id));
             }
             ids.push(&a.id);
@@ -212,6 +256,19 @@ impl Manifest {
     pub fn has(&self, p: Permission) -> bool {
         self.permissions.contains(&p)
     }
+
+    /// The plugin's switches as the user set them (`chosen`), the defaults for the rest.
+    pub fn settings_with(&self, chosen: &BTreeMap<String, bool>) -> BTreeMap<String, bool> {
+        self.settings
+            .iter()
+            .map(|s| (s.id.clone(), chosen.get(&s.id).copied().unwrap_or(s.default)))
+            .collect()
+    }
+}
+
+/// Whether a command or menu item with switch `when` is there under the switches `on`.
+pub fn switched_on(when: Option<&str>, on: &BTreeMap<String, bool>) -> bool {
+    when.is_none_or(|w| on.get(w).copied().unwrap_or(false))
 }
 
 /// A command name or an action ID: 1 to 32 lowercase letters, digits and `-`, starting with a
@@ -340,6 +397,8 @@ pub enum HostCall {
     },
     /// A line for the developer log (debug builds print it).
     Log { message: String },
+    /// Its switches, as the user set them (no permission needed).
+    Settings,
 }
 
 /// Mostik's answer to a [`HostCall`].
@@ -355,6 +414,9 @@ pub enum HostReply {
     },
     Messages {
         messages: Vec<MessageView>,
+    },
+    Settings {
+        values: BTreeMap<String, bool>,
     },
     /// Not allowed or failed; the plugin may go on without it.
     Denied {
@@ -378,14 +440,36 @@ mod tests {
                 name: "hello".into(),
                 description: "Greets someone".into(),
                 usage: "[name]".into(),
+                when: Some("greet".into()),
             }],
             message_actions: vec![],
+            settings: vec![SettingDecl {
+                id: "greet".into(),
+                title: "Greetings".into(),
+                description: String::new(),
+                default: true,
+            }],
         }
     }
 
     #[test]
     fn a_good_manifest_passes() {
         assert_eq!(manifest().validate(), Ok(()));
+    }
+
+    #[test]
+    fn switches_have_defaults_and_hide_what_depends_on_them() {
+        let m = manifest();
+        let mut chosen = BTreeMap::new();
+        assert_eq!(m.settings_with(&chosen), BTreeMap::from([("greet".to_owned(), true)]));
+        chosen.insert("greet".to_owned(), false);
+        // A switch the manifest no longer has is not passed on.
+        chosen.insert("gone".to_owned(), true);
+        let on = m.settings_with(&chosen);
+        assert_eq!(on, BTreeMap::from([("greet".to_owned(), false)]));
+        assert!(!switched_on(m.commands[0].when.as_deref(), &on));
+        assert!(switched_on(None, &on));
+        assert!(!switched_on(Some("unknown"), &on));
     }
 
     #[test]
@@ -406,7 +490,20 @@ mod tests {
                 m.message_actions.push(ActionDecl {
                     id: "count".into(),
                     title: "Count".into(),
+                    when: None,
                 })
+            },
+            |m| m.commands[0].when = Some("missing".into()),
+            |m| m.settings[0].id = "Greet".into(),
+            |m| m.settings[0].title = String::new(),
+            |m| m.settings.push(m.settings[0].clone()),
+            |m| {
+                for i in 0..limits::MAX_SETTINGS {
+                    m.settings.push(SettingDecl {
+                        id: format!("s{i}"),
+                        ..m.settings[0].clone()
+                    });
+                }
             },
         ];
         for (i, change) in cases.into_iter().enumerate() {
@@ -451,6 +548,27 @@ mod tests {
         assert_eq!(
             serde_json::to_value(HostReply::Value { value: None }).unwrap(),
             json!({"result": "value", "value": null})
+        );
+        assert_eq!(
+            serde_json::to_value(HostCall::Settings).unwrap(),
+            json!({"call": "settings"})
+        );
+        assert_eq!(
+            serde_json::to_value(HostReply::Settings {
+                values: BTreeMap::from([("greet".to_owned(), true)])
+            })
+            .unwrap(),
+            json!({"result": "settings", "values": {"greet": true}})
+        );
+        // No `when` on the wire when there is none: manifests of older builds read the same.
+        assert_eq!(
+            serde_json::to_value(ActionDecl {
+                id: "a".into(),
+                title: "A".into(),
+                when: None
+            })
+            .unwrap(),
+            json!({"id": "a", "title": "A"})
         );
         let m: Manifest = serde_json::from_value(json!({
             "id": "org.example.x", "name": "X", "version": "1", "description": "",

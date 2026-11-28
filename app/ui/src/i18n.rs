@@ -560,6 +560,8 @@ pub struct Tr {
     pub err_plugin_command: &'static str,
     pub err_plugin_action: &'static str,
     pub plugins_not_known: &'static str,
+    pub plugin_settings_hint: &'static str,
+    pub plugin_settings_gone: &'static str,
 }
 
 /// Russian strings.
@@ -1066,6 +1068,8 @@ pub static RU: Tr = Tr {
     err_plugin_command: "Команда не выполнена",
     err_plugin_action: "Действие плагина не выполнено",
     plugins_not_known: "Плагины ещё не загрузились, текст не отправлен. Повторите через секунду или начните текст с //, чтобы отправить его как есть.",
+    plugin_settings_hint: "Эти переключатели задаёт плагин. Они меняют только то, что делает он сам, и не дают ему новых прав.",
+    plugin_settings_gone: "Плагин выключен или удалён: его настроек сейчас нет.",
 };
 
 /// English strings.
@@ -1572,6 +1576,8 @@ pub static EN: Tr = Tr {
     err_plugin_command: "The command failed",
     err_plugin_action: "The plugin action failed",
     plugins_not_known: "The plugins have not loaded yet, so the text was not sent. Try again in a second, or start it with // to send it as it is.",
+    plugin_settings_hint: "These switches come from the plugin. They change only what the plugin itself does and give it no new permissions.",
+    plugin_settings_gone: "The plugin is off or removed: it has no settings now.",
 };
 
 thread_local! {
@@ -2184,6 +2190,7 @@ impl Tr {
             "command" => ("команда", "command"),
             "action" => ("пункт меню сообщения", "message menu item"),
             "draft" => ("предложен текст", "text offered"),
+            "setting" => ("настройка плагина", "plugin setting"),
             "read" => ("чтение истории", "history read"),
             "open_link" => ("открытие ссылки", "link opening"),
             _ => return event.to_owned(),
@@ -2244,6 +2251,18 @@ impl Tr {
             ),
             Lang::En => format!(
                 "Plugin {plugin} is off, so /{command} did not run. To send the text as it is, start it with //"
+            ),
+        }
+    }
+
+    /// A slash command a switch of its plugin's section turned off: the text stays in the field.
+    pub fn plugin_command_off(&self, plugin: &str, command: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!(
+                "Команда /{command} выключена в настройках плагина {plugin}. Чтобы отправить текст как есть, начните его с //"
+            ),
+            Lang::En => format!(
+                "/{command} is turned off in the settings of plugin {plugin}. To send the text as it is, start it with //"
             ),
         }
     }
@@ -2427,6 +2446,8 @@ mod tests {
                 t.plugin_no_grants,
                 t.plugin_log_hint,
                 t.plugins_not_known,
+                t.plugin_settings_hint,
+                t.plugin_settings_gone,
             ];
             all.extend(Permission::ALL.map(|p| t.permission(p)));
             assert!(all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}'])), "{all:?}");

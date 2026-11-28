@@ -20,6 +20,8 @@
 
 #![allow(unsafe_code)]
 
+use std::collections::BTreeMap;
+
 use crate::{ChatView, Effect, HostCall, HostReply, Manifest, MessageView, PluginCall, PluginReply};
 
 /// What a plugin implements. The defaults answer that the plugin has no such command or action.
@@ -108,6 +110,20 @@ pub fn read_history(chat: &str, before: Option<u64>, limit: u16) -> Result<Vec<M
         HostReply::Messages { messages } => Ok(messages),
         other => Err(reason(other)),
     }
+}
+
+/// The plugin's switches (see [`Manifest::settings`](crate::Manifest::settings)), as the user set
+/// them in Preferences.
+pub fn settings() -> Result<BTreeMap<String, bool>, String> {
+    match call(&HostCall::Settings) {
+        HostReply::Settings { values } => Ok(values),
+        other => Err(reason(other)),
+    }
+}
+
+/// Whether switch `id` is on; off when it cannot be read.
+pub fn setting_on(id: &str) -> bool {
+    settings().is_ok_and(|s| s.get(id).copied().unwrap_or(false))
 }
 
 /// A line for the developer log.
@@ -229,8 +245,10 @@ mod tests {
                     name: "echo".into(),
                     description: "Echoes".into(),
                     usage: String::new(),
+                    when: None,
                 }],
                 message_actions: vec![],
+                settings: vec![],
             }
         }
 

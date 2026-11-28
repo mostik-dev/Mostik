@@ -439,11 +439,12 @@ fn MessageField(thread: bool) -> impl IntoView {
             ops::Slash::Command(name) => {
                 let owner = c.plugins.with_untracked(|p| {
                     p.command_plugin(name)
-                        .map(|o| (o.enabled && !p.safe_mode, o.name.clone()))
+                        .map(|o| (o.enabled && !p.safe_mode, o.command_on(name), o.name.clone()))
                 });
                 match owner {
-                    Some((true, _)) => return run_command(typed),
-                    Some((false, plugin)) => return ops::report(c, tr().plugin_is_off(&plugin, name)),
+                    Some((true, true, _)) => return run_command(typed),
+                    Some((true, false, plugin)) => return ops::report(c, tr().plugin_command_off(&plugin, name)),
+                    Some((false, _, plugin)) => return ops::report(c, tr().plugin_is_off(&plugin, name)),
                     None => typed.clone(),
                 }
             }

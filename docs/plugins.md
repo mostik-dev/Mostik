@@ -24,6 +24,10 @@ It answers with **effects**, and Mostik carries them out:
 While it runs, a plugin may keep data in a small storage of its own and read the history of the
 chats you granted it.
 
+A plugin may have **switches** of its own: an enabled plugin that declares them gets a section of
+Preferences under *Plugins*, named after it. Only you change them; the plugin reads them, and a
+command or menu item may be there only while its switch is on. A switch gives no permission.
+
 ## Safety
 
 - **Sandbox.** A plugin runs in a WebAssembly interpreter with no WASI: no files, network, clock,
@@ -65,14 +69,16 @@ Sign-out removes the plugins' storage and log; the plugins stay installed.
   confirm. Installing a module with the same ID replaces the old one and keeps its storage.
 - **Turn on/off, remove:** on the plugin's card. Turning on asks for your approval again.
 - **Grant chats:** *Allow reading chats…* on the card of a plugin with `read_chats`.
+- **A plugin's switches:** its own section under *Plugins* in Preferences. Installing a new build
+  keeps them.
 
 Mostik does not update plugins. To update one, install the new file.
 
 ## Writing a plugin
 
 The example in [`examples/plugins/hello`](../examples/plugins/hello) is a complete plugin: a
-`/hello [name]` command that drafts a greeting and counts greetings in storage, and a
-*Count words* item in the message menu.
+`/hello [name]` command that drafts a greeting and counts greetings in storage, a *Count words*
+item in the message menu, and two switches in its section of Preferences.
 
 ```toml
 # Cargo.toml
@@ -101,8 +107,10 @@ impl Plugin for Hello {
                 name: "hello".into(),
                 description: "Drafts a greeting".into(),
                 usage: "[name]".into(),
+                when: None,
             }],
             message_actions: vec![],
+            settings: vec![],
         }
     }
 
@@ -123,18 +131,34 @@ cargo build --release --target wasm32-unknown-unknown
 # target/wasm32-unknown-unknown/release/<crate>.wasm → Preferences → Plugins → Install plugin…
 ```
 
-`guest::storage_get`, `guest::storage_set`, `guest::read_history` and `guest::log` make host calls.
-Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's own logic.
-Return `Err(message)` from a handler to show the user an error.
+`guest::storage_get`, `guest::storage_set`, `guest::read_history`, `guest::settings` and `guest::log`
+make host calls. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
+own logic. Return `Err(message)` from a handler to show the user an error.
+
+### Switches
+
+```rust
+settings: vec![SettingDecl {
+    id: "formal".into(),
+    title: "Formal greeting".into(),
+    description: String::new(),
+    default: false,
+}],
+```
+
+Read one with `guest::setting_on("formal")` (or all with `guest::settings()`). A command or action
+with `when: Some("formal".into())` is there only while that switch is on: hidden from the menu and
+the suggestions, and refused if called anyway.
 
 ### Rules the manifest must follow
 
 - `id`: 3 to 64 lowercase letters, digits, `.` and `-`, starting with a letter (`org.example.hello`).
-- Command names and action IDs: 1 to 32 lowercase letters, digits and `-`, starting with a letter.
+- Command names, action IDs and switch IDs: 1 to 32 lowercase letters, digits and `-`, starting
+  with a letter. A `when` names a switch of the same manifest.
   A command name an enabled plugin already uses cannot be installed twice.
 - Commands need `commands`, message actions need `message_actions`, each effect needs its permission.
 - Names, titles and descriptions have no control or invisible characters.
-- At most 16 commands, 8 actions and 4 effects per reply; a draft up to 4000 characters, a notice
+- At most 16 commands, 8 actions, 8 switches and 4 effects per reply; a draft up to 4000 characters, a notice
   up to 300 on one line, a link up to 2048.
 - A draft has no link with a caption (`[text](url)`): a reader would not see where it leads. Write
   the address itself.

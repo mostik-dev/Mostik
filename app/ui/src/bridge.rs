@@ -4,7 +4,9 @@ pub use mostik_core::event::LiveEvent;
 use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
-pub use mostik_ipc::plugins::{ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginsState};
+pub use mostik_ipc::plugins::{
+    ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginSetting, PluginsState,
+};
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, Dropped, FoundMessages, HistoryPage, OpenTarget,
     PendingFile, Ring, Sent, Threads, UpdateStatus, UploadProgress, VoiceEnded,
@@ -664,6 +666,16 @@ pub async fn install_plugin() -> Result<PluginsState, String> {
 pub async fn set_plugin_enabled(id: &str, enabled: bool) -> Result<PluginsState, String> {
     let args = cmd::PluginToggleArgs { id: id.into(), enabled };
     call::<cmd::SetPluginEnabled>(args).await
+}
+
+/// Turns switch `setting` of plugin `id`'s section of Preferences on or off; returns the plugins.
+pub async fn set_plugin_setting(id: &str, setting: &str, on: bool) -> Result<PluginsState, String> {
+    let args = cmd::PluginSettingArgs {
+        id: id.into(),
+        setting: setting.into(),
+        on,
+    };
+    call::<cmd::SetPluginSetting>(args).await
 }
 
 /// Removes plugin `id` with its data, once the user agrees; returns the plugins.

@@ -459,6 +459,60 @@ fn PluginLog() -> impl IntoView {
     }
 }
 
+/// A plugin's own section of Preferences: its switches, each with what it does. They change only
+/// what the plugin itself does; the backend keeps them. A plugin that is gone or turned off shows
+/// that it is.
+#[component]
+pub(super) fn PrefPluginSettings(id: String) -> impl IntoView {
+    let c = ctx();
+    let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let busy = RwSignal::new(false);
+    let info = Memo::new(move |_| {
+        c.plugins
+            .with(|s| s.plugins.iter().find(|p| p.id == id && p.enabled).cloned())
+    });
+    let switch = move |plugin: String, s: bridge::PluginSetting| {
+        let on = s.on;
+        let toggle = move |e: ev::Event| {
+            // The box follows the backend.
+            event_target::<web_sys::HtmlInputElement>(&e).set_checked(on);
+            let (plugin, setting) = (plugin.clone(), s.id.clone());
+            act(
+                c,
+                busy,
+                error,
+                async move { bridge::set_plugin_setting(&plugin, &setting, !on).await },
+                |_| {},
+            );
+        };
+        view! {
+            <label class="pref-check">
+                <input type="checkbox" prop:checked=on disabled=move || busy.get() on:change=toggle/>
+                <span>{s.title.clone()}</span>
+            </label>
+            {(!s.description.is_empty()).then(|| view! { <p class="pref-hint">{s.description.clone()}</p> })}
+        }
+    };
+    move || match info.get() {
+        None => view! { <p class="pref-hint flush">{tr().plugin_settings_gone}</p> }.into_any(),
+        Some(p) => {
+            let switches = p
+                .settings
+                .iter()
+                .cloned()
+                .map(|s| switch(p.id.clone(), s))
+                .collect_view();
+            view! {
+                <h3>{p.name.clone()}</h3>
+                <p class="pref-hint flush">{tr().plugin_settings_hint}</p>
+                {move || error.get().map(|e| view! { <p class="pref-error">{e}</p> })}
+                {switches}
+            }
+            .into_any()
+        }
+    }
+}
+
 /// The message actions of the enabled plugins for the menu of `msg`, each plugin's under its name,
 /// after a separator; nothing for a call or a note about the chat, or in safe mode. A row of the
 /// thread pane (`in_pane`) names the open thread to the plugin.
@@ -473,8 +527,17 @@ pub(super) fn plugin_menu_items(c: Ctx, msg: &Message, in_pane: bool) -> Option<
         s.plugins
             .iter()
             .filter(|p| p.enabled && p.permissions.contains(&Permission::MessageActions))
-            .filter(|p| !p.message_actions.is_empty())
-            .map(|p| (p.id.clone(), p.name.clone(), p.message_actions.clone()))
+            .map(|p| {
+                // An item whose switch is off in the plugin's section is not there.
+                let actions: Vec<_> = p
+                    .message_actions
+                    .iter()
+                    .filter(|a| p.switched_on(a.when.as_deref()))
+                    .cloned()
+                    .collect();
+                (p.id.clone(), p.name.clone(), actions)
+            })
+            .filter(|(_, _, actions)| !actions.is_empty())
             .collect()
     });
     if groups.is_empty() {

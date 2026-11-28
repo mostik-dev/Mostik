@@ -3,9 +3,11 @@
 //! - `/hello [name]` offers a greeting as a draft above the message field and counts the
 //!   greetings in the plugin's storage.
 //! - "Count words" in a message's menu shows how many words and characters the message has.
+//! - Its section of Preferences has two switches: "Formal greeting", which the plugin reads, and
+//!   "Count words in the message menu", which the menu item depends on.
 
 use mostik_plugin_api::guest::{self, Plugin, export_plugin};
-use mostik_plugin_api::{ActionDecl, ChatView, CommandDecl, Effect, Manifest, MessageView, Permission};
+use mostik_plugin_api::{ActionDecl, ChatView, CommandDecl, Effect, Manifest, MessageView, Permission, SettingDecl};
 
 struct Hello;
 
@@ -27,11 +29,28 @@ impl Plugin for Hello {
                 name: "hello".into(),
                 description: "Drafts a greeting".into(),
                 usage: "[name]".into(),
+                when: None,
             }],
             message_actions: vec![ActionDecl {
                 id: "count-words".into(),
                 title: "Count words".into(),
+                // Not in the menu while this switch is off.
+                when: Some("count-words".into()),
             }],
+            settings: vec![
+                SettingDecl {
+                    id: "formal".into(),
+                    title: "Formal greeting".into(),
+                    description: "\"Good day, Anna.\" instead of \"Hello, Anna!\"".into(),
+                    default: false,
+                },
+                SettingDecl {
+                    id: "count-words".into(),
+                    title: "Count words in the message menu".into(),
+                    description: String::new(),
+                    default: true,
+                },
+            ],
         }
     }
 
@@ -53,7 +72,7 @@ impl Plugin for Hello {
         let _ = guest::storage_set("greetings", Some(&count.to_string()));
         Ok(vec![
             Effect::Draft {
-                text: format!("Hello, {who}!"),
+                text: greeting(who, guest::setting_on("formal")),
             },
             Effect::Notice {
                 text: format!("Greeting number {count} is ready to insert"),
@@ -70,6 +89,14 @@ impl Plugin for Hello {
         Ok(vec![Effect::Notice {
             text: format!("{words} words, {chars} characters"),
         }])
+    }
+}
+
+fn greeting(who: &str, formal: bool) -> String {
+    if formal {
+        format!("Good day, {who}.")
+    } else {
+        format!("Hello, {who}!")
     }
 }
 
@@ -104,6 +131,12 @@ mod tests {
                 text: "Hello, #dev!".into()
             }
         );
+    }
+
+    #[test]
+    fn the_formal_greeting_is_another() {
+        assert_eq!(greeting("Anna", true), "Good day, Anna.");
+        assert_eq!(greeting("Anna", false), "Hello, Anna!");
     }
 
     #[test]

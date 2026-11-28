@@ -71,6 +71,7 @@ permissions = [
   "allow-plugins",
   "allow-install-plugin",
   "allow-set-plugin-enabled",
+  "allow-set-plugin-setting",
   "allow-remove-plugin",
   "allow-grant-plugin-chats",
   "allow-revoke-plugin-chats",

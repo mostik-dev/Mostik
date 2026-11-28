@@ -458,6 +458,7 @@ fn main() {
             backend::plugins::plugins,
             backend::plugins::install_plugin,
             backend::plugins::set_plugin_enabled,
+            backend::plugins::set_plugin_setting,
             backend::plugins::remove_plugin,
             backend::plugins::grant_plugin_chats,
             backend::plugins::revoke_plugin_chats,

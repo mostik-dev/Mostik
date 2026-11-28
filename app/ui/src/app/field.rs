@@ -97,7 +97,7 @@ pub(super) fn command_suggestions(p: &PluginsState, query: &str, limit: usize) -
         .iter()
         .filter(|p| p.enabled)
         .flat_map(|p| p.commands.iter().map(move |c| (p, c)))
-        .filter(|(_, c)| c.name.starts_with(query))
+        .filter(|(p, c)| c.name.starts_with(query) && p.switched_on(c.when.as_deref()))
         .map(|(p, c)| Suggestion::Command {
             name: c.name.clone(),
             usage: c.usage.clone(),
@@ -242,9 +242,11 @@ mod tests {
                     name: (*n).into(),
                     description: String::new(),
                     usage: String::new(),
+                    when: None,
                 })
                 .collect(),
             message_actions: vec![],
+            settings: vec![],
             enabled,
             grants: vec![],
             problem: None,

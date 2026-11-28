@@ -200,8 +200,10 @@ fn manifest(permissions: Vec<Permission>) -> Manifest {
             name: "go".into(),
             description: String::new(),
             usage: String::new(),
+            when: None,
         }],
         message_actions: vec![],
+        settings: vec![],
     }
 }
 

@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 
 use mostik_core::{ChatId, Message, Timestamp};
 use mostik_ipc::cmd::{
-    self, Args, Out, PluginActionArgs, PluginCommandArgs, PluginGrantArgs, PluginIdArgs, PluginToggleArgs,
+    self, Args, Out, PluginActionArgs, PluginCommandArgs, PluginGrantArgs, PluginIdArgs, PluginSettingArgs,
+    PluginToggleArgs,
 };
-use mostik_ipc::plugins::{AuditEntry, ChatGrant, PluginEvent, PluginInfo, PluginsState};
+use mostik_ipc::plugins::{AuditEntry, ChatGrant, PluginEvent, PluginInfo, PluginSetting, PluginsState};
 use mostik_plugin_api::{
     ChatView, CommandDecl, Effect, HostCall, HostReply, Manifest, MessageView, Permission, PluginCall, PluginReply,
     limits,
@@ -75,6 +76,9 @@ struct Record {
     name: String,
     #[serde(default)]
     commands: Vec<CommandDecl>,
+    /// The switches of the plugin's section of Preferences the user changed.
+    #[serde(default)]
+    settings: BTreeMap<String, bool>,
 }
 
 struct Entry {
@@ -297,6 +301,20 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         })
                         .collect(),
                     problem: e.problem.clone(),
+                    settings: approved
+                        .map(|m| {
+                            let on = m.settings_with(&e.record.settings);
+                            m.settings
+                                .iter()
+                                .map(|s| PluginSetting {
+                                    id: s.id.clone(),
+                                    title: s.title.clone(),
+                                    description: s.description.clone(),
+                                    on: on.get(&s.id).copied().unwrap_or(s.default),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 }
             })
             .collect(),
@@ -538,6 +556,13 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.inner);
+        // A new build of an installed plugin keeps the switches the user set.
+        let settings = inner
+            .plugins
+            .iter()
+            .find(|e| e.record.id == m.id)
+            .map(|e| e.record.settings.clone())
+            .unwrap_or_default();
         let record = Record {
             id: m.id.clone(),
             sha256: plugin.sha256.clone(),
@@ -546,6 +571,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             installed_ms: clock::now_ms(),
             name: m.name.clone(),
             commands: m.commands.clone(),
+            settings,
         };
         inner.plugins.retain(|e| e.record.id != m.id);
         inner.grants.remove(&m.id);
@@ -618,6 +644,33 @@ pub async fn set_plugin_enabled(
     save_registry(&app, &inner)?;
     drop(inner);
     audit(&app, &id, "enable", None, "ok");
+    Ok(changed(&app))
+}
+
+/// Turns a switch of a plugin's section of Preferences on or off. No window of the system: a switch
+/// grants nothing, it only changes what the plugin itself does.
+#[tauri::command]
+pub async fn set_plugin_setting(
+    app: AppHandle,
+    args: Args<cmd::SetPluginSetting>,
+) -> Result<Out<cmd::SetPluginSetting>, String> {
+    let PluginSettingArgs { id, setting, on } = args;
+    ensure_loaded(&app).await;
+    let state = app.state::<AppState>();
+    let mut inner = lock(&state.plugins.inner);
+    let e = inner
+        .plugins
+        .iter_mut()
+        .find(|e| e.record.id == id)
+        .ok_or("no such plugin")?;
+    let declared = approved_manifest(e).is_some_and(|m| m.settings.iter().any(|s| s.id == setting));
+    if !declared {
+        return Err("the plugin has no such setting".into());
+    }
+    e.record.settings.insert(setting, on);
+    save_registry(&app, &inner)?;
+    drop(inner);
+    audit(&app, &id, "setting", None, "ok");
     Ok(changed(&app))
 }
 
@@ -810,14 +863,21 @@ pub async fn run_plugin_command(
             .plugins
             .iter()
             .filter(|e| e.record.enabled && e.record.permissions.contains(&Permission::Commands))
-            .find(|e| {
-                e.plugin
-                    .as_ref()
-                    .is_some_and(|p| p.manifest.commands.iter().any(|c| c.name == name))
+            .find_map(|e| {
+                let m = approved_manifest(e)?;
+                let c = m.commands.iter().find(|c| c.name == name)?;
+                let on = mostik_plugin_api::switched_on(c.when.as_deref(), &m.settings_with(&e.record.settings));
+                Some((e.record.id.clone(), on))
             })
-            .map(|e| e.record.id.clone())
     };
-    let id = owner.ok_or_else(|| t(&app, format!("Нет команды /{name}"), format!("No command /{name}")))?;
+    let (id, on) = owner.ok_or_else(|| t(&app, format!("Нет команды /{name}"), format!("No command /{name}")))?;
+    if !on {
+        return Err(t(
+            &app,
+            format!("Команда /{name} выключена в настройках плагина"),
+            format!("/{name} is turned off in the plugin's settings"),
+        ));
+    }
     let chat = ChatView {
         id: chat_id.0.clone(),
         title: chat_title(&state, &chat_id.0).await,
@@ -865,9 +925,12 @@ pub async fn run_plugin_action(
             e.record.id == id
                 && e.record.enabled
                 && e.record.permissions.contains(&Permission::MessageActions)
-                && e.plugin
-                    .as_ref()
-                    .is_some_and(|p| p.manifest.message_actions.iter().any(|a| a.id == action))
+                && approved_manifest(e).is_some_and(|m| {
+                    let on = m.settings_with(&e.record.settings);
+                    m.message_actions
+                        .iter()
+                        .any(|a| a.id == action && mostik_plugin_api::switched_on(a.when.as_deref(), &on))
+                })
         })
     };
     if !declared {
@@ -970,7 +1033,7 @@ async fn run(
     thread: Option<Timestamp>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (plugin, permissions) = {
+    let (plugin, permissions, settings) = {
         let mut inner = lock(&state.plugins.inner);
         if !within_rate(inner.runs.entry(id.to_owned()).or_default(), RUNS_PER_MINUTE) {
             drop(inner);
@@ -986,10 +1049,9 @@ async fn run(
             .iter()
             .find(|e| e.record.id == id && e.record.enabled)
             .ok_or("the plugin is off")?;
-        (
-            e.plugin.clone().ok_or("the plugin does not load")?,
-            e.record.permissions.clone(),
-        )
+        let plugin = e.plugin.clone().ok_or("the plugin does not load")?;
+        let settings = plugin.manifest.settings_with(&e.record.settings);
+        (plugin, e.record.permissions.clone(), settings)
     };
     let generation = state.session.current();
     let host = PluginHost {
@@ -997,6 +1059,7 @@ async fn run(
         id: id.to_owned(),
         permissions,
         generation,
+        settings,
         storage: None,
         reads: 0,
     };
@@ -1121,6 +1184,8 @@ struct PluginHost {
     permissions: Vec<Permission>,
     /// The session the run began in: after a sign-out every host call is refused.
     generation: u64,
+    /// The plugin's switches when the run began.
+    settings: BTreeMap<String, bool>,
     /// The storage, read on the first use.
     storage: Option<PluginStorage>,
     reads: u32,
@@ -1249,6 +1314,9 @@ impl mostik_plugin_host::Host for PluginHost {
                 }
                 HostReply::Done
             }
+            HostCall::Settings => HostReply::Settings {
+                values: self.settings.clone(),
+            },
         }
     }
 }
@@ -1361,7 +1429,9 @@ mod tests {
                 name: "approved".into(),
                 description: String::new(),
                 usage: String::new(),
+                when: None,
             }],
+            settings: BTreeMap::new(),
         };
         let ok = load_entry(&runtime, &dir, approved.clone());
         assert!(ok.record.enabled && ok.problem.is_none());

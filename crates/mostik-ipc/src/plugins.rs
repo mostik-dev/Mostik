@@ -31,6 +31,20 @@ impl PluginsState {
     }
 }
 
+impl PluginInfo {
+    /// Whether a command or menu item with switch `when` is there now.
+    pub fn switched_on(&self, when: Option<&str>) -> bool {
+        when.is_none_or(|w| self.settings.iter().any(|s| s.id == w && s.on))
+    }
+
+    /// Whether the plugin's command `name` is there now: declared and its switch on.
+    pub fn command_on(&self, name: &str) -> bool {
+        self.commands
+            .iter()
+            .any(|c| c.name == name && self.switched_on(c.when.as_deref()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
@@ -48,6 +62,19 @@ pub struct PluginInfo {
     pub grants: Vec<ChatGrant>,
     /// Why the plugin is off: its file changed or no longer loads.
     pub problem: Option<String>,
+    /// The switches of its section of Preferences, as the user set them.
+    #[serde(default)]
+    pub settings: Vec<PluginSetting>,
+}
+
+/// A switch of a plugin's section of Preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSetting {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub on: bool,
 }
 
 /// A chat a plugin may read until `until_ms` (ms since the epoch), or until the session ends.
@@ -89,4 +116,44 @@ pub enum PluginEvent {
     },
     /// A short notice of a plugin, shown with its name.
     Notice { plugin: String, text: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_switch_turns_its_command_off() {
+        let command = |name: &str, when: Option<&str>| CommandDecl {
+            name: name.into(),
+            description: String::new(),
+            usage: String::new(),
+            when: when.map(str::to_owned),
+        };
+        let mut p = PluginInfo {
+            id: "org.example.x".into(),
+            name: "X".into(),
+            version: "1".into(),
+            description: String::new(),
+            sha256: String::new(),
+            permissions: vec![Permission::Commands],
+            commands: vec![command("always", None), command("switched", Some("s"))],
+            message_actions: vec![],
+            enabled: true,
+            grants: vec![],
+            problem: None,
+            settings: vec![PluginSetting {
+                id: "s".into(),
+                title: "S".into(),
+                description: String::new(),
+                on: true,
+            }],
+        };
+        assert!(p.command_on("always") && p.command_on("switched"));
+        p.settings[0].on = false;
+        assert!(p.command_on("always") && !p.command_on("switched"));
+        assert!(!p.command_on("missing"));
+        // A switch the plugin does not have is off.
+        assert!(!p.switched_on(Some("other")));
+    }
 }

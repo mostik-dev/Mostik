@@ -776,7 +776,9 @@ fn plain_inline(text: &str, who: &Mentionable) -> String {
         .map(|p| match p {
             Inline::Bold(t) | Inline::Italic(t) | Inline::Strike(t) | Inline::Underline(t) => plain_inline(&t, who),
             // A bare link is its own caption: parsing that again gives the same link, forever.
-            Inline::Link { text, url } if text != url => plain_inline(&text, who),
+            // A captioned one keeps its address next to the caption: a caption alone could read
+            // as one site while the link leads to another.
+            Inline::Link { text, url } if text != url => format!("{} ({url})", plain_inline(&text, who)),
             Inline::Text(t)
             | Inline::Code(t)
             | Inline::Mention(t)
@@ -1315,7 +1317,11 @@ mod tests {
                 t(")")
             ]
         );
-        assert_eq!(plain("[docs](https://e.org)", &NONE), "docs");
+        assert_eq!(plain("[docs](https://e.org)", &NONE), "docs (https://e.org)");
+        assert_eq!(
+            plain("[https://bank.example](https://evil.example)", &NONE),
+            "https://bank.example (https://evil.example)"
+        );
     }
 
     #[test]

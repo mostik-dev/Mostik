@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -102,7 +103,12 @@ struct Inner {
 pub struct State {
     runtime: Runtime,
     inner: Arc<StdMutex<Inner>>,
-    /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin is loaded or run.
+    /// Held while the plugins' storage or log is read and rewritten, and while sign-out removes
+    /// them: no write lands half-way or after the removal.
+    files: StdMutex<()>,
+    /// One run of a plugin at a time: a run reads its storage once and writes it back whole.
+    runs: StdMutex<BTreeMap<String, Arc<StdMutex<()>>>>,
+    /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
     safe_mode: bool,
 }
 
@@ -113,13 +119,15 @@ impl Default for State {
         Self {
             runtime: Runtime::default(),
             inner: Arc::default(),
+            files: StdMutex::default(),
+            runs: StdMutex::default(),
             safe_mode,
         }
     }
 }
 
-fn lock(inner: &StdMutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
-    inner.lock().unwrap_or_else(|e| e.into_inner())
+fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The plugins directory, made private to the user.
@@ -133,9 +141,12 @@ fn dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Writes `bytes` to `path` through a temporary file, so a crash leaves the old file or the new one.
+/// Writes `bytes` to `path` through a temporary file of its own, so a crash leaves the old file or
+/// the new one and two writers never share a temporary file.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
@@ -147,15 +158,17 @@ fn save_registry(app: &AppHandle, inner: &Inner) -> Result<(), String> {
 }
 
 /// Reads the registry and loads the modules once, on the first use: a module must be the approved
-/// one and ask for the approved permissions, or it stays off with the reason shown.
+/// one and ask for the approved permissions, or it stays off with the reason shown. In safe mode
+/// only the records are read, so they can be turned off or removed, and no module runs.
 async fn ensure_loaded(app: &AppHandle) {
     let state = app.state::<AppState>();
     let plugins = &state.plugins;
-    if plugins.safe_mode || lock(&plugins.inner).loaded {
+    if lock(&plugins.inner).loaded {
         return;
     }
     let Ok(dir) = dir(app) else { return };
     let runtime = plugins.runtime.clone();
+    let safe_mode = plugins.safe_mode;
     let loaded = tauri::async_runtime::spawn_blocking(move || {
         let records: Vec<Record> = std::fs::read(dir.join(REGISTRY))
             .ok()
@@ -163,7 +176,17 @@ async fn ensure_loaded(app: &AppHandle) {
             .unwrap_or_default();
         records
             .into_iter()
-            .map(|record| load_entry(&runtime, &dir, record))
+            .map(|record| {
+                if safe_mode {
+                    Entry {
+                        record,
+                        plugin: None,
+                        problem: None,
+                    }
+                } else {
+                    load_entry(&runtime, &dir, record)
+                }
+            })
             .collect::<Vec<_>>()
     })
     .await
@@ -288,6 +311,8 @@ fn audit(app: &AppHandle, plugin: &str, event: &str, chat: Option<&str>, outcome
     let Ok(line) = serde_json::to_string(&entry) else {
         return;
     };
+    let state = app.state::<AppState>();
+    let _files = lock(&state.plugins.files);
     let path = dir.join(AUDIT);
     let mut lines: Vec<String> = std::fs::read_to_string(&path)
         .unwrap_or_default()
@@ -310,6 +335,8 @@ pub(super) fn end_session(state: &AppState) {
 /// themselves stay installed.
 pub(super) fn forget_account(app: &AppHandle) {
     let Ok(dir) = dir(app) else { return };
+    let state = app.state::<AppState>();
+    let _files = lock(&state.plugins.files);
     let _ = std::fs::remove_file(dir.join(AUDIT));
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
@@ -577,12 +604,14 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
     let name = {
         let state = app.state::<AppState>();
         let inner = lock(&state.plugins.inner);
-        let Some(e) = inner.plugins.iter().find(|e| e.record.id == id) else {
-            return Ok(snapshot(&app));
-        };
-        e.plugin
-            .as_ref()
-            .map_or_else(|| id.clone(), |p| p.manifest.name.clone())
+        inner.plugins.iter().find(|e| e.record.id == id).map(|e| {
+            e.plugin
+                .as_ref()
+                .map_or_else(|| id.clone(), |p| p.manifest.name.clone())
+        })
+    };
+    let Some(name) = name else {
+        return Ok(snapshot(&app));
     };
     let title = t(&app, "Удалить плагин?".into(), "Remove the plugin?".into());
     let message = t(
@@ -916,16 +945,26 @@ async fn run(
             e.record.permissions.clone(),
         )
     };
+    let generation = state.session.current();
     let host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
         permissions,
+        generation,
         storage: None,
         reads: 0,
     };
-    let reply = tauri::async_runtime::spawn_blocking(move || plugin.call(&call, Box::new(host)))
-        .await
-        .map_err(|e| e.to_string())?;
+    let one_at_a_time = lock(&state.plugins.runs).entry(id.to_owned()).or_default().clone();
+    let reply = tauri::async_runtime::spawn_blocking(move || {
+        let _run = lock(&one_at_a_time);
+        plugin.call(&call, Box::new(host))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    // A run that outlived its session (a sign-out meanwhile) does nothing more.
+    if !state.session.is_current(generation) {
+        return Err("the session ended".into());
+    }
     let manifest = {
         let inner = lock(&state.plugins.inner);
         inner
@@ -1034,6 +1073,8 @@ struct PluginHost {
     app: AppHandle,
     id: String,
     permissions: Vec<Permission>,
+    /// The session the run began in: after a sign-out every host call is refused.
+    generation: u64,
     /// The storage, read on the first use.
     storage: Option<PluginStorage>,
     reads: u32,
@@ -1066,29 +1107,31 @@ impl PluginHost {
         }
         let limit = limit.clamp(1, limits::MAX_HISTORY);
         let state = self.app.state::<AppState>();
-        let generation = state.session.current();
-        // The grant is checked now, not when the run began: a revoked one stops the reading.
+        // The grant is checked now, not when the run began: a revoked one stops the reading. What
+        // is read is taken from the grant's budget first, never more than is left.
         let granted = {
             let mut inner = lock(&state.plugins.inner);
             let now = Instant::now();
+            let generation = self.generation;
             inner
                 .grants
                 .get_mut(&self.id)
                 .and_then(|grants| grants.iter_mut().find(|g| g.chat == chat && alive(g, now, generation)))
                 .map(|g| {
-                    let left = MESSAGES_PER_GRANT.saturating_sub(g.read);
-                    g.read = g.read.saturating_add(u32::from(limit));
-                    left
+                    let take = MESSAGES_PER_GRANT.saturating_sub(g.read).min(u32::from(limit));
+                    g.read += take;
+                    take
                 })
         };
-        let Some(left) = granted else {
+        let Some(take) = granted else {
             audit(&self.app, &self.id, "read", Some(&chat), "denied");
             return self.denied("the chat is not granted");
         };
-        if left == 0 {
+        if take == 0 {
             audit(&self.app, &self.id, "read", Some(&chat), "denied");
             return self.denied("the grant's message budget is spent");
         }
+        let limit = take as u16;
         let app = self.app.clone();
         let fetched = tauri::async_runtime::block_on(async move {
             fetch_history(&app, &chat, before, limit).await.map(|m| (chat, m))
@@ -1105,6 +1148,9 @@ impl PluginHost {
 
 impl mostik_plugin_host::Host for PluginHost {
     fn call(&mut self, call: HostCall) -> HostReply {
+        if !self.app.state::<AppState>().session.is_current(self.generation) {
+            return self.denied("the session ended");
+        }
         let need = |p: Permission| self.permissions.contains(&p);
         match call {
             HostCall::StorageGet { key } => {
@@ -1131,12 +1177,18 @@ impl mostik_plugin_host::Host for PluginHost {
                     return HostReply::Denied { reason: e };
                 }
                 let bytes = self.storage().to_bytes();
-                match self.storage_path() {
-                    Some(path) => match write_atomic(&path, &bytes) {
-                        Ok(()) => HostReply::Done,
-                        Err(e) => HostReply::Denied { reason: e },
-                    },
-                    None => self.denied("no storage"),
+                let Some(path) = self.storage_path() else {
+                    return self.denied("no storage");
+                };
+                let state = self.app.state::<AppState>();
+                let _files = lock(&state.plugins.files);
+                // Checked again under the lock sign-out takes: no write after it removed the data.
+                if !state.session.is_current(self.generation) {
+                    return self.denied("the session ended");
+                }
+                match write_atomic(&path, &bytes) {
+                    Ok(()) => HostReply::Done,
+                    Err(e) => HostReply::Denied { reason: e },
                 }
             }
             HostCall::ReadHistory { chat, before, limit } => {

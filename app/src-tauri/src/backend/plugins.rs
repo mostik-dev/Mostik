@@ -24,7 +24,8 @@ use mostik_ipc::cmd::{
 };
 use mostik_ipc::plugins::{AuditEntry, ChatGrant, PluginEvent, PluginInfo, PluginsState};
 use mostik_plugin_api::{
-    ChatView, Effect, HostCall, HostReply, Manifest, MessageView, Permission, PluginCall, PluginReply, limits,
+    ChatView, CommandDecl, Effect, HostCall, HostReply, Manifest, MessageView, Permission, PluginCall, PluginReply,
+    limits,
 };
 use mostik_plugin_host::{Plugin, PluginStorage, Runtime, checked_effects};
 use mostik_yandex::clock;
@@ -68,6 +69,12 @@ struct Record {
     permissions: Vec<Permission>,
     enabled: bool,
     installed_ms: u64,
+    /// The name and commands of the approved module, for when it does not load (in safe mode, say):
+    /// its commands are still not sent as text.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    commands: Vec<CommandDecl>,
 }
 
 struct Entry {
@@ -218,7 +225,11 @@ fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record) -> Entry {
             Some(p),
             Some("the module asks for other permissions than were approved".into()),
         ),
-        Ok(p) => (Some(p), None),
+        Ok(p) => {
+            record.name.clone_from(&p.manifest.name);
+            record.commands.clone_from(&p.manifest.commands);
+            (Some(p), None)
+        }
     };
     if problem.is_some() {
         record.enabled = false;
@@ -261,12 +272,15 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
                 PluginInfo {
                     id: e.record.id.clone(),
-                    name: m.map_or_else(|| e.record.id.clone(), |m| m.name.clone()),
+                    name: m
+                        .map(|m| m.name.clone())
+                        .or_else(|| Some(e.record.name.clone()).filter(|n| !n.is_empty()))
+                        .unwrap_or_else(|| e.record.id.clone()),
                     version: m.map(|m| m.version.clone()).unwrap_or_default(),
                     description: m.map(|m| m.description.clone()).unwrap_or_default(),
                     sha256: e.record.sha256.clone(),
                     permissions: e.record.permissions.clone(),
-                    commands: m.map(|m| m.commands.clone()).unwrap_or_default(),
+                    commands: m.map_or_else(|| e.record.commands.clone(), |m| m.commands.clone()),
                     message_actions: m.map(|m| m.message_actions.clone()).unwrap_or_default(),
                     enabled: e.record.enabled,
                     grants: inner
@@ -523,6 +537,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             permissions: m.permissions.clone(),
             enabled: true,
             installed_ms: clock::now_ms(),
+            name: m.name.clone(),
+            commands: m.commands.clone(),
         };
         inner.plugins.retain(|e| e.record.id != m.id);
         inner.grants.remove(&m.id);
@@ -587,6 +603,8 @@ pub async fn set_plugin_enabled(
         // What the user approved now: this module and the permissions it asks for.
         e.record.sha256 = plugin.sha256.clone();
         e.record.permissions = plugin.manifest.permissions.clone();
+        e.record.name = plugin.manifest.name.clone();
+        e.record.commands = plugin.manifest.commands.clone();
         e.record.enabled = true;
         e.problem = None;
     }
@@ -914,6 +932,27 @@ fn clean(s: &str, max: usize) -> String {
         .collect()
 }
 
+/// Refuses a draft with a link whose caption is not its address: the user who inserts and sends it
+/// would not see where it leads.
+fn no_hidden_links(effects: Vec<Effect>) -> Result<Vec<Effect>, String> {
+    use mostik_core::markup::{self, Block, Inline, Mentionable};
+    let hides = |text: &str| {
+        markup::parse_blocks(text).into_iter().any(|b| match b {
+            Block::Text(t) => markup::parse_inline(&t, &Mentionable::default())
+                .into_iter()
+                .any(|i| matches!(i, Inline::Link { text, url } if text != url)),
+            Block::Code(_) => false,
+        })
+    };
+    if effects
+        .iter()
+        .any(|e| matches!(e, Effect::Draft { text } if hides(text)))
+    {
+        return Err("a draft hides a link's address under a caption".into());
+    }
+    Ok(effects)
+}
+
 /// Runs `call` of plugin `id` and carries out its effects for chat `chat_id` (and `thread`).
 async fn run(
     app: &AppHandle,
@@ -970,13 +1009,13 @@ async fn run(
         inner
             .plugins
             .iter()
-            .find(|e| e.record.id == id)
+            .find(|e| e.record.id == id && e.record.enabled)
             .and_then(|e| e.plugin.as_ref())
             .map(|p| p.manifest.clone())
-            .ok_or("the plugin was removed")?
+            .ok_or("the plugin was turned off or removed")?
     };
     let effects = match reply {
-        Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects),
+        Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects).and_then(no_hidden_links),
         Ok(PluginReply::Error { message }) => Err(clean(&message, limits::MAX_NOTICE)),
         Ok(PluginReply::Manifest { .. }) => Err("not an answer to the call".into()),
         Err(e) => Err(e.to_string()),
@@ -1275,6 +1314,20 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_shows_where_its_links_lead() {
+        let draft = |text: &str| vec![Effect::Draft { text: text.into() }];
+        assert!(no_hidden_links(draft("See https://example.org and **this**")).is_ok());
+        assert!(no_hidden_links(draft("[https://example.org](https://example.org)")).is_ok());
+        assert!(no_hidden_links(draft("```\n[code](https://example.org)\n```")).is_ok());
+        assert!(no_hidden_links(draft("Read [the docs](https://example.org)")).is_err());
+        assert!(no_hidden_links(draft("[https://a.example](https://b.example)")).is_err());
+        let notice = vec![Effect::Notice {
+            text: "[x](https://example.org)".into(),
+        }];
+        assert!(no_hidden_links(notice).is_ok());
+    }
+
+    #[test]
     fn a_changed_module_does_not_run() {
         let wasm_path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1296,6 +1349,8 @@ mod tests {
             permissions: runtime.load(&wasm).unwrap().manifest.permissions,
             enabled: true,
             installed_ms: 0,
+            name: String::new(),
+            commands: vec![],
         };
         let ok = load_entry(&runtime, &dir, approved.clone());
         assert!(ok.record.enabled && ok.problem.is_none());

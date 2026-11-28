@@ -632,6 +632,9 @@ commands! {
     FocusCall = "focus_call", () => ();
     LeaveCall = "leave_call", () => ();
     CurrentCall = "current_call", () => Option<CallInfo>;
+    /// Puts the link of the call open now in the clipboard, if it is still `url`: the main window
+    /// may not have the focus to do it, after a click in the call window.
+    CopyCallLink = "copy_call_link", UrlArgs => ();
     RingInfo = "ring_info", () => Option<Ring>;
     AnswerRing = "answer_ring", AnswerArgs => ();
 

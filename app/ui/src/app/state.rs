@@ -32,6 +32,9 @@ pub struct Ctx {
     pub about: RwSignal<bool>,
     /// The "Report a bug" dialog is open.
     pub bug_report: RwSignal<bool>,
+    /// The call link to copy by hand, with what the dialog says over it: the clipboard did not take
+    /// it (#76).
+    pub call_link: RwSignal<Option<(String, &'static str)>>,
     /// New version of Mostik: the "Update" button in the top bar.
     pub update: RwSignal<bridge::UpdateStatus>,
     /// `true` means data from Telemost (in Tauri), `false` means demo data in a browser.

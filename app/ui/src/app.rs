@@ -44,8 +44,8 @@ pub(crate) use voice::ended as voice_ended;
 use avatar::HoverTip;
 use composer::Composer;
 use dialogs::{
-    AboutDialog, AudienceDialog, BrowseChannelsDialog, BugReportDialog, ChannelDetailsDialog, CreateChannelDialog,
-    DeleteDialog, FolderDialog, ForwardDialog, LeaveDialog, NewMessageDialog,
+    AboutDialog, AudienceDialog, BrowseChannelsDialog, BugReportDialog, CallLinkDialog, ChannelDetailsDialog,
+    CreateChannelDialog, DeleteDialog, FolderDialog, ForwardDialog, LeaveDialog, NewMessageDialog,
 };
 use feed::{ChannelHeader, MessageList, PinsView};
 use files::FilesView;
@@ -90,6 +90,7 @@ pub fn App() -> impl IntoView {
         sb_query: RwSignal::new(String::new()),
         about: RwSignal::new(false),
         bug_report: RwSignal::new(false),
+        call_link: RwSignal::new(None),
         update: RwSignal::new(bridge::UpdateStatus::None),
         live,
         phase: RwSignal::new(Phase::Loading(tr().connecting)),
@@ -471,6 +472,8 @@ pub fn App() -> impl IntoView {
             c.about.set(false);
         } else if c.bug_report.get_untracked() {
             c.bug_report.set(false);
+        } else if c.call_link.with_untracked(Option::is_some) {
+            c.call_link.set(None);
         } else if c.editing.with_untracked(Option::is_none) && drafts::cancel_reply(c) {
         } else {
             return;
@@ -530,6 +533,7 @@ pub fn App() -> impl IntoView {
             <AboutDialog/>
         </Show>
         {move || c.bug_report.get().then(|| view! { <BugReportDialog/> })}
+        {move || c.call_link.get().map(|(url, why)| view! { <CallLinkDialog url=url why=why/> })}
         {move || c.creating_channel.get().map(|to| view! { <CreateChannelDialog to=to/> })}
         {move || c.new_message.get().then(|| view! { <NewMessageDialog/> })}
         {move || c.forwarding.get().map(|m| view! { <ForwardDialog msg=m/> })}

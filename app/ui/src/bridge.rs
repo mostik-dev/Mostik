@@ -602,6 +602,11 @@ pub async fn current_call() -> Result<Option<CallInfo>, String> {
     call::<cmd::CurrentCall>(()).await
 }
 
+/// Puts `url`, the link of the open call, in the clipboard, from the backend.
+pub async fn copy_call_link(url: &str) -> Result<(), String> {
+    call::<cmd::CopyCallLink>(cmd::UrlArgs { url: url.into() }).await
+}
+
 pub async fn recommended_chats() -> Result<Vec<mostik_core::Chat>, String> {
     call::<cmd::RecommendedChats>(()).await
 }

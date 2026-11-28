@@ -27,7 +27,9 @@
 /* "Copy link": a quiet link at the left end of the buttons' row, not a second button. */
 .modal.bug-report .modal-actions { align-items: center; }
 .modal.bug-report .bug-copy { margin: 0 auto 0 0; font-size: 13px; }
-.modal.bug-report .bug-link {
+/* The call link, when the clipboard did not take it, is selected whole on focus as well. */
+.modal.bug-report .bug-link,
+.modal.call-link .call-link-field {
   width: 100%;
   box-sizing: border-box;
   margin: 8px 0 0;

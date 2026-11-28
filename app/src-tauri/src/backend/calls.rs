@@ -79,3 +79,14 @@ pub fn leave_call(app: AppHandle) -> Out<cmd::LeaveCall> {
 pub fn current_call(app: AppHandle) -> Out<cmd::CurrentCall> {
     call::info(&app)
 }
+
+/// "Invite" in the call window with no chat to add people to: the link of the call goes to the
+/// clipboard from here, as the main window may not have the focus the page needs for it (#76).
+/// Only the link of the call still open: one left since the click is not copied as if it were.
+#[tauri::command]
+pub async fn copy_call_link(app: AppHandle, args: Args<cmd::CopyCallLink>) -> Result<Out<cmd::CopyCallLink>, String> {
+    if call::link(&app).as_deref() != Some(args.url.as_str()) {
+        return Err("the call of this link is not open".into());
+    }
+    crate::clipboard::write_text(&app, &args.url).await
+}

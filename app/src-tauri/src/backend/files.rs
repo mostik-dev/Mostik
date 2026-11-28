@@ -711,30 +711,52 @@ struct DiskUpload {
     size: u64,
     stamp: Option<std::time::SystemTime>,
     url: Option<String>,
-    /// When the Disk gave `url`, and how many tries in a row on it moved no byte: an address of
-    /// long ago, or one that only fails, is not used again (#70).
-    issued: Option<std::time::Instant>,
+    /// When the Disk gave `url` or last took bytes there, and how many tries in a row on it moved
+    /// no byte: an address quiet for long is asked first whether it still answers, and one that
+    /// only fails is not used again (#70, #73).
+    active: Option<std::time::Instant>,
     stalls: u32,
     location: Option<String>,
     file_id: Option<String>,
 }
 
-/// How long the Disk address of a try before is used: the Disk does not say when it expires, and
-/// an expired one fails as if the Disk were full or the network down (#70).
+/// How long after the Disk last took bytes at an address a retry goes on there without asking
+/// first: the Disk does not say when an address expires, and an expired one fails as if the Disk
+/// were full or the network down, which a retry would wait out in vain (#70).
 const DISK_URL_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Tries in a row on one Disk address that move no byte before a new address is asked for.
 const DISK_URL_STALLS: u32 = 2;
 
+/// What a retry does with the Disk address of a try before.
+#[derive(Debug, PartialEq)]
+enum OldUrl<'a> {
+    /// Goes on at it: the Disk took bytes there lately.
+    GoOn(&'a str),
+    /// Asks it once how much it has and goes on only if it answers: quiet for long, it may have
+    /// expired, yet a new one would start a large file from zero (#73).
+    Ask(&'a str),
+    /// Asks the Disk for a new one: there is none, or the tries on it moved nothing.
+    New,
+}
+
 impl DiskUpload {
-    /// The address of a try before, if it is still worth going on at.
-    fn usable_url(&self, now: std::time::Instant) -> Option<&str> {
-        let fresh = self.issued.is_some_and(|at| now.duration_since(at) < DISK_URL_TTL);
-        self.url.as_deref().filter(|_| fresh && self.stalls < DISK_URL_STALLS)
+    /// What to do with the address of a try before.
+    fn old_url(&self, now: std::time::Instant) -> OldUrl<'_> {
+        match self.url.as_deref() {
+            Some(_) if self.stalls >= DISK_URL_STALLS => OldUrl::New,
+            Some(url) if self.active.is_some_and(|at| now.duration_since(at) < DISK_URL_TTL) => OldUrl::GoOn(url),
+            Some(url) => OldUrl::Ask(url),
+            None => OldUrl::New,
+        }
     }
 
-    /// A try on `url` broke off: it counts as a stall when no byte moved.
-    fn broke_off(&mut self, moved: bool) {
+    /// A try on `url` broke off at `now`: one that moved bytes keeps the address active, one that
+    /// moved none counts as a stall.
+    fn broke_off(&mut self, moved: bool, now: std::time::Instant) {
+        if moved {
+            self.active = Some(now);
+        }
         self.stalls = if moved { 0 } else { self.stalls + 1 };
     }
 }
@@ -1204,14 +1226,13 @@ async fn upload_to_disk(
                     progress(sent, size);
                 }) as Arc<dyn Fn(u64) + Send + Sync>
             };
-            let old = disk.usable_url(std::time::Instant::now()).map(str::to_owned);
-            let fresh = match old {
+            let fresh = match old_url_to_use(web, &disk, std::time::Instant::now()).await {
                 Some(url) => match web.disk_put(&url, &file, size, true, sent.clone()).await {
                     Ok(location) => Some(location),
                     // Broken off again: the next retry goes on at the same address, unless it
                     // moved nothing too many times.
                     Err(e) if transient(&e) => {
-                        disk.broke_off(moved.any());
+                        disk.broke_off(moved.any(), std::time::Instant::now());
                         step(disk.clone());
                         return Err(failed(e));
                     }
@@ -1230,7 +1251,7 @@ async fn upload_to_disk(
                 None => {
                     let url = web.disk_upload_url(chat, name, size, video).await.map_err(&failed)?;
                     disk.url = Some(url.clone());
-                    disk.issued = Some(std::time::Instant::now());
+                    disk.active = Some(std::time::Instant::now());
                     disk.stalls = 0;
                     step(disk.clone());
                     let moved = Arc::new(Moved::default());
@@ -1245,7 +1266,7 @@ async fn upload_to_disk(
                         Ok(location) => location,
                         Err(e) => {
                             if transient(&e) {
-                                disk.broke_off(moved.any());
+                                disk.broke_off(moved.any(), std::time::Instant::now());
                                 step(disk.clone());
                             }
                             return Err(failed(e));
@@ -1274,6 +1295,22 @@ async fn upload_to_disk(
     disk.file_id = Some(id.clone());
     step(disk);
     Ok(Uploaded::File(request_id(), wire::disk_file_info(&id, name, size)))
+}
+
+/// The Disk address of a try before to go on at, if any (see [`OldUrl`]): one quiet for long only
+/// if it answers when asked how much it has.
+async fn old_url_to_use(web: &WebClient, disk: &DiskUpload, now: std::time::Instant) -> Option<String> {
+    match disk.old_url(now) {
+        OldUrl::GoOn(url) => Some(url.to_owned()),
+        OldUrl::Ask(url) => match web.disk_offset(url).await {
+            Ok(_) => Some(url.to_owned()),
+            Err(e) => {
+                eprintln!("disk upload: the address quiet for long does not answer ({e}), a new one");
+                None
+            }
+        },
+        OldUrl::New => None,
+    }
 }
 
 /// Whether `e` may pass by itself: the connection broke or timed out, or the server answered 5xx.
@@ -1526,32 +1563,111 @@ mod tests {
         assert_eq!(carried(done, 101, Some(then)).file_id, None);
     }
 
-    /// The Disk address of a try before is used again only while it is young and moves bytes
-    /// (#70): two tries in a row that moved nothing, or half an hour, and a new one is asked for.
+    /// The Disk address of a try before is gone on at while the Disk took bytes there lately, asked
+    /// first once quiet for half an hour (#73), and left after two tries in a row that moved
+    /// nothing (#70).
     #[test]
-    fn an_old_or_stuck_disk_address_is_not_used_again() {
-        let now = std::time::Instant::now();
+    fn an_old_disk_address_is_asked_and_a_stuck_one_is_left() {
+        let issued = std::time::Instant::now();
+        let url = "https://uploader.invalid/x";
         let mut disk = DiskUpload {
-            url: Some("https://uploader.invalid/x".into()),
-            issued: Some(now),
+            url: Some(url.into()),
+            active: Some(issued),
             ..DiskUpload::default()
         };
-        assert_eq!(disk.usable_url(now), disk.url.as_deref());
-        assert_eq!(disk.usable_url(now + DISK_URL_TTL), None);
-        disk.broke_off(false);
-        assert!(disk.usable_url(now).is_some());
-        disk.broke_off(true);
-        disk.broke_off(false);
-        assert!(
-            disk.usable_url(now).is_some(),
+        assert_eq!(disk.old_url(issued), OldUrl::GoOn(url));
+        assert_eq!(disk.old_url(issued + DISK_URL_TTL), OldUrl::Ask(url));
+        // A 2 GB file at 5 Mbit/s breaks off at minute 35: half an hour counts from then.
+        let broke = issued + std::time::Duration::from_secs(35 * 60);
+        disk.broke_off(true, broke);
+        assert_eq!(
+            disk.old_url(broke + std::time::Duration::from_secs(60)),
+            OldUrl::GoOn(url)
+        );
+        assert_eq!(disk.old_url(broke + DISK_URL_TTL), OldUrl::Ask(url));
+        // A try that moved nothing keeps the time of the last bytes.
+        disk.broke_off(false, broke + DISK_URL_TTL);
+        assert_eq!(disk.old_url(broke + DISK_URL_TTL), OldUrl::Ask(url));
+        disk.broke_off(true, broke);
+        disk.broke_off(false, broke);
+        assert_eq!(
+            disk.old_url(broke),
+            OldUrl::GoOn(url),
             "a try that moved bytes starts the count again"
         );
-        disk.broke_off(false);
-        assert_eq!(disk.usable_url(now), None);
-        // An address of a run before this one (no time known) is not trusted either.
-        disk.issued = None;
-        disk.stalls = 0;
-        assert_eq!(disk.usable_url(now), None);
+        disk.broke_off(false, broke);
+        assert_eq!(disk.old_url(broke), OldUrl::New);
+        // An address with no time known is asked first.
+        (disk.active, disk.stalls) = (None, 0);
+        assert_eq!(disk.old_url(broke), OldUrl::Ask(url));
+        assert_eq!(DiskUpload::default().old_url(broke), OldUrl::New);
+    }
+
+    /// A fake Yandex Disk on a local port that answers each request with `answer`; the methods it
+    /// got go to the returned list.
+    async fn fake_disk(answer: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/upload-target/x", listener.local_addr().unwrap());
+        let methods = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = methods.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut buf = [0; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let method = String::from_utf8_lossy(&head)
+                    .split(' ')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                seen.lock().unwrap().push(method);
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        (url, methods)
+    }
+
+    /// An address quiet for long is asked once with `HEAD` and gone on at if it answers (#73); one
+    /// that refuses or does not answer gives way to a new one; a lately active one is not asked.
+    #[tokio::test]
+    async fn an_address_quiet_for_long_is_asked_first() {
+        let web = WebClient::new(Default::default(), "Mostik/test".into()).unwrap();
+        let now = std::time::Instant::now();
+        let quiet = |url: &str| DiskUpload {
+            url: Some(url.into()),
+            active: Some(now),
+            ..DiskUpload::default()
+        };
+        let later = now + DISK_URL_TTL;
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n";
+        let (url, asked) = fake_disk(ok).await;
+        assert_eq!(
+            old_url_to_use(&web, &quiet(&url), later).await.as_deref(),
+            Some(url.as_str())
+        );
+        assert_eq!(*asked.lock().unwrap(), ["HEAD"]);
+        // Lately active: gone on at with no question.
+        assert_eq!(
+            old_url_to_use(&web, &quiet(&url), now).await.as_deref(),
+            Some(url.as_str())
+        );
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let gone = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (url, asked) = fake_disk(gone).await;
+        assert_eq!(old_url_to_use(&web, &quiet(&url), later).await, None);
+        assert_eq!(*asked.lock().unwrap(), ["HEAD"]);
+        // Nobody there.
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/upload-target/x", listener.local_addr().unwrap())
+        };
+        assert_eq!(old_url_to_use(&web, &quiet(&closed), later).await, None);
     }
 
     #[test]

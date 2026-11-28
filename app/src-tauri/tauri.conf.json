@@ -51,6 +51,7 @@
       "endpoints": [
         "https://github.com/tsarev-i/Mostik/releases/latest/download/latest.json"
       ],
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }

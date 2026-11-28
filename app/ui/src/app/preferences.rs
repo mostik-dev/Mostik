@@ -528,7 +528,7 @@ pub(super) fn AddEmojiDialog() -> impl IntoView {
             <label class="field-label">{tr().emoji_upload_step}</label>
             <div class="add-emoji-upload">
                 <div class="add-emoji-preview">
-                    {move || file.get().map(|f| view! { <img src=bridge::local_file_url(&f.path) alt=""/> })}
+                    {move || file.get().map(|f| view! { <img src=bridge::local_file_url(&f) alt=""/> })}
                 </div>
                 <div>
                     <p class="muted">{tr().emoji_image_hint}</p>

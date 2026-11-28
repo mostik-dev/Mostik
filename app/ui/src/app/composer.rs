@@ -711,7 +711,7 @@ const THUMB_MAX: u64 = 20 * 1024 * 1024;
 pub(super) fn FileThumb(file: bridge::PendingFile) -> impl IntoView {
     let broken = RwSignal::new(false);
     let thumb = file.image && file.size <= THUMB_MAX;
-    let url = bridge::local_file_url(&file.path);
+    let url = bridge::local_file_url(&file);
     move || {
         if thumb && !broken.get() {
             view! { <img class="file-thumb small" src=url.clone() alt="" decoding="async" on:error=move |_| broken.set(true)/> }.into_any()

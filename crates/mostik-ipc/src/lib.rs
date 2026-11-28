@@ -117,6 +117,9 @@ pub struct PendingFile {
     pub name: String,
     pub size: u64,
     pub image: bool,
+    /// When the file was last changed, in milliseconds since the Unix epoch; none for a pasted
+    /// one, which never changes. With `size` it tells a file overwritten under the same name.
+    pub modified: Option<u64>,
 }
 
 /// How far the upload of a file of a sending has gone (`mostik://upload`).
@@ -315,12 +318,13 @@ mod tests {
                     name: "a.png".into(),
                     size: 5,
                     image: true,
+                    modified: Some(1_700_000_000_000),
                 }],
                 x: 1.5,
                 y: 2.0,
             },
             json!({
-                "files": [{ "path": "/tmp/a.png", "name": "a.png", "size": 5, "image": true }],
+                "files": [{ "path": "/tmp/a.png", "name": "a.png", "size": 5, "image": true, "modified": 1_700_000_000_000u64 }],
                 "x": 1.5, "y": 2.0,
             }),
         );

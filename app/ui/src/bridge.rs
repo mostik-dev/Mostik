@@ -646,9 +646,12 @@ pub async fn delete_custom_emoji(
     call::<cmd::DeleteCustomEmoji>(args).await
 }
 
-/// A file the user has just picked, for a preview: the backend serves only picked files.
-pub fn local_file_url(path: &str) -> String {
-    file_url(&format!("local/{path}"), None)
+/// A file the user has just picked, for a preview: the backend serves only picked files. The
+/// address changes with the file's time and size, so a picture overwritten under the same name
+/// is not shown from the cache (#74).
+pub fn local_file_url(file: &PendingFile) -> String {
+    let url = file_url(&format!("local/{}", file.path), None);
+    format!("{url}?v={}-{}", file.modified.unwrap_or(0), file.size)
 }
 
 /// Image of a custom emoji: the backend serves it from its disk cache.

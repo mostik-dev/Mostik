@@ -629,6 +629,7 @@ pub async fn keep_file(
         image: mime_guess::from_path(name)
             .first()
             .is_some_and(|m| m.type_() == "image"),
+        modified: None,
     };
     {
         let mut kept = state.kept_files.lock().map_err(|e| e.to_string())?;

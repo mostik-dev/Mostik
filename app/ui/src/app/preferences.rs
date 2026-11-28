@@ -682,7 +682,7 @@ fn ShortcutKeys(
         let Some(new) = keys::Shortcut::of(&e) else {
             return;
         };
-        // Undo and redo go by the letter of the layout, not by the key's place as `check` sees it.
+        // Undo and redo stay the message field's, also with modifiers `check` does not count (⌃⌘Z).
         if crate::compose::undo_shortcut(&e).is_some() {
             return refused.set(Some((action, keys::Refusal::System.text())));
         }

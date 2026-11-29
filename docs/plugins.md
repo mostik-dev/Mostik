@@ -74,7 +74,8 @@ command or menu item may be there only while its switch is on. A switch gives no
   `MOSTIK_NO_PLUGINS=1`): no plugin loads.
 
 Sign-out removes the plugins' storage and log; the plugins stay installed. So does signing in with
-another account than the one they are of (after a session expired, say).
+another account than the one they are of (after a session expired, say). Plugins do not run
+until Mostik knows which account it is connected as.
 
 A plugin that is off is not loaded: Mostik only checks its module's hash at start, and loads it
 when you turn it on.

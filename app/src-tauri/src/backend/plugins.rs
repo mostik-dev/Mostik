@@ -156,6 +156,9 @@ struct Inner {
     links: BTreeMap<String, VecDeque<Instant>>,
     /// Why the registry could not be read; it is kept aside, not written over.
     problem: Option<String>,
+    /// The session whose account the plugins' data were checked to be of (see `note_account`):
+    /// plugins run only in it.
+    account: Option<u64>,
 }
 
 impl Inner {
@@ -706,9 +709,12 @@ fn trimmed_log(text: &str) -> String {
     kept.iter().map(|l| format!("{l}\n")).collect()
 }
 
-/// The session ended (a sign-out or an expired session): no grant outlives it.
+/// The session ended (a sign-out or an expired session): no grant outlives it, and no plugin runs
+/// until the next account is known.
 pub(super) fn end_session(state: &AppState) {
-    lock(&state.plugins.inner).grants.clear();
+    let mut inner = lock(&state.plugins.inner);
+    inner.grants.clear();
+    inner.account = None;
 }
 
 /// At sign-out: the plugins' storage and the log go with the account's other data; the plugins
@@ -775,13 +781,17 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
     let known = read_bounded(&path, 256)
         .ok()
         .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
-    if known.as_deref() == Some(owner.as_str()) {
-        return;
+    if known.as_deref() != Some(owner.as_str()) {
+        forget_account(app).await;
+        let _files = lock(&state.plugins.files);
+        if !state.session.is_current(generation) || write_atomic(&path, owner.as_bytes()).is_err() {
+            return;
+        }
     }
-    forget_account(app).await;
+    // The data are this account's: plugins may run in this session.
     let _files = lock(&state.plugins.files);
     if state.session.is_current(generation) {
-        let _ = write_atomic(&path, owner.as_bytes());
+        lock(&state.plugins.inner).account = Some(generation);
     }
 }
 
@@ -2025,9 +2035,17 @@ async fn run(
     generation: u64,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    // The command came in session `generation`: one begun since does not run it.
+    // The command came in session `generation`: one begun since does not run it. Nor one whose
+    // account is not known to be the one the plugins' data are of (see `note_account`).
     if !state.session.is_current(generation) {
         return Err("the session ended".into());
+    }
+    if lock(&state.plugins.inner).account != Some(generation) {
+        return Err(t(
+            app,
+            "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
+            "Plugins do not run until Mostik knows your account: reconnect or sign in again".into(),
+        ));
     }
     let (plugin, permissions, settings, install, key) = {
         let mut inner = lock(&state.plugins.inner);

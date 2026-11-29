@@ -338,6 +338,9 @@ fn links_go_only_to_named_hosts_outside() {
         "http://printer.local/",
         "https://app.localhost/",
         "http://localhost.localdomain:8080/",
+        "http://127.0.0.1../",
+        "http://example..org/",
+        "https://xn--zz.example/",
         "https://yandex-\u{0441}\u{043E}.ru/",
         "https://user:pass@example.org/",
         "https://p\u{0430}ypal.com/",
@@ -561,4 +564,27 @@ fn samples_load_and_answer() {
             }
         }
     }
+}
+
+/// A module is counted before it is translated: too many exports or locals do not load.
+#[test]
+fn a_module_of_too_many_parts_does_not_load() {
+    let exports: String = (0..10_001).map(|n| format!("(export \"e{n}\" (func $f))")).collect();
+    let wat = format!("(module (func $f) {exports})");
+    let err = Runtime::default().load(&wat::parse_str(wat).unwrap()).err().unwrap();
+    assert!(matches!(err, Error::Invalid(ref e) if e.contains("exports")), "{err:?}");
+    let wat = "(module (func (local i32 i32) (local i64)) (func (param i32)))";
+    assert!(shape_ok(&wat::parse_str(wat).unwrap()).is_ok());
+    // A function of 60 000 locals in one group: a few bytes (type, function and code sections).
+    let code = [10u8, 7, 1, 5, 1, 0xE0, 0xD4, 0x03, 0x7F];
+    let module = [
+        b"\0asm".as_slice(),
+        &[1, 0, 0, 0],
+        &[1, 4, 1, 0x60, 0, 0],
+        &[3, 2, 1, 0],
+        &code,
+    ]
+    .concat();
+    let err = shape_ok(&module).err().unwrap();
+    assert!(err.contains("locals"), "{err}");
 }

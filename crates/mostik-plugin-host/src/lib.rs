@@ -39,11 +39,11 @@ pub const FUEL_PER_CALL: u64 = 2_000_000_000;
 pub const CALL_DEADLINE: Duration = Duration::from_secs(3);
 /// The most fuel given at a time, and the first slice of a call: the next ones are sized to take
 /// about [`SLICE_TIME`], so the clock is checked as often on a slow machine or a debug build.
-pub const FUEL_SLICE: u64 = 20_000_000;
+pub const FUEL_SLICE: u64 = 10_000_000;
 const FIRST_SLICE: u64 = 1_000_000;
 const SLICE_TIME: Duration = Duration::from_millis(50);
-/// How much of a call's deadline its host calls may move in all: a host that waits longer (the
-/// network) ends the call.
+/// How much of a call's deadline its history reads may move in all: a read that waits longer
+/// ends the call.
 pub const MAX_HOST_WAIT: Duration = Duration::from_secs(20);
 /// What a module may declare: room for what Go, .NET and the rest build (Go's data segments run to
 /// tens of thousands), not for a module made to make its translation slow or large.
@@ -52,9 +52,12 @@ const MAX_GLOBALS: u32 = 10_000;
 const MAX_DATA_SEGMENTS: u32 = 100_000;
 const MAX_ELEMENT_SEGMENTS: u32 = 10_000;
 const MAX_TYPES: u32 = 10_000;
+const MAX_EXPORTS: u32 = 10_000;
+const MAX_LOCALS: u32 = 50_000;
+const MAX_ALL_LOCALS: u32 = 2_000_000;
 /// The fuel a module's start function may use when an instance is made: it cannot be given in
 /// slices, and a runtime that starts itself (Go, .NET) needs a few million.
-pub const START_FUEL: u64 = 50_000_000;
+pub const START_FUEL: u64 = 20_000_000;
 /// The most memory a plugin instance may have.
 pub const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 /// The most host calls one plugin call may make.
@@ -224,18 +227,19 @@ impl Runtime {
 /// and types than [`MAX_FUNCTIONS`] and the rest, at most one table and one memory, and every
 /// section within the module.
 fn shape_ok(wasm: &[u8]) -> Result<(), String> {
+    /// An unsigned LEB128 number of `b` at `i`, within `b`.
     fn leb(b: &[u8], i: &mut usize) -> Result<u32, String> {
         let (mut value, mut shift) = (0u64, 0);
         loop {
-            let byte = *b.get(*i).ok_or("the module ends in a section header")?;
+            let byte = *b.get(*i).ok_or("the module ends in a section")?;
             *i += 1;
             value |= u64::from(byte & 0x7F) << shift;
             if byte & 0x80 == 0 {
-                return u32::try_from(value).map_err(|_| "a section is too large".into());
+                return u32::try_from(value).map_err(|_| "a number of a section is too large".into());
             }
             shift += 7;
             if shift > 28 {
-                return Err("a bad section header".into());
+                return Err("a bad number in a section".into());
             }
         }
     }
@@ -251,22 +255,59 @@ fn shape_ok(wasm: &[u8]) -> Result<(), String> {
             .checked_add(size)
             .filter(|&e| e <= wasm.len())
             .ok_or("a section runs past the module")?;
-        let mut at = i;
-        let count = |at: &mut usize| leb(wasm, at);
+        let section = &wasm[i..end];
+        let mut at = 0;
         let (what, max) = match id {
             1 => ("types", MAX_TYPES),
             3 => ("functions", MAX_FUNCTIONS),
             4 => ("tables", 1),
             5 => ("memories", 1),
             6 => ("globals", MAX_GLOBALS),
+            7 => ("exports", MAX_EXPORTS),
             9 => ("element segments", MAX_ELEMENT_SEGMENTS),
             11 => ("data segments", MAX_DATA_SEGMENTS),
             _ => ("", u32::MAX),
         };
-        if max != u32::MAX && count(&mut at)? > max {
+        if max != u32::MAX && leb(section, &mut at)? > max {
             return Err(format!("the module has more than {max} {what}"));
         }
+        if id == 10 {
+            locals_ok(section, leb)?;
+        }
         i = end;
+    }
+    Ok(())
+}
+
+/// The code section's bodies declare at most [`MAX_LOCALS`] locals each and
+/// [`MAX_ALL_LOCALS`] in all: a few bytes declare thousands, which every call of a body zeroes.
+fn locals_ok(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) -> Result<(), String> {
+    let mut at = 0;
+    let bodies = leb(section, &mut at)?;
+    let mut all: u64 = 0;
+    for _ in 0..bodies {
+        let size = leb(section, &mut at)? as usize;
+        let end = at
+            .checked_add(size)
+            .filter(|&e| e <= section.len())
+            .ok_or("a function body runs past its section")?;
+        let body = &section[at..end];
+        let mut i = 0;
+        let groups = leb(body, &mut i)?;
+        let mut locals: u64 = 0;
+        for _ in 0..groups {
+            locals += u64::from(leb(body, &mut i)?);
+            // The type of the group.
+            i += 1;
+            if locals > u64::from(MAX_LOCALS) {
+                return Err(format!("a function has more than {MAX_LOCALS} locals"));
+            }
+        }
+        all += locals;
+        if all > u64::from(MAX_ALL_LOCALS) {
+            return Err(format!("the module has more than {MAX_ALL_LOCALS} locals"));
+        }
+        at = end;
     }
     Ok(())
 }
@@ -452,16 +493,25 @@ fn host_call(mut caller: Caller<'_, State>, ptr: i32, len: i32) -> Result<i32, w
         .ok_or_else(|| wasmi::Error::new("host call outside memory"))?
         .to_vec();
     let started = Instant::now();
-    let reply = match serde_json::from_slice::<HostCall>(&request) {
-        Ok(call) => caller.data_mut().host.call(call),
-        Err(e) => HostReply::Denied {
-            reason: format!("bad host call: {e}"),
-        },
+    let (reply, waits) = match serde_json::from_slice::<HostCall>(&request) {
+        Ok(call) => {
+            // Only reading history waits for the network; the rest is the plugin's own time.
+            let waits = matches!(call, HostCall::ReadHistory { .. });
+            (caller.data_mut().host.call(call), waits)
+        }
+        Err(e) => (
+            HostReply::Denied {
+                reason: format!("bad host call: {e}"),
+            },
+            false,
+        ),
     };
     let state = caller.data_mut();
-    let more = started.elapsed().min(MAX_HOST_WAIT.saturating_sub(state.waited));
-    state.waited += more;
-    state.deadline += more;
+    if waits {
+        let more = started.elapsed().min(MAX_HOST_WAIT.saturating_sub(state.waited));
+        state.waited += more;
+        state.deadline += more;
+    }
     let mut out = serde_json::to_vec(&reply).map_err(|e| wasmi::Error::new(e.to_string()))?;
     if out.len() > MAX_MESSAGE_BYTES {
         out = serde_json::to_vec(&HostReply::Denied {
@@ -640,7 +690,11 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
         Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => return Err("a link to an IP address".into()),
         None => return Err("a link without a host".into()),
     };
-    let domain = domain.trim_end_matches('.');
+    // One trailing dot is the same host; an empty label is no host a browser reaches as named.
+    let domain = domain.strip_suffix('.').unwrap_or(&domain);
+    if domain.split('.').any(str::is_empty) || domain.parse::<std::net::IpAddr>().is_ok() {
+        return Err("a link without a proper host name".into());
+    }
     let local = [
         "localhost",
         "localdomain",
@@ -658,10 +712,13 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
     if !domain.contains('.') || local.contains(&tld) {
         return Err("a link to this machine or its network".into());
     }
-    let unicode_host = domain.split('.').any(|l| l.starts_with("xn--")).then(|| {
-        let (unicode, _) = idna::domain_to_unicode(domain);
-        unicode
-    });
+    let unicode_host = match domain.split('.').any(|l| l.starts_with("xn--")) {
+        false => None,
+        true => match idna::domain_to_unicode(domain) {
+            (unicode, Ok(())) => Some(unicode),
+            (_, Err(_)) => return Err("a host name in a broken international form".into()),
+        },
+    };
     if let Some(unicode) = &unicode_host {
         // Each label as a whole: a hyphen does not part `yandex-со`.
         if unicode.split('.').any(mostik_plugin_api::mixed_scripts) {

@@ -3086,6 +3086,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -3137,7 +3138,9 @@ dependencies = [
 name = "mostik-plugin-host"
 version = "0.8.0"
 dependencies = [
+ "base64 0.22.1",
  "idna",
+ "minisign-verify",
  "mostik-plugin-api",
  "serde",
  "serde_json",

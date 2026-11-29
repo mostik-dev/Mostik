@@ -249,6 +249,7 @@ mod tests {
                 }],
                 message_actions: vec![],
                 settings: vec![],
+                publisher: None,
             }
         }
 

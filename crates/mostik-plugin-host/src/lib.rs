@@ -180,6 +180,7 @@ impl Runtime {
                 commands: vec![],
                 message_actions: vec![],
                 settings: vec![],
+                publisher: None,
             },
             sha256,
         };
@@ -480,6 +481,27 @@ fn need(manifest: &Manifest, p: Permission) -> Result<(), String> {
     } else {
         Err(format!("the plugin has no {p:?} permission"))
     }
+}
+
+/// The ID of minisign key `publisher` as minisign prints it (16 hex digits), when it is one.
+pub fn publisher_id(publisher: &str) -> Option<String> {
+    use base64::Engine;
+    let bin = base64::engine::general_purpose::STANDARD.decode(publisher).ok()?;
+    (bin.len() == 42 && bin[..2] == *b"Ed").then(|| {
+        let mut id = [0u8; 8];
+        id.copy_from_slice(&bin[2..10]);
+        format!("{:016X}", u64::from_le_bytes(id))
+    })
+}
+
+/// Checks that `signature` (the text of a `.minisig` file) signs `wasm` by minisign key
+/// `publisher`; returns the key's ID.
+pub fn verify_publisher(wasm: &[u8], publisher: &str, signature: &str) -> Result<String, String> {
+    let key = minisign_verify::PublicKey::from_base64(publisher).map_err(|e| format!("the publisher key: {e}"))?;
+    let signature = minisign_verify::Signature::decode(signature).map_err(|e| format!("the signature: {e}"))?;
+    key.verify(wasm, &signature, false)
+        .map_err(|e| format!("the signature does not match: {e}"))?;
+    publisher_id(publisher).ok_or_else(|| "the publisher key".into())
 }
 
 /// A link a plugin may ask to open, as it will be opened and shown.

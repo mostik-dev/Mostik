@@ -96,6 +96,9 @@ pub(super) fn PrefPlugins() -> impl IntoView {
         <h3>{tr().p_plugins}</h3>
         <p class="pref-hint flush">{tr().plugins_hint}</p>
         {move || safe_mode().then(|| view! { <p class="plugin-banner">{tr().plugins_safe_mode}</p> })}
+        {move || c.plugins.with(|s| s.problem.clone()).map(|why| view! {
+            <p class="plugin-banner">{tr().plugins_unread(&why)}</p>
+        })}
         <div class="pref-actions">
             <button class="btn primary small" disabled=move || busy.get() || safe_mode() on:click=install>
                 {tr().install_plugin}
@@ -193,6 +196,9 @@ fn plugin_about(c: Ctx, p: PluginInfo, busy: RwSignal<bool>, error: RwSignal<Opt
             </label>
         </div>
         <div class="plugin-meta">{format!("{} · SHA-256 {sha}", p.id)}</div>
+        <div class="plugin-meta">
+            {p.publisher.as_deref().map_or_else(|| tr().plugin_unsigned.to_owned(), |key| tr().plugin_signed(key))}
+        </div>
         {(!p.description.is_empty()).then(|| view! { <p class="plugin-desc">{p.description.clone()}</p> })}
         {p.problem.clone().map(|why| view! { <p class="plugin-problem">{why}</p> })}
         {(!p.permissions.is_empty()).then(|| view! {

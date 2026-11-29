@@ -13,11 +13,15 @@ use crate::bridge::{self, PluginEvent};
 use crate::i18n::tr;
 
 /// Text a plugin offers for the message field of a chat or thread, shown above that field until
-/// the user inserts or hides it. Kept in memory only, never sent by itself.
+/// the user inserts or hides it, or the plugin is turned off, removed or approved anew. Kept in
+/// memory only, never sent by itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
     /// The plugin's name, as the offer is signed.
     pub plugin: String,
+    /// Which plugin, under which approval of the user, it came from.
+    pub plugin_id: String,
+    pub install: u64,
     pub chat: ChatId,
     /// The parent of the thread whose field it is for; `None` for the chat's own field.
     pub thread: Option<Timestamp>,
@@ -53,19 +57,23 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
     match ev {
         PluginEvent::Changed { state } => {
             CHANGES.with(|n| n.set(n.get() + 1));
+            c.offers.update(|list| keep_current(list, &state));
             set_plugins(c, state);
         }
         PluginEvent::Draft {
+            plugin_id,
+            install,
             plugin,
             chat_id,
             thread,
             text,
-            ..
         } => c.offers.update(|list| {
             offer(
                 list,
                 Offer {
                     plugin,
+                    plugin_id,
+                    install,
                     chat: chat_id,
                     thread,
                     text,
@@ -76,16 +84,38 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
     }
 }
 
-/// Adds `new` to the offers: it takes the place of an older one for the same field.
+/// Adds `new` to the offers: it takes the place of the same plugin's older one for the same
+/// field; another plugin's stays.
 fn offer(list: &mut Vec<Offer>, new: Offer) {
-    list.retain(|o| (&o.chat, o.thread) != (&new.chat, new.thread));
+    list.retain(|o| (&o.chat, o.thread, &o.plugin_id) != (&new.chat, new.thread, &new.plugin_id));
     list.push(new);
 }
 
-/// Takes away the offer for the field of `chat` (of its thread of `thread`).
-pub fn drop_offer(c: Ctx, chat: &ChatId, thread: Option<Timestamp>) {
-    c.offers
-        .update(|list| list.retain(|o| (&o.chat, o.thread) != (chat, thread)));
+/// Keeps only the offers of plugins that are still on under the approval they came under.
+fn keep_current(list: &mut Vec<Offer>, state: &bridge::PluginsState) {
+    list.retain(|o| {
+        state
+            .plugins
+            .iter()
+            .any(|p| p.id == o.plugin_id && p.install == o.install && p.enabled && !state.safe_mode)
+    });
+}
+
+/// Takes away `offer`.
+pub fn drop_offer(c: Ctx, offer: &Offer) {
+    c.offers.update(|list| list.retain(|o| o != offer));
+}
+
+/// What the field holds after `offer` goes in after its `field`: an offer that would make the
+/// field start with a `/command` gets a second `/`, so it goes as the text it shows instead of
+/// running a plugin (perhaps another one, with rights the offering plugin lacks).
+pub fn with_offer(field: &str, offer: &str) -> String {
+    let joined = crate::text_edit::append_text(field, offer);
+    if matches!(slash(field), Slash::Text) && matches!(slash(&joined), Slash::Command(_)) {
+        let at = field.len() + (joined.len() - field.len() - offer.len()) + (offer.len() - offer.trim_start().len());
+        return format!("{}/{}", &joined[..at], &joined[at..]);
+    }
+    joined
 }
 
 /// What a message that starts with `/` is.
@@ -128,6 +158,8 @@ mod tests {
     fn at(chat: &str, thread: Option<Timestamp>, text: &str) -> Offer {
         Offer {
             plugin: "Echo".into(),
+            plugin_id: "org.example.echo".into(),
+            install: 1,
             chat: ChatId(chat.into()),
             thread,
             text: text.into(),
@@ -141,8 +173,61 @@ mod tests {
         offer(&mut list, at("dev", Some(7), "in the thread"));
         offer(&mut list, at("general", None, "elsewhere"));
         offer(&mut list, at("dev", None, "two"));
+        // Another plugin's offer for the same field does not take the place of this one's.
+        offer(
+            &mut list,
+            Offer {
+                plugin_id: "org.example.other".into(),
+                ..at("dev", None, "other")
+            },
+        );
         let texts: Vec<&str> = list.iter().map(|o| o.text.as_str()).collect();
-        assert_eq!(texts, ["in the thread", "elsewhere", "two"]);
+        assert_eq!(texts, ["in the thread", "elsewhere", "two", "other"]);
+    }
+
+    #[test]
+    fn offers_go_with_their_plugin() {
+        let info = |install: u64, enabled: bool| bridge::PluginInfo {
+            id: "org.example.echo".into(),
+            name: "Echo".into(),
+            version: "1".into(),
+            description: String::new(),
+            sha256: String::new(),
+            publisher: None,
+            install,
+            permissions: vec![],
+            commands: vec![],
+            message_actions: vec![],
+            enabled,
+            grants: vec![],
+            problem: None,
+            settings: vec![],
+        };
+        let state = |plugins| bridge::PluginsState {
+            safe_mode: false,
+            problem: None,
+            plugins,
+        };
+        let mut list = vec![at("dev", None, "one")];
+        keep_current(&mut list, &state(vec![info(1, true)]));
+        assert_eq!(list.len(), 1);
+        // Turned off, approved anew, removed: the offer goes.
+        for s in [state(vec![info(1, false)]), state(vec![info(2, true)]), state(vec![])] {
+            let mut list = vec![at("dev", None, "one")];
+            keep_current(&mut list, &s);
+            assert!(list.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_offer_never_becomes_a_command() {
+        assert_eq!(with_offer("", "/probe"), "//probe");
+        assert_eq!(with_offer("  ", " /probe x"), "   //probe x");
+        assert_eq!(with_offer("hi", "/probe"), "hi /probe");
+        assert_eq!(with_offer("", "plain"), "plain");
+        // The user's own command stays theirs.
+        assert_eq!(with_offer("/echo", "text"), "/echo text");
+        assert_eq!(slash(&with_offer("", "/probe")), Slash::Escaped("/probe"));
     }
 
     #[test]

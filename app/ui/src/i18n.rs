@@ -553,6 +553,7 @@ pub struct Tr {
     pub plugin_on: &'static str,
     pub remove_plugin: &'static str,
     pub plugin_can: &'static str,
+    pub plugin_unsigned: &'static str,
     pub plugin_commands: &'static str,
     pub plugin_actions: &'static str,
     pub plugin_chat_access: &'static str,
@@ -1072,6 +1073,7 @@ pub static RU: Tr = Tr {
     plugin_on: "Включён",
     remove_plugin: "Удалить",
     plugin_can: "Плагин может:",
+    plugin_unsigned: "Не подписан: издатель не проверен",
     plugin_commands: "Команды",
     plugin_actions: "В меню сообщения",
     plugin_chat_access: "Доступ к чатам",
@@ -1591,6 +1593,7 @@ pub static EN: Tr = Tr {
     plugin_on: "On",
     remove_plugin: "Remove",
     plugin_can: "The plugin can:",
+    plugin_unsigned: "Not signed: the publisher is not verified",
     plugin_commands: "Commands",
     plugin_actions: "In the message menu",
     plugin_chat_access: "Chat access",
@@ -2311,6 +2314,39 @@ impl Tr {
         }
     }
 
+    /// The publisher of a signed plugin: its key's ID.
+    pub fn plugin_signed(&self, key: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Подписан ключом издателя {key}"),
+            Lang::En => format!("Signed by the publisher's key {key}"),
+        }
+    }
+
+    /// The list of plugins did not read.
+    pub fn plugins_unread(&self, why: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Список установленных плагинов не читается, они не загружены: {why}"),
+            Lang::En => format!("The list of installed plugins does not read, so none is loaded: {why}"),
+        }
+    }
+
+    /// How long a text a plugin offers is: characters and lines.
+    pub fn offer_size(&self, chars: usize, lines: usize) -> String {
+        let (n, l) = (chars as u32, lines as u32);
+        match self.lang {
+            Lang::Ru => format!(
+                "{n} {}, {l} {}",
+                ru_plural(n, "символ", "символа", "символов"),
+                ru_plural(l, "строка", "строки", "строк")
+            ),
+            Lang::En => format!(
+                "{n} character{}, {l} line{}",
+                if n == 1 { "" } else { "s" },
+                if l == 1 { "" } else { "s" }
+            ),
+        }
+    }
+
     /// A plugin's notice: always named as a plugin's, never as the app's own.
     pub fn plugin_notice(&self, plugin: &str, text: &str) -> String {
         match self.lang {
@@ -2478,6 +2514,8 @@ mod tests {
         assert_eq!(EN.plugin_outcome("denied"), "denied");
         assert_eq!(RU.plugin_offers("Echo"), "Плагин «Echo» предлагает текст:");
         assert_eq!(EN.plugin_notice("Echo", "done"), "Plugin “Echo”: done");
+        assert_eq!(RU.offer_size(21, 3), "21 символ, 3 строки");
+        assert_eq!(EN.offer_size(1, 1), "1 character, 1 line");
         assert_eq!(
             EN.plugin_is_off("Echo", "echo"),
             "Plugin Echo is off, so /echo did not run. To send the text as it is, start it with //"
@@ -2488,6 +2526,7 @@ mod tests {
                 t.p_plugins,
                 t.plugins_hint,
                 t.plugins_safe_mode,
+                t.plugin_unsigned,
                 t.plugin_no_grants,
                 t.plugin_log_hint,
                 t.plugins_not_known,

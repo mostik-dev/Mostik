@@ -235,6 +235,8 @@ mod tests {
             version: "1.0".into(),
             description: String::new(),
             sha256: "00".into(),
+            publisher: None,
+            install: 1,
             permissions: vec![Permission::Commands],
             commands: commands
                 .iter()
@@ -252,6 +254,7 @@ mod tests {
             problem: None,
         };
         let mut state = PluginsState {
+            problem: None,
             safe_mode: false,
             plugins: vec![plugin("one", true, &["echo", "time"]), plugin("two", false, &["ech"])],
         };

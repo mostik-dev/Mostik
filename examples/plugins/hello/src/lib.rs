@@ -51,6 +51,9 @@ impl Plugin for Hello {
                     default: true,
                 },
             ],
+            // A published plugin names its minisign key here and ships `<file>.minisig` with
+            // the module (see docs/plugins.md); the example is unsigned.
+            publisher: None,
         }
     }
 

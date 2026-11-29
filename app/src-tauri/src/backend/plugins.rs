@@ -8,9 +8,14 @@
 //! link opens only once the user agrees in another such window. Chats are readable only after the
 //! user grants them, for a few hours at most; grants live in memory and end with the session.
 //!
+//! Every approval has a number ([`Record::install`]): a run, a grant and what a run brings back
+//! count only while the plugin still has the approval they began under, so a plugin replaced,
+//! turned off and on, or removed meanwhile gets nothing of the old one's. Operations that change
+//! plugins go one at a time.
+//!
 //! On disk, in the app data dir: `plugins/registry.json` (what is installed and approved, by the
-//! module's SHA-256), `plugins/<id>/plugin.wasm`, `plugins/<id>/storage.json` and
-//! `plugins/audit.jsonl`, a log of what plugins did, never a text of a message.
+//! module's SHA-256), a directory per plugin named by the hash of its ID with `plugin.wasm` and
+//! `storage.json`, and `plugins/audit.jsonl`, a log of what plugins did, never a text of a message.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -32,6 +37,7 @@ use mostik_plugin_host::{Plugin, PluginStorage, Runtime, checked_effects};
 use mostik_yandex::clock;
 use mostik_yandex::convert;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::{AppState, Live, english, live};
@@ -41,9 +47,14 @@ pub const PLUGINS_EVENT: &str = "mostik://plugins";
 
 const DIR: &str = "plugins";
 const REGISTRY: &str = "registry.json";
+/// The version of the registry's format this Mostik writes and reads: a newer one is not taken for
+/// an empty registry (that would drop every plugin and the next write would make it so).
+const REGISTRY_VERSION: u32 = 1;
 const MODULE: &str = "plugin.wasm";
 const STORAGE: &str = "storage.json";
 const AUDIT: &str = "audit.jsonl";
+/// The largest signature file read next to a module.
+const MAX_SIGNATURE_BYTES: u64 = 4096;
 
 /// How many plugin runs may go at once, of all plugins together.
 const MAX_RUNNING: usize = 2;
@@ -75,15 +86,24 @@ struct Record {
     permissions: Vec<Permission>,
     enabled: bool,
     installed_ms: u64,
-    /// The name and commands of the approved module, for when it does not load (in safe mode, say):
-    /// its commands are still not sent as text.
+    /// The name, version and commands of the approved module, for when it does not load (in safe
+    /// mode, say): its commands are still not sent as text.
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    version: String,
     #[serde(default)]
     commands: Vec<CommandDecl>,
     /// The switches of the plugin's section of Preferences the user changed.
     #[serde(default)]
     settings: BTreeMap<String, bool>,
+    /// The publisher's minisign key, from the first install of a signed module on: only a module
+    /// signed by it replaces this one.
+    #[serde(default)]
+    publisher: Option<String>,
+    /// The number of the approval: given anew by every install, update and turning on.
+    #[serde(default)]
+    install: u64,
 }
 
 struct Entry {
@@ -102,6 +122,8 @@ struct Grant {
     until_ms: u64,
     /// The session it was given in: a sign-out or an expired session ends it.
     generation: u64,
+    /// The approval of the plugin it was given to: a new one ends it.
+    install: u64,
     /// Messages read so far.
     read: u32,
 }
@@ -113,6 +135,27 @@ struct Inner {
     grants: BTreeMap<String, Vec<Grant>>,
     runs: BTreeMap<String, VecDeque<Instant>>,
     links: BTreeMap<String, VecDeque<Instant>>,
+    /// Why the registry could not be read; it is kept aside, not written over.
+    problem: Option<String>,
+}
+
+impl Inner {
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        self.plugins.iter().find(|e| e.record.id == id)
+    }
+
+    /// The approval a run, a grant or an answer began under is still the plugin's: it is enabled
+    /// and has not been approved anew since.
+    fn current(&self, id: &str, install: u64) -> Option<&Entry> {
+        self.entry(id)
+            .filter(|e| e.record.enabled && e.record.install == install)
+    }
+
+    /// A number for a new approval, greater than any so far.
+    fn next_install(&self) -> u64 {
+        let last = self.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
+        clock::now_ms().max(last + 1)
+    }
 }
 
 /// Plugin state that outlives connections.
@@ -127,6 +170,9 @@ pub struct State {
     runs: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Runs of all plugins at once: each holds a thread and up to 32 MB.
     slots: Arc<tokio::sync::Semaphore>,
+    /// Held by an operation that changes plugins (install, turning on or off, removal, grants),
+    /// windows of the system included: they go one at a time.
+    lifecycle: tokio::sync::Mutex<()>,
     /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
     safe_mode: bool,
 }
@@ -141,6 +187,7 @@ impl Default for State {
             files: StdMutex::default(),
             runs: StdMutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
+            lifecycle: tokio::sync::Mutex::default(),
             safe_mode,
         }
     }
@@ -150,15 +197,29 @@ fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The plugins directory, made private to the user.
-fn dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join(DIR);
+/// A private directory: only the user may read it.
+fn private_dir(dir: &Path) -> Result<(), String> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir).map_err(|e| e.to_string())?;
+    builder.create(dir).map_err(|e| e.to_string())
+}
+
+/// The plugins directory, made private to the user.
+fn dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join(DIR);
+    private_dir(&dir)?;
     Ok(dir)
+}
+
+/// The directory of plugin `id` under `base`: named by the hash of the ID, so no ID, however it
+/// is spelled, is a name the file system treats specially (`con`, a trailing dot, `..`) or shares
+/// with another.
+fn plugin_dir(base: &Path, id: &str) -> PathBuf {
+    let hash = Sha256::digest(id.as_bytes());
+    let name: String = hash.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    base.join(name)
 }
 
 /// Writes `bytes` to `path` through a temporary file of its own, so a crash leaves the old file or
@@ -171,15 +232,40 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// The registry as it is written.
+#[derive(Serialize, Deserialize)]
+struct RegistryFile {
+    version: u32,
+    plugins: Vec<Record>,
+}
+
 fn save_registry(app: &AppHandle, inner: &Inner) -> Result<(), String> {
-    let records: Vec<&Record> = inner.plugins.iter().map(|e| &e.record).collect();
-    let json = serde_json::to_vec_pretty(&records).map_err(|e| e.to_string())?;
+    let file = RegistryFile {
+        version: REGISTRY_VERSION,
+        plugins: inner.plugins.iter().map(|e| e.record.clone()).collect(),
+    };
+    let json = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
     write_atomic(&dir(app)?.join(REGISTRY), &json)
+}
+
+/// The records of the registry file `bytes`: the versioned file, or the plain list the first
+/// builds wrote. `Err` for anything else, a newer version included.
+fn parse_registry(bytes: &[u8]) -> Result<Vec<Record>, String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if value.is_array() {
+        return serde_json::from_value(value).map_err(|e| e.to_string());
+    }
+    let file: RegistryFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    if file.version > REGISTRY_VERSION {
+        return Err(format!("written by a newer Mostik (format {})", file.version));
+    }
+    Ok(file.plugins)
 }
 
 /// Reads the registry and loads the modules once, on the first use: a module must be the approved
 /// one and ask for the approved permissions, or it stays off with the reason shown. In safe mode
-/// only the records are read, so they can be turned off or removed, and no module runs.
+/// only the records are read, so they can be turned off or removed, and no module runs. A registry
+/// that does not read is moved aside, kept, and named in Preferences, never taken for an empty one.
 async fn ensure_loaded(app: &AppHandle) {
     let state = app.state::<AppState>();
     let plugins = &state.plugins;
@@ -190,13 +276,26 @@ async fn ensure_loaded(app: &AppHandle) {
     let runtime = plugins.runtime.clone();
     let safe_mode = plugins.safe_mode;
     let loaded = tauri::async_runtime::spawn_blocking(move || {
-        let records: Vec<Record> = std::fs::read(dir.join(REGISTRY))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        records
+        let path = dir.join(REGISTRY);
+        let (records, problem) = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (vec![], None),
+            Err(e) => (vec![], Some(format!("registry.json: {e}"))),
+            Ok(bytes) => match parse_registry(&bytes) {
+                Ok(records) => (records, None),
+                Err(e) => {
+                    let aside = dir.join(format!("{REGISTRY}.unread-{}", clock::now_ms()));
+                    let _ = std::fs::rename(&path, &aside);
+                    (
+                        vec![],
+                        Some(format!("registry.json ({e}) is kept as {}", aside.display())),
+                    )
+                }
+            },
+        };
+        let entries = records
             .into_iter()
             .map(|record| {
+                migrate_dir(&dir, &record.id);
                 if safe_mode {
                     Entry {
                         record,
@@ -207,32 +306,58 @@ async fn ensure_loaded(app: &AppHandle) {
                     load_entry(&runtime, &dir, record)
                 }
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (entries, problem)
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    let (entries, problem) = loaded.unwrap_or_else(|e| (vec![], Some(e.to_string())));
     let mut inner = lock(&plugins.inner);
     if !inner.loaded {
-        inner.plugins = loaded;
+        inner.plugins = entries;
+        inner.problem = problem;
         inner.loaded = true;
     }
 }
 
+/// The first builds kept a plugin in `plugins/<id>/`: moved to its hashed directory.
+fn migrate_dir(base: &Path, id: &str) {
+    let old = base.join(id);
+    let new = plugin_dir(base, id);
+    if mostik_plugin_api::id_ok(id) && old.is_dir() && !new.exists() {
+        let _ = std::fs::rename(old, new);
+    }
+}
+
+/// A record's module, loaded only when it is the approved one: the file's hash is checked before
+/// any of its code runs.
 fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record) -> Entry {
-    if !id_ok(&record.id) {
+    let problem = |record: Record, why: String| {
+        let mut record = record;
         record.enabled = false;
-        return Entry {
+        Entry {
             record,
             plugin: None,
-            problem: Some("a bad plugin id in the registry".into()),
-        };
+            problem: Some(why),
+        }
+    };
+    if !mostik_plugin_api::id_ok(&record.id) {
+        return problem(record, "a bad plugin id in the registry".into());
     }
-    let loaded = std::fs::read(dir.join(&record.id).join(MODULE))
-        .map_err(|e| e.to_string())
-        .and_then(|wasm| runtime.load(&wasm).map_err(|e| e.to_string()));
-    let (plugin, problem) = match loaded {
-        Err(e) => (None, Some(e)),
-        Ok(p) if p.sha256 != record.sha256 => (Some(p), Some("the module file changed since it was approved".into())),
+    let path = plugin_dir(dir, &record.id).join(MODULE);
+    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > limits::MAX_MODULE_BYTES as u64);
+    let wasm = match std::fs::read(&path) {
+        Ok(_) if too_big => return problem(record, "the module file changed since it was approved".into()),
+        Ok(wasm) => wasm,
+        Err(e) => return problem(record, e.to_string()),
+    };
+    if sha256_hex(&wasm) != record.sha256 {
+        return problem(
+            record,
+            "the module file changed since it was approved: install the plugin again".into(),
+        );
+    }
+    let (plugin, problem) = match runtime.load(&wasm) {
+        Err(e) => (None, Some(e.to_string())),
         Ok(p) if p.manifest.id != record.id => (None, Some("the module is another plugin".into())),
         Ok(p) if sorted(&p.manifest.permissions) != sorted(&record.permissions) => (
             Some(p),
@@ -240,6 +365,7 @@ fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record) -> Entry {
         ),
         Ok(p) => {
             record.name.clone_from(&p.manifest.name);
+            record.version.clone_from(&p.manifest.version);
             record.commands.clone_from(&p.manifest.commands);
             (Some(p), None)
         }
@@ -254,14 +380,8 @@ fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record) -> Entry {
     }
 }
 
-/// A plugin ID as a manifest has it: lowercase letters, digits, `.` and `-`, starting with a
-/// letter, so it is a directory name of its own and never `..`.
-fn id_ok(id: &str) -> bool {
-    (3..=limits::MAX_ID).contains(&id.len())
-        && id.starts_with(|c: char| c.is_ascii_lowercase())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn sorted(p: &[Permission]) -> Vec<Permission> {
@@ -278,6 +398,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let now = Instant::now();
     PluginsState {
         safe_mode: state.plugins.safe_mode,
+        problem: inner.problem.clone(),
         plugins: inner
             .plugins
             .iter()
@@ -290,9 +411,11 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         .map(|m| m.name.clone())
                         .or_else(|| Some(e.record.name.clone()).filter(|n| !n.is_empty()))
                         .unwrap_or_else(|| e.record.id.clone()),
-                    version: m.map(|m| m.version.clone()).unwrap_or_default(),
+                    version: m.map_or_else(|| e.record.version.clone(), |m| m.version.clone()),
                     description: m.map(|m| m.description.clone()).unwrap_or_default(),
                     sha256: e.record.sha256.clone(),
+                    publisher: e.record.publisher.as_deref().and_then(mostik_plugin_host::publisher_id),
+                    install: e.record.install,
                     permissions: e.record.permissions.clone(),
                     commands: approved.map_or_else(|| e.record.commands.clone(), |m| m.commands.clone()),
                     message_actions: m.map(|m| m.message_actions.clone()).unwrap_or_default(),
@@ -302,7 +425,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         .get(&e.record.id)
                         .into_iter()
                         .flatten()
-                        .filter(|g| alive(g, now, generation))
+                        .filter(|g| alive(g, now, generation, e.record.install))
                         .map(|g| ChatGrant {
                             chat_id: ChatId(g.chat.clone()),
                             title: g.title.clone(),
@@ -336,8 +459,9 @@ fn approved_manifest(e: &Entry) -> Option<&Manifest> {
     e.plugin.as_ref().map(|p| &p.manifest).filter(|_| e.problem.is_none())
 }
 
-fn alive(g: &Grant, now: Instant, generation: u64) -> bool {
-    g.until > now && g.generation == generation
+/// A grant is alive until its time, within the session and the plugin's approval it was given in.
+fn alive(g: &Grant, now: Instant, generation: u64, install: u64) -> bool {
+    g.until > now && g.generation == generation && g.install == install
 }
 
 fn changed(app: &AppHandle) -> PluginsState {
@@ -418,6 +542,45 @@ async fn confirm(app: &AppHandle, title: String, message: String, ok: String) ->
     rx.await.unwrap_or(false)
 }
 
+/// What the user picked in a window of [`choose`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    First,
+    Second,
+    Cancel,
+}
+
+/// Asks the user in a window of the system with two answers and "Cancel"; closing it cancels.
+async fn choose(app: &AppHandle, title: String, message: String, first: String, second: String) -> Choice {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+    let cancel = t(app, "Отмена".into(), "Cancel".into());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            first.clone(),
+            second.clone(),
+            cancel,
+        ));
+    if let Some(main) = app.get_webview_window("main") {
+        dialog = dialog.parent(&main);
+    }
+    dialog.show_with_result(move |result| {
+        let choice = match result {
+            MessageDialogResult::Yes => Choice::First,
+            MessageDialogResult::No => Choice::Second,
+            MessageDialogResult::Custom(label) if label == first => Choice::First,
+            MessageDialogResult::Custom(label) if label == second => Choice::Second,
+            _ => Choice::Cancel,
+        };
+        let _ = tx.send(choice);
+    });
+    rx.await.unwrap_or(Choice::Cancel)
+}
+
 fn permission_text(app: &AppHandle, p: Permission) -> String {
     let (ru, en) = match p {
         Permission::Commands => (
@@ -446,11 +609,12 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
     t(app, ru.into(), en.into())
 }
 
-/// The consent text for installing or turning on `m`, a module with hash `sha256`. What Mostik
-/// vouches for comes first: what the plugin will be able to do and the warnings about it, then
-/// the sandbox; the plugin's own words (name, version, description) last, each on one line and
-/// the description cut short, so they cannot push the permissions out of sight.
-fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str) -> String {
+/// The consent text for installing or turning on `m`, a module with hash `sha256`, signed by the
+/// key with ID `signed` if it is. What Mostik vouches for comes first: what the plugin will be
+/// able to do and the warnings about it, then the sandbox and the publisher; the plugin's own
+/// words (name, version, description) last, each on one line and the description cut short, so
+/// they cannot push the permissions out of sight.
+fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str, signed: Option<&str>) -> String {
     let mut lines = vec![t(app, "Плагин сможет:".into(), "The plugin will be able to:".into())];
     for p in &m.permissions {
         lines.push(format!("• {}", permission_text(app, *p)));
@@ -472,6 +636,18 @@ fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str) -> String {
          It sends nothing by itself."
             .into(),
     ));
+    lines.push(match signed {
+        Some(key) => t(
+            app,
+            format!("Подписан ключом издателя {key}."),
+            format!("Signed by the publisher's key {key}."),
+        ),
+        None => t(
+            app,
+            "Не подписан: кто его выпустил, Мостик проверить не может.".into(),
+            "Not signed: Mostik cannot tell who made it.".into(),
+        ),
+    });
     lines.push(String::new());
     lines.push(t(
         app,
@@ -585,12 +761,17 @@ pub async fn plugins(app: AppHandle) -> Result<Out<cmd::Plugins>, String> {
 }
 
 /// Installs a plugin from a `.wasm` file the user picks in the system's file dialog, after they
-/// approve its permissions; the same ID replaces the installed one, keeping its storage.
+/// approve its permissions. A module whose manifest names a publisher needs its signature
+/// (`<file>.minisig`) by that key. The same ID replaces the installed plugin, and only a module of
+/// the same publisher replaces a signed one; its data go over only when the user says so, or when
+/// the same publisher signed both.
 #[tauri::command]
 pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, String> {
     use tauri_plugin_dialog::DialogExt;
     refuse_in_safe_mode(&app)?;
     ensure_loaded(&app).await;
+    let state = app.state::<AppState>();
+    let _one = one_at_a_time(&app, &state)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -610,68 +791,251 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         ));
     }
     let wasm = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let runtime = app.state::<AppState>().plugins.runtime.clone();
+    let signature = read_signature(&path);
+    // The module runs here only for its manifest, in the sandbox with nothing to ask for.
+    let runtime = state.plugins.runtime.clone();
     let bytes = wasm.clone();
     let plugin = tauri::async_runtime::spawn_blocking(move || runtime.load(&bytes))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| load_error(&app, e))?;
     let m = plugin.manifest.clone();
-    let clash = {
-        let state = app.state::<AppState>();
-        let inner = lock(&state.plugins.inner);
-        command_clash(&inner, &m)
+    let signed = match &m.publisher {
+        None => None,
+        Some(key) => {
+            let Some(signature) = &signature else {
+                return Err(t(
+                    &app,
+                    format!(
+                        "Плагин подписан, но рядом с файлом нет подписи {}.minisig",
+                        file_name(&path)
+                    ),
+                    format!(
+                        "The plugin is signed, but there is no signature {}.minisig next to the file",
+                        file_name(&path)
+                    ),
+                ));
+            };
+            let id = mostik_plugin_host::verify_publisher(&wasm, key, signature).map_err(|e| {
+                t(
+                    &app,
+                    format!("Подпись плагина не подтверждается: {e}"),
+                    format!("The plugin's signature does not verify: {e}"),
+                )
+            })?;
+            Some(id)
+        }
     };
-    if let Some(clash) = clash {
+    let installed = {
+        let inner = lock(&state.plugins.inner);
+        inner.problem_refuses(&app)?;
+        if let Some(clash) = command_clash(&inner, &m) {
+            return Err(t(
+                &app,
+                format!("Команду /{clash} уже выполняет другой плагин"),
+                format!("Another plugin already runs /{clash}"),
+            ));
+        }
+        inner.entry(&m.id).map(|e| e.record.clone())
+    };
+    // A signed plugin is replaced only by its publisher.
+    if let Some(key) = installed.as_ref().and_then(|r| r.publisher.as_ref())
+        && m.publisher.as_ref() != Some(key)
+    {
         return Err(t(
             &app,
-            format!("Команду /{clash} уже выполняет другой плагин"),
-            format!("Another plugin already runs /{clash}"),
+            format!(
+                "Плагин {} уже установлен от другого издателя: этот файл подписан не его ключом. Чтобы \
+                 поставить этот файл, сначала удалите установленный плагин (его данные удалятся).",
+                m.id
+            ),
+            format!(
+                "Plugin {} is installed from another publisher: this file is not signed by its key. To \
+                 install this file, remove the installed plugin first (its data will be removed).",
+                m.id
+            ),
         ));
     }
-    let title = t(&app, "Установить плагин?".into(), "Install the plugin?".into());
-    let ok = t(&app, "Установить".into(), "Install".into());
-    if !confirm(&app, title, consent_text(&app, &m, &plugin.sha256), ok).await {
-        audit(&app, &m.id, "install", None, "cancelled");
-        return Ok(snapshot(&app));
+    let mut text = consent_text(&app, &m, &plugin.sha256, signed.as_deref());
+    let keep_data = match &installed {
+        None => {
+            let title = t(&app, "Установить плагин?".into(), "Install the plugin?".into());
+            let ok = t(&app, "Установить".into(), "Install".into());
+            if !confirm(&app, title, text, ok).await {
+                audit(&app, &m.id, "install", None, "cancelled");
+                return Ok(snapshot(&app));
+            }
+            false
+        }
+        Some(old) => {
+            text = format!("{}\n\n{text}", replacement_text(&app, old, &m));
+            let title = t(&app, "Обновить плагин?".into(), "Update the plugin?".into());
+            if old.publisher.is_some() {
+                // The same publisher signed both: its data go over, as an app's do on update.
+                text += &t(
+                    &app,
+                    "\n\nДанные плагина сохранятся: новый файл подписан тем же издателем.".into(),
+                    "\n\nThe plugin's data stay: the new file is signed by the same publisher.".into(),
+                );
+                let ok = t(&app, "Обновить".into(), "Update".into());
+                if !confirm(&app, title, text, ok).await {
+                    audit(&app, &m.id, "install", None, "cancelled");
+                    return Ok(snapshot(&app));
+                }
+                true
+            } else {
+                text += &t(
+                    &app,
+                    "\n\nУстановленный плагин не подписан, поэтому Мостик не может проверить, что новый файл \
+                     от того же автора. Если оставить данные, новый модуль получит всё, что накопил прежний."
+                        .into(),
+                    "\n\nThe installed plugin is not signed, so Mostik cannot tell the new file comes from the \
+                     same author. If its data stay, the new module gets everything the old one kept."
+                        .into(),
+                );
+                let keep = t(&app, "Обновить с данными".into(), "Update with its data".into());
+                let erase = t(&app, "Обновить без данных".into(), "Update without its data".into());
+                match choose(&app, title, text, keep, erase).await {
+                    Choice::First => true,
+                    Choice::Second => false,
+                    Choice::Cancel => {
+                        audit(&app, &m.id, "install", None, "cancelled");
+                        return Ok(snapshot(&app));
+                    }
+                }
+            }
+        }
+    };
+    let base = dir(&app)?;
+    let plugin_dir = plugin_dir(&base, &m.id);
+    let mut inner = lock(&state.plugins.inner);
+    // What the window showed is still what is installed (operations go one at a time; this is
+    // what a sign-out meanwhile would change).
+    if inner.entry(&m.id).map(|e| &e.record) != installed.as_ref() {
+        return Err(t(
+            &app,
+            "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
+            "The plugins changed while the window was open: try again".into(),
+        ));
     }
-    let plugin_dir = dir(&app)?.join(&m.id);
-    std::fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
+    private_dir(&plugin_dir)?;
     write_atomic(&plugin_dir.join(MODULE), &wasm)?;
-    {
-        let state = app.state::<AppState>();
-        let mut inner = lock(&state.plugins.inner);
-        // A new build of an installed plugin keeps the switches the user set.
-        let settings = inner
-            .plugins
-            .iter()
-            .find(|e| e.record.id == m.id)
-            .map(|e| e.record.settings.clone())
-            .unwrap_or_default();
-        let record = Record {
-            id: m.id.clone(),
-            sha256: plugin.sha256.clone(),
-            permissions: m.permissions.clone(),
-            enabled: true,
-            installed_ms: clock::now_ms(),
-            name: m.name.clone(),
-            commands: m.commands.clone(),
-            settings,
-        };
-        inner.plugins.retain(|e| e.record.id != m.id);
-        inner.grants.remove(&m.id);
-        inner.plugins.push(Entry {
-            record,
-            plugin: Some(plugin),
-            problem: None,
-        });
-        save_registry(&app, &inner)?;
+    if !keep_data {
+        let _files = lock(&state.plugins.files);
+        let _ = std::fs::remove_file(plugin_dir.join(STORAGE));
     }
+    let record = Record {
+        id: m.id.clone(),
+        sha256: plugin.sha256.clone(),
+        permissions: m.permissions.clone(),
+        enabled: true,
+        installed_ms: clock::now_ms(),
+        name: m.name.clone(),
+        version: m.version.clone(),
+        commands: m.commands.clone(),
+        // The user's own switches stay with a new build.
+        settings: installed.as_ref().map(|r| r.settings.clone()).unwrap_or_default(),
+        publisher: m.publisher.clone(),
+        install: inner.next_install(),
+    };
+    inner.plugins.retain(|e| e.record.id != m.id);
+    inner.grants.remove(&m.id);
+    inner.plugins.push(Entry {
+        record,
+        plugin: Some(plugin),
+        problem: None,
+    });
+    save_registry(&app, &inner)?;
+    drop(inner);
     audit(&app, &m.id, "install", None, "ok");
     Ok(changed(&app))
 }
 
-/// Turns a plugin off, or on after the user approves its permissions again.
+/// The text of the signature file next to module `path` (`<file>.minisig`), when there is one.
+fn read_signature(path: &Path) -> Option<String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".minisig");
+    let sig = PathBuf::from(name);
+    let small = std::fs::metadata(&sig).is_ok_and(|m| m.is_file() && m.len() <= MAX_SIGNATURE_BYTES);
+    small.then(|| std::fs::read_to_string(&sig).ok()).flatten()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What an update changes, for its window: the version, and the permissions it adds.
+fn replacement_text(app: &AppHandle, old: &Record, m: &Manifest) -> String {
+    let mut lines = vec![t(
+        app,
+        format!(
+            "Заменяет установленный «{}» {} версией {}.",
+            old.name, old.version, m.version
+        ),
+        format!(
+            "Replaces the installed “{}” {} with version {}.",
+            old.name, old.version, m.version
+        ),
+    )];
+    if older(&m.version, &old.version) {
+        lines.push(t(
+            app,
+            "⚠ Это более старая версия, чем установлена.".into(),
+            "⚠ This is an older version than the installed one.".into(),
+        ));
+    }
+    let new: Vec<String> = m
+        .permissions
+        .iter()
+        .filter(|p| !old.permissions.contains(p))
+        .map(|p| format!("• {}", permission_text(app, *p)))
+        .collect();
+    if !new.is_empty() {
+        lines.push(t(app, "Новые права:".into(), "New permissions:".into()));
+        lines.extend(new);
+    }
+    lines.join("\n")
+}
+
+/// Whether version `a` comes before `b`, by their dotted numbers (`1.10` after `1.9`); versions
+/// that are not numbers are not compared.
+fn older(a: &str, b: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> { v.split(['.', '-', '+']).take(3).map(|p| p.parse().ok()).collect() };
+    match (parse(a), parse(b)) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
+}
+
+/// The operation that changes plugins now: one at a time, so its window shows what it will do.
+fn one_at_a_time<'a>(app: &AppHandle, state: &'a AppState) -> Result<tokio::sync::MutexGuard<'a, ()>, String> {
+    state.plugins.lifecycle.try_lock().map_err(|_| {
+        t(
+            app,
+            "Сначала закончите с другим окном плагинов".into(),
+            "Finish with the other window of the plugins first".into(),
+        )
+    })
+}
+
+impl Inner {
+    /// A registry that did not read refuses changes: they would write over what it had.
+    fn problem_refuses(&self, app: &AppHandle) -> Result<(), String> {
+        match &self.problem {
+            Some(problem) => Err(t(
+                app,
+                format!("Список плагинов не читается, менять его нельзя: {problem}"),
+                format!("The list of plugins does not read, so it cannot change: {problem}"),
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Turns a plugin off, or on after the user approves its permissions again: the module must still
+/// be the approved one, and turning on gives a new approval.
 #[tauri::command]
 pub async fn set_plugin_enabled(
     app: AppHandle,
@@ -681,27 +1045,33 @@ pub async fn set_plugin_enabled(
     ensure_loaded(&app).await;
     let state = app.state::<AppState>();
     if !enabled {
+        // Turning off waits for no window: it only takes away.
+        let _one = state.plugins.lifecycle.lock().await;
         let mut inner = lock(&state.plugins.inner);
         if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
             e.record.enabled = false;
         }
         inner.grants.remove(&id);
-        save_registry(&app, &inner)?;
+        if inner.problem.is_none() {
+            save_registry(&app, &inner)?;
+        }
         drop(inner);
         audit(&app, &id, "disable", None, "ok");
         return Ok(changed(&app));
     }
     refuse_in_safe_mode(&app)?;
-    let (plugin, clash) = {
+    let _one = one_at_a_time(&app, &state)?;
+    let (plugin, clash, before) = {
         let inner = lock(&state.plugins.inner);
-        let plugin = inner
-            .plugins
-            .iter()
-            .find(|e| e.record.id == id)
-            .and_then(|e| e.plugin.clone())
-            .ok_or_else(|| t(&app, "Плагин не загружается".into(), "The plugin does not load".into()))?;
+        inner.problem_refuses(&app)?;
+        let e = inner.entry(&id).ok_or("no such plugin")?;
+        let plugin = e.plugin.clone().ok_or_else(|| {
+            e.problem
+                .clone()
+                .unwrap_or_else(|| t(&app, "Плагин не загружается".into(), "The plugin does not load".into()))
+        })?;
         let clash = command_clash(&inner, &plugin.manifest);
-        (plugin, clash)
+        (plugin, clash, e.record.clone())
     };
     if let Some(clash) = clash {
         return Err(t(
@@ -710,22 +1080,35 @@ pub async fn set_plugin_enabled(
             format!("Another plugin already runs /{clash}"),
         ));
     }
+    let signed = before.publisher.as_deref().and_then(mostik_plugin_host::publisher_id);
     let title = t(&app, "Включить плагин?".into(), "Turn the plugin on?".into());
     let ok = t(&app, "Включить".into(), "Turn on".into());
-    if !confirm(&app, title, consent_text(&app, &plugin.manifest, &plugin.sha256), ok).await {
+    let text = consent_text(&app, &plugin.manifest, &plugin.sha256, signed.as_deref());
+    if !confirm(&app, title, text, ok).await {
         audit(&app, &id, "enable", None, "cancelled");
         return Ok(snapshot(&app));
     }
     let mut inner = lock(&state.plugins.inner);
-    if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
-        // What the user approved now: this module and the permissions it asks for.
-        e.record.sha256 = plugin.sha256.clone();
-        e.record.permissions = plugin.manifest.permissions.clone();
-        e.record.name = plugin.manifest.name.clone();
-        e.record.commands = plugin.manifest.commands.clone();
-        e.record.enabled = true;
-        e.problem = None;
+    let install = inner.next_install();
+    let clash = command_clash(&inner, &plugin.manifest);
+    let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) else {
+        return Ok(snapshot(&app));
+    };
+    // The window approved this module: if the record changed meanwhile, nothing is turned on.
+    if e.record != before || e.plugin.as_ref().map(|p| &p.sha256) != Some(&plugin.sha256) || clash.is_some() {
+        return Err(t(
+            &app,
+            "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
+            "The plugins changed while the window was open: try again".into(),
+        ));
     }
+    e.record.permissions = plugin.manifest.permissions.clone();
+    e.record.name = plugin.manifest.name.clone();
+    e.record.version = plugin.manifest.version.clone();
+    e.record.commands = plugin.manifest.commands.clone();
+    e.record.enabled = true;
+    e.record.install = install;
+    e.problem = None;
     save_registry(&app, &inner)?;
     drop(inner);
     audit(&app, &id, "enable", None, "ok");
@@ -742,7 +1125,9 @@ pub async fn set_plugin_setting(
     let PluginSettingArgs { id, setting, on } = args;
     ensure_loaded(&app).await;
     let state = app.state::<AppState>();
+    let _one = state.plugins.lifecycle.lock().await;
     let mut inner = lock(&state.plugins.inner);
+    inner.problem_refuses(&app)?;
     let e = inner
         .plugins
         .iter_mut()
@@ -764,45 +1149,45 @@ pub async fn set_plugin_setting(
 pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Result<Out<cmd::RemovePlugin>, String> {
     let PluginIdArgs { id } = args;
     ensure_loaded(&app).await;
-    let name = {
-        let state = app.state::<AppState>();
+    let state = app.state::<AppState>();
+    let _one = one_at_a_time(&app, &state)?;
+    let before = {
         let inner = lock(&state.plugins.inner);
-        inner.plugins.iter().find(|e| e.record.id == id).map(|e| {
-            e.plugin
-                .as_ref()
-                .map_or_else(|| id.clone(), |p| p.manifest.name.clone())
-        })
+        inner.problem_refuses(&app)?;
+        inner.entry(&id).map(|e| e.record.clone())
     };
-    let Some(name) = name else {
+    let Some(before) = before else {
         return Ok(snapshot(&app));
     };
     let title = t(&app, "Удалить плагин?".into(), "Remove the plugin?".into());
     let message = t(
         &app,
-        format!("{name} ({id}) и его данные будут удалены."),
-        format!("{name} ({id}) and its data will be removed."),
+        format!("«{}» ({id}) и его данные будут удалены.", before.name),
+        format!("“{}” ({id}) and its data will be removed.", before.name),
     );
     let ok = t(&app, "Удалить".into(), "Remove".into());
     if !confirm(&app, title, message, ok).await {
         return Ok(snapshot(&app));
     }
     {
-        let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.inner);
         inner.plugins.retain(|e| e.record.id != id);
         inner.grants.remove(&id);
         save_registry(&app, &inner)?;
     }
-    // An installed ID is a plain directory name; checked again, as the page sent it.
-    if id_ok(&id) {
-        let _ = std::fs::remove_dir_all(dir(&app)?.join(&id));
+    // The directory is the hash of an installed ID, never a name the page sent.
+    if mostik_plugin_api::id_ok(&id) {
+        let base = dir(&app)?;
+        let _files = lock(&state.plugins.files);
+        let _ = std::fs::remove_dir_all(plugin_dir(&base, &id));
     }
     audit(&app, &id, "remove", None, "ok");
     Ok(changed(&app))
 }
 
 /// Lets a plugin read chats for some hours, once the user agrees; the titles shown are the
-/// backend's own, not the page's.
+/// backend's own, not the page's. The grant is for the approval of the plugin and the session the
+/// window was opened in.
 #[tauri::command]
 pub async fn grant_plugin_chats(
     app: AppHandle,
@@ -815,19 +1200,20 @@ pub async fn grant_plugin_chats(
     if chats.is_empty() || chats.len() > MAX_GRANT_CHATS || !(1..=MAX_GRANT_HOURS).contains(&hours) {
         return Err(format!("1 to {MAX_GRANT_CHATS} chats for 1 to {MAX_GRANT_HOURS} hours"));
     }
-    let name = {
+    let _one = one_at_a_time(&app, &state)?;
+    let generation = state.session.current();
+    let (name, install, storage) = {
         let inner = lock(&state.plugins.inner);
         let e = inner
             .plugins
             .iter()
-            .find(|e| e.record.id == id && e.record.enabled)
+            .find(|e| e.record.id == id && e.record.enabled && e.plugin.is_some())
             .ok_or("the plugin is off")?;
         if !e.record.permissions.contains(&Permission::ReadChats) {
             return Err("the plugin may not read chats".into());
         }
-        e.plugin
-            .as_ref()
-            .map_or_else(|| id.clone(), |p| p.manifest.name.clone())
+        let storage = e.record.permissions.contains(&Permission::Storage);
+        (e.record.name.clone(), e.record.install, storage)
     };
     let live = live(&state).await?;
     let titled: Vec<(String, String)> = {
@@ -846,14 +1232,23 @@ pub async fn grant_plugin_chats(
     };
     let list: Vec<String> = titled.iter().map(|(_, title)| format!("• {title}")).collect();
     let title = t(&app, "Разрешить чтение чатов?".into(), "Allow reading chats?".into());
+    let kept = if storage {
+        t(
+            &app,
+            " и может остаться в его данных после того, как разрешение кончится".into(),
+            " and may stay in its data after the permission ends".into(),
+        )
+    } else {
+        String::new()
+    };
     let message = t(
         &app,
         format!(
-            "{name} сможет читать историю этих чатов {hours} ч или до выхода из аккаунта:\n{}\n\nПрочитанное попадает в плагин.",
+            "«{name}» сможет читать историю этих чатов {hours} ч или до выхода из аккаунта:\n{}\n\nПрочитанное попадает в плагин{kept}.",
             list.join("\n")
         ),
         format!(
-            "{name} will be able to read the history of these chats for {hours} h or until you sign out:\n{}\n\nWhat it reads goes into the plugin.",
+            "“{name}” will be able to read the history of these chats for {hours} h or until you sign out:\n{}\n\nWhat it reads goes into the plugin{kept}.",
             list.join("\n")
         ),
     );
@@ -863,9 +1258,16 @@ pub async fn grant_plugin_chats(
         return Ok(snapshot(&app));
     }
     let duration = Duration::from_secs(u64::from(hours) * 3600);
-    let generation = state.session.current();
     {
         let mut inner = lock(&state.plugins.inner);
+        // Given to the approval and the session the window was for, or not at all.
+        if inner.current(&id, install).is_none() || !state.session.is_current(generation) {
+            return Err(t(
+                &app,
+                "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
+                "The plugins changed while the window was open: try again".into(),
+            ));
+        }
         let grants = inner.grants.entry(id.clone()).or_default();
         for (chat, title) in titled {
             grants.retain(|g| g.chat != chat);
@@ -875,6 +1277,7 @@ pub async fn grant_plugin_chats(
                 until: Instant::now() + duration,
                 until_ms: clock::now_ms() + duration.as_millis() as u64,
                 generation,
+                install,
                 read: 0,
             });
         }
@@ -899,7 +1302,8 @@ pub async fn revoke_plugin_chats(
     Ok(changed(&app))
 }
 
-/// Turns every plugin off at once and ends their grants.
+/// Turns every plugin off at once and ends their grants: waits for no window, and works even when
+/// the registry did not read (it then only ends what runs now).
 #[tauri::command]
 pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPlugins>, String> {
     ensure_loaded(&app).await;
@@ -910,7 +1314,9 @@ pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPl
             e.record.enabled = false;
         }
         inner.grants.clear();
-        save_registry(&app, &inner)?;
+        if inner.problem.is_none() {
+            save_registry(&app, &inner)?;
+        }
     }
     audit(&app, "*", "disable_all", None, "ok");
     Ok(changed(&app))
@@ -1086,14 +1492,13 @@ fn clean(s: &str, max: usize) -> String {
 }
 
 /// Refuses a draft with a link whose caption is not its address: the user who inserts and sends it
-/// would not see where it leads.
+/// would not see where it leads. Marked text is looked into too: `**[Report](https://…)**` is a
+/// link in bold to a reader whose client draws it.
 fn no_hidden_links(effects: Vec<Effect>) -> Result<Vec<Effect>, String> {
-    use mostik_core::markup::{self, Block, Inline, Mentionable};
+    use mostik_core::markup::{self, Block};
     let hides = |text: &str| {
         markup::parse_blocks(text).into_iter().any(|b| match b {
-            Block::Text(t) => markup::parse_inline(&t, &Mentionable::default())
-                .into_iter()
-                .any(|i| matches!(i, Inline::Link { text, url } if text != url)),
+            Block::Text(t) => inline_hides(&t, 0),
             Block::Code(_) => false,
         })
     };
@@ -1106,6 +1511,24 @@ fn no_hidden_links(effects: Vec<Effect>) -> Result<Vec<Effect>, String> {
     Ok(effects)
 }
 
+/// Whether `text` has a link with a caption other than its address, at any depth of marks.
+fn inline_hides(text: &str, depth: u8) -> bool {
+    use mostik_core::markup::{self, Inline, Mentionable};
+    // Marks inside marks this deep are not text anyone writes: taken for a hidden link.
+    if depth > 4 {
+        return true;
+    }
+    markup::parse_inline(text, &Mentionable::default())
+        .into_iter()
+        .any(|i| match i {
+            Inline::Link { text, url } => text != url,
+            Inline::Bold(inner) | Inline::Italic(inner) | Inline::Strike(inner) | Inline::Underline(inner) => {
+                inline_hides(&inner, depth + 1)
+            }
+            _ => false,
+        })
+}
+
 /// Runs `call` of plugin `id` and carries out its effects for chat `chat_id` (and `thread`).
 async fn run(
     app: &AppHandle,
@@ -1116,7 +1539,7 @@ async fn run(
     thread: Option<Timestamp>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (plugin, permissions, settings) = {
+    let (plugin, permissions, settings, install) = {
         let mut inner = lock(&state.plugins.inner);
         if !within_rate(inner.runs.entry(id.to_owned()).or_default(), RUNS_PER_MINUTE) {
             drop(inner);
@@ -1132,9 +1555,13 @@ async fn run(
             .iter()
             .find(|e| e.record.id == id && e.record.enabled)
             .ok_or("the plugin is off")?;
-        let plugin = e.plugin.clone().ok_or("the plugin does not load")?;
+        let plugin = e
+            .plugin
+            .clone()
+            .filter(|_| e.problem.is_none())
+            .ok_or("the plugin does not load")?;
         let settings = plugin.manifest.settings_with(&e.record.settings);
-        (plugin, e.record.permissions.clone(), settings)
+        (plugin, e.record.permissions.clone(), settings, e.record.install)
     };
     let generation = state.session.current();
     let one_at_a_time = lock(&state.plugins.runs).entry(id.to_owned()).or_default().clone();
@@ -1157,6 +1584,7 @@ async fn run(
         id: id.to_owned(),
         permissions,
         generation,
+        install,
         settings,
         storage: None,
         reads: 0,
@@ -1173,15 +1601,15 @@ async fn run(
     if !state.session.is_current(generation) {
         return Err("the session ended".into());
     }
+    // Nor one whose plugin was turned off, removed or approved anew meanwhile: its answer is
+    // checked against, and signed with, the approval it ran under.
     let manifest = {
         let inner = lock(&state.plugins.inner);
         inner
-            .plugins
-            .iter()
-            .find(|e| e.record.id == id && e.record.enabled)
+            .current(id, install)
             .and_then(|e| e.plugin.as_ref())
             .map(|p| p.manifest.clone())
-            .ok_or("the plugin was turned off or removed")?
+            .ok_or("the plugin was turned off, removed or changed while it ran")?
     };
     let effects = match reply {
         Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects).and_then(no_hidden_links),
@@ -1209,6 +1637,7 @@ async fn run(
                     PLUGINS_EVENT,
                     PluginEvent::Draft {
                         plugin_id: id.to_owned(),
+                        install,
                         plugin: manifest.name.clone(),
                         chat_id: chat_id.clone(),
                         thread,
@@ -1226,7 +1655,7 @@ async fn run(
                     },
                 );
             }
-            Effect::OpenLink { url } => open_link(app, id, &manifest.name, &url).await,
+            Effect::OpenLink { url } => open_link(app, id, install, &manifest.name, &url).await,
         }
     }
     Ok(())
@@ -1234,11 +1663,16 @@ async fn run(
 
 /// Opens a plugin's link in the browser once the user agrees in a window that shows all of it; a
 /// meeting link opens in the browser too, never straight into a call.
-async fn open_link(app: &AppHandle, id: &str, name: &str, url: &str) {
+async fn open_link(app: &AppHandle, id: &str, install: u64, name: &str, url: &str) {
+    let still = |app: &AppHandle| {
+        let state = app.state::<AppState>();
+        lock(&state.plugins.inner).current(id, install).is_some()
+    };
     let allowed = {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.inner);
-        within_rate(inner.links.entry(id.to_owned()).or_default(), LINKS_PER_MINUTE)
+        inner.current(id, install).is_some()
+            && within_rate(inner.links.entry(id.to_owned()).or_default(), LINKS_PER_MINUTE)
     };
     if !allowed {
         audit(app, id, "open_link", None, "denied");
@@ -1283,6 +1717,10 @@ async fn open_link(app: &AppHandle, id: &str, name: &str, url: &str) {
         audit(app, id, "open_link", None, "cancelled");
         return;
     }
+    if !still(app) {
+        audit(app, id, "open_link", None, "denied");
+        return;
+    }
     let outcome = match super::files::open_external(&link.url) {
         Ok(()) => "ok",
         Err(e) => {
@@ -1316,6 +1754,9 @@ struct PluginHost {
     permissions: Vec<Permission>,
     /// The session the run began in: after a sign-out every host call is refused.
     generation: u64,
+    /// The approval the run began under: once the plugin is turned off, removed or approved
+    /// anew, its storage and grants are no longer this run's.
+    install: u64,
     /// The plugin's switches when the run began.
     settings: BTreeMap<String, bool>,
     /// The storage, read on the first use.
@@ -1331,7 +1772,7 @@ impl PluginHost {
     }
 
     fn storage_path(&self) -> Option<PathBuf> {
-        dir(&self.app).ok().map(|d| d.join(&self.id).join(STORAGE))
+        dir(&self.app).ok().map(|d| plugin_dir(&d, &self.id).join(STORAGE))
     }
 
     fn storage(&mut self) -> &mut PluginStorage {
@@ -1369,7 +1810,11 @@ impl PluginHost {
             inner
                 .grants
                 .get_mut(&self.id)
-                .and_then(|grants| grants.iter_mut().find(|g| g.chat == chat && alive(g, now, generation)))
+                .and_then(|grants| {
+                    grants
+                        .iter_mut()
+                        .find(|g| g.chat == chat && alive(g, now, generation, self.install))
+                })
                 .map(|g| {
                     let take = MESSAGES_PER_GRANT.saturating_sub(g.read).min(u32::from(limit));
                     g.read += take;
@@ -1411,10 +1856,11 @@ impl PluginHost {
         let still = {
             let inner = lock(&state.plugins.inner);
             let now = Instant::now();
-            inner
-                .grants
-                .get(&self.id)
-                .is_some_and(|grants| grants.iter().any(|g| g.chat == chat && alive(g, now, self.generation)))
+            inner.grants.get(&self.id).is_some_and(|grants| {
+                grants
+                    .iter()
+                    .any(|g| g.chat == chat && alive(g, now, self.generation, self.install))
+            })
         };
         if !still {
             audit(&self.app, &self.id, "read", Some(&chat), "denied");
@@ -1449,8 +1895,12 @@ fn reply_size(messages: &[MessageView]) -> usize {
 
 impl mostik_plugin_host::Host for PluginHost {
     fn call(&mut self, call: HostCall) -> HostReply {
-        if !self.app.state::<AppState>().session.is_current(self.generation) {
+        let state = self.app.state::<AppState>();
+        if !state.session.is_current(self.generation) {
             return self.denied("the session ended");
+        }
+        if lock(&state.plugins.inner).current(&self.id, self.install).is_none() {
+            return self.denied("the plugin was turned off, removed or changed");
         }
         let need = |p: Permission| self.permissions.contains(&p);
         match call {
@@ -1483,9 +1933,13 @@ impl mostik_plugin_host::Host for PluginHost {
                 };
                 let state = self.app.state::<AppState>();
                 let _files = lock(&state.plugins.files);
-                // Checked again under the lock sign-out takes: no write after it removed the data.
+                // Checked again under the lock sign-out and removal take: no write after they
+                // removed the data, and none into a plugin installed anew meanwhile.
                 if !state.session.is_current(self.generation) {
                     return self.denied("the session ended");
+                }
+                if lock(&state.plugins.inner).current(&self.id, self.install).is_none() {
+                    return self.denied("the plugin was turned off, removed or changed");
                 }
                 match write_atomic(&path, &bytes) {
                     Ok(()) => HostReply::Done,
@@ -1602,6 +2056,10 @@ mod tests {
         assert!(no_hidden_links(draft("```\n[code](https://example.org)\n```")).is_ok());
         assert!(no_hidden_links(draft("Read [the docs](https://example.org)")).is_err());
         assert!(no_hidden_links(draft("[https://a.example](https://b.example)")).is_err());
+        // Inside marks too (the architecture review's bypass).
+        assert!(no_hidden_links(draft("**[Report](https://evil.example)**")).is_err());
+        assert!(no_hidden_links(draft("_~~[x](https://evil.example)~~_")).is_err());
+        assert!(no_hidden_links(draft("**bold** and `[code](https://example.org)`")).is_ok());
         let notice = vec![Effect::Notice {
             text: "[x](https://example.org)".into(),
         }];
@@ -1620,8 +2078,11 @@ mod tests {
         };
         let dir = std::env::temp_dir().join(format!("mostik-plugins-test-{}", std::process::id()));
         let id = "org.example.hello";
+        // Where the first builds kept it: moved to its hashed directory.
         std::fs::create_dir_all(dir.join(id)).unwrap();
         std::fs::write(dir.join(id).join(MODULE), &wasm).unwrap();
+        migrate_dir(&dir, id);
+        assert!(plugin_dir(&dir, id).join(MODULE).is_file() && !dir.join(id).exists());
         let runtime = Runtime::default();
         let sha = runtime.load(&wasm).unwrap().sha256;
         let approved = Record {
@@ -1631,6 +2092,7 @@ mod tests {
             enabled: true,
             installed_ms: 0,
             name: String::new(),
+            version: String::new(),
             commands: vec![CommandDecl {
                 name: "approved".into(),
                 description: String::new(),
@@ -1638,9 +2100,12 @@ mod tests {
                 when: None,
             }],
             settings: BTreeMap::new(),
+            publisher: None,
+            install: 1,
         };
         let ok = load_entry(&runtime, &dir, approved.clone());
         assert!(ok.record.enabled && ok.problem.is_none());
+        // A module that is not the approved one is not even started.
         let other = load_entry(
             &runtime,
             &dir,
@@ -1649,7 +2114,7 @@ mod tests {
                 ..approved.clone()
             },
         );
-        assert!(!other.record.enabled && other.problem.is_some());
+        assert!(!other.record.enabled && other.problem.is_some() && other.plugin.is_none());
         assert!(approved_manifest(&ok).is_some_and(|m| m.commands == ok.record.commands));
         // A changed module keeps the approved commands, not its own.
         assert!(approved_manifest(&other).is_none());
@@ -1664,5 +2129,34 @@ mod tests {
         );
         assert!(!fewer.record.enabled && fewer.problem.is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plugin_directory_is_named_by_the_hash_of_its_id() {
+        let base = Path::new("/p");
+        let one = plugin_dir(base, "org.example.probe");
+        assert_ne!(one, plugin_dir(base, "org.example.probe."));
+        let name = one.file_name().unwrap().to_str().unwrap();
+        assert_eq!(name.len(), 32);
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn the_registry_reads_its_versions_and_refuses_a_newer_one() {
+        let record = r#"{"id":"org.example.x","sha256":"00","permissions":[],"enabled":true,"installedMs":1}"#;
+        assert_eq!(parse_registry(format!("[{record}]").as_bytes()).unwrap().len(), 1);
+        let file = format!(r#"{{"version":1,"plugins":[{record}]}}"#);
+        assert_eq!(parse_registry(file.as_bytes()).unwrap()[0].id, "org.example.x");
+        assert!(parse_registry(br#"{"version":2,"plugins":[]}"#).is_err());
+        assert!(parse_registry(b"junk").is_err());
+    }
+
+    #[test]
+    fn versions_compare_by_their_numbers() {
+        assert!(older("0.0.1", "2.0"));
+        assert!(older("1.9", "1.10"));
+        assert!(!older("1.10", "1.9"));
+        assert!(!older("1.0", "1.0"));
+        assert!(!older("beta", "1.0"));
     }
 }

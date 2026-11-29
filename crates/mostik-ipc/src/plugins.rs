@@ -11,6 +11,9 @@ pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission};
 pub struct PluginsState {
     /// Mostik was started with `--safe-mode` (or `MOSTIK_NO_PLUGINS=1`): no plugin runs.
     pub safe_mode: bool,
+    /// Why the list of installed plugins could not be read (it is kept aside, not overwritten).
+    #[serde(default)]
+    pub problem: Option<String>,
     pub plugins: Vec<PluginInfo>,
 }
 
@@ -54,6 +57,13 @@ pub struct PluginInfo {
     pub description: String,
     /// SHA-256 of the module the user approved, hex.
     pub sha256: String,
+    /// The ID of the publisher's minisign key (16 hex digits), when the plugin is signed.
+    #[serde(default)]
+    pub publisher: Option<String>,
+    /// The number of the user's approval: a new install, update or turning on gives a new one,
+    /// and what the plugin offered before belongs to the old one.
+    #[serde(default)]
+    pub install: u64,
     pub permissions: Vec<Permission>,
     pub commands: Vec<CommandDecl>,
     pub message_actions: Vec<ActionDecl>,
@@ -109,6 +119,8 @@ pub enum PluginEvent {
     #[serde(rename_all = "camelCase")]
     Draft {
         plugin_id: String,
+        /// The approval of the plugin it came under ([`PluginInfo::install`]).
+        install: u64,
         plugin: String,
         chat_id: ChatId,
         thread: Option<Timestamp>,
@@ -136,6 +148,8 @@ mod tests {
             version: "1".into(),
             description: String::new(),
             sha256: String::new(),
+            publisher: None,
+            install: 1,
             permissions: vec![Permission::Commands],
             commands: vec![command("always", None), command("switched", Some("s"))],
             message_actions: vec![],

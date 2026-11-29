@@ -208,6 +208,7 @@ fn manifest(permissions: Vec<Permission>) -> Manifest {
         }],
         message_actions: vec![],
         settings: vec![],
+        publisher: None,
     }
 }
 
@@ -337,6 +338,28 @@ fn links_go_only_to_named_hosts_outside() {
     assert_eq!(plain.host, "example.org:8080");
     assert!(plain.insecure && plain.unicode_host.is_none());
     assert_eq!(plain.url, "http://example.org:8080/a?b=c#https://bank.example");
+}
+
+/// A module signed by its publisher's minisign key verifies by that key and by no other; a changed
+/// module does not. (Keys and signatures made for this test with Python's `cryptography`.)
+#[test]
+fn a_publisher_signature_is_checked() {
+    const DATA: &[u8] = b"a module of the test\n";
+    const ONE: &str = "RWS51v3ACzv27nhlcoMy4DpjtkQrQu+Y7rHUvv0enFAyuD1w9k5fVRpQ";
+    const TWO: &str = "RWSOCY8U2QUdtl/5v7c/jyyvumJt1ZvaDrSAO9Ji7fFA/27sY5c2kTIc";
+    const BY_ONE: &str = "untrusted comment: signature from minisign secret key\nRUS51v3ACzv27o92imk+QB66Zs/qMr/WpTP52LdUCra5LnaM3Nx20YOBeQA5Y29e5TTPVRfaRBu5ozJ842pWhJZlydQXt/VMIwQ=\ntrusted comment: timestamp:1795000000\tfile:test.wasm\nvZGpk8TyLXH4vJbE6T69SCjtm2suCfD+mJiApFqsG42Hf8UdXGe3ClNIfovZQToBEqgy5xPjDD8Eo1k8bOgKDg==\n";
+    const BY_TWO: &str = "untrusted comment: signature from minisign secret key\nRUSOCY8U2QUdthAIOEG4aCpc3RXXytz0SsKe0wtkEAae6qL9a+qFE8vOIocTtHThJo7EO/Ho/tmGdkEOhaAWvIPafRjUNwhROgo=\ntrusted comment: timestamp:1795000000\tfile:test.wasm\neC/XMKIRfK7JWyBDujEXv3UuerfYgFE93tydt45DHxJc3vzPZMr0zbW1hUyxvDnHzZsbjULRgvB2NfikU0u7CQ==\n";
+    assert_eq!(
+        verify_publisher(DATA, ONE, BY_ONE),
+        Ok(format!("{:016X}", 17219015146966210233u64))
+    );
+    assert!(verify_publisher(DATA, TWO, BY_TWO).is_ok());
+    assert!(verify_publisher(DATA, ONE, BY_TWO).is_err());
+    assert!(verify_publisher(DATA, TWO, BY_ONE).is_err());
+    assert!(verify_publisher(b"a changed module\n", ONE, BY_ONE).is_err());
+    assert!(verify_publisher(DATA, ONE, "junk").is_err());
+    assert_eq!(publisher_id(ONE).as_deref(), Some("EEF63B0BC0FDD6B9"));
+    assert_eq!(publisher_id("junk"), None);
 }
 
 /// A plugin that loops stops at the deadline, whatever the build: the clock is checked between

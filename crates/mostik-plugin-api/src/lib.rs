@@ -100,7 +100,7 @@ pub mod limits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
-    /// A stable ID: lowercase letters, digits, `.` and `-`, such as `org.example.hello`.
+    /// A stable ID in reverse domain form, such as `org.example.hello` (see [`id_ok`]).
     pub id: String,
     pub name: String,
     pub version: String,
@@ -118,6 +118,11 @@ pub struct Manifest {
     /// changes them, and they change nothing but what the plugin itself does.
     #[serde(default)]
     pub settings: Vec<SettingDecl>,
+    /// The publisher's minisign public key: the base64 line of its `minisign.pub`. A module that
+    /// names one installs only with its signature by that key (`<file>.minisig` next to it), and
+    /// once it is installed, only a module signed by the same key replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
 }
 
 /// An ability a plugin asks for. The user sees the list before installing it, and a plugin can do
@@ -201,14 +206,16 @@ impl Manifest {
     /// no duplicate commands or actions, and the permissions its commands and actions need.
     pub fn validate(&self) -> Result<(), String> {
         use limits::*;
-        let id_ok = (3..=MAX_ID).contains(&self.id.len())
-            && self.id.starts_with(|c: char| c.is_ascii_lowercase())
-            && self
-                .id
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
-        if !id_ok {
+        if !id_ok(&self.id) {
             return Err(format!("bad plugin id {:?}", self.id));
+        }
+        if let Some(key) = &self.publisher {
+            // The base64 of "Ed", an 8-byte key ID and a 32-byte Ed25519 key; checked in full
+            // against the signature when installing.
+            let base64 = |c: char| c.is_ascii_alphanumeric() || c == '+' || c == '/';
+            if key.len() != 56 || !key.starts_with("RW") || !key.chars().all(base64) {
+                return Err("the publisher is not a minisign public key".into());
+            }
         }
         text_ok("name", &self.name, MAX_NAME, false)?;
         if reserved_name(&self.name) {
@@ -252,6 +259,9 @@ impl Manifest {
             if !slug_ok(&c.name) || names.contains(&&c.name) || !switch_ok(&c.when) {
                 return Err(format!("bad or repeated command {:?}", c.name));
             }
+            if RESERVED_COMMANDS.contains(&c.name.as_str()) {
+                return Err(format!("/{} is kept for Mostik's own commands", c.name));
+            }
             names.push(&c.name);
             text_ok("command description", &c.description, MAX_DESCRIPTION, true)?;
             text_ok("command usage", &c.usage, MAX_NAME, true)?;
@@ -278,6 +288,29 @@ impl Manifest {
             .map(|s| (s.id.clone(), chosen.get(&s.id).copied().unwrap_or(s.default)))
             .collect()
     }
+}
+
+/// Command names kept for Mostik's own commands, now or later: no plugin may take them, so typing
+/// one never runs a plugin the user did not mean.
+pub const RESERVED_COMMANDS: [&str; 24] = [
+    "away", "call", "dm", "dnd", "feedback", "help", "invite", "join", "leave", "me", "msg", "mostik", "mute",
+    "plugin", "plugins", "remind", "search", "settings", "shrug", "status", "topic", "unmute", "who", "whois",
+];
+
+/// A plugin ID: 3 to 64 characters in reverse domain form, at least two parts separated by dots;
+/// each part lowercase letters, digits and `-`, starting with a letter and not ending with `-`
+/// (`org.example.hello`). No empty part and no dot at either end: a file system that drops a
+/// trailing dot (Windows) would give two IDs one name.
+pub fn id_ok(id: &str) -> bool {
+    (3..=limits::MAX_ID).contains(&id.len())
+        && id.split('.').count() >= 2
+        && id.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_lowercase())
+                && !part.ends_with('-')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
 }
 
 /// Whether a command or menu item with switch `when` is there under the switches `on`.
@@ -448,12 +481,17 @@ mod tests {
                 description: String::new(),
                 default: true,
             }],
+            publisher: None,
         }
     }
 
     #[test]
     fn a_good_manifest_passes() {
         assert_eq!(manifest().validate(), Ok(()));
+        let mut signed = manifest();
+        signed.publisher = Some("RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3".into());
+        assert_eq!(signed.validate(), Ok(()));
+        assert!(id_ok("org.example.hello") && id_ok("io.github.some-one.x2"));
     }
 
     #[test]
@@ -477,6 +515,13 @@ mod tests {
             |m| m.id = "Org.Example".into(),
             |m| m.id = "ab".into(),
             |m| m.id = "1abc".into(),
+            |m| m.id = "hello".into(),
+            |m| m.id = "org.example.probe.".into(),
+            |m| m.id = ".org.example".into(),
+            |m| m.id = "org..example".into(),
+            |m| m.id = "org.example-".into(),
+            |m| m.id = "org.-example".into(),
+            |m| m.publisher = Some("not a key".into()),
             |m| m.name = " ".into(),
             |m| m.name = "Hello\u{202E}olleH".into(),
             |m| m.name = "Mostik".into(),
@@ -485,6 +530,7 @@ mod tests {
             |m| m.permissions.push(Permission::Drafts),
             |m| m.commands[0].name = "Hello".into(),
             |m| m.commands[0].name = "-x".into(),
+            |m| m.commands[0].name = "invite".into(),
             |m| m.commands.push(m.commands[0].clone()),
             |m| {
                 m.message_actions.push(ActionDecl {

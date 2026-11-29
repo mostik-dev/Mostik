@@ -17,7 +17,7 @@ It answers with **effects**, and Mostik carries them out:
 
 | Effect | What happens |
 |---|---|
-| Draft | A text is offered above the message field. You insert it or dismiss it; nothing is sent. A link in it must show its address. |
+| Draft | A text is offered above the message field, with the plugin's name and its length. You insert it or dismiss it; nothing is sent. A link in it must show its address. Inserted at the start of an empty field, a text that begins with `/` gets a second one, so it goes as text and never runs a command. The offer goes when the plugin is turned off, removed or updated. |
 | Notice | A short notice, shown as the plugin's: «Plugin “Name”: …». |
 | Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you agree. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
 
@@ -39,8 +39,16 @@ command or menu item may be there only while its switch is on. A switch gives no
   refused.
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you.
-- **Pinned module.** Mostik keeps the SHA-256 of the module you approved. A module changed on
-  disk, or one that asks for other permissions, stays off until you approve it again.
+- **Pinned module.** Mostik keeps the SHA-256 of the module you approved and checks it before any
+  of the module's code runs. A module changed on disk stays off and is not started; install the
+  plugin again. One that asks for other permissions stays off until you approve it again.
+- **Publisher.** A plugin may be signed with its publisher's [minisign](https://jedisct1.github.io/minisign/)
+  key. The approval window says whether it is and by which key. Once a signed plugin is installed,
+  only a module signed by the same key replaces it; another one has to wait until you remove the
+  installed plugin (with its data).
+- **Bound to your approval.** A run, a chat grant and what a run brings back (drafts, notices,
+  links, storage writes) count only while the plugin keeps the approval they began under: turning
+  it off and on, updating or removing it ends them.
 - **Chats only when granted.** Reading history needs a grant you give per chat, for 1 to 8 hours;
   grants live in memory and end at sign-out or when Mostik exits. Each grant gives at most 1000
   messages; service chats cannot be granted.
@@ -70,7 +78,10 @@ Sign-out removes the plugins' storage and log; the plugins stay installed.
 ## Managing plugins
 
 - **Install:** Preferences → Plugins → *Install plugin…*, pick a `.wasm` file, read the permissions,
-  confirm. Installing a module with the same ID replaces the old one and keeps its storage.
+  confirm. A signed plugin's `.wasm.minisig` must lie next to the file.
+- **Update:** install the new file. The window shows the versions (and warns of an older one) and
+  the permissions the update adds. A module signed by the same publisher keeps the plugin's
+  data; for an unsigned plugin you choose whether the new module gets the old one's data.
 - **Turn on/off, remove:** on the plugin's card. Turning on asks for your approval again.
 - **Grant chats:** *Allow reading chats…* on the card of a plugin with `read_chats`.
 - **A plugin's switches:** its own section under *Plugins* in Preferences. Installing a new build
@@ -135,6 +146,21 @@ cargo build --release --target wasm32-unknown-unknown
 # target/wasm32-unknown-unknown/release/<crate>.wasm → Preferences → Plugins → Install plugin…
 ```
 
+### Signing
+
+A plugin you give to other people should be signed, so their Mostik takes updates only from you:
+
+```bash
+minisign -G                                   # once: minisign.pub and your secret key
+# The second line of minisign.pub goes into the manifest: publisher: Some("RWQ…".into())
+cargo build --release --target wasm32-unknown-unknown
+minisign -Sm target/wasm32-unknown-unknown/release/<crate>.wasm   # writes <crate>.wasm.minisig
+```
+
+Ship the `.wasm` and its `.wasm.minisig` together. A module that names a publisher does not install
+without a valid signature by that key. Keep the secret key: an update signed by another key does
+not replace the installed plugin.
+
 `guest::storage_get`, `guest::storage_set`, `guest::read_history`, `guest::settings` and `guest::log`
 make host calls. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
 own logic. Return `Err(message)` from a handler to show the user an error.
@@ -156,12 +182,16 @@ the suggestions, and refused if called anyway.
 
 ### Rules the manifest must follow
 
-- `id`: 3 to 64 lowercase letters, digits, `.` and `-`, starting with a letter (`org.example.hello`).
+- `id`: 3 to 64 characters in reverse domain form, at least two parts separated by dots, each of
+  lowercase letters, digits and `-`, starting with a letter and not ending with `-`
+  (`org.example.hello`).
 - `name` does not read as Mostik's, Telemost's, Yandex's or the system's, in any case, spacing or
   look-alike letters (`Mostik`, `M0stik`, `Мостик`, `System`).
 - Command names, action IDs and switch IDs: 1 to 32 lowercase letters, digits and `-`, starting
   with a letter. A `when` names a switch of the same manifest.
-  A command name an enabled plugin already uses cannot be installed twice.
+  A command name an enabled plugin already uses cannot be installed twice. Names kept for
+  Mostik's own commands (`call`, `invite`, `help`, `settings`, `status` and others, see
+  `RESERVED_COMMANDS`) cannot be taken.
 - Commands need `commands`, message actions need `message_actions`, each effect needs its permission.
 - Every text of a plugin (names, titles, descriptions, notices, drafts, links) shows all it has: no
   control, format or invisible characters (zero-width characters, variation selectors, soft

@@ -17,6 +17,10 @@ sha2 = "0.10"
 # ASCII and Unicode. Already in the tree through Tauri.
 url = "2.5"
 idna = "1"
+# The publisher's signature of a module, by the minisign key its manifest names: the format the
+# app's own updates are signed in, so already in the tree through tauri-plugin-updater.
+minisign-verify = "0.3"
+base64 = "0.22"
 # An interpreter, no JIT: deterministic fuel metering, no executable memory, small. Validation is
 # on: plugin modules are untrusted. auto-dispatch: tail-call dispatch only where the build makes
 # it safe (optimized), a loop otherwise; tail calls in a debug build overflow the stack.

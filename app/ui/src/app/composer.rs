@@ -11,7 +11,7 @@ use mostik_core::*;
 
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
-use crate::text_edit::{append_text, put_command, utf16_len};
+use crate::text_edit::{put_command, utf16_len};
 use crate::{bridge, ops};
 
 use super::avatar::Avatar;
@@ -354,23 +354,28 @@ fn MessageField(thread: bool) -> impl IntoView {
         field.reset_history();
     });
 
-    // What a plugin offers for this field, shown above it.
-    let offer = Memo::new(move |_| {
+    // What plugins offer for this field, shown above it.
+    let offers = Memo::new(move |_| {
         let (chat, parent) = (c.current.get(), if thread { c.thread.get() } else { None });
-        c.offers
-            .with(|list| list.iter().find(|o| o.chat == chat && o.thread == parent).cloned())
+        c.offers.with(|list| {
+            list.iter()
+                .filter(|o| o.chat == chat && o.thread == parent)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
-    // An offered text goes after what the field has, never over it; the offer is done then.
+    // An offered text goes after what the field has, never over it, and never as a command; the
+    // offer is done then.
     let insert_offer = move |o: ops::Offer| {
         let edited = field.edit(|el| {
-            let value = append_text(&crate::editor::value(el), &o.text);
+            let value = ops::with_offer(&crate::editor::value(el), &o.text);
             place_caret(el, &value, utf16_len(&value));
             value
         });
-        let text = edited.unwrap_or_else(|| append_text(&draft.get_untracked(), &o.text));
+        let text = edited.unwrap_or_else(|| ops::with_offer(&draft.get_untracked(), &o.text));
         remember(&text);
         set_draft.set(text);
-        ops::drop_offer(c, &o.chat, o.thread);
+        ops::drop_offer(c, &o);
     };
 
     let placeholder = move || {
@@ -629,7 +634,7 @@ fn MessageField(thread: bool) -> impl IntoView {
     view! {
         <div class=if thread { "composer-wrap in-thread" } else { "composer-wrap" }>
             <div class="composer">
-                {move || offer.get().map(|o| view! { <OfferBar offer=o insert=Callback::new(insert_offer)/> })}
+                {move || offers.get().into_iter().map(|o| view! { <OfferBar offer=o insert=Callback::new(insert_offer)/> }).collect_view()}
                 {move || reply.get().map(|r| view! { <ReplyBar target=r/> })}
                 <Show when=move || !files().is_empty()>
                     <div class="pending-files">
@@ -793,18 +798,21 @@ fn MessageField(thread: bool) -> impl IntoView {
 #[component]
 fn OfferBar(offer: ops::Offer, insert: Callback<ops::Offer>) -> impl IntoView {
     let c = ctx();
-    let (chat, thread) = (offer.chat.clone(), offer.thread);
+    let hide = offer.clone();
     let head = tr().plugin_offers(&offer.plugin);
+    // How long it is, as the bar shows only its start.
+    let size = tr().offer_size(offer.text.chars().count(), offer.text.lines().count());
     let text = offer.text.clone();
     view! {
         <div class="plugin-offer">
             <div class="plugin-offer-head">
                 <span class="plugin-offer-from">{head}</span>
+                <span class="plugin-offer-size">{size}</span>
                 // Pressing them keeps the caret in the field.
                 <button class="btn small" on:mousedown=|e: ev::MouseEvent| e.prevent_default()
                     on:click=move |_| insert.run(offer.clone())>{tr().offer_insert}</button>
                 <button class="btn small" on:mousedown=|e: ev::MouseEvent| e.prevent_default()
-                    on:click=move |_| ops::drop_offer(c, &chat, thread)>{tr().offer_hide}</button>
+                    on:click=move |_| ops::drop_offer(c, &hide)>{tr().offer_hide}</button>
             </div>
             <div class="plugin-offer-text">{text}</div>
         </div>

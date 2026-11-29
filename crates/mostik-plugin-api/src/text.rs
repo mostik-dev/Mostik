@@ -334,6 +334,12 @@ fn alike(s: &str) -> String {
             'х' | 'χ' => 'x',
             'у' | 'γ' | 'ý' | 'ÿ' => 'y',
             'ž' | 'ź' | 'ż' => 'z',
+            // Digits drawn like letters.
+            '0' => 'o',
+            '1' => 'l',
+            '3' => 'e',
+            '4' => 'a',
+            '5' => 's',
             c => c,
         })
         .collect();
@@ -814,6 +820,8 @@ mod tests {
         assert!(names_alike("Hello", "HELLO"));
         assert!(names_alike("Summary", "Sumrnary"));
         assert!(names_alike("Weather", "VVeather"));
+        assert!(names_alike("Translator", "Translat0r"));
+        assert!(names_alike("Mail", "Mai1"));
         assert!(!names_alike("Hello", "Help"));
         for (a, b) in [("Pin", "Pun"), ("Fun", "Fin"), ("Sum", "Sim"), ("Bill", "Bull")] {
             assert!(!names_alike(a, b), "{a} {b}");

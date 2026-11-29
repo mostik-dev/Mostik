@@ -470,12 +470,15 @@ fn save_records(
         .key
         .clone()
         .ok_or("the password store could not be had: the plugins cannot change")?;
-    // Each record signed, but the ones that did not verify: they keep the signature they came
-    // with, so writing them again does not make them Mostik's. The one the user `approved` just
-    // now is signed whatever it was.
+    // Each record signed, but the ones that did not verify: they lose their signature, so no
+    // later signature of the registry as a whole makes them Mostik's again (a record of an older
+    // copy put back verifies on its own). The one the user `approved` just now is signed
+    // whatever it was.
     for r in &mut records {
         if !inner.unverified.contains(&r.id) || approved == Some(r.id.as_str()) {
             r.mac = record_mac(&key, r);
+        } else {
+            r.mac.clear();
         }
     }
     let generation = inner.generation + 1;
@@ -554,6 +557,7 @@ async fn ensure_loaded(app: &AppHandle) {
     };
     let runtime = plugins.runtime.clone();
     let safe_mode = plugins.safe_mode;
+    let handle = app.clone();
     let loaded = tauri::async_runtime::spawn_blocking(move || {
         let path = dir.join(REGISTRY);
         // A registry that does not read stays where it is, every start, and nothing is written
@@ -590,8 +594,11 @@ async fn ensure_loaded(app: &AppHandle) {
             |k| verified_records(&file, k, generation),
         );
         // A registry one ahead of the password store (a crash between the two writes) is caught up.
-        let generation = if key.is_some() && file.generation == generation + 1 && fine.iter().all(|f| *f) {
-            let _ = crate::store::set_plugins_generation(file.generation);
+        let generation = if key.is_some()
+            && file.generation == generation + 1
+            && fine.iter().all(|f| *f)
+            && crate::store::set_plugins_generation(file.generation).is_ok()
+        {
             file.generation
         } else {
             generation
@@ -602,6 +609,12 @@ async fn ensure_loaded(app: &AppHandle) {
             .zip(fine)
             .map(|(mut record, fine)| {
                 migrate_dir(&dir, &record.id);
+                // Data an update set aside go back or go (under the lock sign-out cleans under).
+                if fine && let Ok(plugin_dir) = real_plugin_dir(&dir, &record.id) {
+                    let state = handle.state::<AppState>();
+                    let _files = lock(&state.plugins.files);
+                    restore_aside(&plugin_dir, &record.sha256);
+                }
                 if !fine {
                     record.enabled = false;
                     return Entry {
@@ -744,9 +757,6 @@ fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record) -> Entry {
             "the module file changed since it was approved: install the plugin again".into(),
         );
     }
-    if let Some(dir) = path.parent() {
-        restore_aside(dir, &record.sha256);
-    }
     if !record.enabled {
         return Entry {
             record,
@@ -871,7 +881,20 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         publisher: None,
                         install: e.record.install,
                         permissions: vec![],
-                        commands: vec![],
+                        // Only the names of its commands, so that typing one does not send it
+                        // and its arguments as a message.
+                        commands: e
+                            .record
+                            .commands
+                            .iter()
+                            .filter(|c| mostik_plugin_api::slug_ok(&c.name))
+                            .map(|c| CommandDecl {
+                                name: c.name.clone(),
+                                description: String::new(),
+                                usage: String::new(),
+                                when: None,
+                            })
+                            .collect(),
                         message_actions: vec![],
                         enabled: false,
                         grants: vec![],

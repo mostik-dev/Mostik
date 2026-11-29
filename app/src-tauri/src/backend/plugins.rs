@@ -1398,14 +1398,14 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     // (a file held open on Windows), nothing is installed, rather than the new module getting
     // them against the choice.
     let storage = plugin_dir.join(STORAGE);
-    let aside = plugin_dir.join("storage.json.replaced.tmp");
-    let put_back = || {
-        if !keep_data {
-            let _ = std::fs::rename(&aside, &storage);
-        }
-    };
+    // A name of this attempt's own: a backup an attempt cut short left is never taken for it.
+    let aside = plugin_dir.join(format!("storage.json.{}.replaced.tmp", clock::now_ms()));
+    // Old aside files of attempts cut short hold data the user chose to let go.
+    remove_temporary(&plugin_dir);
+    let mut moved = false;
     if !keep_data {
         match std::fs::rename(&storage, &aside) {
+            Ok(()) => moved = true,
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(t(
                     &app,
@@ -1413,9 +1413,15 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
                     format!("The plugin's data could not be removed, so the update is not installed: {e}"),
                 ));
             }
-            _ => {}
+            Err(_) => {}
         }
     }
+    // Only what this attempt moved goes back.
+    let put_back = || {
+        if moved {
+            let _ = std::fs::rename(&aside, &storage);
+        }
+    };
     let staged = plugin_dir.join("plugin.wasm.new.tmp");
     if let Err(e) = write_atomic(&staged, &wasm) {
         put_back();
@@ -1453,7 +1459,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         put_back();
         return Err(e.to_string());
     }
-    if !keep_data {
+    if moved {
         let _ = std::fs::remove_file(&aside);
     }
     inner.plugins.retain(|e| e.record.id != m.id);

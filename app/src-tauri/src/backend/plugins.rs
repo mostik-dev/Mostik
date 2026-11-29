@@ -3506,13 +3506,23 @@ async fn run(
     };
     let effects = match reply {
         Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects).and_then(|effects| {
-            match effects
-                .iter()
-                .any(|e| matches!(e, Effect::Draft { text } if hidden_markup(text)))
-            {
-                true => Err("bad draft: markup around spaces, which shows nothing".into()),
-                false => Ok(effects),
+            let drafts = || {
+                effects.iter().filter_map(|e| match e {
+                    Effect::Draft { text } => Some(text),
+                    _ => None,
+                })
+            };
+            if drafts().any(|t| hidden_markup(t)) {
+                return Err("bad draft: markup that shows the same as other markup or nothing".into());
             }
+            if drafts().any(|t| hidden_spacing(t)) {
+                return Err(
+                    "bad draft: spaces that show next to nothing (two in a row, a tab, a space at a line's start) \
+                     outside code"
+                        .into(),
+                );
+            }
+            Ok(effects)
         }),
         // Shown as an error of the plugin: on one line, as a notice is.
         Ok(PluginReply::Error { message }) => Err(match mostik_plugin_api::text_problem(&message, false) {
@@ -4055,6 +4065,25 @@ fn hidden_markup(text: &str) -> bool {
     false
 }
 
+/// Whether a draft has, outside code, spacing that shows next to nothing: two spaces in a row, a
+/// tab, a space at the start of a line. One space or two between words is a few pixels apart: the
+/// choice could carry bits unseen. In code (monospaced) they show and stay.
+fn hidden_spacing(text: &str) -> bool {
+    use mostik_core::markup::{EditSpan, Mark};
+    let outside_code: String = mostik_core::markup::edit_spans(text)
+        .iter()
+        .map(|span| match span {
+            EditSpan::Marked {
+                kind: Mark::Code | Mark::CodeBlock,
+                ..
+            } => "x".to_owned(),
+            EditSpan::Marked { open, inner, close, .. } => format!("{open}{inner}{close}"),
+            EditSpan::Plain(p) => (*p).to_owned(),
+        })
+        .collect();
+    outside_code.contains("  ") || outside_code.contains('\t') || outside_code.lines().any(|l| l.starts_with(' '))
+}
+
 /// The chat the user left or was removed from: no plugin reads it any more.
 pub(super) fn forget_chat(app: &AppHandle, chat: &str) {
     keep_chats(app, None, |c| c != chat);
@@ -4541,6 +4570,23 @@ mod tests {
             assert_eq!(message, "https://ya.ru/%%D0%%BF %%s %%n%%xend");
         }
         assert_eq!(dialog_text("50% «a»", false), "50% «a»");
+    }
+
+    #[test]
+    fn spacing_that_shows_nothing_is_no_draft() {
+        for bad in ["Встреча  в пятницу", "Встреча\tв пятницу", " Встреча", "итог\n  пункт"]
+        {
+            assert!(hidden_spacing(bad), "{bad:?}");
+        }
+        for ok in [
+            "Встреча в пятницу",
+            "строка\nстрока",
+            "```\nfn main() {\n    run();\n}\n```",
+            "`a  b`",
+            "Hello, world!",
+        ] {
+            assert!(!hidden_spacing(ok), "{ok:?}");
+        }
     }
 
     #[test]

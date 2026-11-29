@@ -190,6 +190,18 @@ pub fn mixed_scripts(s: &str) -> bool {
         .any(|sc| *seen.get_or_insert(sc) != sc)
 }
 
+/// Whether `label` (a part of a site's name) is written in letters of another script, each of which
+/// reads as a Latin one: `аррӏе` (Cyrillic) reads as `apple`. Not mixed, so [`mixed_scripts`]
+/// passes it, yet shown in a window it passes for the Latin name.
+pub fn reads_as_latin(label: &str) -> bool {
+    let letters = || label.chars().filter(|c| c.is_alphabetic());
+    letters().any(|c| !c.is_ascii())
+        && letters().all(|c| {
+            let plain = plain_letter(plain_style(c).to_lowercase().next().unwrap_or(c));
+            plain.is_ascii()
+        })
+}
+
 /// A word of `s` (letters and the marks on them) with letters of more than one of the scripts
 /// that look alike: `pаypal` with a Cyrillic `а`, `Mօstik` with an Armenian `օ`.
 pub fn mixed_script_word(s: &str) -> Option<String> {

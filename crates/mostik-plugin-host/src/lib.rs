@@ -655,6 +655,11 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
     if effects.len() > limits::MAX_EFFECTS {
         return Err(format!("more than {} effects", limits::MAX_EFFECTS));
     }
+    // One link a reply: windows one after another, in the place of the one just answered, would
+    // take a click meant for the first.
+    if effects.iter().filter(|e| matches!(e, Effect::OpenLink { .. })).count() > 1 {
+        return Err("more than one link to open in a reply".into());
+    }
     effects
         .into_iter()
         .map(|effect| match effect {
@@ -824,6 +829,11 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
         // Each label as a whole: a hyphen does not part `yandex-со`.
         if unicode.split('.').any(mostik_plugin_api::mixed_scripts) {
             return Err("a host name that mixes alphabets".into());
+        }
+        // Nor a part written wholly in letters that read as Latin ones (`аррӏе.com`): the window
+        // would show it as the name it imitates.
+        if unicode.split('.').any(mostik_plugin_api::reads_as_latin) {
+            return Err("a host name in letters that read as Latin ones".into());
         }
         if mostik_plugin_api::text_problem(unicode, false).is_some() {
             return Err("a host name with hidden characters or marks".into());

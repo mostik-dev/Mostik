@@ -431,6 +431,14 @@ fn bulk_copies_stop_at_the_deadline() {
 /// The time a host call waits (a history read on a slow network) is not the plugin's: only its
 /// own work counts against the deadline.
 #[test]
+fn a_site_name_in_letters_that_read_as_latin_is_refused() {
+    // `аррӏе.com`, all Cyrillic: not mixed, yet it reads as apple.com.
+    assert!(checked_link("https://xn--80ak6aa92e.com/").is_err());
+    // A Cyrillic name with letters of its own reads as itself.
+    assert!(checked_link("https://xn--d1acpjx3f.xn--p1ai/").is_ok());
+}
+
+#[test]
 fn waiting_for_the_host_does_not_count() {
     struct Slow;
     impl Host for Slow {

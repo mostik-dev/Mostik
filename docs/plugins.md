@@ -250,9 +250,11 @@ the suggestions, and refused if called anyway.
   and on a Cyrillic one only the stress mark (`U+0301`), once: those letters are written without
   them. No word mixes Latin, Cyrillic, Greek,
   Armenian, Georgian, Cherokee, Coptic, fullwidth or mathematical letters. Names, titles, descriptions and notices are one line; a
-  draft may have line breaks and tabs, and loses the spaces at the ends of its lines.
-- At most 16 commands, 8 actions, 8 switches and 4 effects per reply; a draft up to 4000 characters, a notice
-  up to 300 on one line, a link up to 2048.
+  draft may have line breaks, and loses the spaces at the ends of its lines. Outside code a draft
+  has no two spaces in a row, no tab and no space at the start of a line: they show next to
+  nothing (indent in a code block).
+- At most 16 commands, 8 actions, 8 switches and 4 effects per reply, of them one link to open; a
+  draft up to 4000 characters, a notice up to 300 on one line, a link up to 2048.
 - A draft has no link markup at all, `](` anywhere, in code too: a caption hides where a link leads
   and a title in quotes hides a text. Write the address itself. Markers are hidden in the field
   and the feed, so markup is held to one way of writing what it shows: no bold, italic, struck or
@@ -264,7 +266,7 @@ the suggestions, and refused if called anyway.
   no IP address in any notation, `localhost`, single-label name or suffix such as `.local`,
   `.internal`, `.lan`, no name of a service that leads back to an address it spells (`nip.io`,
   `sslip.io`, `localtest.me`, `lvh.me`…); no user name or password; no host label mixing Latin,
-  Cyrillic and Greek. A name its owner points at a private address cannot be told before it is
+  Cyrillic and Greek, nor one written wholly in letters that read as Latin ones (`аррӏе.com`). A name its owner points at a private address cannot be told before it is
   opened: Mostik does not look names up before you agree, the lookup itself would carry them out.
 - A draft is what you may send to other people, so it is held to more: no sign drawn like an
   ASCII one (`U+037E` for `;`, `U+2024` for `.`, `U+2011` for `-`, `ː` for `:`, fullwidth

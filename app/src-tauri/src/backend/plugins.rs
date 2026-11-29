@@ -829,8 +829,11 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
                             remove_temporary(&e.path());
                         }
                         // A link where a plugin's directory should be leads elsewhere: the link
-                        // goes, not what it leads to.
-                        Ok(t) if t.is_symlink() => gone &= removed_link(&e.path()),
+                        // goes, not what it leads to. Only such a name: the registry and the other
+                        // files of the plugins stay as they are, links or not.
+                        Ok(t) if t.is_symlink() && plugin_dir_name(&e.file_name().to_string_lossy()) => {
+                            gone &= removed_link(&e.path());
+                        }
                         Ok(_) => {}
                         Err(_) => gone = false,
                     }
@@ -878,6 +881,11 @@ fn removed(path: &Path) -> bool {
         Ok(()) => true,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
+}
+
+/// Whether `name` is one [`plugin_dir`] gives: 32 hex digits.
+fn plugin_dir_name(name: &str) -> bool {
+    name.len() == 32 && name.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Removes the link at `path` itself (on Windows a link to a directory is one).
@@ -2981,6 +2989,8 @@ mod tests {
     fn a_plugin_directory_is_named_by_the_hash_of_its_id() {
         let base = Path::new("/p");
         let one = plugin_dir(base, "org.example.probe");
+        assert!(plugin_dir_name(&one.file_name().unwrap().to_string_lossy()));
+        assert!(!plugin_dir_name(REGISTRY) && !plugin_dir_name(AUDIT) && !plugin_dir_name(OWNER));
         assert_ne!(one, plugin_dir(base, "org.example.probe."));
         let name = one.file_name().unwrap().to_str().unwrap();
         assert_eq!(name.len(), 32);

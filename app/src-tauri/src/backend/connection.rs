@@ -87,36 +87,36 @@ impl Session {
 /// chats, which also catches up on their changes made while offline. `false` when session
 /// `generation` has ended meanwhile.
 async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live) -> bool {
-    // A reconnection that came back as another account (the saved session changed meanwhile, by
-    // another Mostik on macOS, say): what the plugins were given for the one before ends, and
-    // they wait until the new one is known to be the data's.
-    let before = state.live.lock().await.as_ref().map(|l| l.me.0.clone());
-    if before.is_some_and(|me| me != live.me.0) {
-        super::plugins::end_session(state);
-    }
-    // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
-    // expired session keeps them for the same account signing in again). Apart from connecting:
-    // the password store this may need can take its time (an unlock prompt), and no plugin runs
-    // until it is done (see `plugins::account_known`, which tries again).
-    {
-        let (app, me) = (app.clone(), live.me.0.clone());
-        tauri::async_runtime::spawn(async move { super::plugins::note_account(&app, &me, generation).await });
-    }
-    // Chats left while offline (on another device) end their grants.
+    // Chats left while offline (on another device): the grants of them end (see below).
     let known: Option<std::collections::BTreeSet<String>> =
         live.shared.lock().ok().map(|sh| sh.titles.keys().cloned().collect());
-    if let Some(known) = known
-        && state.session.is_current(generation)
-    {
-        super::plugins::keep_chats(app, Some(generation), |c| known.contains(c));
-    }
+    let me = live.me.0.clone();
     let live = Arc::new(live);
     {
         let mut slot = state.live.lock().await;
         if !state.session.is_current(generation) {
             return false;
         }
+        // A reconnection that came back as another account (the saved session changed meanwhile,
+        // by another Mostik on macOS, say): what the plugins were given for the one before ends,
+        // and they wait until the new one is known to be the data's. Under the lock the session's
+        // connection is replaced under, after its check: a connection of an ended session
+        // changes nothing of the next one's.
+        if slot.as_ref().is_some_and(|l| l.me.0 != me) {
+            super::plugins::end_session(state);
+        }
+        if let Some(known) = &known {
+            super::plugins::keep_chats(app, Some(generation), |c| known.contains(c));
+        }
         *slot = Some(live.clone());
+    }
+    // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
+    // expired session keeps them for the same account signing in again). Apart from connecting:
+    // the password store this may need can take its time (an unlock prompt), and no plugin runs
+    // until it is done (see `plugins::account_known`, which tries again).
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { super::plugins::note_account(&app, &me, generation).await });
     }
     start_heartbeat(app);
     service::start(app.clone(), live);

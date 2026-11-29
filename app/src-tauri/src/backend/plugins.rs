@@ -267,6 +267,9 @@ pub struct State {
     lifecycle: tokio::sync::Mutex<()>,
     /// Held while the registry is read the first time, and by sign-out meanwhile.
     loading: tokio::sync::Mutex<()>,
+    /// Held while whose the plugins' data are is checked and settled (`note_account`): one at a
+    /// time, so one never notes an account while another still removes data.
+    noting: tokio::sync::Mutex<()>,
     /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
     safe_mode: bool,
 }
@@ -282,6 +285,7 @@ impl Default for State {
             runs: StdMutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
             lifecycle: tokio::sync::Mutex::default(),
+            noting: tokio::sync::Mutex::default(),
             loading: tokio::sync::Mutex::default(),
             safe_mode,
         }
@@ -1421,6 +1425,12 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
     let state = app.state::<AppState>();
     let known_id = me.len() >= 16 && me.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     if !known_id || !state.session.is_current(generation) {
+        return;
+    }
+    // Whole, one at a time: the check, the removal of another's data and the note. One that
+    // waited finds it done.
+    let _noting = state.plugins.noting.lock().await;
+    if !state.session.is_current(generation) || lock(&state.plugins.inner).account == Some(generation) {
         return;
     }
     let Ok(dir) = dir(app) else { return };

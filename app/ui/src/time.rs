@@ -190,7 +190,9 @@ fn ordinal(n: u32) -> &'static str {
 /// "today at 23:10", "tomorrow at 04:00": a time ahead, such as when a plugin's grant ends (and
 /// the Russian equivalent).
 pub fn ahead(ts: Timestamp) -> String {
-    let t = Date::new(&JsValue::from_f64(Date::new_0().get_time() + 86_400_000.0));
+    // The next day of the calendar, not 24 hours on: a day of a clock change is longer or shorter.
+    let t = Date::new_0();
+    t.set_date(t.get_date() + 1);
     if day_key(ts) == (t.get_full_year(), t.get_month(), t.get_date()) {
         let tr = crate::i18n::for_lang(format().0);
         return tr.day_at(tr.tomorrow_in_text, &hm(ts));

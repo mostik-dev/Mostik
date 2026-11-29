@@ -244,10 +244,10 @@ fn MessageField(thread: bool) -> impl IntoView {
     let sending = RwSignal::new(false);
     // The field a plugin command typed in it is running for: that field waits for it, not the
     // field of another chat or thread this one moves to meanwhile.
-    let running: RwSignal<Option<DraftKey>> = RwSignal::new(None);
+    let running: RwSignal<Vec<DraftKey>> = RwSignal::new(Vec::new());
     let running_here = move || {
         let here = DraftKey::field(c.current.get(), if thread { c.thread.get() } else { None });
-        running.with(|r| r.as_ref() == Some(&here))
+        running.with(|r| r.contains(&here))
     };
     let area = NodeRef::<html::Div>::new();
     let parent = move || if thread { c.thread.get_untracked() } else { None };
@@ -422,12 +422,12 @@ fn MessageField(thread: bool) -> impl IntoView {
         let chat = c.current.get_untracked();
         let thread_parent = parent();
         let key = DraftKey::field(chat.clone(), thread_parent);
-        running.set(Some(key.clone()));
+        running.update(|r| r.push(key.clone()));
         spawn_local(async move {
             let result = bridge::run_plugin_command(&chat, thread_parent, &typed).await;
             running.try_update(|r| {
-                if r.as_ref() == Some(&key) {
-                    *r = None;
+                if let Some(i) = r.iter().position(|k| *k == key) {
+                    r.remove(i);
                 }
             });
             match result {

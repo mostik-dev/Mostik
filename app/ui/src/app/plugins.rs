@@ -337,8 +337,8 @@ fn GrantPicker(
         }
         let (id, h) = (id.clone(), hours.get_untracked());
         let (ask_id, ask_chats) = (id.clone(), picked.clone());
-        // Until when each picked chat was granted before: a grant made longer is one given, a
-        // window answered "no" leaves them as they were.
+        // Until when each picked chat was granted before: a grant given anew ends at another time,
+        // a window answered "no" leaves them as they were.
         let until_of = |state: &PluginsState, id: &str, chat: &ChatId| {
             state
                 .plugins
@@ -359,7 +359,7 @@ fn GrantPicker(
                 let granted = picked
                     .iter()
                     .zip(&before)
-                    .all(|(chat, was)| until_of(state, &id, chat).is_some_and(|until| was.is_none_or(|w| until > w)));
+                    .all(|(chat, was)| until_of(state, &id, chat).is_some_and(|until| was.is_none_or(|w| until != w)));
                 if granted {
                     open.try_set(false);
                 }

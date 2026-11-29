@@ -35,8 +35,9 @@ command or menu item may be there only while its switch is on. A switch gives no
 
 - **Sandbox.** A plugin runs in a WebAssembly interpreter with no WASI: no files, network, clock,
   environment, session cookies or other chats. It can import only Mostik's two host functions.
-- **Module checked before it is translated.** Its sections are counted and its blocks may nest
-  10 000 deep at most, so a module of a few megabytes cannot hold hundreds while it is on.
+- **Module checked before it is translated.** Its sections are counted; a function is 256 KB at
+  most, nests blocks 10 000 deep at most and has at most 50 000 branching instructions (500 000
+  in the module), so a module of a few megabytes cannot hold hundreds while it is on.
 - **Fresh instance per call.** Nothing survives a call except the plugin's storage. Each call has
   3 seconds of its own work (fuel is given in slices and the clock checked between them, so a
   looping plugin stops on time whatever its instructions), 32 MB of memory and at most 64 host
@@ -261,7 +262,9 @@ the suggestions, and refused if called anyway.
   draft may have line breaks, and loses the spaces at the ends of its lines. A draft has no tab
   (indent with spaces), and outside code no two spaces in a row and no space at the start of a
   line: they show next to nothing (indent in a code block). No text of a manifest has two spaces
-  in a row. A link a draft shows has no site name written to pass for another (`аррӏе.com`).
+  in a row. A link a draft shows has no site name written to pass for another (`аррӏе.com`,
+  also without `https://`), no `@`, `\` or `%` in its host, and reads as an address; outside code
+  no `://` stands where the message would not show a link.
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply, of them one link to open; a
   draft up to 4000 characters, a notice up to 300 on one line, a link up to 2048.
 - A draft has no link markup at all, `](` anywhere, in code too: a caption hides where a link leads

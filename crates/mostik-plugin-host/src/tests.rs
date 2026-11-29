@@ -512,18 +512,17 @@ fn waiting_for_the_host_does_not_count() {
     assert_eq!(p.call(&command(), Box::new(Slow)), Err(Error::TimedOut));
 }
 
-/// A block that costs more than a slice still runs, as Go's function bodies do: the slice grows
-/// to what the block needs.
+/// An instruction that costs more than a slice still runs: the slice grows to what it needs. (A
+/// function body is bounded before translation, so here one fill of 16 MB, two million units.)
 #[test]
 fn a_block_larger_than_a_slice_runs() {
-    let adds = "(local.set $x (i32.add (local.get $x) (i32.const 1)))".repeat(400_000);
-    let body = format!(
-        "(local.set $n (i32.const 0))
-        (loop $again (block $b (br_if $b (i32.const 1)) {adds})
+    let body = "(drop (memory.grow (i32.const 300)))
+        (local.set $n (i32.const 0))
+        (loop $again
+          (memory.fill (i32.const 131072) (i32.const 0) (i32.const 16000000))
           (local.set $n (i32.add (local.get $n) (i32.const 1)))
-          (br_if $again (i32.lt_u (local.get $n) (i32.const 10))))"
-    );
-    let wasm = module(1, MANIFEST, NOTICE, "", &body, 2);
+          (br_if $again (i32.lt_u (local.get $n) (i32.const 10))))";
+    let wasm = module(1, MANIFEST, NOTICE, "", body, 2);
     let p = Runtime::default().load(&wasm).unwrap();
     assert!(p.call(&command(), Box::new(NoHost)).is_ok());
 }
@@ -647,6 +646,9 @@ fn deeply_nested_blocks_do_not_load() {
             .is_err()
     );
     assert!(Runtime::default().load(&plugin(&deep(100))).is_ok());
+    // Flat, but many branches in one function.
+    let flat = "(if (local.get $p) (then) (else))".repeat(MAX_BRANCHING_PER_FUNCTION as usize);
+    assert!(Runtime::default().load(&plugin(&flat)).is_err());
 }
 
 /// A module is counted before it is translated: too many exports or locals do not load.

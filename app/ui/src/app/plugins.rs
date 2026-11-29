@@ -22,8 +22,9 @@ use super::state::{Ctx, close_menus, ctx};
 const MAX_GRANT_CHATS: usize = 10;
 const GRANT_HOURS: [u8; 3] = [1, 4, 8];
 
-/// How long the SHA-256 of a plugin's module is shown: enough to tell one build from another.
-const SHA_SHOWN: usize = 12;
+/// How long the SHA-256 of a plugin's module is shown: 128 bits, more than anyone could match
+/// with a module of their own (48 could be, in hours).
+const SHA_SHOWN: usize = 32;
 
 /// Runs `ask`, a command that returns the plugins, while `busy`; shows the plugins it returns and
 /// hands them to `then`, or puts why it failed in `error`. In the browser demo there is no backend:

@@ -232,20 +232,54 @@ impl Runtime {
 /// The deepest blocks (`block`, `loop`, `if`, `try`) may nest in a function: translating takes
 /// memory for every level, kept by the engine for as long as the plugin is loaded.
 const MAX_NESTING: u32 = 10_000;
+/// The largest function body, the most branching instructions (blocks, `else`, branches) in one
+/// function and in the module. Translated code with branches is many times its size and stays
+/// while the plugin is on. Real plugins are far below (Go's largest body 29 KB, 1 536 branching
+/// instructions in a function, 122 000 in the module).
+const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_BRANCHING_PER_FUNCTION: u32 = 50_000;
+const MAX_BRANCHING: u32 = 500_000;
 
-/// Whether no function body of `wasm` nests blocks deeper than [`MAX_NESTING`]: a few megabytes
-/// of nested blocks would hold hundreds of megabytes while the plugin is on.
+/// Whether the function bodies of `wasm` are of a size its translation can hold for long: no body
+/// over [`MAX_BODY_BYTES`], no blocks nested deeper than [`MAX_NESTING`], no more branching
+/// instructions than [`MAX_BRANCHING_PER_FUNCTION`] and [`MAX_BRANCHING`]. A few megabytes of
+/// nested or merely many blocks would hold hundreds of megabytes while the plugin is on.
 fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
     use wasmparser::{Operator, Parser, Payload};
     let bad = |e: wasmparser::BinaryReaderError| format!("not a valid module: {}", shown(&e.to_string()));
+    let mut branching = 0u32;
     for payload in Parser::new(0).parse_all(wasm) {
         let Payload::CodeSectionEntry(body) = payload.map_err(bad)? else {
             continue;
         };
+        if body.range().len() > MAX_BODY_BYTES {
+            return Err(format!("a function is over {} KB", MAX_BODY_BYTES >> 10));
+        }
         let mut ops = body.get_operators_reader().map_err(bad)?;
-        let mut depth = 0u32;
+        let (mut depth, mut here) = (0u32, 0u32);
         while !ops.eof() {
-            match ops.read().map_err(bad)? {
+            let op = ops.read().map_err(bad)?;
+            if matches!(
+                op,
+                Operator::Block { .. }
+                    | Operator::Loop { .. }
+                    | Operator::If { .. }
+                    | Operator::Else
+                    | Operator::Try { .. }
+                    | Operator::TryTable { .. }
+                    | Operator::Br { .. }
+                    | Operator::BrIf { .. }
+                    | Operator::BrTable { .. }
+                    | Operator::BrOnNull { .. }
+                    | Operator::BrOnNonNull { .. }
+            ) {
+                here += 1;
+                branching += 1;
+                if here > MAX_BRANCHING_PER_FUNCTION || branching > MAX_BRANCHING {
+                    return Err("the module branches too much for its size".into());
+                }
+            }
+            match op {
                 Operator::Block { .. }
                 | Operator::Loop { .. }
                 | Operator::If { .. }
@@ -912,13 +946,20 @@ fn international_name(domain: &str) -> Result<Option<String>, String> {
 /// is not to go out: its site's name written to pass for another (see [`international_name`]).
 /// Addresses of IPs or this network may: the address is shown as it is.
 pub fn draft_link_problem(raw: &str) -> Option<String> {
-    let url = url::Url::parse(raw).ok()?;
     // Its host as written is the host it goes to: no user name or password before an `@`
     // (`https://telemost.yandex.ru@evil.example/`), no `\` or percent-encoding that the browser
-    // reads otherwise than the reader does.
+    // reads otherwise than the reader does. Checked as written, before the address is read.
     let written = raw.split_once("://").map_or(raw, |(_, rest)| rest);
     let written = written.split(['/', '?', '#']).next().unwrap_or(written);
-    if !url.username().is_empty() || url.password().is_some() || written.contains(['@', '\\', '%']) {
+    if written.contains(['@', '\\', '%']) {
+        return Some("a link whose site is not the one it starts with".into());
+    }
+    // One that does not read as an address at all is no link to show: a client could cut it
+    // where it reads one.
+    let Ok(url) = url::Url::parse(raw) else {
+        return Some("a link that does not read as an address".into());
+    };
+    if !url.username().is_empty() || url.password().is_some() {
         return Some("a link whose site is not the one it starts with".into());
     }
     let Some(url::Host::Domain(domain)) = url.host() else {

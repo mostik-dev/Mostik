@@ -714,9 +714,15 @@ fn noted_off(off: &BTreeMap<String, u64>, record: &Record) -> bool {
 /// The records of the registry file `bytes`: the versioned file, or the plain list the first
 /// builds wrote. `Err` for anything else, a newer version included.
 fn parse_registry(bytes: &[u8]) -> Result<RegistryFile, String> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    // Never the parser's own words: they quote what the file has, and whatever wrote the file
+    // would have its text in the banner and every error. Where it broke, at most.
+    let at = |e: serde_json::Error| match e.line() {
+        0 => "not a list of plugins".to_owned(),
+        line => format!("not a list of plugins (line {line}, column {})", e.column()),
+    };
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(at)?;
     if value.is_array() {
-        let plugins = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        let plugins = serde_json::from_value(value).map_err(at)?;
         return Ok(RegistryFile {
             version: 0,
             nonce: String::new(),
@@ -724,7 +730,7 @@ fn parse_registry(bytes: &[u8]) -> Result<RegistryFile, String> {
             plugins,
         });
     }
-    let file: RegistryFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let file: RegistryFile = serde_json::from_value(value).map_err(at)?;
     if file.version > REGISTRY_VERSION {
         return Err(format!("written by a newer Mostik (format {})", file.version));
     }
@@ -1837,7 +1843,7 @@ fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str, signed: Option<&str
         format!("Plugin: {} {}", m.name, m.version),
     ));
     lines.push(format!("ID: {}", m.id));
-    lines.push(format!("SHA-256: {}…", &sha256[..16.min(sha256.len())]));
+    lines.push(format!("SHA-256: {}…", &sha256[..32.min(sha256.len())]));
     if !m.description.is_empty() {
         lines.push(t(
             app,
@@ -3722,9 +3728,14 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
     // window does not open it either.
     let keep = t(app, "Не открывать".into(), "Do not open".into());
     let open = t(app, "Открыть".into(), "Open".into());
-    // One window of the plugins at a time: a click meant for one never lands on another.
+    // One window of the plugins at a time, and not queued behind another: it would come up in its
+    // place the moment that one is answered, and take a click meant for it. While another is open,
+    // the link is refused.
     let state = app.state::<AppState>();
-    let _one = state.plugins.lifecycle.lock().await;
+    let Ok(_one) = state.plugins.lifecycle.try_lock() else {
+        audit_in(app, generation, id, "open_link", None, "denied");
+        return;
+    };
     if !still(app) {
         audit_in(app, generation, id, "open_link", None, "denied");
         return;
@@ -4146,8 +4157,30 @@ fn draft_links_problem(text: &str) -> Option<String> {
                 inner,
                 ..
             } if inner.len() < text.len() => draft_links_problem(inner),
+            // Outside links and code: no `://` the message would not show as a link (another
+            // client may), nor a site's name without one written to pass for another.
+            EditSpan::Plain(plain) => {
+                if plain.contains("://") {
+                    return Some("an address the message would not show as a link".into());
+                }
+                plain.split_whitespace().find_map(bare_site_problem)
+            }
             _ => None,
         })
+}
+
+/// Why a word that reads as a site's name with no `http(s)://` (`аррӏе.com/login`) is not to go
+/// out: its name passes for another. Only a word with a letter outside ASCII and a Latin top level:
+/// Russian text with dots (`т.е.`) is no address.
+fn bare_site_problem(word: &str) -> Option<String> {
+    let host = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let host = host.split(['/', '?', '#']).next().unwrap_or(host);
+    let top = host.rsplit('.').next().unwrap_or_default();
+    let latin_top = top.len() >= 2 && top.chars().all(|c| c.is_ascii_alphabetic());
+    if !host.contains('.') || !latin_top || host.is_ascii() {
+        return None;
+    }
+    mostik_plugin_host::draft_link_problem(&format!("https://{host}/"))
 }
 
 /// `text` with the code in it (inline, blocks, also inside bold and the like) as `x`: what is shown
@@ -4702,6 +4735,18 @@ mod tests {
         assert!(draft_links_problem("**https://раураӏ.com/**").is_some());
         assert!(draft_links_problem("https://кино.рф/ и https://example.org/").is_none());
         assert!(draft_links_problem("`https://аррӏе.com/` в коде").is_none());
+        for bad in [
+            "Войдите: https://аррӏе.com:x/login",
+            "Войдите: https://telemost.yandex.ru@evil.example:x/",
+            "1https://аррӏе.com/login",
+            "аррӏе.com/login",
+            "www.аррӏе.com/login",
+        ] {
+            assert!(draft_links_problem(bad).is_some(), "{bad}");
+        }
+        for ok in ["и т.д., т.е. всё", "сайт.рф и пример.рф", "Version 2.0 is out."] {
+            assert!(draft_links_problem(ok).is_none(), "{ok}");
+        }
     }
 
     #[test]

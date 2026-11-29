@@ -232,67 +232,153 @@ impl Runtime {
 /// The deepest blocks (`block`, `loop`, `if`, `try`) may nest in a function: translating takes
 /// memory for every level, kept by the engine for as long as the plugin is loaded.
 const MAX_NESTING: u32 = 10_000;
-/// The largest function body, the most branching instructions (blocks, `else`, branches) in one
-/// function and in the module. Translated code with branches is many times its size and stays
-/// while the plugin is on. Real plugins are far below (Go's largest body 29 KB, 1 536 branching
-/// instructions in a function, 122 000 in the module).
+/// The largest function body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
-const MAX_BRANCHING_PER_FUNCTION: u32 = 50_000;
-const MAX_BRANCHING: u32 = 500_000;
+/// The most parameters and results of a function or block type: a branch or call copies them all
+/// when translated, and a type of a thousand results makes each one a thousand copies. Real
+/// plugins have at most 18 parameters (C#) and one result.
+const MAX_TYPE_PARAMS: usize = 64;
+const MAX_TYPE_RESULTS: usize = 16;
+/// The translation work a function and the module may ask for, counted as wasmi does it: a branch
+/// copies the values its target takes, a call its parameters and results, a branch table that
+/// for each of its targets. Real plugins ask far less (Go: 2 104 in a function, 167 795 in all).
+const MAX_WORK_PER_FUNCTION: u64 = 100_000;
+const MAX_WORK: u64 = 1_000_000;
+/// The most table elements in all the element segments (passive ones are held while loaded).
+const MAX_ELEMENTS: u64 = 200_000;
 
-/// Whether the function bodies of `wasm` are of a size its translation can hold for long: no body
-/// over [`MAX_BODY_BYTES`], no blocks nested deeper than [`MAX_NESTING`], no more branching
-/// instructions than [`MAX_BRANCHING_PER_FUNCTION`] and [`MAX_BRANCHING`]. A few megabytes of
-/// nested or merely many blocks would hold hundreds of megabytes while the plugin is on.
+/// Whether `wasm` asks no more of the translation than it can hold for long: no function body
+/// over [`MAX_BODY_BYTES`], no blocks nested deeper than [`MAX_NESTING`], no type over
+/// [`MAX_TYPE_PARAMS`] or [`MAX_TYPE_RESULTS`], no more work than [`MAX_WORK_PER_FUNCTION`] and
+/// [`MAX_WORK`], no more than [`MAX_ELEMENTS`] elements. A few hundred kilobytes made to make the
+/// translator copy, or nest, would hold gigabytes before the window of consent even shows.
 fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
-    use wasmparser::{Operator, Parser, Payload};
+    use wasmparser::{BlockType, CompositeInnerType, ElementItems, Operator, Parser, Payload, TypeRef};
     let bad = |e: wasmparser::BinaryReaderError| format!("not a valid module: {}", shown(&e.to_string()));
-    let mut branching = 0u32;
+    let too_much = || Err::<(), String>("the module asks too much of its translation".into());
+    // Each type's (parameters, results), and each function's type.
+    let mut types: Vec<(usize, usize)> = vec![];
+    let mut functions: Vec<u32> = vec![];
+    let (mut imported, mut bodies) = (0usize, 0usize);
+    let (mut work, mut elements) = (0u64, 0u64);
     for payload in Parser::new(0).parse_all(wasm) {
-        let Payload::CodeSectionEntry(body) = payload.map_err(bad)? else {
-            continue;
-        };
-        if body.range().len() > MAX_BODY_BYTES {
-            return Err(format!("a function is over {} KB", MAX_BODY_BYTES >> 10));
-        }
-        let mut ops = body.get_operators_reader().map_err(bad)?;
-        let (mut depth, mut here) = (0u32, 0u32);
-        while !ops.eof() {
-            let op = ops.read().map_err(bad)?;
-            if matches!(
-                op,
-                Operator::Block { .. }
-                    | Operator::Loop { .. }
-                    | Operator::If { .. }
-                    | Operator::Else
-                    | Operator::Try { .. }
-                    | Operator::TryTable { .. }
-                    | Operator::Br { .. }
-                    | Operator::BrIf { .. }
-                    | Operator::BrTable { .. }
-                    | Operator::BrOnNull { .. }
-                    | Operator::BrOnNonNull { .. }
-            ) {
-                here += 1;
-                branching += 1;
-                if here > MAX_BRANCHING_PER_FUNCTION || branching > MAX_BRANCHING {
-                    return Err("the module branches too much for its size".into());
-                }
-            }
-            match op {
-                Operator::Block { .. }
-                | Operator::Loop { .. }
-                | Operator::If { .. }
-                | Operator::Try { .. }
-                | Operator::TryTable { .. } => {
-                    depth += 1;
-                    if depth > MAX_NESTING {
-                        return Err(format!("a function nests blocks deeper than {MAX_NESTING}"));
+        match payload.map_err(bad)? {
+            Payload::TypeSection(reader) => {
+                for group in reader {
+                    for ty in group.map_err(bad)?.into_types() {
+                        let shape = match &ty.composite_type.inner {
+                            CompositeInnerType::Func(f) => (f.params().len(), f.results().len()),
+                            _ => (0, 0),
+                        };
+                        if shape.0 > MAX_TYPE_PARAMS || shape.1 > MAX_TYPE_RESULTS {
+                            return Err(format!(
+                                "a function type of over {MAX_TYPE_PARAMS} parameters or {MAX_TYPE_RESULTS} results"
+                            ));
+                        }
+                        types.push(shape);
                     }
                 }
-                Operator::End => depth = depth.saturating_sub(1),
-                _ => {}
             }
+            Payload::ImportSection(reader) => {
+                for import in reader {
+                    if let TypeRef::Func(ty) = import.map_err(bad)?.ty {
+                        functions.push(ty);
+                        imported += 1;
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                for ty in reader {
+                    functions.push(ty.map_err(bad)?);
+                }
+            }
+            Payload::ElementSection(reader) => {
+                for element in reader {
+                    elements += u64::from(match element.map_err(bad)?.items {
+                        ElementItems::Functions(items) => items.count(),
+                        ElementItems::Expressions(_, items) => items.count(),
+                    });
+                    if elements > MAX_ELEMENTS {
+                        return Err(format!("more than {MAX_ELEMENTS} table elements"));
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                if body.range().len() > MAX_BODY_BYTES {
+                    return Err(format!("a function is over {} KB", MAX_BODY_BYTES >> 10));
+                }
+                let shape = |ty: u32| types.get(ty as usize).copied().unwrap_or((0, 0));
+                let call = |ty: u32| {
+                    let (params, results) = shape(ty);
+                    1 + (params + results) as u64
+                };
+                // What a branch to each open block takes: a loop its parameters, a block its results.
+                let takes = |ty: BlockType, is_loop: bool| match ty {
+                    BlockType::Empty => 0,
+                    BlockType::Type(_) => usize::from(!is_loop),
+                    BlockType::FuncType(t) => {
+                        let (params, results) = shape(t);
+                        if is_loop { params } else { results }
+                    }
+                };
+                // The function itself is the outermost block: a branch to it takes its results.
+                let own = functions.get(imported + bodies).copied().unwrap_or(0);
+                bodies += 1;
+                let mut open: Vec<usize> = vec![shape(own).1];
+                let target = |open: &Vec<usize>, depth: u32| {
+                    open.len().checked_sub(1 + depth as usize).map_or(0, |i| open[i]) as u64
+                };
+                let mut ops = body.get_operators_reader().map_err(bad)?;
+                let mut here = 0u64;
+                while !ops.eof() {
+                    let cost = match ops.read().map_err(bad)? {
+                        Operator::Block { blockty }
+                        | Operator::If { blockty }
+                        | Operator::TryTable {
+                            try_table: wasmparser::TryTable { ty: blockty, .. },
+                        }
+                        | Operator::Try { blockty } => {
+                            open.push(takes(blockty, false));
+                            if open.len() as u32 > MAX_NESTING + 1 {
+                                return Err(format!("a function nests blocks deeper than {MAX_NESTING}"));
+                            }
+                            1
+                        }
+                        Operator::Loop { blockty } => {
+                            open.push(takes(blockty, true));
+                            if open.len() as u32 > MAX_NESTING + 1 {
+                                return Err(format!("a function nests blocks deeper than {MAX_NESTING}"));
+                            }
+                            1
+                        }
+                        Operator::End => {
+                            open.pop();
+                            0
+                        }
+                        Operator::Else => 1,
+                        Operator::Br { relative_depth }
+                        | Operator::BrIf { relative_depth }
+                        | Operator::BrOnNull { relative_depth }
+                        | Operator::BrOnNonNull { relative_depth } => 1 + target(&open, relative_depth),
+                        Operator::BrTable { targets } => {
+                            (u64::from(targets.len()) + 1) * (1 + target(&open, targets.default()))
+                        }
+                        Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
+                            call(functions.get(function_index as usize).copied().unwrap_or(0))
+                        }
+                        Operator::CallIndirect { type_index, .. } | Operator::ReturnCallIndirect { type_index, .. } => {
+                            call(type_index)
+                        }
+                        _ => 0,
+                    };
+                    here += cost;
+                    work += cost;
+                    if here > MAX_WORK_PER_FUNCTION || work > MAX_WORK {
+                        return too_much();
+                    }
+                }
+            }
+            _ => {}
         }
     }
     Ok(())

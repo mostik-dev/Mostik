@@ -647,8 +647,56 @@ fn deeply_nested_blocks_do_not_load() {
     );
     assert!(Runtime::default().load(&plugin(&deep(100))).is_ok());
     // Flat, but many branches in one function.
-    let flat = "(if (local.get $p) (then) (else))".repeat(MAX_BRANCHING_PER_FUNCTION as usize);
+    let flat = "(if (local.get $p) (then) (else))".repeat(MAX_WORK_PER_FUNCTION as usize);
     assert!(Runtime::default().load(&plugin(&flat)).is_err());
+}
+
+/// A type of many results makes every branch to it copy them all when translated: such types do
+/// not load, and branches are counted by what they copy.
+#[test]
+fn branches_that_copy_much_do_not_load() {
+    let many = |n: usize| vec!["i32"; n].join(" ");
+    let wide = format!("(type $wide (func (result {})))", many(MAX_TYPE_RESULTS + 1));
+    let module = |types: &str, body: &str| {
+        let text = format!(
+            r#"(module {types}
+  (import "mostik" "host_call" (func (param i32 i32) (result i32)))
+  (import "mostik" "host_take" (func (param i32)))
+  (memory (export "memory") 2)
+  (func (export "mostik_api_version") (result i32) (i32.const 1))
+  (func (export "mostik_alloc") (param i32) (result i32) (i32.const 65536))
+  (func (export "mostik_call") (param i32 i32) (result i64) {body} (i64.const 0)))"#
+        );
+        wat::parse_str(text).unwrap()
+    };
+    assert!(Runtime::default().load(&module(&wide, "")).is_err());
+    // Sixteen values, copied by each of 8 000 branches: 136 000 units of work in one function.
+    let sixteen = format!("(type $t (func (result {})))", many(MAX_TYPE_RESULTS));
+    let values = "(i32.const 0)".repeat(MAX_TYPE_RESULTS);
+    let branches = "(br_if 0 (local.get 0))".repeat(8_000);
+    let body = format!(
+        "(block (type $t) {values} {branches}) {}",
+        "(drop)".repeat(MAX_TYPE_RESULTS)
+    );
+    assert!(Runtime::default().load(&module(&sixteen, &body)).is_err());
+}
+
+/// Passive element segments are held while the plugin is loaded: their elements are counted.
+#[test]
+fn too_many_table_elements_do_not_load() {
+    let refs = "$f ".repeat(MAX_ELEMENTS as usize + 1);
+    let text = format!(
+        r#"(module
+  (import "mostik" "host_call" (func (param i32 i32) (result i32)))
+  (import "mostik" "host_take" (func (param i32)))
+  (memory (export "memory") 2)
+  (func $f)
+  (elem func {refs})
+  (func (export "mostik_api_version") (result i32) (i32.const 1))
+  (func (export "mostik_alloc") (param i32) (result i32) (i32.const 65536))
+  (func (export "mostik_call") (param i32 i32) (result i64) (i64.const 0)))"#
+    );
+    assert!(Runtime::default().load(&wat::parse_str(text).unwrap()).is_err());
 }
 
 /// A module is counted before it is translated: too many exports or locals do not load.

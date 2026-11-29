@@ -1877,6 +1877,23 @@ fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
             "⚠ What it reads may stay in its data after the permission to read ends.".into(),
         ));
     }
+    // What the user gives it themselves (a command's text, a message picked in the menu) goes the
+    // same ways.
+    let given = m.has(Permission::Commands) || m.has(Permission::MessageActions);
+    if !m.has(Permission::ReadChats)
+        && given
+        && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks) || m.has(Permission::Storage))
+    {
+        lines.push(t(
+            app,
+            "⚠ То, что вы ему даёте (текст команды, выбранное сообщение), плагин может сохранить и вставить в \
+             предложенный текст или ссылку, в том числе для другого чата."
+                .into(),
+            "⚠ What you give it (a command's text, a message you pick) it can keep and put into a text it offers \
+             or a link, also for another chat."
+                .into(),
+        ));
+    }
     lines
 }
 
@@ -3565,6 +3582,11 @@ async fn run(
             };
             if drafts().any(|t| hidden_markup(t)) {
                 return Err("bad draft: markup that shows the same as other markup or nothing".into());
+            }
+            // `@<id>` shows as hex in the field and as a person's name in the feed, notifying them:
+            // a plugin never learns IDs, so it has none to write.
+            if drafts().any(|t| !mostik_core::markup::mentioned_ids(t).is_empty()) {
+                return Err("bad draft: a mention by ID".into());
             }
             if let Some(problem) = drafts().find_map(|t| draft_links_problem(t)) {
                 return Err(format!("bad draft: a link: {problem}"));

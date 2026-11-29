@@ -36,8 +36,10 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Sandbox.** A plugin runs in a WebAssembly interpreter with no WASI: no files, network, clock,
   environment, session cookies or other chats. It can import only Mostik's two host functions.
 - **Module checked before it is translated.** Its sections are counted; a function is 256 KB at
-  most, nests blocks 10 000 deep at most and has at most 50 000 branching instructions (500 000
-  in the module), so a module of a few megabytes cannot hold hundreds while it is on.
+  most and nests blocks 10 000 deep at most, a type has at most 64 parameters and 16 results, the
+  table elements of all segments are 200 000 at most, and the work its translation takes (each
+  branch and call by the values it copies) is bounded per function and in all, so a module of a
+  few hundred kilobytes cannot hold gigabytes before the window of consent shows.
 - **Fresh instance per call.** Nothing survives a call except the plugin's storage. Each call has
   3 seconds of its own work (fuel is given in slices and the clock checked between them, so a
   looping plugin stops on time whatever its instructions), 32 MB of memory and at most 64 host
@@ -264,7 +266,8 @@ the suggestions, and refused if called anyway.
   line: they show next to nothing (indent in a code block). No text of a manifest has two spaces
   in a row. A link a draft shows has no site name written to pass for another (`аррӏе.com`,
   also without `https://`), no `@`, `\` or `%` in its host, and reads as an address; outside code
-  no `://` stands where the message would not show a link.
+  no `://` stands where the message would not show a link. No mention by ID (`@<id>`): the field
+  shows it as hex, the feed as a person's name.
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply, of them one link to open; a
   draft up to 4000 characters, a notice up to 300 on one line, a link up to 2048.
 - A draft has no link markup at all, `](` anywhere, in code too: a caption hides where a link leads

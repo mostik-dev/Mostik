@@ -467,10 +467,8 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
             }
             Effect::OpenLink { url } => {
                 need(manifest, Permission::OpenLinks)?;
-                if !link_ok(&url) {
-                    return Err("bad link".into());
-                }
-                Ok(Effect::OpenLink { url })
+                let link = checked_link(&url).map_err(|e| format!("bad link: {e}"))?;
+                Ok(Effect::OpenLink { url: link.url })
             }
         })
         .collect()
@@ -484,15 +482,95 @@ fn need(manifest: &Manifest, p: Permission) -> Result<(), String> {
     }
 }
 
-/// An absolute `http` or `https` link with a host, of printable characters only.
+/// A link a plugin may ask to open, as it will be opened and shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// The whole address as the browser gets it: the host in ASCII (punycode), the rest
+    /// percent-encoded where needed.
+    pub url: String,
+    /// The host in ASCII, with its port when it is not the scheme's own.
+    pub host: String,
+    /// The host as its letters read, when it is an international name (`xn--…` in ASCII).
+    pub unicode_host: Option<String>,
+    /// Plain `http`: the page and what is sent to it go unencrypted.
+    pub insecure: bool,
+}
+
+/// The link a plugin asks to open, when it may be opened: an absolute `http` or `https` address
+/// of printable characters, parsed as a browser parses it, with a named host that is not this
+/// machine or its network: no IP address in any notation (`127.0.0.1`, `2130706433`, `[::1]`,
+/// the cloud's `169.254.169.254`), no `localhost` or single-label name, no `.local`-like
+/// suffix, no user name or password, and no host label that mixes Latin, Cyrillic and Greek.
+pub fn checked_link(raw: &str) -> Result<Link, String> {
+    if raw.len() > limits::MAX_URL {
+        return Err("the link is too long".into());
+    }
+    if raw.chars().any(char::is_whitespace) || mostik_plugin_api::text_problem(raw, false).is_some() {
+        return Err("the link has spaces or hidden characters".into());
+    }
+    let lower = raw.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Err("only http and https links open".into());
+    }
+    let url = url::Url::parse(raw).map_err(|e| format!("not a link: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("only http and https links open".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("a link with a user name or password".into());
+    }
+    let domain = match url.host() {
+        Some(url::Host::Domain(d)) => d.to_owned(),
+        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => return Err("a link to an IP address".into()),
+        None => return Err("a link without a host".into()),
+    };
+    let domain = domain.trim_end_matches('.');
+    let local = [
+        "localhost",
+        "local",
+        "internal",
+        "lan",
+        "home",
+        "intranet",
+        "corp",
+        "arpa",
+        "test",
+        "invalid",
+    ];
+    let tld = domain.rsplit('.').next().unwrap_or_default();
+    if !domain.contains('.') || local.contains(&tld) {
+        return Err("a link to this machine or its network".into());
+    }
+    let unicode_host = domain.split('.').any(|l| l.starts_with("xn--")).then(|| {
+        let (unicode, _) = idna::domain_to_unicode(domain);
+        unicode
+    });
+    if let Some(unicode) = &unicode_host {
+        if unicode
+            .split('.')
+            .any(|label| mostik_plugin_api::mixed_script_word(label).is_some())
+        {
+            return Err("a host name that mixes alphabets".into());
+        }
+        if mostik_plugin_api::first_hidden(unicode, false).is_some() {
+            return Err("a host name with hidden characters".into());
+        }
+    }
+    let host = match url.port() {
+        Some(port) => format!("{domain}:{port}"),
+        None => domain.to_owned(),
+    };
+    Ok(Link {
+        url: url.as_str().to_owned(),
+        host,
+        unicode_host,
+        insecure: url.scheme() == "http",
+    })
+}
+
+/// Whether a plugin may ask to open `url` (see [`checked_link`]).
 pub fn link_ok(url: &str) -> bool {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-    let Some(rest) = rest else { return false };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    url.len() <= limits::MAX_URL
-        && !host.is_empty()
-        && !host.contains('@')
-        && url.chars().all(|c| !c.is_whitespace() && !mostik_plugin_api::hidden(c))
+    checked_link(url).is_ok()
 }
 
 #[cfg(test)]

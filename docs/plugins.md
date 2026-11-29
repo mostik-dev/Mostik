@@ -19,7 +19,7 @@ It answers with **effects**, and Mostik carries them out:
 |---|---|
 | Draft | A text is offered above the message field. You insert it or dismiss it; nothing is sent. A link in it must show its address. |
 | Notice | A short notice with the plugin's name. |
-| Open link | Mostik shows the whole `http`/`https` address and opens it in the browser only if you agree. |
+| Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you agree. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
 
 While it runs, a plugin may keep data in a small storage of its own and read the history of the
 chats you granted it.
@@ -171,6 +171,9 @@ the suggestions, and refused if called anyway.
   up to 300 on one line, a link up to 2048.
 - A draft has no link with a caption (`[text](url)`): a reader would not see where it leads. Write
   the address itself.
+- A link to open is `http` or `https` with a named host outside the user's machine and network:
+  no IP address in any notation, `localhost`, single-label name or suffix such as `.local`,
+  `.internal`, `.lan`; no user name or password; no host label mixing Latin, Cyrillic and Greek.
 
 ### The contract underneath
 

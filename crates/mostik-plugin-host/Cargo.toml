@@ -13,6 +13,10 @@ serde.workspace = true
 serde_json.workspace = true
 # Already in the tree through Tauri.
 sha2 = "0.10"
+# Links a plugin asks to open are parsed as the browser will (WHATWG), and shown by their host in
+# ASCII and Unicode. Already in the tree through Tauri.
+url = "2.5"
+idna = "1"
 # An interpreter, no JIT: deterministic fuel metering, no executable memory, small. Validation is
 # on: plugin modules are untrusted. auto-dispatch: tail-call dispatch only where the build makes
 # it safe (optimized), a loop otherwise; tail calls in a debug build overflow the stack.

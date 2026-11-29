@@ -1240,18 +1240,46 @@ async fn open_link(app: &AppHandle, id: &str, name: &str, url: &str) {
         audit(app, id, "open_link", None, "denied");
         return;
     }
+    // Checked again for what the window shows: the site by itself, as the browser reads it (an
+    // international name in ASCII too), before the whole address, whose path and fragment may
+    // name another site.
+    let Ok(link) = mostik_plugin_host::checked_link(url) else {
+        audit(app, id, "open_link", None, "denied");
+        return;
+    };
+    let mut site = link.host.clone();
+    if let Some(unicode) = &link.unicode_host {
+        site += &t(
+            app,
+            format!("\n(международное имя, читается как «{unicode}»)"),
+            format!("\n(an international name, reads as “{unicode}”)"),
+        );
+    }
+    if link.insecure {
+        site += &t(
+            app,
+            "\n⚠ Без шифрования: страница и то, что вы ей отправите, идут открыто".into(),
+            "\n⚠ Not encrypted: the page and what you send it go in the clear".into(),
+        );
+    }
     let title = t(app, "Открыть ссылку?".into(), "Open the link?".into());
     let message = t(
         app,
-        format!("Плагин {name} просит открыть в браузере:\n\n{url}"),
-        format!("The plugin {name} asks to open in the browser:\n\n{url}"),
+        format!(
+            "Плагин «{name}» просит открыть в браузере сайт\n\n{site}\n\nПолный адрес:\n{}",
+            link.url
+        ),
+        format!(
+            "The plugin “{name}” asks to open a site in the browser\n\n{site}\n\nThe whole address:\n{}",
+            link.url
+        ),
     );
     let ok = t(app, "Открыть".into(), "Open".into());
     if !confirm(app, title, message, ok).await {
         audit(app, id, "open_link", None, "cancelled");
         return;
     }
-    let outcome = match super::files::open_external(url) {
+    let outcome = match super::files::open_external(&link.url) {
         Ok(()) => "ok",
         Err(e) => {
             eprintln!("plugin {id}: open link: {e}");

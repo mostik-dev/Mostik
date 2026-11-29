@@ -301,6 +301,44 @@ fn effects_are_checked() {
     assert!(link_ok("http://example.org/a?b=c#d"));
 }
 
+/// The audit's links: what reaches this machine, its network or the cloud's metadata, and hosts
+/// that read as another one, do not open; a link opens as the browser will read it.
+#[test]
+fn links_go_only_to_named_hosts_outside() {
+    for bad in [
+        "http://localhost:8080/",
+        "http://127.0.0.1/",
+        "http://2130706433/",
+        "http://0x7f.1/",
+        "http://[::1]/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://192.168.1.1/",
+        "http://router/",
+        "http://printer.local/",
+        "https://app.localhost/",
+        "https://user:pass@example.org/",
+        "https://p\u{0430}ypal.com/",
+        "https://xn--pypal-4ve.com/",
+        "https://example.org/\u{FE0F}",
+        "ftp://example.org/",
+        "javascript:alert(1)",
+        "https:example.org",
+    ] {
+        assert!(checked_link(bad).is_err(), "{bad}");
+    }
+    let link = checked_link("https://ex\u{0430}mple.org").err();
+    assert!(link.is_some());
+    // An international name opens in ASCII and shows both ways.
+    let rf = checked_link("https://пример.рф/путь?q=1#x").unwrap();
+    assert_eq!(rf.host, "xn--e1afmkfd.xn--p1ai");
+    assert_eq!(rf.unicode_host.as_deref(), Some("пример.рф"));
+    assert!(rf.url.starts_with("https://xn--e1afmkfd.xn--p1ai/%D0%BF"));
+    let plain = checked_link("http://Example.org:8080/a?b=c#https://bank.example").unwrap();
+    assert_eq!(plain.host, "example.org:8080");
+    assert!(plain.insecure && plain.unicode_host.is_none());
+    assert_eq!(plain.url, "http://example.org:8080/a?b=c#https://bank.example");
+}
+
 /// A plugin that loops stops at the deadline, whatever the build: the clock is checked between
 /// slices of fuel sized to the machine.
 #[test]

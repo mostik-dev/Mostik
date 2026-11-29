@@ -56,11 +56,12 @@ impl PluginStorage {
         if next.len() > MAX_STORAGE_KEYS {
             return Err(format!("more than {MAX_STORAGE_KEYS} keys"));
         }
-        let bytes = serde_json::to_vec(&next).map_or(usize::MAX, |b| b.len());
-        if bytes > MAX_STORAGE_BYTES {
+        let next = Self { values: next };
+        // The whole file, as `from_bytes` will count it.
+        if next.to_bytes().len() > MAX_STORAGE_BYTES {
             return Err(format!("the storage is over {MAX_STORAGE_BYTES} bytes"));
         }
-        self.values = next;
+        *self = next;
         Ok(())
     }
 }
@@ -107,6 +108,20 @@ mod tests {
             n += 1;
         }
         assert!(s.to_bytes().len() <= MAX_STORAGE_BYTES);
+        assert_eq!(PluginStorage::from_bytes(&s.to_bytes()), s);
+        // Filled to the last byte the quota allows, it reads back whole.
+        let mut s = PluginStorage::default();
+        let mut i = 0;
+        while s.set(&format!("k{i:03}"), Some(&"v".repeat(MAX_STORAGE_VALUE))).is_ok() {
+            i += 1;
+        }
+        let room = MAX_STORAGE_BYTES - s.to_bytes().len();
+        let last = (0..MAX_STORAGE_VALUE)
+            .rev()
+            .find(|&n| s.clone().set("zz", Some(&"v".repeat(n))).is_ok())
+            .unwrap();
+        s.set("zz", Some(&"v".repeat(last))).unwrap();
+        assert!(room > 0 && s.to_bytes().len() <= MAX_STORAGE_BYTES);
         assert_eq!(PluginStorage::from_bytes(&s.to_bytes()), s);
     }
 }

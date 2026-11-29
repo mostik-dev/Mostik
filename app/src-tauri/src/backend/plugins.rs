@@ -1295,6 +1295,12 @@ pub async fn set_plugin_enabled(
             return Ok(snapshot(&app));
         };
         e.record.enabled = false;
+        // A new number even when it was off: a window to turn it on that is open now approves
+        // the old one and finds it gone.
+        let install = inner.next_install();
+        if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
+            e.record.install = install;
+        }
         if inner.problem.is_none() {
             save_registry(&app, &inner)?;
         }
@@ -1583,8 +1589,11 @@ pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPl
     {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.inner);
-        for e in &mut inner.plugins {
+        // New numbers too, so no window open now turns one on again (see `set_plugin_enabled`).
+        let first = inner.next_install();
+        for (n, e) in (first..).zip(inner.plugins.iter_mut()) {
             e.record.enabled = false;
+            e.record.install = n;
         }
         inner.grants.clear();
         if inner.problem.is_none() {
@@ -1865,6 +1874,7 @@ async fn run(
         ));
     };
     let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let save_failed = Arc::new(StdMutex::new(None));
     let mut host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
@@ -1877,6 +1887,7 @@ async fn run(
         deadline: Instant::now(),
         wrote: wrote.clone(),
         dirty: false,
+        save_failed: save_failed.clone(),
     };
     let reply = tauri::async_runtime::spawn_blocking(move || {
         let _held = (run, slot);
@@ -1892,6 +1903,14 @@ async fn run(
     }
     if wrote.load(Ordering::Relaxed) {
         audit(app, id, "storage", None, "ok");
+    }
+    if let Some(e) = lock(&save_failed).take() {
+        audit(app, id, "storage", None, "failed");
+        return Err(t(
+            app,
+            format!("плагин «{}»: его данные не сохранились: {e}", plugin_name(app, id)),
+            format!("plugin “{}”: its data were not saved: {e}", plugin_name(app, id)),
+        ));
     }
     // Nor one whose plugin was turned off, removed or approved anew meanwhile: its answer is
     // checked against, and signed with, the approval it ran under.
@@ -2035,6 +2054,13 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
     audit(app, id, "open_link", None, outcome);
 }
 
+/// The name of plugin `id` as approved, for a message.
+fn plugin_name(app: &AppHandle, id: &str) -> String {
+    let state = app.state::<AppState>();
+    let inner = lock(&state.plugins.inner);
+    inner.entry(id).map_or_else(|| id.to_owned(), |e| e.record.name.clone())
+}
+
 /// Whether one more event fits into the last minute's `limit`; counts it if so.
 fn within_rate(times: &mut VecDeque<Instant>, limit: usize) -> bool {
     let now = Instant::now();
@@ -2072,6 +2098,8 @@ struct PluginHost {
     wrote: Arc<std::sync::atomic::AtomicBool>,
     /// The storage changed and is to be written when the run is over.
     dirty: bool,
+    /// Why that write failed: the run then fails too, its answer took the data for kept.
+    save_failed: Arc<StdMutex<Option<String>>>,
 }
 
 impl Drop for PluginHost {
@@ -2122,8 +2150,9 @@ impl PluginHost {
         {
             return;
         }
-        if write_atomic(&path, &bytes).is_ok() {
-            self.wrote.store(true, Ordering::Relaxed);
+        match write_atomic(&path, &bytes) {
+            Ok(()) => self.wrote.store(true, Ordering::Relaxed),
+            Err(e) => *lock(&self.save_failed) = Some(e),
         }
     }
 

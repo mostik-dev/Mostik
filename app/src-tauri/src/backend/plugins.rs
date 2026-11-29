@@ -1528,10 +1528,25 @@ enum Choice {
     Cancel,
 }
 
+/// `text` as a window of the system takes it. The GTK one (Linux) gets the message as a printf
+/// format (`gtk_message_dialog_format_secondary_text` in rfd): a `%` there would read and write
+/// memory as the format says (a link's `%D0%BF`, a group's title, a plugin's name), so each is
+/// doubled. A NUL ends the text short in every system's dialog, and makes rfd panic on GTK: none
+/// stays (no text of the plugins has one, this is in case).
+fn dialog_text(text: &str, format: bool) -> String {
+    let text = text.replace('\0', "");
+    if format && cfg!(all(unix, not(target_os = "macos"))) {
+        return text.replace('%', "%%");
+    }
+    text
+}
+
 /// Asks the user in a window of the system with two answers and "Cancel"; closing it cancels.
 async fn choose(app: &AppHandle, title: String, message: String, first: String, second: String) -> Choice {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
     let cancel = t(app, "Отмена".into(), "Cancel".into());
+    let (title, message) = (dialog_text(&title, false), dialog_text(&message, true));
+    let (first, second) = (dialog_text(&first, false), dialog_text(&second, false));
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app
         .dialog()
@@ -4267,6 +4282,16 @@ mod tests {
         };
         assert!(verified_records(&with(vec![a.clone(), unsigned]), &key, &marks).0);
         assert!(!verified_records(&with(vec![a, more]), &key, &marks).0);
+    }
+
+    #[test]
+    fn a_window_s_message_is_no_format() {
+        let message = dialog_text("https://ya.ru/%D0%BF %s %n%x\0end", true);
+        assert!(!message.contains('\0'));
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            assert_eq!(message, "https://ya.ru/%%D0%%BF %%s %%n%%xend");
+        }
+        assert_eq!(dialog_text("50% «a»", false), "50% «a»");
     }
 
     #[test]

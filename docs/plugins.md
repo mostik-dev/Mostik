@@ -57,7 +57,12 @@ command or menu item may be there only while its switch is on. A switch gives no
   waits for Telemost at most 5 seconds, all reads of a run 15 seconds. A page that does not fit
   into one reply (256 KB) comes shorter.
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat, the
-  outcome. Never the text of a message.
+  outcome, notices and writes to its storage included. Never the text of a message, nor anything
+  a plugin wrote: the chat is always one Mostik knows. The log keeps its last 1000 lines, at most
+  300 of one plugin.
+- **Chat IDs of its own.** A plugin sees a chat by an ID made for it (a keyed hash of Telemost's),
+  so it never learns Telemost's IDs, which name the people of a direct chat, and two plugins cannot
+  match their chats. The IDs stay while the plugin keeps its data and change at sign-out.
 - **Off switch.** "Turn off all plugins" in Preferences, or start Mostik with `--safe-mode` (or
   `MOSTIK_NO_PLUGINS=1`): no plugin loads.
 
@@ -161,8 +166,8 @@ Ship the `.wasm` and its `.wasm.minisig` together. A module that names a publish
 without a valid signature by that key. Keep the secret key: an update signed by another key does
 not replace the installed plugin.
 
-`guest::storage_get`, `guest::storage_set`, `guest::read_history`, `guest::settings` and `guest::log`
-make host calls. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
+`guest::storage_get`, `guest::storage_set`, `guest::chats` (the chats granted now, with their IDs),
+`guest::read_history`, `guest::settings` and `guest::log` make host calls. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
 own logic. Return `Err(message)` from a handler to show the user an error.
 
 ### Switches
@@ -223,4 +228,6 @@ Mostik, one built for an older contract needs a rebuild against the current `mos
 Calls, replies, host calls and their answers are JSON of at most 256 KB, defined in
 [`crates/mostik-plugin-api`](../crates/mostik-plugin-api/src/lib.rs). A host call writes its
 request, gets the reply's length from `host_call`, then `host_take` copies the reply to room the
-plugin made for it.
+plugin made for it. What a plugin reads (calls, chats, messages, host replies) may gain fields in
+later versions of Mostik: ignore the ones you do not know. What it sends is read strictly: an
+unknown field there is an error.

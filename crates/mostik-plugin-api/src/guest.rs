@@ -100,6 +100,14 @@ pub fn storage_set(key: &str, value: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// The chats the user granted the plugin now, with their IDs for [`read_history`].
+pub fn chats() -> Result<Vec<ChatView>, String> {
+    match call(&HostCall::Chats) {
+        HostReply::Chats { chats } => Ok(chats),
+        other => Err(reason(other)),
+    }
+}
+
 /// Up to `limit` messages of a chat the user granted the plugin, newest first.
 pub fn read_history(chat: &str, before: Option<u64>, limit: u16) -> Result<Vec<MessageView>, String> {
     match call(&HostCall::ReadHistory {

@@ -339,9 +339,11 @@ fn text_ok(what: &str, s: &str, max: usize, empty: bool) -> Result<(), String> {
     }
 }
 
-/// A call from Mostik to a plugin.
+/// A call from Mostik to a plugin. What a plugin reads (this, [`ChatView`], [`MessageView`],
+/// [`HostReply`]) lets unknown fields through, so a field Mostik adds later breaks no plugin; what
+/// Mostik reads from a plugin refuses them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "call", rename_all = "snake_case")]
 pub enum PluginCall {
     /// What the plugin is and asks for: answered with [`PluginReply::Manifest`].
     Manifest,
@@ -355,10 +357,13 @@ pub enum PluginCall {
     },
 }
 
-/// The chat a call comes from.
+/// The chat a call comes from, or one the plugin may read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatView {
+    /// The chat's ID for this plugin: stable while the plugin is installed and its data kept, the
+    /// same chat has another ID for any other plugin, and it is not Telemost's ID (which names
+    /// people). [`HostCall::ReadHistory`] takes it.
     pub id: String,
     pub title: String,
 }
@@ -366,8 +371,9 @@ pub struct ChatView {
 /// A message as a plugin sees it: its text and file names cleaned of hidden characters, a link
 /// whose caption differs from its address written as `caption (address)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageView {
+    /// Its chat's ID for this plugin (see [`ChatView::id`]).
     pub chat: String,
     /// Its timestamp in the chat, microseconds.
     pub ts: u64,
@@ -420,6 +426,8 @@ pub enum HostCall {
     StorageSet { key: String, value: Option<String> },
     /// The keys of its storage ([`Permission::Storage`]).
     StorageKeys,
+    /// The chats the user granted it now ([`Permission::ReadChats`]).
+    Chats,
     /// Up to `limit` messages of a chat the user granted it, newest first, older than `before`
     /// when given ([`Permission::ReadChats`]).
     ReadHistory {
@@ -435,7 +443,7 @@ pub enum HostCall {
 
 /// Mostik's answer to a [`HostCall`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "result", rename_all = "snake_case")]
 pub enum HostReply {
     Done,
     Value {
@@ -446,6 +454,9 @@ pub enum HostReply {
     },
     Messages {
         messages: Vec<MessageView>,
+    },
+    Chats {
+        chats: Vec<ChatView>,
     },
     Settings {
         values: BTreeMap<String, bool>,
@@ -622,7 +633,13 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(m.permissions, vec![Permission::ReadChats, Permission::OpenLinks]);
-        // An unknown field is a mistake of the plugin, not something to ignore.
+        // An unknown field from a plugin is its mistake, not something to ignore.
         assert!(serde_json::from_value::<HostCall>(json!({"call": "storage_get", "key": "k", "extra": 1})).is_err());
+        assert!(serde_json::from_value::<PluginReply>(json!({"reply": "effects", "effects": [], "x": 1})).is_err());
+        // A field Mostik adds later breaks no plugin.
+        let call = json!({"call": "command", "name": "n", "args": "", "chat": {"id": "c", "title": "t", "kind": "group"}, "lang": "ru"});
+        assert!(serde_json::from_value::<PluginCall>(call).is_ok());
+        assert!(serde_json::from_value::<HostReply>(json!({"result": "keys", "keys": [], "more": true})).is_ok());
+        assert_eq!(serde_json::to_value(HostCall::Chats).unwrap(), json!({"call": "chats"}));
     }
 }

@@ -52,7 +52,10 @@ ogg = "0.9"
 opus-rs = "=0.1.42"
 serde.workspace = true
 serde_json.workspace = true
-# Plugins: the hash of a module and of a plugin's ID (its directory). Already in the tree.
+# Plugins: the hash of a module and of a plugin's ID (its directory), and the chat IDs a plugin
+# sees, keyed per plugin (HMAC with a random key). Already in the tree.
+getrandom = "0.3"
+hmac = "0.12"
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"

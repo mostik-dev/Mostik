@@ -2231,6 +2231,8 @@ impl Tr {
             "setting" => ("настройка плагина", "plugin setting"),
             "read" => ("чтение истории", "history read"),
             "open_link" => ("открытие ссылки", "link opening"),
+            "notice" => ("уведомление", "notice"),
+            "storage" => ("запись своих данных", "own data written"),
             _ => return event.to_owned(),
         };
         match self.lang {

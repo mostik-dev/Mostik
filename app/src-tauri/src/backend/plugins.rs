@@ -72,8 +72,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const RUN_WAIT: Duration = Duration::from_secs(15);
 /// The longest arguments of a command.
 const MAX_ARGS: usize = 2000;
-/// How many lines of the log are kept.
+/// How many lines of the log are kept, of one plugin at most, and how large the log may grow
+/// between two trims (it is appended to, and trimmed when it passes that).
 const AUDIT_KEEP: usize = 1000;
+const AUDIT_KEEP_PER_PLUGIN: usize = 300;
+const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 
 /// What is installed and what the user approved for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +107,10 @@ struct Record {
     /// The number of the approval: given anew by every install, update and turning on.
     #[serde(default)]
     install: u64,
+    /// The key of the chat IDs the plugin sees (hex): its own, so they match no other plugin's and
+    /// name no one. New when its data go: at sign-out, and an update without them.
+    #[serde(default)]
+    chat_key: String,
 }
 
 struct Entry {
@@ -117,6 +124,8 @@ struct Entry {
 #[derive(Debug, Clone)]
 struct Grant {
     chat: String,
+    /// Its ID for the plugin.
+    seen_as: String,
     title: String,
     until: Instant,
     until_ms: u64,
@@ -316,6 +325,15 @@ async fn ensure_loaded(app: &AppHandle) {
         inner.plugins = entries;
         inner.problem = problem;
         inner.loaded = true;
+        // Records of the first builds have no chat key yet.
+        let mut keyed = false;
+        for e in inner.plugins.iter_mut().filter(|e| e.record.chat_key.is_empty()) {
+            e.record.chat_key = new_chat_key();
+            keyed = true;
+        }
+        if keyed && inner.problem.is_none() {
+            let _ = save_registry(app, &inner);
+        }
     }
 }
 
@@ -388,6 +406,33 @@ fn sorted(p: &[Permission]) -> Vec<Permission> {
     let mut p = p.to_vec();
     p.sort();
     p
+}
+
+/// A new key for the chat IDs of a plugin.
+fn new_chat_key() -> String {
+    let mut key = [0u8; 32];
+    // Without the system's randomness no key is better than a guessable one: such a plugin sees
+    // no chat IDs that would let it link anything (see `seen_as`).
+    if getrandom::fill(&mut key).is_err() {
+        return String::new();
+    }
+    key.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The ID of `chat` for the plugin with chat key `key`: an HMAC of Telemost's ID, so the same chat
+/// reads differently to each plugin and no plugin learns the people a direct chat's ID names.
+fn seen_as(key: &str, chat: &str) -> String {
+    use hmac::{Hmac, Mac};
+    if key.is_empty() {
+        return String::new();
+    }
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key.as_bytes()) else {
+        return String::new();
+    };
+    mac.update(chat.as_bytes());
+    let tag = mac.finalize().into_bytes();
+    let hex: String = tag.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    format!("c{hex}")
 }
 
 /// The plugins as the UI shows them.
@@ -470,8 +515,13 @@ fn changed(app: &AppHandle) -> PluginsState {
     state
 }
 
-/// Appends a line to the log: what happened and to which chat, never a text.
+/// Appends a line to the log: what happened and to which chat, never a text. The chat is always
+/// one Mostik knows (Telemost's ID of a chat a command ran in or a grant names), never a string a
+/// plugin sent. The log is appended to and trimmed once it grows past [`AUDIT_TRIM_BYTES`]: to the
+/// last [`AUDIT_KEEP`] lines, of one plugin at most [`AUDIT_KEEP_PER_PLUGIN`], so no plugin pushes
+/// the others' lines out.
 fn audit(app: &AppHandle, plugin: &str, event: &str, chat: Option<&str>, outcome: &str) {
+    use std::io::Write;
     let Ok(dir) = dir(app) else { return };
     let entry = AuditEntry {
         at_ms: clock::now_ms(),
@@ -486,16 +536,36 @@ fn audit(app: &AppHandle, plugin: &str, event: &str, chat: Option<&str>, outcome
     let state = app.state::<AppState>();
     let _files = lock(&state.plugins.files);
     let path = dir.join(AUDIT);
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    lines.push(line);
-    if lines.len() > AUDIT_KEEP {
-        lines.drain(..lines.len() - AUDIT_KEEP);
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if let Ok(mut file) = options.open(&path) {
+        let _ = writeln!(file, "{line}");
     }
-    let _ = write_atomic(&path, (lines.join("\n") + "\n").as_bytes());
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > AUDIT_TRIM_BYTES) {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = write_atomic(&path, trimmed_log(&text).as_bytes());
+    }
+}
+
+/// The log `text` cut to its last [`AUDIT_KEEP`] lines, of one plugin at most
+/// [`AUDIT_KEEP_PER_PLUGIN`].
+fn trimmed_log(text: &str) -> String {
+    let mut per_plugin: BTreeMap<String, usize> = BTreeMap::new();
+    let mut kept: Vec<&str> = text
+        .lines()
+        .rev()
+        .filter(|line| {
+            let plugin = serde_json::from_str::<AuditEntry>(line).map_or_else(|_| String::new(), |e| e.plugin);
+            let n = per_plugin.entry(plugin).or_default();
+            *n += 1;
+            *n <= AUDIT_KEEP_PER_PLUGIN
+        })
+        .take(AUDIT_KEEP)
+        .collect();
+    kept.reverse();
+    kept.iter().map(|l| format!("{l}\n")).collect()
 }
 
 /// The session ended (a sign-out or an expired session): no grant outlives it.
@@ -508,12 +578,22 @@ pub(super) fn end_session(state: &AppState) {
 pub(super) fn forget_account(app: &AppHandle) {
     let Ok(dir) = dir(app) else { return };
     let state = app.state::<AppState>();
-    let _files = lock(&state.plugins.files);
-    let _ = std::fs::remove_file(dir.join(AUDIT));
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            let _ = std::fs::remove_file(e.path().join(STORAGE));
+    {
+        let _files = lock(&state.plugins.files);
+        let _ = std::fs::remove_file(dir.join(AUDIT));
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let _ = std::fs::remove_file(e.path().join(STORAGE));
+            }
         }
+    }
+    // The chat IDs plugins saw go with their data: the next account's chats read anew.
+    let mut inner = lock(&state.plugins.inner);
+    if inner.loaded && inner.problem.is_none() {
+        for e in &mut inner.plugins {
+            e.record.chat_key = new_chat_key();
+        }
+        let _ = save_registry(app, &inner);
     }
 }
 
@@ -937,6 +1017,11 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         settings: installed.as_ref().map(|r| r.settings.clone()).unwrap_or_default(),
         publisher: m.publisher.clone(),
         install: inner.next_install(),
+        // Chat IDs it kept in its data still mean the same chats when the data stay.
+        chat_key: match &installed {
+            Some(old) if keep_data && !old.chat_key.is_empty() => old.chat_key.clone(),
+            _ => new_chat_key(),
+        },
     };
     inner.plugins.retain(|e| e.record.id != m.id);
     inner.grants.remove(&m.id);
@@ -1202,7 +1287,7 @@ pub async fn grant_plugin_chats(
     }
     let _one = one_at_a_time(&app, &state)?;
     let generation = state.session.current();
-    let (name, install, storage) = {
+    let (name, install, storage, key) = {
         let inner = lock(&state.plugins.inner);
         let e = inner
             .plugins
@@ -1213,7 +1298,12 @@ pub async fn grant_plugin_chats(
             return Err("the plugin may not read chats".into());
         }
         let storage = e.record.permissions.contains(&Permission::Storage);
-        (e.record.name.clone(), e.record.install, storage)
+        (
+            e.record.name.clone(),
+            e.record.install,
+            storage,
+            e.record.chat_key.clone(),
+        )
     };
     let live = live(&state).await?;
     let titled: Vec<(String, String)> = {
@@ -1272,6 +1362,7 @@ pub async fn grant_plugin_chats(
         for (chat, title) in titled {
             grants.retain(|g| g.chat != chat);
             grants.push(Grant {
+                seen_as: seen_as(&key, &chat),
                 chat,
                 title,
                 until: Instant::now() + duration,
@@ -1533,13 +1624,13 @@ fn inline_hides(text: &str, depth: u8) -> bool {
 async fn run(
     app: &AppHandle,
     id: &str,
-    call: PluginCall,
+    mut call: PluginCall,
     event: &str,
     chat_id: &ChatId,
     thread: Option<Timestamp>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (plugin, permissions, settings, install) = {
+    let (plugin, permissions, settings, install, key) = {
         let mut inner = lock(&state.plugins.inner);
         if !within_rate(inner.runs.entry(id.to_owned()).or_default(), RUNS_PER_MINUTE) {
             drop(inner);
@@ -1561,8 +1652,23 @@ async fn run(
             .filter(|_| e.problem.is_none())
             .ok_or("the plugin does not load")?;
         let settings = plugin.manifest.settings_with(&e.record.settings);
-        (plugin, e.record.permissions.clone(), settings, e.record.install)
+        (
+            plugin,
+            e.record.permissions.clone(),
+            settings,
+            e.record.install,
+            e.record.chat_key.clone(),
+        )
     };
+    // The plugin sees the chat by its own ID for it, never Telemost's.
+    match &mut call {
+        PluginCall::Command { chat, .. } => chat.id = seen_as(&key, &chat.id),
+        PluginCall::MessageAction { chat, message, .. } => {
+            chat.id = seen_as(&key, &chat.id);
+            message.chat = seen_as(&key, &message.chat);
+        }
+        PluginCall::Manifest => {}
+    }
     let generation = state.session.current();
     let one_at_a_time = lock(&state.plugins.runs).entry(id.to_owned()).or_default().clone();
     let Ok(run) = one_at_a_time.try_lock_owned() else {
@@ -1579,6 +1685,7 @@ async fn run(
             "Other plugins are still running: try again in a few seconds".into(),
         ));
     };
+    let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
@@ -1589,6 +1696,7 @@ async fn run(
         storage: None,
         reads: 0,
         deadline: Instant::now(),
+        wrote: wrote.clone(),
     };
     let reply = tauri::async_runtime::spawn_blocking(move || {
         let _held = (run, slot);
@@ -1597,6 +1705,9 @@ async fn run(
     })
     .await
     .map_err(|e| e.to_string())?;
+    if wrote.load(Ordering::Relaxed) {
+        audit(app, id, "storage", None, "ok");
+    }
     // A run that outlived its session (a sign-out meanwhile) does nothing more.
     if !state.session.is_current(generation) {
         return Err("the session ended".into());
@@ -1647,6 +1758,7 @@ async fn run(
                 audit(app, id, "draft", Some(&chat_id.0), "ok");
             }
             Effect::Notice { text } => {
+                audit(app, id, "notice", Some(&chat_id.0), "ok");
                 let _ = app.emit(
                     PLUGINS_EVENT,
                     PluginEvent::Notice {
@@ -1764,6 +1876,8 @@ struct PluginHost {
     reads: u32,
     /// Until when the run may wait for history reads, all of them together.
     deadline: Instant,
+    /// Whether the run wrote its storage: one line of the log says so.
+    wrote: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl PluginHost {
@@ -1786,7 +1900,7 @@ impl PluginHost {
         self.storage.get_or_insert_with(PluginStorage::default)
     }
 
-    fn read_history(&mut self, chat: String, before: Option<u64>, limit: u16) -> HostReply {
+    fn read_history(&mut self, seen: String, before: Option<u64>, limit: u16) -> HostReply {
         self.reads += 1;
         if self.reads > READS_PER_RUN {
             return self.denied("too many reads in one run");
@@ -1802,7 +1916,8 @@ impl PluginHost {
         let state = self.app.state::<AppState>();
         // The grant is checked now, not when the run began: a revoked one stops the reading. What
         // is read is taken from the grant's budget first, never more than is left; what does not
-        // reach the plugin goes back.
+        // reach the plugin goes back. The plugin names the chat by its ID for it: a chat it was not
+        // granted is not even known by Telemost's ID, and nothing of what it sent is logged.
         let granted = {
             let mut inner = lock(&state.plugins.inner);
             let now = Instant::now();
@@ -1813,16 +1928,16 @@ impl PluginHost {
                 .and_then(|grants| {
                     grants
                         .iter_mut()
-                        .find(|g| g.chat == chat && alive(g, now, generation, self.install))
+                        .find(|g| !seen.is_empty() && g.seen_as == seen && alive(g, now, generation, self.install))
                 })
                 .map(|g| {
                     let take = MESSAGES_PER_GRANT.saturating_sub(g.read).min(u32::from(limit));
                     g.read += take;
-                    take
+                    (g.chat.clone(), take)
                 })
         };
-        let Some(take) = granted else {
-            audit(&self.app, &self.id, "read", Some(&chat), "denied");
+        let Some((chat, take)) = granted else {
+            audit(&self.app, &self.id, "read", None, "denied");
             return self.denied("the chat is not granted");
         };
         if take == 0 {
@@ -1845,6 +1960,9 @@ impl PluginHost {
                 return HostReply::Denied { reason: e };
             }
         };
+        for m in &mut messages {
+            m.chat.clone_from(&seen);
+        }
         // What fits into one reply, newest first; the rest is not read.
         while messages.len() > 1 && reply_size(&messages) > limits::MAX_MESSAGE_BYTES - 1024 {
             messages.pop();
@@ -1869,6 +1987,25 @@ impl PluginHost {
         self.give_back(&chat, take.saturating_sub(messages.len() as u32));
         audit(&self.app, &self.id, "read", Some(&chat), "ok");
         HostReply::Messages { messages }
+    }
+
+    /// The chats the plugin may read now, by its IDs for them.
+    fn chats(&self) -> HostReply {
+        let state = self.app.state::<AppState>();
+        let inner = lock(&state.plugins.inner);
+        let now = Instant::now();
+        let chats = inner
+            .grants
+            .get(&self.id)
+            .into_iter()
+            .flatten()
+            .filter(|g| !g.seen_as.is_empty() && alive(g, now, self.generation, self.install))
+            .map(|g| ChatView {
+                id: g.seen_as.clone(),
+                title: g.title.clone(),
+            })
+            .collect();
+        HostReply::Chats { chats }
     }
 
     /// Returns `n` messages of the budget of the grant for `chat`, which the plugin did not get.
@@ -1942,7 +2079,10 @@ impl mostik_plugin_host::Host for PluginHost {
                     return self.denied("the plugin was turned off, removed or changed");
                 }
                 match write_atomic(&path, &bytes) {
-                    Ok(()) => HostReply::Done,
+                    Ok(()) => {
+                        self.wrote.store(true, Ordering::Relaxed);
+                        HostReply::Done
+                    }
                     Err(e) => HostReply::Denied { reason: e },
                 }
             }
@@ -1951,6 +2091,12 @@ impl mostik_plugin_host::Host for PluginHost {
                     return self.denied("no read_chats permission");
                 }
                 self.read_history(chat, before, limit)
+            }
+            HostCall::Chats => {
+                if !need(Permission::ReadChats) {
+                    return self.denied("no read_chats permission");
+                }
+                self.chats()
             }
             HostCall::Log { message } => {
                 if cfg!(debug_assertions) {
@@ -2102,6 +2248,7 @@ mod tests {
             settings: BTreeMap::new(),
             publisher: None,
             install: 1,
+            chat_key: String::new(),
         };
         let ok = load_entry(&runtime, &dir, approved.clone());
         assert!(ok.record.enabled && ok.problem.is_none());
@@ -2149,6 +2296,41 @@ mod tests {
         assert_eq!(parse_registry(file.as_bytes()).unwrap()[0].id, "org.example.x");
         assert!(parse_registry(br#"{"version":2,"plugins":[]}"#).is_err());
         assert!(parse_registry(b"junk").is_err());
+    }
+
+    #[test]
+    fn chat_ids_differ_per_plugin_and_name_no_one() {
+        let (one, two) = (new_chat_key(), new_chat_key());
+        assert_eq!(one.len(), 64);
+        let dm = "0d6f3a52-1111-2222-3333-444444444444_9a8b7c6d-5555-6666-7777-888888888888";
+        let a = seen_as(&one, dm);
+        assert_eq!(a, seen_as(&one, dm));
+        assert_ne!(a, seen_as(&two, dm));
+        assert!(a.starts_with('c') && a.len() == 33 && !a.contains("0d6f3a52"));
+        assert_eq!(seen_as("", dm), "");
+    }
+
+    #[test]
+    fn the_log_keeps_its_last_lines_and_some_of_each_plugin() {
+        let line = |plugin: &str, n: usize| {
+            format!(r#"{{"atMs":{n},"plugin":"{plugin}","event":"read","chatId":null,"outcome":"ok"}}"#)
+        };
+        let mut text = String::new();
+        for n in 0..50 {
+            text += &(line("quiet", n) + "\n");
+        }
+        for n in 0..2000 {
+            text += &(line("noisy", n) + "\n");
+        }
+        let kept = trimmed_log(&text);
+        let lines: Vec<&str> = kept.lines().collect();
+        assert_eq!(
+            lines.iter().filter(|l| l.contains("noisy")).count(),
+            AUDIT_KEEP_PER_PLUGIN
+        );
+        assert_eq!(lines.iter().filter(|l| l.contains("quiet")).count(), 50);
+        // The newest of the noisy one are kept, in their order.
+        assert!(lines.last().unwrap().contains("1999"));
     }
 
     #[test]

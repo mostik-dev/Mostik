@@ -593,6 +593,14 @@ fn a_module_of_too_many_parts_does_not_load() {
     let wat = format!("(module (type $t (func (param {params}))) {funcs})");
     let err = shape_ok(&wat::parse_str(wat).unwrap()).err().unwrap();
     assert!(err.contains("locals"), "{err}");
+    // Reference types of more than a byte are read whole.
+    let types = [
+        b"\0asm".as_slice(),
+        &[1, 0, 0, 0],
+        &[1, 9, 2, 0x60, 1, 0x63, 0x6F, 0, 0x60, 0, 0],
+    ]
+    .concat();
+    assert!(shape_ok(&types).is_ok(), "{:?}", shape_ok(&types));
     // A module of many imports is not even translated.
     let imports: String = (0..65)
         .map(|n| format!("(import \"mostik\" \"f{n}\" (func))"))

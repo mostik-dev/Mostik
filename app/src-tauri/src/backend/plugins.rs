@@ -1630,29 +1630,28 @@ pub async fn set_plugin_setting(
     let PluginSettingArgs { id, setting, on } = args;
     ensure_loaded(&app).await;
     let state = app.state::<AppState>();
-    // A person does not flip a switch that often: whatever does, does not fill the log.
-    if !within_rate(
-        lock(&state.plugins.inner).switches.entry(id.clone()).or_default(),
-        SWITCHES_PER_MINUTE,
-    ) {
+    let _one = state.plugins.lifecycle.lock().await;
+    let mut inner = lock(&state.plugins.inner);
+    inner.problem_refuses(&app)?;
+    let declared = inner
+        .entry(&id)
+        .and_then(approved_manifest)
+        .is_some_and(|m| m.settings.iter().any(|s| s.id == setting));
+    if !declared {
+        return Err("the plugin has no such setting".into());
+    }
+    // A person does not flip a switch that often: whatever does, does not fill the log. Counted
+    // only for a plugin that has the switch, so no ID the page makes up takes memory.
+    if !within_rate(inner.switches.entry(id.clone()).or_default(), SWITCHES_PER_MINUTE) {
         return Err(t(
             &app,
             "Переключатель плагина меняется слишком часто".into(),
             "The plugin's switch changes too often".into(),
         ));
     }
-    let _one = state.plugins.lifecycle.lock().await;
-    let mut inner = lock(&state.plugins.inner);
-    inner.problem_refuses(&app)?;
-    let e = inner
-        .plugins
-        .iter_mut()
-        .find(|e| e.record.id == id)
-        .ok_or("no such plugin")?;
-    let declared = approved_manifest(e).is_some_and(|m| m.settings.iter().any(|s| s.id == setting));
-    if !declared {
-        return Err("the plugin has no such setting".into());
-    }
+    let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) else {
+        return Err("no such plugin".into());
+    };
     let before = e.record.settings.insert(setting, on);
     save_registry(&app, &inner)?;
     drop(inner);
@@ -2189,8 +2188,10 @@ async fn run(
         dirty: false,
         kept: kept.clone(),
     };
+    // `run` is held until the run's storage is written (below): the next run of the plugin reads
+    // it after, not before, so neither loses the other's changes. The slot goes with the call.
     let reply = tauri::async_runtime::spawn_blocking(move || {
-        let _held = (run, slot);
+        let _slot = slot;
         host.deadline = Instant::now() + RUN_WAIT;
         plugin.call(&call, Box::new(host))
     })
@@ -2253,6 +2254,7 @@ async fn run(
             }
         }
     }
+    drop(run);
     audit_in(app, generation, id, event, Some(&chat_id.0), "ok");
     // Every effect, also after a window of an earlier one, only while the session and the approval
     // the run began under last.

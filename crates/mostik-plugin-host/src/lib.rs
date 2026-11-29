@@ -293,23 +293,43 @@ fn shape_ok(wasm: &[u8]) -> Result<(), String> {
 
 /// The number of parameters of each function type of a type section.
 fn params_of_types(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) -> Result<Vec<u32>, String> {
+    /// Steps over one value type: a byte, or a reference type with its heap type (signed LEB128).
+    fn value_type(b: &[u8], at: &mut usize) -> Result<(), String> {
+        let code = *b.get(*at).ok_or("a type runs past its section")?;
+        *at += 1;
+        if code == 0x63 || code == 0x64 {
+            loop {
+                let byte = *b.get(*at).ok_or("a type runs past its section")?;
+                *at += 1;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
     let mut at = 0;
     let n = leb(section, &mut at)?;
     let mut params = Vec::with_capacity(n.min(MAX_TYPES) as usize);
     for _ in 0..n {
-        // 0x60, then the parameter types and the result types, a byte each.
+        // A function type: 0x60, then the parameter types and the result types.
         if section.get(at) != Some(&0x60) {
             return Err("a type that is not a function's".into());
         }
         at += 1;
         let p = leb(section, &mut at)?;
-        at = at.checked_add(p as usize).ok_or("a bad type")?;
+        if p > MAX_LOCALS {
+            return Err(format!("a function type has more than {MAX_LOCALS} parameters"));
+        }
+        for _ in 0..p {
+            value_type(section, &mut at)?;
+        }
         let r = leb(section, &mut at)?;
-        at = at.checked_add(r as usize).ok_or("a bad type")?;
-        if p > MAX_LOCALS || r > MAX_LOCALS {
-            return Err(format!(
-                "a function type has more than {MAX_LOCALS} parameters or results"
-            ));
+        if r > MAX_LOCALS {
+            return Err(format!("a function type has more than {MAX_LOCALS} results"));
+        }
+        for _ in 0..r {
+            value_type(section, &mut at)?;
         }
         params.push(p);
     }

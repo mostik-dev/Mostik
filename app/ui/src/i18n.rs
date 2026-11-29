@@ -2319,8 +2319,8 @@ impl Tr {
     /// The publisher of a signed plugin: its key's ID.
     pub fn plugin_signed(&self, key: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Подписан ключом издателя {key}"),
-            Lang::En => format!("Signed by the publisher's key {key}"),
+            Lang::Ru => format!("Подписан ключом издателя, отпечаток {key}"),
+            Lang::En => format!("Signed by the publisher's key, fingerprint {key}"),
         }
     }
 

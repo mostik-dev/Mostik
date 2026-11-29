@@ -35,15 +35,19 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Fresh instance per call.** Nothing survives a call except the plugin's storage. Each call has
   3 seconds of its own work (fuel is given in slices and the clock checked between them, so a
   looping plugin stops on time whatever its instructions), 32 MB of memory and at most 64 host
-  calls. Two plugin calls run at a time at most, and a plugin called again while it runs is
-  refused.
+  calls; the time host calls wait (a history read) moves the 3 seconds by 20 at most. Copying
+  and filling memory cost a unit of fuel per 8 bytes, and growing memory past 32 MB answers -1.
+  A module may declare at most 50 000 functions, 10 000 globals, 100 000 data segments, one
+  table and one memory. Two plugin calls run at a time at most, and a plugin called again while
+  it runs is refused.
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you.
 - **Pinned module.** Mostik keeps the SHA-256 of the module you approved and checks it before any
   of the module's code runs. A module changed on disk stays off and is not started; install the
   plugin again. One that asks for other permissions stays off until you approve it again.
 - **Publisher.** A plugin may be signed with its publisher's [minisign](https://jedisct1.github.io/minisign/)
-  key. The approval window says whether it is and by which key. Once a signed plugin is installed,
+  key. The approval window says whether it is and shows the key's fingerprint (a hash of the key
+  itself, not minisign's key ID, which any key may carry). Once a signed plugin is installed,
   only a module signed by the same key replaces it; another one has to wait until you remove the
   installed plugin (with its data).
 - **Bound to your approval.** A run, a chat grant and what a run brings back (drafts, notices,
@@ -58,8 +62,9 @@ command or menu item may be there only while its switch is on. A switch gives no
   into one reply (256 KB) comes shorter.
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat, the
   outcome, notices and writes to its storage included. Never the text of a message, nor anything
-  a plugin wrote: the chat is always one Mostik knows. The log keeps its last 1000 lines, at most
-  300 of one plugin.
+  a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
+  that is not the service chat. The log keeps its last 1000 lines, at most 300 of one plugin, and
+  shows the last 200, at most 50 of one plugin.
 - **Chat IDs of its own.** A plugin sees a chat by an ID made for it (a keyed hash of Telemost's),
   so it never learns Telemost's IDs, which name the people of a direct chat, and two plugins cannot
   match their chats. The IDs stay while the plugin keeps its data and change at sign-out.
@@ -76,7 +81,7 @@ Sign-out removes the plugins' storage and log; the plugins stay installed.
 | `message_actions` | add items to a message's menu and get the message picked |
 | `drafts` | offer text above the message field |
 | `notices` | show short notices |
-| `storage` | keep up to 256 KB of its own data (256 keys, 16 KB per value) |
+| `storage` | keep up to 256 KB of its own data as JSON (256 keys, 16 KB per value), written once a call is over |
 | `read_chats` | read the history of chats you grant |
 | `open_links` | ask to open links |
 
@@ -190,8 +195,9 @@ the suggestions, and refused if called anyway.
 - `id`: 3 to 64 characters in reverse domain form, at least two parts separated by dots, each of
   lowercase letters, digits and `-`, starting with a letter and not ending with `-`
   (`org.example.hello`).
-- `name` does not read as Mostik's, Telemost's, Yandex's or the system's, in any case, spacing or
-  look-alike letters (`Mostik`, `M0stik`, `Мостик`, `System`).
+- `name` (and `version`) does not read as Mostik's, Telemost's, Yandex's or the system's, in any
+  case, spacing, marks, style or look-alike letters (`Mostik`, `M0stik`, `Мостик`, `Móstik`,
+  `Ｍｏｓｔｉｋ`, `System`).
 - Command names, action IDs and switch IDs: 1 to 32 lowercase letters, digits and `-`, starting
   with a letter. A `when` names a switch of the same manifest.
   A command name an enabled plugin already uses cannot be installed twice. Names kept for
@@ -201,13 +207,15 @@ the suggestions, and refused if called anyway.
 - Every text of a plugin (names, titles, descriptions, notices, drafts, links) shows all it has: no
   control, format or invisible characters (zero-width characters, variation selectors, soft
   hyphens, fillers, line and paragraph separators, spaces other than the plain one, private use),
-  except a zero-width joiner between two emoji and `U+FE0F` right after an emoji. No word mixes
-  Latin, Cyrillic and Greek letters. Names, titles, descriptions and notices are one line; a
+  except a zero-width joiner between two emoji and `U+FE0F` right after an emoji, at most 32 of
+  them in a text. No combining mark on a Latin letter, and on a Cyrillic one only the stress mark
+  (`U+0301`), once: those letters are written without them. No word mixes Latin, Cyrillic, Greek,
+  Armenian, Georgian, Cherokee, Coptic, fullwidth or mathematical letters. Names, titles, descriptions and notices are one line; a
   draft may have line breaks and tabs, and loses the spaces at the ends of its lines.
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply; a draft up to 4000 characters, a notice
   up to 300 on one line, a link up to 2048.
-- A draft has no link with a caption (`[text](url)`): a reader would not see where it leads. Write
-  the address itself.
+- A draft has no link markup at all, `](` anywhere, in code too: a caption hides where a link leads
+  and a title in quotes hides a text. Write the address itself.
 - A link to open is `http` or `https` with a named host outside the user's machine and network:
   no IP address in any notation, `localhost`, single-label name or suffix such as `.local`,
   `.internal`, `.lan`; no user name or password; no host label mixing Latin, Cyrillic and Greek.

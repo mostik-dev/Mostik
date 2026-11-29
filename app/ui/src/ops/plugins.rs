@@ -60,6 +60,14 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
             c.offers.update(|list| keep_current(list, &state));
             set_plugins(c, state);
         }
+        // What a plugin turned off, removed or approved anew sent before the page heard of it is
+        // not shown.
+        PluginEvent::Draft {
+            ref plugin_id, install, ..
+        }
+        | PluginEvent::Notice {
+            ref plugin_id, install, ..
+        } if !c.plugins.with_untracked(|s| current(s, plugin_id, install)) => {}
         PluginEvent::Draft {
             plugin_id,
             install,
@@ -80,7 +88,7 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
                 },
             )
         }),
-        PluginEvent::Notice { plugin, text } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
+        PluginEvent::Notice { plugin, text, .. } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
     }
 }
 
@@ -91,14 +99,18 @@ fn offer(list: &mut Vec<Offer>, new: Offer) {
     list.push(new);
 }
 
-/// Keeps only the offers of plugins that are still on under the approval they came under.
-fn keep_current(list: &mut Vec<Offer>, state: &bridge::PluginsState) {
-    list.retain(|o| {
-        state
+/// Whether plugin `id` is on under approval `install`.
+fn current(state: &bridge::PluginsState, id: &str, install: u64) -> bool {
+    !state.safe_mode
+        && state
             .plugins
             .iter()
-            .any(|p| p.id == o.plugin_id && p.install == o.install && p.enabled && !state.safe_mode)
-    });
+            .any(|p| p.id == id && p.install == install && p.enabled)
+}
+
+/// Keeps only the offers of plugins that are still on under the approval they came under.
+fn keep_current(list: &mut Vec<Offer>, state: &bridge::PluginsState) {
+    list.retain(|o| current(state, &o.plugin_id, o.install));
 }
 
 /// Takes away `offer`.

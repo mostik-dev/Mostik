@@ -127,7 +127,14 @@ pub enum PluginEvent {
         text: String,
     },
     /// A short notice of a plugin, shown with its name.
-    Notice { plugin: String, text: String },
+    #[serde(rename_all = "camelCase")]
+    Notice {
+        plugin_id: String,
+        /// The approval of the plugin it came under ([`PluginInfo::install`]).
+        install: u64,
+        plugin: String,
+        text: String,
+    },
 }
 
 #[cfg(test)]

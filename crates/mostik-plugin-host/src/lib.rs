@@ -746,6 +746,10 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
         return Err("only http and https links open".into());
     }
     let url = url::Url::parse(raw).map_err(|e| format!("not a link: {e}"))?;
+    // As it opens: percent-encoding may make it several times longer than it was written.
+    if url.as_str().len() > limits::MAX_URL {
+        return Err("the link is too long".into());
+    }
     if !matches!(url.scheme(), "http" | "https") {
         return Err("only http and https links open".into());
     }

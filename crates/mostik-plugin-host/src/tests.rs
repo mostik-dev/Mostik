@@ -339,6 +339,8 @@ fn links_go_only_to_named_hosts_outside() {
         "https://app.localhost/",
         "http://localhost.localdomain:8080/",
         "http://127.0.0.1../",
+        // Short as written, too long as it opens.
+        &format!("https://example.org/{}", "я".repeat(700)),
         "http://example..org/",
         "https://xn--zz.example/",
         "https://yandex-\u{0441}\u{043E}.ru/",

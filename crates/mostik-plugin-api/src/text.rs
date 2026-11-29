@@ -111,9 +111,11 @@ enum Script {
     Coptic,
     Fullwidth,
     Mathematical,
+    MathematicalGreek,
     LetterLike,
     Lisu,
     Enclosed,
+    Other(u8),
 }
 
 fn script(c: char) -> Option<Script> {
@@ -134,12 +136,25 @@ fn script(c: char) -> Option<Script> {
         '\u{13A0}'..='\u{13FF}' | '\u{AB70}'..='\u{ABBF}' => Cherokee,
         '\u{2C80}'..='\u{2CFF}' => Coptic,
         '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}' => Fullwidth,
+        '\u{1D6A8}'..='\u{1D7CB}' => MathematicalGreek,
         '\u{1D400}'..='\u{1D7FF}' => Mathematical,
         '\u{2100}'..='\u{214F}' | '\u{2160}'..='\u{2188}' | '\u{02B0}'..='\u{02FF}' | '\u{2070}'..='\u{209F}' => {
             LetterLike
         }
         '\u{A4D0}'..='\u{A4FF}' => Lisu,
         '\u{2460}'..='\u{24FF}' | '\u{1F100}'..='\u{1F1FF}' => Enclosed,
+        // Other scripts with letters that pass for Latin ones: each its own.
+        '\u{1400}'..='\u{167F}' | '\u{18B0}'..='\u{18FF}' => Other(0),
+        '\u{10400}'..='\u{1044F}' => Other(1),
+        '\u{2D30}'..='\u{2D7F}' => Other(2),
+        '\u{104B0}'..='\u{104FF}' => Other(3),
+        '\u{10450}'..='\u{1047F}' => Other(4),
+        '\u{10300}'..='\u{1034F}' => Other(5),
+        '\u{16A0}'..='\u{16FF}' => Other(6),
+        '\u{1680}'..='\u{169F}' => Other(7),
+        '\u{A500}'..='\u{A63F}' => Other(8),
+        '\u{10780}'..='\u{107BF}' | '\u{1DF00}'..='\u{1DFFF}' => Latin,
+        '\u{1E030}'..='\u{1E08F}' => Cyrillic,
         _ => return None,
     })
 }
@@ -168,7 +183,8 @@ pub fn mixed_scripts(s: &str) -> bool {
 /// A word of `s` (letters and the marks on them) with letters of more than one of the scripts
 /// that look alike: `pаypal` with a Cyrillic `а`, `Mօstik` with an Armenian `օ`.
 pub fn mixed_script_word(s: &str) -> Option<String> {
-    s.split(|c: char| !c.is_alphabetic() && !combining(c))
+    // Digits do not part a word either: `р0st`, with a Cyrillic `р`, is one.
+    s.split(|c: char| !c.is_alphanumeric() && !combining(c))
         .find(|word| mixed_scripts(word))
         .map(str::to_owned)
 }
@@ -203,10 +219,13 @@ fn twin_mark(s: &str) -> Option<char> {
             && match base {
                 None => false,
                 Some(b) if !b.is_alphabetic() => false,
+                // Scripts whose letters look like Latin ones write their letters with marks as
+                // letters of their own (or are styles of letters): a mark could carry a bit there.
+                // Other scripts (Hebrew, Arabic, Thai, Devanagari…) need their marks.
                 Some(b) => match script(b) {
-                    Some(Script::Latin) => false,
                     Some(Script::Cyrillic) => c == '\u{0301}' && run == 1,
-                    _ => true,
+                    Some(_) => false,
+                    None => true,
                 },
             };
         (!ok).then_some(c)
@@ -273,14 +292,15 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
         .map(plain_style)
         .flat_map(char::to_lowercase)
         // `!` and `|` stand in for an `i` or an `l` well enough to keep.
-        .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡')) && !combining(*c))
+        .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$')) && !combining(*c))
         .map(|c| {
             let plain = match c {
-                'а' | 'α' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => 'a',
+                'а' | 'α' | '4' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => 'a',
                 'в' | 'β' | 'ʙ' | 'ḃ' | 'ḅ' => 'b',
                 'с' | 'ϲ' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' | 'ⅽ' | 'ᴄ' => 'c',
                 'ԁ' | 'ᴅ' | 'ď' | 'đ' | 'ḍ' => 'd',
                 'е'
+                | '3'
                 | 'ё'
                 | 'є'
                 | 'ε'
@@ -349,7 +369,7 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
                 'р' | 'ρ' | 'ᴘ' => 'p',
                 'ԛ' => 'q',
                 'ʀ' | 'я' => 'r',
-                'ѕ' | '5' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
+                'ѕ' | '5' | '$' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
                 'т' | 'τ' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
                 'ᴠ' | 'ν' => 'v',
                 'ԝ' | 'ᴡ' => 'w',
@@ -411,6 +431,18 @@ fn plain_style(c: char) -> char {
             if i < 26 { 'A' as u32 + i } else { 'a' as u32 + i - 26 }
         }
         0x1D7CE..=0x1D7FF => '0' as u32 + (n - 0x1D7CE) % 10,
+        // Mathematical Greek: five styles of 58, capitals then small letters.
+        0x1D6A8..=0x1D7C9 => {
+            const CAPITALS: &str = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ";
+            const SMALL: &str = "αβγδεζηθικλμνξοπρςστυφχψω";
+            let i = ((n - 0x1D6A8) % 58) as usize;
+            let letter = match i {
+                0..=24 => CAPITALS.chars().nth(i),
+                26..=50 => SMALL.chars().nth(i - 26),
+                _ => None,
+            };
+            return letter.unwrap_or(c);
+        }
         // Circled, parenthesized, squared and negative letters; regional indicators.
         0x24B6..=0x24CF => n - 0x24B6 + 'A' as u32,
         0x24D0..=0x24E9 => n - 0x24D0 + 'a' as u32,
@@ -639,5 +671,20 @@ mod tests {
             assert!(reserved_name(name), "{name}");
         }
         assert!(mixed_script_word("yꓮndex").is_some());
+    }
+
+    #[test]
+    fn the_fourth_review_s_names_and_words_are_caught() {
+        for name in ["𝝡𝝤𝗦𝝩𝝞𝝟", "Mo$tik", "$ystem", "Мо$тик", "T3l3m0st", "Y4nd3x"] {
+            assert!(reserved_name(name), "{name}");
+        }
+        // A letter of another look-alike script, a digit inside a word, a mark on a Greek letter.
+        assert!(mixed_script_word("yande\u{157D}").is_some());
+        assert!(mixed_script_word("m\u{1042C}stik").is_some());
+        assert!(mixed_script_word("g\u{2D54}\u{2D54}gle").is_some());
+        assert!(mixed_script_word("\u{0440}0st").is_some());
+        assert!(mixed_script_word("Win10 COVID-19").is_none());
+        assert!(text_problem("α\u{0301}", true).is_some());
+        assert!(mixed_script_word("𝗠\u{1D6B8}").is_some());
     }
 }

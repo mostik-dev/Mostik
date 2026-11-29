@@ -4163,10 +4163,11 @@ fn draft_links_problem(text: &str) -> Option<String> {
                 if plain.contains("://") {
                     return Some("an address the message would not show as a link".into());
                 }
-                // Each run of what a site's name is made of (letters, digits, `.` and `-`): what
-                // stands around it (`Сайт:`, `,`, a port, the name before an `@`) is no part of it.
+                // Each run of what a site's name is made of (letters with their marks, digits, `.`
+                // and `-`): what stands around it (`Сайт:`, `,`, a port, the name before an `@`) is
+                // no part of it.
                 plain
-                    .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '-'))
+                    .split(|c: char| !(c.is_alphanumeric() || mostik_plugin_api::combining(c) || c == '.' || c == '-'))
                     .find_map(bare_site_problem)
             }
             _ => None,
@@ -4753,6 +4754,8 @@ mod tests {
             "Сайт:аррӏе.com",
             "аррӏе.com,user@example.com",
             "(аррӏе.com).",
+            "аррӏе\u{0301}.com",
+            "«аррӏе.com»",
         ] {
             assert!(draft_links_problem(bad).is_some(), "{bad}");
         }

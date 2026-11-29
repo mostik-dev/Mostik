@@ -29,8 +29,8 @@ pub mod guest;
 mod text;
 
 pub use text::{
-    MAX_EMOJI_JOINERS, NAME_SIGNS, cleaned, draft_problem, first_hidden, hidden, mixed_script_word, mixed_scripts,
-    name_problem, names_alike, one_script, reads_as_latin, reserved_name, text_problem,
+    MAX_EMOJI_JOINERS, NAME_SIGNS, cleaned, combining, draft_problem, first_hidden, hidden, mixed_script_word,
+    mixed_scripts, name_problem, names_alike, one_script, reads_as_latin, reserved_name, text_problem,
 };
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs

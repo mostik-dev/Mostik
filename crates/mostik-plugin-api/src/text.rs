@@ -167,7 +167,7 @@ fn script(c: char) -> Option<Script> {
 /// A combining mark: it joins the letter before it and does not part a word. Any visible
 /// character of no width of its own: the marks of every script (Latin, Cyrillic, Hebrew, Arabic,
 /// Thai…) and the enclosing ones. Hidden characters are not marks: they are refused on their own.
-fn combining(c: char) -> bool {
+pub fn combining(c: char) -> bool {
     use unicode_width::UnicodeWidthChar;
     !c.is_control() && c.width() == Some(0) && !hidden(c)
 }

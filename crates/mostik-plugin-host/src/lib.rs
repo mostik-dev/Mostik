@@ -109,10 +109,12 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The interpreter all plugins run in.
+/// The interpreter plugins run in: its settings. Each module loaded gets an engine of its own,
+/// which goes with it: one engine for all would keep the code of every module ever loaded (an
+/// install cancelled, a plugin turned on again) until Mostik exits.
 #[derive(Clone)]
 pub struct Runtime {
-    engine: Engine,
+    config: Config,
     fuel: u64,
     deadline: Duration,
 }
@@ -157,11 +159,7 @@ impl Runtime {
             fuel_per_bytes_translated: 7,
             fuel_per_bytes_validated: 2,
         });
-        Self {
-            engine: Engine::new(&config),
-            fuel,
-            deadline,
-        }
+        Self { config, fuel, deadline }
     }
 
     /// Checks `wasm` and reads its manifest (see the crate docs).
@@ -173,7 +171,8 @@ impl Runtime {
             )));
         }
         shape_ok(wasm).map_err(Error::Invalid)?;
-        let module = Module::new(&self.engine, wasm).map_err(|e| Error::Invalid(shown(&e.to_string())))?;
+        let engine = Engine::new(&self.config);
+        let module = Module::new(&engine, wasm).map_err(|e| Error::Invalid(shown(&e.to_string())))?;
         for import in module.imports() {
             let allowed = import.module() == abi::MODULE && [abi::HOST_CALL, abi::HOST_TAKE].contains(&import.name());
             if !allowed {
@@ -195,7 +194,7 @@ impl Runtime {
         }
         let sha256 = Sha256::digest(wasm).iter().map(|b| format!("{b:02x}")).collect();
         let mut plugin = Plugin {
-            engine: self.engine.clone(),
+            engine,
             fuel: self.fuel,
             deadline: self.deadline,
             module,

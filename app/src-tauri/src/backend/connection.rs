@@ -103,7 +103,7 @@ async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live)
         // connection is replaced under, after its check: a connection of an ended session
         // changes nothing of the next one's.
         if slot.as_ref().is_some_and(|l| l.me.0 != me) {
-            super::plugins::end_session(state);
+            super::plugins::end_account(app);
         }
         if let Some(known) = &known {
             super::plugins::keep_chats(app, Some(generation), |c| known.contains(c));

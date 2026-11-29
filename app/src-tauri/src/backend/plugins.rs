@@ -726,7 +726,14 @@ fn parse_registry(bytes: &[u8]) -> Result<RegistryFile, String> {
 /// copy, one put together of records of different times, one of another place) has none that do;
 /// no registry and no marks (the first start) is an empty one that does.
 fn verified_records(file: &RegistryFile, key: &str, marks: &crate::store::PluginsMarks) -> (bool, Vec<bool>) {
-    let known = |mac: &str| marks.committed.as_deref() == Some(mac) || marks.pending.as_deref() == Some(mac);
+    // With a signature pending, only the file that has it: one written whose commit did not go
+    // through leaves the one before committed, and a copy of that one put back must not verify.
+    // (A crash between noting the pending signature and the file leaves it pending too: taken for
+    // a list changed outside Mostik, the user accepts it; rarer than the copy put back.)
+    let known = |mac: &str| match marks.pending.as_deref() {
+        Some(pending) => pending == mac,
+        None => marks.committed.as_deref() == Some(mac),
+    };
     let first = file.plugins.is_empty() && file.mac.is_empty() && marks.committed.is_none() && marks.pending.is_none();
     let whole = first
         || (!file.mac.is_empty() && known(&file.mac) && file.mac == registry_mac(key, &file.nonce, &file.plugins));
@@ -1255,6 +1262,10 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
     if generation.is_some_and(|g| !state.session.is_current(g)) {
         return;
     }
+    // Not into a log another Mostik may have now (the lock file was replaced).
+    if !plugins_still_held(&dir) {
+        return;
+    }
     // A line that names a chat goes only into the log of the account connected now: never into
     // another's, whose data are still there (their removal failed at the change of account).
     if chat.is_some()
@@ -1319,6 +1330,30 @@ pub(super) fn end_session(state: &AppState) {
     let mut inner = lock(&state.plugins.inner);
     inner.grants.clear();
     inner.account = None;
+}
+
+/// A connection came back as another account than the one before, in the same session: what the
+/// plugins were given and are doing for the one before ends. Grants and the account's check go,
+/// and every plugin gets a new approval number (in memory), so no run, window or write that began
+/// under the account before goes on under the next one.
+pub(super) fn end_account(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    end_session(&state);
+    {
+        let mut inner = lock(&state.plugins.inner);
+        let first = inner.next_install();
+        for (n, e) in (first..).zip(inner.plugins.iter_mut()) {
+            e.record.install = n;
+        }
+        let last = inner.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
+        inner.last_install = inner.last_install.max(last);
+    }
+    changed(app);
+}
+
+/// Whether this Mostik still has the plugins of its data directory (see [`plugins_still_held`]).
+fn still_held(app: &AppHandle) -> bool {
+    dir(app).is_ok_and(|d| plugins_still_held(&d))
 }
 
 /// At sign-out: the plugins' storage and the log go with the account's other data; the plugins
@@ -1562,9 +1597,12 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
             return;
         }
     }
-    // The data are this account's: plugins may run in this session.
+    // The data are this account's: plugins may run in this session, while it is the account
+    // connected (checked under the lock a connection of another account is put in place under:
+    // a note of the account before that comes late notes nothing).
+    let slot = state.live.lock().await;
     let _files = lock(&state.plugins.files);
-    if state.session.is_current(generation) {
+    if state.session.is_current(generation) && slot.as_ref().is_some_and(|l| l.me.0 == me) {
         lock(&state.plugins.inner).account = Some(generation);
     }
 }
@@ -3520,7 +3558,11 @@ async fn run(
     audit_in(app, generation, id, event, Some(&chat_id.0), "ok");
     // Every effect, also after a window of an earlier one, only while the session and the approval
     // the run began under last.
-    let still = || state.session.is_current(generation) && lock(&state.plugins.inner).current(id, install).is_some();
+    let still = || {
+        state.session.is_current(generation)
+            && lock(&state.plugins.inner).current(id, install).is_some()
+            && still_held(app)
+    };
     for effect in effects {
         if !still() {
             return Err(t(
@@ -3567,7 +3609,9 @@ async fn run(
 async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, name: &str, url: &str) {
     let still = |app: &AppHandle| {
         let state = app.state::<AppState>();
-        state.session.is_current(generation) && lock(&state.plugins.inner).current(id, install).is_some()
+        state.session.is_current(generation)
+            && lock(&state.plugins.inner).current(id, install).is_some()
+            && still_held(app)
     };
     let allowed = still(app) && {
         let state = app.state::<AppState>();
@@ -3888,6 +3932,10 @@ impl mostik_plugin_host::Host for PluginHost {
         }
         if lock(&state.plugins.inner).current(&self.id, self.install).is_none() {
             return self.denied("the plugin was turned off, removed or changed");
+        }
+        // Nor when another Mostik may have the plugins now (the lock file was replaced).
+        if !still_held(&self.app) {
+            return self.denied("another Mostik may run with this data directory");
         }
         let need = |p: Permission| self.permissions.contains(&p);
         match call {
@@ -4360,6 +4408,8 @@ mod tests {
             verified_records(&new, &key, &marks(&old, Some(&new))),
             (true, vec![true])
         );
+        // The one before put back while the new one waits to be committed.
+        assert!(!verified_records(&old, &key, &marks(&old, Some(&new))).0);
         // An older copy put back, though Mostik signed it.
         assert_eq!(
             verified_records(&old, &key, &marks(&new, None)),

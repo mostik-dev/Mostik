@@ -2448,7 +2448,12 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(format!("{}: {e}", path.display())),
             _ => None,
         };
-        gone(plugin_dir(&base, &before.id)).or_else(|| legacy_dir(&base, &before.id).and_then(gone))
+        let left: Vec<String> = [Some(plugin_dir(&base, &before.id)), legacy_dir(&base, &before.id)]
+            .into_iter()
+            .flatten()
+            .filter_map(gone)
+            .collect();
+        (!left.is_empty()).then(|| left.join("; "))
     };
     audit(&app, &id, "remove", None, "ok");
     let state = changed(&app);

@@ -5,7 +5,7 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginSetting, PluginsState,
+    ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginSetting, PluginsState, cleaned,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,

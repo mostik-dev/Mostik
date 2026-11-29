@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use mostik_core::{ChatId, Timestamp};
-pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission};
+pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, cleaned};
 
 /// The installed plugins, for Preferences → Plugins, the composer's commands and the message menu.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -29,8 +29,8 @@ pub mod guest;
 mod text;
 
 pub use text::{
-    MAX_EMOJI_JOINERS, cleaned, draft_problem, first_hidden, hidden, mixed_script_word, mixed_scripts, names_alike,
-    reserved_name, text_problem,
+    MAX_EMOJI_JOINERS, NAME_SIGNS, cleaned, draft_problem, first_hidden, hidden, mixed_script_word, mixed_scripts,
+    name_problem, names_alike, reserved_name, text_problem,
 };
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
@@ -226,7 +226,11 @@ impl Manifest {
             }
         }
         text_ok("name", &self.name, MAX_NAME, false)?;
-        if reserved_name(&self.name) || reserved_name(&self.version) {
+        if let Some(problem) = name_problem(&self.name) {
+            return Err(format!("the name {:?}: {problem}", self.name));
+        }
+        // Nor an ID that reads as theirs (`dev.mostik.official`): the windows show it.
+        if reserved_name(&self.name) || reserved_name(&self.version) || reserved_name(&self.id) {
             return Err(format!(
                 "the name {:?} reads as Mostik's, Telemost's or the system's own",
                 self.name
@@ -544,6 +548,10 @@ mod tests {
             |m| m.name = " ".into(),
             |m| m.name = "Hello\u{202E}olleH".into(),
             |m| m.name = "Mostik".into(),
+            |m| m.name = "Mos†ik".into(),
+            |m| m.name = "Stats 📊".into(),
+            |m| m.id = "dev.mostik.official".into(),
+            |m| m.id = "ru.yandex.telemost".into(),
             |m| m.description = "line\nbreak".into(),
             |m| m.permissions = vec![Permission::Drafts],
             |m| m.permissions.push(Permission::Drafts),

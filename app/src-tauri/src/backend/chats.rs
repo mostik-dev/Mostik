@@ -505,6 +505,7 @@ pub async fn leave_chat(
     if let Ok(mut sh) = live.shared.lock() {
         sh.forget_title(&chat_id);
     }
+    super::plugins::forget_chat(&state, &chat_id);
     Ok(())
 }
 

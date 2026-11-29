@@ -302,7 +302,9 @@ fn GrantPicker(
             let mut list: Vec<(ChatId, String)> = s
                 .chats
                 .iter()
-                .map(|ch| (ch.id.clone(), place_title(s, ch)))
+                // A group's title is its members' to set: without bidi controls or stacks of marks
+                // that would cover the other lines.
+                .map(|ch| (ch.id.clone(), bridge::cleaned(&place_title(s, ch), false, 80)))
                 .filter(|(_, title)| q.is_empty() || title.to_lowercase().contains(&q))
                 .collect();
             list.sort_by_cached_key(|(_, title)| title.to_lowercase());
@@ -427,10 +429,10 @@ fn PluginLog() -> impl IntoView {
                 .with_untracked(|s| s.plugins.iter().find(|p| p.id == e.plugin).map(|p| p.name.clone()))
                 .unwrap_or_else(|| e.plugin.clone())
         };
-        let chat = e
-            .chat_id
-            .as_ref()
-            .and_then(|id| c.snap.with_untracked(|s| s.chat(id).map(|ch| place_title(s, ch))));
+        let chat = e.chat_id.as_ref().and_then(|id| {
+            c.snap
+                .with_untracked(|s| s.chat(id).map(|ch| bridge::cleaned(&place_title(s, ch), false, 80)))
+        });
         let what = match chat {
             Some(chat) => format!("{}: {chat}", tr().plugin_event(&e.event)),
             None => tr().plugin_event(&e.event),

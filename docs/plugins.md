@@ -70,8 +70,8 @@ command or menu item may be there only while its switch is on. A switch gives no
   links, storage writes) count only while the plugin keeps the approval they began under: turning
   it off and on, updating or removing it ends them.
 - **Chats only when granted.** Reading history needs a grant you give per chat, for 1 to 8 hours;
-  grants live in memory and end at sign-out or when Mostik exits. Each grant gives at most 1000
-  messages; service chats cannot be granted.
+  grants live in memory and end at sign-out, when Mostik exits, or when you leave the chat. Each
+  grant gives at most 1000 messages; service chats cannot be granted.
 - **Nothing is sent by a plugin.** Drafts go into the field only when you insert them.
 - **Storage after success only.** What a run puts in its storage is written once the run has
   answered and its answer passed the checks; a run that fails or is refused keeps nothing.
@@ -227,9 +227,10 @@ the suggestions, and refused if called anyway.
 - `id`: 3 to 64 characters in reverse domain form, at least two parts separated by dots, each of
   lowercase letters, digits and `-`, starting with a letter and not ending with `-`
   (`org.example.hello`).
-- `name` (and `version`) does not read as Mostik's, Telemost's, Yandex's or the system's, in any
-  case, spacing, marks, style or look-alike letters (`Mostik`, `M0stik`, `Мостик`, `Móstik`,
-  `Ｍｏｓｔｉｋ`, `System`).
+- `name` is letters, digits and the signs `` -_.,'&()+!?:#/`` (no other symbols or emoji). It,
+  `version` and `id` do not read as Mostik's, Telemost's, Yandex's or the system's, in any case,
+  spacing, marks, style, ligatures or look-alike letters and signs (`Mostik`, `M0stik`, `Мостик`,
+  `Móstik`, `Ｍｏｓｔｉｋ`, `Mos†ik`, `System`, `dev.mostik.tools`).
 - Command names, action IDs and switch IDs: 1 to 32 lowercase letters, digits and `-`, starting
   with a letter. A `when` names a switch of the same manifest.
   A command name an enabled plugin already uses cannot be installed twice. Names kept for
@@ -248,7 +249,9 @@ the suggestions, and refused if called anyway.
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply; a draft up to 4000 characters, a notice
   up to 300 on one line, a link up to 2048.
 - A draft has no link markup at all, `](` anywhere, in code too: a caption hides where a link leads
-  and a title in quotes hides a text. Write the address itself.
+  and a title in quotes hides a text. Write the address itself. Nor bold, italic, struck or
+  underlined text that is only spaces or has a space at its edge (`** **`, `**word **`): its
+  markers are hidden, and such markup shows nothing.
 - A link to open is `http` or `https` with a named host outside the user's machine and network:
   no IP address in any notation, `localhost`, single-label name or suffix such as `.local`,
   `.internal`, `.lan`, no name of a service that leads back to an address it spells (`nip.io`,
@@ -258,8 +261,9 @@ the suggestions, and refused if called anyway.
 - A draft is what you may send to other people, so it is held to more: no sign drawn like an
   ASCII one (`U+037E` for `;`, `U+2024` for `.`, `U+2011` for `-`, `ː` for `:`, fullwidth
   punctuation, ornament brackets and bars), and in every text of a plugin no IPA or other Latin
-  letter drawn like a plain one (`ɡ`, `ɑ`, `ǀ`, small capitals; letters of living alphabets such as
-  `ə` or `ɛ` are fine). What no check can see stays possible: a plugin with `read_chats` and
+  letter drawn like a plain one (`ɡ`, `ɑ`, `ǀ`, small capitals, superscript and subscript letters,
+  ligatures such as `ﬁ`, historic Cyrillic variants; letters of living alphabets such as `ə` or `ɛ`
+  are fine). What no check can see stays possible: a plugin with `read_chats` and
   `drafts` can still choose words, their order, or write a word in look-alike letters of another
   script. Read a draft before you send it.
 

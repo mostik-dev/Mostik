@@ -78,6 +78,9 @@ pub(super) fn handle_incoming(
             if !sync_shared(app, shared, &ev) {
                 return;
             }
+            if let LiveEvent::ChatRemoved { chat_id } = &ev {
+                super::plugins::forget_chat(&app.state::<AppState>(), &chat_id.0);
+            }
             // A call rings with a dialog in the main window and a ringtone instead of a notification.
             if let LiveEvent::Upsert { message, author, .. } = &ev {
                 match (&message.call, &ringing) {

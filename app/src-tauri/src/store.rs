@@ -123,6 +123,21 @@ pub fn set_plugins_mark(place: &str, pending: bool, mark: Option<&str>) -> Resul
     .unwrap_or_else(|| Err("the system's password store did not answer".into()))
 }
 
+/// Forgets `mark` as the pending signature of the registry at `place` once the writes asked before
+/// are done, if it still is the pending one: for a write of the registry given up on (the password
+/// store did not answer in time, or the file was not written). Not waited for.
+pub fn forget_pending_mark(place: &str, mark: &str) {
+    let (place, mark) = (place.to_owned(), mark.to_owned());
+    let _ = in_order(
+        move || {
+            if read_plugins_marks(&place).is_some_and(|m| m.pending.as_deref() == Some(mark.as_str())) {
+                let _ = write_plugins_mark(&place, true, None);
+            }
+        },
+        Some(std::time::Duration::ZERO),
+    );
+}
+
 /// How long a write of [`set_plugins_mark`] is waited for, and a read outside the first load.
 pub const MARK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long the first load of the plugins waits for the password store: long enough to unlock it.

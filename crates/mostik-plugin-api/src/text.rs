@@ -273,12 +273,15 @@ fn letter_twin(c: char) -> bool {
             | '\u{02E0}'..='\u{02E4}'
             | '\u{1C80}'..='\u{1C88}'
             | '\u{1D00}'..='\u{1D6A}'
+            | '\u{1D78}'
             | '\u{1D9B}'..='\u{1DBF}'
+            | '\u{2C7C}'..='\u{2C7D}'
+            | '\u{FB00}'..='\u{FB06}'
             | '\u{2071}'
             | '\u{207F}'
             | '\u{2090}'..='\u{209C}'
             | '\u{A730}'..='\u{A731}'
-            | '\u{A78C}'
+            | '\u{A78B}'..='\u{A78C}'
             | '\u{A7AE}'..='\u{A7AF}'
             | '\u{A7F8}'..='\u{A7F9}'
             | '\u{AB5C}'..='\u{AB5F}'
@@ -306,14 +309,33 @@ fn ascii_twin(c: char) -> bool {
     matches!(
         c,
         '\u{037E}' | '\u{0387}' | '\u{0589}' | '\u{05C3}' | '\u{0660}' | '\u{06F0}' | '\u{02B9}'..='\u{02BC}'
-            | '\u{02C2}'..='\u{02C6}' | '\u{02EE}' | '\u{2033}' | '\u{2035}' | '\u{2217}' | '\u{223C}'
-            | '\u{27E8}'..='\u{27E9}' | '\u{29F8}'..='\u{29F9}' | '\u{02C8}' | '\u{02CB}' | '\u{02CD}' | '\u{02D0}'..='\u{02D1}'
+            | '\u{02C2}'..='\u{02C6}' | '\u{02EE}' | '\u{2033}'..='\u{2036}' | '\u{2217}' | '\u{223C}'
+            | '\u{27E8}'..='\u{27E9}' | '\u{29F8}'..='\u{29F9}' | '\u{00B4}' | '\u{02BD}' | '\u{02CA}'
+            | '\u{0374}'..='\u{0375}' | '\u{055A}' | '\u{058A}' | '\u{2571}'..='\u{2572}' | '\u{27CB}'
+            | '\u{27CD}' | '\u{02C8}' | '\u{02CB}' | '\u{02CD}' | '\u{02D0}'..='\u{02D1}'
             | '\u{02D7}' | '\u{02DC}' | '\u{16EB}' | '\u{2010}'..='\u{2012}' | '\u{201A}' | '\u{201B}'
             | '\u{2024}' | '\u{2027}' | '\u{2032}' | '\u{2044}' | '\u{2215}' | '\u{2216}' | '\u{2223}'
             | '\u{2236}' | '\u{2758}'..='\u{275E}' | '\u{2768}'..='\u{2775}' | '\u{23AF}' | '\u{23B8}'..='\u{23B9}'
             | '\u{23D0}' | '\u{2715}' | '\u{25CB}' | '\u{2E31}' | '\u{A789}'..='\u{A78A}' | '\u{FE50}'..='\u{FE6B}'
             | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF5E}'
     )
+}
+
+/// The signs a plugin's name may have besides letters, digits and marks on them.
+pub const NAME_SIGNS: &str = " -_.,'&()+!?:#/";
+
+/// Why `name`, a plugin's name, is refused beyond [`text_problem`]: a sign other than
+/// [`NAME_SIGNS`] (a symbol drawn like a letter, `†` for `t`, an emoji): a name is to read as what
+/// it says, and to be compared with the others and the app's own.
+pub fn name_problem(name: &str) -> Option<String> {
+    name.chars()
+        .find(|&c| !(c.is_alphanumeric() || combining(c) || NAME_SIGNS.contains(c)))
+        .map(|c| {
+            format!(
+                "a sign U+{:04X}: a name is letters, digits and {NAME_SIGNS:?}",
+                c as u32
+            )
+        })
 }
 
 /// Whether two plugin names read alike: the same once case, spaces, punctuation, marks, styles
@@ -327,7 +349,9 @@ pub fn names_alike(a: &str, b: &str) -> bool {
 fn alike(s: &str) -> String {
     let plain: String = s
         .chars()
+        .flat_map(unligated)
         .map(plain_style)
+        .map(symbol_letter)
         .flat_map(char::to_lowercase)
         .filter(|c| c.is_alphanumeric() && !combining(*c))
         .map(|c| match c {
@@ -400,7 +424,9 @@ pub fn reserved_name(name: &str) -> bool {
 /// `i`, `l`, `u` and the Cyrillic `и`, `і` are one letter here: they differ by a stroke or a dot.
 fn skeleton(s: &str) -> Vec<Option<char>> {
     s.chars()
+        .flat_map(unligated)
         .map(plain_style)
+        .map(symbol_letter)
         .flat_map(char::to_lowercase)
         // `!` and `|` stand in for an `i` or an `l` well enough to keep, `@` for an `a`, `+` for a `t`.
         .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$' | '@' | '+')) && !combining(*c))
@@ -502,6 +528,39 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
             }
             out
         })
+}
+
+/// A Latin ligature as the letters it joins (`ﬁ` as `fi`); any other character as it is.
+fn unligated(c: char) -> Vec<char> {
+    match c {
+        'ﬀ' => vec!['f', 'f'],
+        'ﬁ' => vec!['f', 'i'],
+        'ﬂ' => vec!['f', 'l'],
+        'ﬃ' => vec!['f', 'f', 'i'],
+        'ﬄ' => vec!['f', 'f', 'l'],
+        'ﬅ' | 'ﬆ' => vec!['s', 't'],
+        c => vec![c],
+    }
+}
+
+/// A sign drawn like a letter as that letter (`†` as `t`, `○` as `o`): a name that has one is not
+/// to read apart from the name it imitates.
+fn symbol_letter(c: char) -> char {
+    match c {
+        '×' | '✕' | '✖' => 'x',
+        '†' | '‡' => 't',
+        '│' | '∣' | '❘' => 'l',
+        '○' | '◯' | '°' => 'o',
+        '€' => 'e',
+        '¥' => 'y',
+        '§' => 's',
+        '¢' | '©' => 'c',
+        '®' => 'r',
+        '∂' => 'd',
+        '∩' => 'n',
+        '∪' => 'u',
+        c => c,
+    }
 }
 
 /// A letter of Lisu or a superscript one as the Latin letter it looks like.
@@ -887,6 +946,49 @@ mod tests {
             "Кот сидит на окне",
         ] {
             assert_eq!(draft_problem(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn the_sixth_round_s_look_alikes_are_caught() {
+        for name in [
+            "Mo\u{FB06}ik",
+            "Telemo\u{FB06}",
+            "Sy\u{FB06}em",
+            "Yande×",
+            "Mos†ik",
+            "Sys†em",
+            "Te│emost",
+            "M○stik",
+            "T€lemost",
+            "¥andex",
+            "М○стик",
+            "Сис†ема",
+            "Янд€кс",
+        ] {
+            assert!(reserved_name(name), "{name}");
+        }
+        assert!(names_alike("Fa\u{FB06}", "Fast"));
+        assert!(names_alike("O\u{FB03}ce", "Office"));
+        assert!(names_alike("†ranslator", "Translator"));
+        // Such signs are no part of a name at all, nor are ligatures in any text.
+        for name in ["Mos†ik", "Stats 📊", "A|B", "Price $"] {
+            assert!(name_problem(name).is_some(), "{name}");
+        }
+        for name in [
+            "Hello",
+            "C++ helper",
+            "Погода: завтра",
+            "Notes (beta) #2",
+            "R&D tools",
+            "Café",
+            "हिन्दी",
+        ] {
+            assert_eq!(name_problem(name), None, "{name}");
+        }
+        assert!(text_problem("o\u{FB03}ce", false).is_some());
+        for bad in ["don\u{00B4}t", "a\u{2036}b", "a\u{2571}b", "\u{2C7C}"] {
+            assert!(draft_problem(bad).is_some(), "{bad}");
         }
     }
 

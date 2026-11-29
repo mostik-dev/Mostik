@@ -441,13 +441,19 @@ fn record_mac(key: &str, record: &Record) -> String {
     hmac_hex(key, fields.to_string().as_bytes())
 }
 
-/// The HMAC of the registry as a whole: its nonce and its records' order and signatures.
+/// The HMAC of the registry as a whole: its nonce and its records in their order, each by its ID,
+/// the signature it carries (none for one that did not verify) and the HMAC of all it says, so no
+/// record, signed or not, changes unseen. As JSON, so no field can pass for a part of another.
 fn registry_mac(key: &str, nonce: &str, records: &[Record]) -> String {
-    let mut text = format!("mostik plugins registry {nonce}");
-    for r in records {
-        text += &format!("\n{}:{}", r.id, r.mac);
-    }
-    hmac_hex(key, text.as_bytes())
+    let text = serde_json::json!({
+        "registry": "mostik plugins 2",
+        "nonce": nonce,
+        "records": records
+            .iter()
+            .map(|r| (&r.id, &r.mac, record_mac(key, r)))
+            .collect::<Vec<_>>(),
+    });
+    hmac_hex(key, text.to_string().as_bytes())
 }
 
 fn hmac_hex(key: &str, bytes: &[u8]) -> String {
@@ -522,9 +528,15 @@ fn save_records(
     if let Some(current) = &inner.current {
         crate::store::set_plugins_mark(&inner.place, false, Some(current))?;
     }
-    crate::store::set_plugins_mark(&inner.place, true, Some(&mac))?;
-    let base = dir(app)?;
-    write_atomic(&base.join(REGISTRY), &json)?;
+    // A pending signature of a write given up on is forgotten (once the store gets to it): with
+    // no registry yet, it would make the next start take the missing file for one removed.
+    let given_up = |e: String| {
+        crate::store::forget_pending_mark(&inner.place, &mac);
+        e
+    };
+    crate::store::set_plugins_mark(&inner.place, true, Some(&mac)).map_err(given_up)?;
+    let base = dir(app).map_err(given_up)?;
+    write_atomic(&base.join(REGISTRY), &json).map_err(given_up)?;
     inner.current = Some(mac.clone());
     // The registry now has every turning off of this session, the ones read from `OFF` at the
     // start included (not so for one written before the start: see `forget_account`).
@@ -998,6 +1010,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                             .commands
                             .iter()
                             .filter(|c| mostik_plugin_api::slug_ok(&c.name))
+                            .take(limits::MAX_COMMANDS)
                             .map(|c| CommandDecl {
                                 name: c.name.clone(),
                                 description: String::new(),
@@ -1201,7 +1214,7 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
         gone &= removed(&dir.join(AUDIT));
         // Not the registry or `OFF` this Mostik may be writing now: they hold no data of the
         // account (chat keys are made anew below).
-        remove_temporary(&dir, true);
+        gone &= remove_temporary(&dir, true);
         match std::fs::read_dir(&dir) {
             Err(_) => gone = false,
             Ok(entries) => {
@@ -1213,7 +1226,7 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
                     match e.file_type() {
                         Ok(t) if t.is_dir() => {
                             gone &= removed(&e.path().join(STORAGE));
-                            remove_temporary(&e.path(), false);
+                            gone &= remove_temporary(&e.path(), false);
                         }
                         // A link where a plugin's directory should be leads elsewhere: the link
                         // goes, not what it leads to. Only such a name: the registry and the other
@@ -1226,6 +1239,11 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
                     }
                 }
             }
+        }
+        // What stays is no one's: the next account to connect, the same one included, removes it
+        // again before plugins run.
+        if !gone {
+            let _ = std::fs::remove_file(dir.join(OWNER));
         }
     }
     // The chat IDs plugins saw go with their data: the next account's chats read anew. Not while
@@ -1361,8 +1379,13 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
 /// with `keep_own`, not the ones of the registry and of [`OFF`] this process may be writing now
 /// (see [`write_atomic`]): they are written under `inner`, not `files`. Every other file is
 /// written under `files`, so one of this process left is one a crash left (its ID used again).
-fn remove_temporary(dir: &Path, keep_own: bool) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+/// Whether all of them are gone: data set aside that stay (a file held open on Windows) would
+/// come back at the next start.
+fn remove_temporary(dir: &Path, keep_own: bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return missing(dir);
+    };
+    let mut gone = true;
     let pid = std::process::id();
     let own = [
         format!("{}.{pid}.", REGISTRY.trim_end_matches(".json")),
@@ -1374,10 +1397,11 @@ fn remove_temporary(dir: &Path, keep_own: bool) {
             continue;
         }
         // Data an update set aside (see `restore_aside`) go too: they are what was let go.
-        if (name.ends_with(".tmp") || name.ends_with(".replaced")) && e.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = std::fs::remove_file(e.path());
+        if name.ends_with(".tmp") || name.ends_with(".replaced") {
+            gone &= removed(&e.path()) || std::fs::remove_dir_all(e.path()).is_ok();
         }
     }
+    gone
 }
 
 /// Why turning off holds only until Mostik is closed: neither the registry nor [`OFF`] was written.
@@ -1876,7 +1900,15 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     // start finds the data set aside for a module the registry does not name and puts them back.
     let aside = plugin_dir.join(format!("{STORAGE}.{}.replaced", &plugin.sha256[..16]));
     // What attempts cut short left (see `restore_aside`) is gone by now; their temporary files go.
-    remove_temporary(&plugin_dir, false);
+    // Should data set aside stay, the new module could get them back at the next start: then
+    // nothing is installed without the data.
+    if !remove_temporary(&plugin_dir, false) && !keep_data {
+        return Err(t(
+            &app,
+            "Прежние данные плагина не удалились, обновление не установлено".into(),
+            "The plugin's former data could not be removed, so the update is not installed".into(),
+        ));
+    }
     let mut moved = false;
     if !keep_data {
         match std::fs::rename(&storage, &aside) {
@@ -1935,7 +1967,11 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     // next start, until it is installed again; its old data are kept.
     if let Err(e) = std::fs::rename(&staged, plugin_dir.join(MODULE)) {
         let _ = std::fs::remove_file(&staged);
-        put_back();
+        // The data let go stay gone: the registry is the new record's now, and data set aside
+        // back in place would go to whatever is approved for it next.
+        if moved {
+            let _ = std::fs::remove_file(&aside);
+        }
         inner.plugins.retain(|e| e.record.id != m.id);
         inner.grants.remove(&m.id);
         inner.unverified.remove(&m.id);
@@ -1987,15 +2023,17 @@ fn read_signature(path: &Path) -> Result<Option<String>, String> {
     if missing(&sig) {
         return Ok(None);
     }
-    let bytes = read_file(&sig, MAX_SIGNATURE_BYTES as usize, true).map_err(|e| format!("{}: {e}", sig.display()))?;
+    let bytes = read_file(&sig, MAX_SIGNATURE_BYTES as usize, true).map_err(|e| format!("{}: {e}", file_name(&sig)))?;
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|_| format!("{}: not a text", sig.display()))
+        .map_err(|_| format!("{}: not a text", file_name(&sig)))
 }
 
+/// The name of the file at `path` as the page may show it: whoever named the file chose it
+/// (bidi controls, line breaks), so cleaned and cut short.
 fn file_name(path: &Path) -> String {
     path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
+        .map(|n| mostik_plugin_api::cleaned(&n.to_string_lossy(), false, 120))
         .unwrap_or_default()
 }
 
@@ -2320,9 +2358,8 @@ pub async fn set_plugin_enabled(
         record.chat_key = new_chat_key();
         let plugin_dir = real_plugin_dir(&dir(&app)?, &id)?;
         // Data an update set aside go too: they would come back at the next start.
-        remove_temporary(&plugin_dir, false);
         let storage = plugin_dir.join(STORAGE);
-        if !removed(&storage) {
+        if !remove_temporary(&plugin_dir, false) | !removed(&storage) {
             return Err(t(
                 &app,
                 "Данные плагина не удалились, плагин не включён".into(),
@@ -3070,7 +3107,15 @@ async fn run(
             .ok_or("the plugin was turned off, removed or changed while it ran")?
     };
     let effects = match reply {
-        Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects),
+        Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects).and_then(|effects| {
+            match effects
+                .iter()
+                .any(|e| matches!(e, Effect::Draft { text } if hidden_markup(text)))
+            {
+                true => Err("bad draft: markup around spaces, which shows nothing".into()),
+                false => Ok(effects),
+            }
+        }),
         // Shown as an error of the plugin: on one line, as a notice is.
         Ok(PluginReply::Error { message }) => Err(match mostik_plugin_api::text_problem(&message, false) {
             None if message.chars().count() <= limits::MAX_NOTICE && !message.trim().is_empty() => message,
@@ -3532,6 +3577,28 @@ impl mostik_plugin_host::Host for PluginHost {
     }
 }
 
+/// Whether a draft has bold, italic, struck or underlined markup that shows nothing: around
+/// spaces and line breaks only, or with one at its edge. Its markers are hidden in the field and
+/// the feed, so where it is could carry bits unseen.
+fn hidden_markup(text: &str) -> bool {
+    use mostik_core::markup::{EditSpan, Mark};
+    mostik_core::markup::edit_spans(text).iter().any(|span| match span {
+        EditSpan::Marked { kind, inner, .. } => {
+            matches!(kind, Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline)
+                && (inner.trim().is_empty() || inner.trim() != *inner)
+        }
+        EditSpan::Plain(_) => false,
+    })
+}
+
+/// The chat the user left or was removed from: no plugin reads it any more.
+pub(super) fn forget_chat(state: &AppState, chat: &str) {
+    let mut inner = lock(&state.plugins.inner);
+    for grants in inner.grants.values_mut() {
+        grants.retain(|g| g.chat != chat);
+    }
+}
+
 /// Up to `limit` top-level messages of `chat`, newest first, as plugins see them. Asked once: a
 /// plugin's read is not repeated, nor a closed connection waited for, as the app's own pages are:
 /// it holds a thread.
@@ -3543,6 +3610,13 @@ async fn fetch_history(
 ) -> Result<Vec<MessageView>, String> {
     let state = app.state::<AppState>();
     let live = live(&state).await?;
+    // Only a chat that is still the user's (not one left since the grant), and never the service one.
+    {
+        let sh = live.shared.lock().map_err(|e| e.to_string())?;
+        if !sh.titles.contains_key(chat) || sh.service.contains(chat) {
+            return Err("not a chat of yours".into());
+        }
+    }
     let request = mostik_yandex::wire::HistoryRequest::page(chat, u32::from(limit), before);
     // Telemost gets the app's own time to answer, so a late answer tells about the connection as
     // it does for the app's pages; the plugin stops waiting sooner (see `read_history`).
@@ -3889,6 +3963,79 @@ mod tests {
             verified_records(&old, &key, &PluginsMarks::default()),
             (false, vec![false, false])
         );
+    }
+
+    #[test]
+    fn the_registry_s_signature_covers_every_record_whole() {
+        use crate::store::PluginsMarks;
+        let key = new_chat_key();
+        let record = |id: &str| {
+            let r: Record = serde_json::from_str(&format!(
+                r#"{{"id":"{id}","sha256":"00","permissions":[],"enabled":true,"installedMs":1}}"#
+            ))
+            .unwrap();
+            Record {
+                mac: record_mac(&key, &r),
+                ..r
+            }
+        };
+        let (a, b) = (record("org.example.a"), record("org.example.b"));
+        let nonce = "n".to_owned();
+        let mac = registry_mac(&key, &nonce, &[a.clone(), b.clone()]);
+        let marks = PluginsMarks {
+            committed: Some(mac.clone()),
+            pending: None,
+        };
+        let file = |nonce: String, plugins: Vec<Record>| RegistryFile {
+            version: REGISTRY_VERSION,
+            nonce,
+            mac: mac.clone(),
+            plugins,
+        };
+        assert!(verified_records(&file(nonce.clone(), vec![a.clone(), b.clone()]), &key, &marks).0);
+        // A record moved into the nonce, or into the signature of the one before, is no record.
+        let moved = format!("{nonce}\n{}:{}", a.id, a.mac);
+        assert!(!verified_records(&file(moved, vec![b.clone()]), &key, &marks).0);
+        let mut glued = a.clone();
+        glued.mac = format!("{}\n{}:{}", a.mac, b.id, b.mac);
+        assert!(!verified_records(&file(nonce.clone(), vec![glued]), &key, &marks).0);
+        // A record that did not verify is in the signature whole: its commands do not change unseen.
+        let unsigned = Record {
+            mac: String::new(),
+            ..b.clone()
+        };
+        let mac = registry_mac(&key, &nonce, &[a.clone(), unsigned.clone()]);
+        let marks = PluginsMarks {
+            committed: Some(mac.clone()),
+            pending: None,
+        };
+        let mut more = unsigned.clone();
+        more.commands.push(CommandDecl {
+            name: "secret".into(),
+            description: String::new(),
+            usage: String::new(),
+            when: None,
+        });
+        let with = |plugins| RegistryFile {
+            version: REGISTRY_VERSION,
+            nonce: nonce.clone(),
+            mac: mac.clone(),
+            plugins,
+        };
+        assert!(verified_records(&with(vec![a.clone(), unsigned]), &key, &marks).0);
+        assert!(!verified_records(&with(vec![a, more]), &key, &marks).0);
+    }
+
+    #[test]
+    fn markup_around_spaces_is_no_draft() {
+        for bad in ["a** **b", "one**\n**two", "x __ __ y", "**word **", "~~ ~~"] {
+            assert!(hidden_markup(bad), "{bad}");
+        }
+        // Markers around a text with spaces at its edge: the edge spaces are where bits could hide.
+        assert!(hidden_markup("x ** 2 and 2 ** y"));
+        for ok in ["**bold** text", "2**3", "__init__", "a ~~b~~ c", "`  `"] {
+            assert!(!hidden_markup(ok), "{ok}");
+        }
     }
 
     #[test]

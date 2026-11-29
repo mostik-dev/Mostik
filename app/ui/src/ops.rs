@@ -2,6 +2,7 @@
 
 mod calls;
 mod chats;
+mod dates;
 mod events;
 mod links;
 mod messages;
@@ -24,6 +25,7 @@ pub use chats::{
     history_loaded, jump_to_message, leave_chat, load_older, mark_chat_read, navigate, open_chat, pinned_message,
     read_in_sight, recount_soon, stop_older, view_pinned,
 };
+pub use dates::{jump_to_date, jump_to_recent, load_newer};
 pub use links::{message_link, open_url};
 pub use messages::{
     Outgoing, ReplyTarget, attach_files, attached, cancel_file, delete, detach_file, drop_upload, edit, forward,
@@ -106,6 +108,7 @@ mod tests {
 
     fn page(messages: Vec<Message>, oldest: Option<Timestamp>) -> bridge::HistoryPage {
         bridge::HistoryPage {
+            newest: messages.iter().map(|m| m.ts).max(),
             messages,
             users: vec![],
             more: true,

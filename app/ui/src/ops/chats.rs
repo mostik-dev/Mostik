@@ -6,7 +6,7 @@ use leptos::task::spawn_local;
 use mostik_core::*;
 
 use crate::app::{ChatTab, Ctx};
-use crate::bridge;
+use crate::bridge::{self, Page};
 use crate::i18n::tr;
 
 use super::snapshot::{document_visible, in_sight, keep_known, reading};
@@ -83,7 +83,7 @@ fn recount(c: Ctx) {
         return;
     }
     spawn_local(async move {
-        match bridge::history(&id.0, None, None, None).await {
+        match bridge::history(&id.0, Page::Latest, None, None).await {
             Ok(page) => c.snap.update(|s| s.take_reads(&id, &page.messages, page.peer_seen)),
             Err(e) => leptos::logging::warn!("read counters: {e}"),
         }
@@ -109,11 +109,11 @@ pub fn history_loaded(id: &ChatId) -> bool {
 }
 
 /// Where the loaded history of chat `id` starts, if a page of it has been loaded.
-fn cursor(id: &ChatId) -> Option<Timestamp> {
+pub(super) fn cursor(id: &ChatId) -> Option<Timestamp> {
     CURSOR.with_borrow(|c| c.get(id).copied())
 }
 
-fn set_cursor(id: &ChatId, ts: Option<Timestamp>) {
+pub(super) fn set_cursor(id: &ChatId, ts: Option<Timestamp>) {
     CURSOR.with_borrow_mut(|c| match ts {
         Some(ts) => c.insert(id.clone(), ts),
         None => c.remove(id),
@@ -158,9 +158,14 @@ fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryP
             e.insert(id.clone());
         });
     }
+    add_page(c, page.users, page.messages);
+}
+
+/// Adds the messages of a history page that are not there yet, and the people it names.
+pub(super) fn add_page(c: Ctx, users: Vec<User>, messages: Vec<Message>) {
     c.snap.update(|s| {
-        learn_users(s, page.users);
-        for m in page.messages {
+        learn_users(s, users);
+        for m in messages {
             if !s.messages.iter().any(|x| x.chat_id == m.chat_id && x.ts == m.ts) {
                 s.messages.push(m);
             }
@@ -171,6 +176,8 @@ fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryP
 /// Makes the chat current (recording it in the navigation history if `record`). Returns `true`
 /// if the chat history needs to be loaded from the server.
 fn select_chat(c: Ctx, id: ChatId, record: bool) -> bool {
+    // The chat opens at its latest messages, as in Slack, whatever date it was jumped to.
+    super::dates::end_jump(c);
     c.hold_unread.set(None);
     // A highlight left in the chat the user goes from would keep the next chat's list off its
     // bottom.
@@ -223,7 +230,7 @@ fn select_chat(c: Ctx, id: ChatId, record: bool) -> bool {
 /// The latest history page of the chat instead of whatever was loaded.
 pub(super) async fn load_latest(c: Ctx, id: &ChatId) {
     let read_on_open = c.settings.with_untracked(|s| s.mark_read_on_open);
-    match bridge::history(&id.0, None, None, None).await {
+    match bridge::history(&id.0, Page::Latest, None, None).await {
         Ok(page) => {
             let full = !page.more;
             FRESH.with_borrow_mut(|f| f.insert(id.clone()));
@@ -249,6 +256,10 @@ pub(super) async fn load_latest(c: Ctx, id: &ChatId) {
                     e.remove(id);
                 }
             });
+            // A date jumped to is gone with the rest of the history: the list shows the latest.
+            if super::dates::forget_stretch(c, id) && c.current.with_untracked(|cur| cur == id) {
+                c.place.set(Some((id.clone(), crate::app::ListPlace::Bottom)));
+            }
             // Only what is in front of the user is read: not a chat in a hidden or unfocused
             // window after a reconnection, nor one the user marked unread. The window gets it read
             // when it comes back in front ([`read_in_sight`]).
@@ -297,6 +308,8 @@ pub fn view_pinned(c: Ctx, chat: ChatId, ts: Timestamp) {
 
 /// [`jump_to_message`], loading at most `pages` older pages (`None`: no limit).
 fn jump(c: Ctx, chat: ChatId, ts: Timestamp, thread_parent: Option<Timestamp>, pages: Option<u32>) {
+    // The pages back to the message go on from the latest ones.
+    super::dates::end_jump(c);
     let same = c.current.get_untracked() == chat;
     let load = if same {
         if c.view.get_untracked().is_home_page() {
@@ -369,7 +382,7 @@ pub(super) async fn load_back_to(
         let Some(before) = c.snap.with_untracked(|s| older_page_before(s, chat, cursor(chat))) else {
             break;
         };
-        match bridge::history(&chat.0, Some(before), None, None).await {
+        match bridge::history(&chat.0, Page::Before(before), None, None).await {
             Ok(page) => add_older_page(c, chat, before, page),
             Err(e) => {
                 failed(c, tr().err_older, e);
@@ -427,7 +440,7 @@ pub fn read_in_sight(c: Ctx) {
 /// not added to the feed. `None` when it is gone (deleted: any member of a group can do that).
 pub async fn pinned_message(c: Ctx, id: &ChatId, ts: Timestamp) -> Result<Option<Message>, String> {
     // One record, the latest before one past its time: the message itself, if it is still there.
-    let page = bridge::history(&id.0, Some(ts.saturating_add(1)), None, Some(1)).await?;
+    let page = bridge::history(&id.0, Page::Before(ts.saturating_add(1)), None, Some(1)).await?;
     if !page.users.is_empty() {
         c.snap.update(|s| learn_users(s, page.users));
     }
@@ -502,7 +515,7 @@ fn ask_older(c: Ctx, id: ChatId, token: u64) {
         return end_older(c, &id, token);
     };
     spawn_local(async move {
-        match bridge::history(&id.0, Some(before), None, None).await {
+        match bridge::history(&id.0, Page::Before(before), None, None).await {
             // The page goes on from the list only if the list still starts where it was asked
             // from: meanwhile the latest page may have replaced the list, or a jump to a message
             // or another load may have taken it further back. Else it is dropped (it would leave a
@@ -562,7 +575,7 @@ pub fn stop_older(c: Ctx, id: &ChatId) {
 
 /// How long to wait before asking again for an older page after `fails` failures in a row:
 /// 1, 2, 4, 8, 16 seconds, then 30. Without a pause a short list would ask every frame.
-fn older_retry_pause(fails: u32) -> std::time::Duration {
+pub(super) fn older_retry_pause(fails: u32) -> std::time::Duration {
     std::time::Duration::from_secs((1u64 << fails.saturating_sub(1).min(5)).min(30))
 }
 
@@ -584,6 +597,7 @@ pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
     if c.snap.with_untracked(|s| s.chat(id).is_none()) {
         return;
     }
+    super::dates::forget_stretch(c, id);
     FRESH.with_borrow_mut(|f| f.remove(id));
     set_cursor(id, None);
     stop_older(c, id);

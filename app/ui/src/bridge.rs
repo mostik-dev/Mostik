@@ -125,16 +125,34 @@ pub async fn install_update() -> Result<(), String> {
     call::<cmd::InstallUpdate>(()).await
 }
 
+/// Which messages of a chat or thread a history page holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    /// The latest ones.
+    Latest,
+    /// The latest ones before this time (exclusive).
+    Before(Timestamp),
+    /// The first ones after this time (exclusive), behind the last one at or before it: a page
+    /// going towards the present, from a date jumped to.
+    After(Timestamp),
+}
+
 /// A history page; `limit` makes it shorter than the app's page (see [`cmd::HistoryArgs`]).
 pub async fn history(
     chat_id: &str,
-    before: Option<Timestamp>,
+    page: Page,
     thread: Option<Timestamp>,
     limit: Option<u32>,
 ) -> Result<HistoryPage, String> {
+    let (before, after) = match page {
+        Page::Latest => (None, None),
+        Page::Before(ts) => (Some(ts), None),
+        Page::After(ts) => (None, Some(ts)),
+    };
     let args = cmd::HistoryArgs {
         chat_id: ChatId(chat_id.into()),
         before,
+        after,
         thread,
         limit,
     };

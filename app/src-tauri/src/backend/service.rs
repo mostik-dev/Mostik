@@ -33,7 +33,7 @@ use tokio::sync::Mutex;
 
 use super::chats::{chat_info_raw, put_notify_level};
 use super::files::pick;
-use super::messages::history_page;
+use super::messages::{Span, history_page};
 use super::{AppState, Live, Shared, live, push, rpc, rpc_ok, text};
 
 /// The custom emoji sets changed: the payload is the new list.
@@ -825,7 +825,7 @@ async fn refresh(app: &AppHandle, live: &Arc<Live>, chat: &str, mut orgs: Vec<u6
     let mut before = None;
     let (mut last_ts, mut last_edit_ts, mut last_seq) = (0, 0, 0);
     for page in 0..MAX_PAGES {
-        let (_, body) = history_page(&state, live.clone(), chat, PAGE, before).await?;
+        let (_, body) = history_page(&state, live.clone(), chat, PAGE, Span::Before(before)).await?;
         if not_member(&body) {
             forget(app, chat);
             return Err("the user is not in the chat any more".to_owned());

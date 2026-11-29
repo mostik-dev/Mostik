@@ -189,6 +189,37 @@
 /* As tall empty as with its spinner (18px and the padding): the spinner comes and goes between
    the pages, and the feed under it must not move. */
 .loading-older { min-height: 34px; display: grid; place-items: center; padding: 8px 0; }
+
+/* A jump to a date on its way, and the way back from it to the latest messages, as in Slack. */
+.jump-progress, .jump-recent {
+  position: absolute;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 16px;
+  font-size: 13px;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+.jump-progress { top: 44px; border: 1px solid var(--border); background: var(--bg-popover); color: var(--text); }
+.jump-recent { bottom: 12px; gap: 6px; background: var(--accent-blue); color: #fff; font-weight: 700; cursor: pointer; }
+.jump-recent:hover { filter: brightness(1.1); }
+
+/* "Jump to a specific date": a month of days. */
+.modal.date-picker { width: min(360px, calc(100vw - 32px)); }
+.cal-nav { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
+.cal-month { color: var(--text-strong); font-weight: 700; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal-weekday { padding: 4px 0; text-align: center; font-size: 12px; color: var(--text-muted); }
+.cal-day { height: 38px; border-radius: 19px; cursor: pointer; }
+.cal-day:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-strong); }
+.cal-day.today { color: var(--link); font-weight: 700; }
+.cal-day.marked, .cal-day.marked:hover:not(:disabled) { background: var(--accent-blue); color: #fff; }
 .spinner.small { width: 18px; height: 18px; border-width: 2px; }
 
 .msg.active .msg-actions, .msg.active { background: var(--bg-hover); }
@@ -214,8 +245,10 @@
 .popover.ctx-menu { position: fixed; right: auto; z-index: 50; }
 .ctx-menu.subs-left .me-submenu { left: auto; right: 100%; }
 /* The channel header's "⋮" menu, as in Slack: roomier than the right-click menus. */
-.ctx-menu.header-menu { min-width: 260px; padding: 10px 0; }
-.ctx-menu.header-menu button, .ctx-menu.header-menu .menu-label { padding-left: 24px; padding-right: 24px; }
+.ctx-menu.header-menu, .ctx-menu.day-menu { min-width: 260px; padding: 10px 0; }
+.ctx-menu.header-menu button, .ctx-menu.header-menu .menu-label,
+.ctx-menu.day-menu button, .ctx-menu.day-menu .menu-label { padding-left: 24px; padding-right: 24px; }
+.ctx-menu.day-menu .menu-sep { margin: 8px 0; }
 .ctx-menu.header-menu .me-submenu { top: -10px; padding: 10px 0; }
 .ctx-menu.header-menu .menu-sep { margin: 8px 0; }
 .me-sub-btn svg { color: var(--text-muted); }

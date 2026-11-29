@@ -84,6 +84,7 @@ pub async fn send(
     reply: Option<ReplyTarget>,
     options: bridge::SendOptions,
 ) -> Result<(), String> {
+    super::dates::to_recent_for(c, &chat, thread);
     let text = with_mention_ids(c, &text);
     let me = c.snap.with_untracked(|s| s.me.clone());
     let reply_ref = reply.as_ref().map(|r| bridge::ReplyRef {
@@ -214,6 +215,7 @@ pub fn send_files(
     if !c.live {
         return Err(tr().only_in_app_files.into());
     }
+    super::dates::to_recent_for(c, &chat, thread);
     let files = attached(c, &chat, thread);
     c.pending_files.update(|all| {
         all.remove(&(chat.clone(), thread));

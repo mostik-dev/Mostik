@@ -1161,8 +1161,8 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
             return false;
         }
         gone &= removed(&dir.join(AUDIT));
-        // Not the files this Mostik is writing now: the registry and `OFF` are written under
-        // `inner`, not this lock, and hold no data of the account.
+        // Not the registry or `OFF` this Mostik may be writing now: they hold no data of the
+        // account (chat keys are made anew below).
         remove_temporary(&dir, true);
         match std::fs::read_dir(&dir) {
             Err(_) => gone = false,
@@ -1298,13 +1298,19 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
 }
 
 /// Removes the temporary files a write cut short left in `dir`, and data an update set aside;
-/// with `keep_own`, not the ones this process is writing (see [`write_atomic`]).
+/// with `keep_own`, not the ones of the registry and of [`OFF`] this process may be writing now
+/// (see [`write_atomic`]): they are written under `inner`, not `files`. Every other file is
+/// written under `files`, so one of this process left is one a crash left (its ID used again).
 fn remove_temporary(dir: &Path, keep_own: bool) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let own = format!(".{}.", std::process::id());
+    let pid = std::process::id();
+    let own = [
+        format!("{}.{pid}.", REGISTRY.trim_end_matches(".json")),
+        format!("{}.{pid}.", OFF.trim_end_matches(".json")),
+    ];
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if keep_own && name.ends_with(".tmp") && name.contains(&own) {
+        if keep_own && name.ends_with(".tmp") && own.iter().any(|o| name.starts_with(o.as_str())) {
             continue;
         }
         // Data an update set aside (see `restore_aside`) go too: they are what was let go.
@@ -3611,6 +3617,29 @@ mod tests {
         // A file there that does not read takes every plugin off.
         std::fs::write(&path, "junk").unwrap();
         assert!(noted_off(&read_off(&path), &record("org.example.b", u64::MAX - 1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sign_out_keeps_only_the_registry_being_written() {
+        let dir = std::env::temp_dir().join(format!("mostik-tmp-{}", new_chat_key()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid = std::process::id();
+        let names = [
+            format!("registry.{pid}.1.tmp"),
+            format!("off.{pid}.2.tmp"),
+            format!("audit.{pid}.3.tmp"),
+            "registry.1.4.tmp".to_owned(),
+            "storage.json.ab.replaced".to_owned(),
+        ];
+        for n in &names {
+            std::fs::write(dir.join(n), "x").unwrap();
+        }
+        remove_temporary(&dir, true);
+        let left: Vec<bool> = names.iter().map(|n| dir.join(n).exists()).collect();
+        assert_eq!(left, [true, true, false, false, false]);
+        remove_temporary(&dir, false);
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

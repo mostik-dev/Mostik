@@ -58,6 +58,10 @@ const STORAGE: &str = "storage.json";
 const AUDIT: &str = "audit.jsonl";
 /// Whose the plugins' data are: a hash of the account's ID.
 const OWNER: &str = "account";
+/// Plugins turned off while the registry could not be written (see [`note_off`]).
+const OFF: &str = "off.json";
+/// `*` in [`OFF`]: every plugin.
+const ALL_OFF: &str = "*";
 /// The largest signature file read next to a module.
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 
@@ -196,17 +200,22 @@ impl Inner {
     }
 
     /// A number for a new approval, greater than any so far, a removed plugin's included, and
-    /// whatever the clock does.
+    /// whatever the clock does. A record that did not verify does not count: its number is
+    /// whatever wrote it, and one past 2^53 would not even reach the page.
     fn next_install(&mut self) -> u64 {
-        let last = self
-            .plugins
+        let last = self.last_verified_install().max(self.last_install);
+        self.last_install = clock::now_ms().max(last.saturating_add(1));
+        self.last_install
+    }
+
+    /// The greatest approval number of the records that verified.
+    fn last_verified_install(&self) -> u64 {
+        self.plugins
             .iter()
+            .filter(|e| !self.unverified.contains(&e.record.id))
             .map(|e| e.record.install)
             .max()
             .unwrap_or(0)
-            .max(self.last_install);
-        self.last_install = clock::now_ms().max(last + 1);
-        self.last_install
     }
 }
 
@@ -367,7 +376,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let written = options
         .open(&tmp)
-        .and_then(|mut f| f.write_all(bytes))
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
         .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
@@ -508,8 +517,14 @@ fn save_records(
         crate::store::set_plugins_mark(&inner.place, false, Some(current))?;
     }
     crate::store::set_plugins_mark(&inner.place, true, Some(&mac))?;
-    write_atomic(&dir(app)?.join(REGISTRY), &json)?;
+    let base = dir(app)?;
+    write_atomic(&base.join(REGISTRY), &json)?;
     inner.current = Some(mac.clone());
+    // The registry now has every turning off of this session, the ones read from `OFF` at the
+    // start included (not so for one written before the start: see `forget_account`).
+    if inner.loaded {
+        let _ = std::fs::remove_file(base.join(OFF));
+    }
     if let Err(e) = crate::store::set_plugins_mark(&inner.place, false, Some(&mac))
         .and_then(|()| crate::store::set_plugins_mark(&inner.place, true, None))
     {
@@ -517,6 +532,39 @@ fn save_records(
         eprintln!("password store: the plugins' registry: {e}");
     }
     Ok(())
+}
+
+/// Notes plugins turned off (ID, or [`ALL_OFF`], and the approval number turning off gave) when
+/// the registry could not be written: the password store or the disk refused. Turning off needs no
+/// signature, so it is kept beside the registry: a record of an older approval loads off. The
+/// file goes once a registry is written.
+fn note_off(app: &AppHandle, off: &[(&str, u64)]) -> Result<(), String> {
+    let path = dir(app)?.join(OFF);
+    let mut known = read_off(&path);
+    for &(id, n) in off {
+        let at = known.entry(id.to_owned()).or_default();
+        *at = (*at).max(n);
+    }
+    write_atomic(&path, &serde_json::to_vec(&known).map_err(|e| e.to_string())?)
+}
+
+/// The plugins [`note_off`] turned off. A file there that does not read turns every plugin off:
+/// it was written to take away.
+fn read_off(path: &Path) -> BTreeMap<String, u64> {
+    match read_bounded(path, 64 * 1024) {
+        Err(_) if missing(path) => BTreeMap::new(),
+        Err(_) => BTreeMap::from([(ALL_OFF.to_owned(), u64::MAX)]),
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| BTreeMap::from([(ALL_OFF.to_owned(), u64::MAX)]))
+        }
+    }
+}
+
+/// Whether `record` was turned off after it was written (see [`note_off`]).
+fn noted_off(off: &BTreeMap<String, u64>, record: &Record) -> bool {
+    [record.id.as_str(), ALL_OFF]
+        .iter()
+        .any(|k| off.get(*k).is_some_and(|&n| n > record.install))
 }
 
 /// The records of the registry file `bytes`: the versioned file, or the plain list the first
@@ -628,12 +676,16 @@ async fn ensure_loaded(app: &AppHandle) {
                 (None, vec![false; file.plugins.len()])
             }
         };
+        let off = read_off(&dir.join(OFF));
         let entries = file
             .plugins
             .into_iter()
             .zip(fine)
             .map(|(mut record, fine)| {
                 migrate_dir(&dir, &record.id);
+                if noted_off(&off, &record) {
+                    record.enabled = false;
+                }
                 // Data an update set aside go back or go (under the lock sign-out cleans under).
                 if fine && let Ok(plugin_dir) = real_plugin_dir(&dir, &record.id) {
                     let state = handle.state::<AppState>();
@@ -716,7 +768,7 @@ async fn ensure_loaded(app: &AppHandle) {
         }
         inner.problem = problem;
         inner.loaded = true;
-        inner.last_install = inner.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
+        inner.last_install = inner.last_verified_install();
         // Records of the first builds have no chat key yet.
         let mut keyed = false;
         for e in inner.plugins.iter_mut().filter(|e| e.record.chat_key.is_empty()) {
@@ -906,7 +958,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         description: String::new(),
                         sha256: String::new(),
                         publisher: None,
-                        install: e.record.install,
+                        install: 0,
                         permissions: vec![],
                         // Only the names of its commands, so that typing one does not send it
                         // and its arguments as a message.
@@ -1109,7 +1161,9 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
             return false;
         }
         gone &= removed(&dir.join(AUDIT));
-        remove_temporary(&dir);
+        // Not the files this Mostik is writing now: the registry and `OFF` are written under
+        // `inner`, not this lock, and hold no data of the account.
+        remove_temporary(&dir, true);
         match std::fs::read_dir(&dir) {
             Err(_) => gone = false,
             Ok(entries) => {
@@ -1121,7 +1175,7 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
                     match e.file_type() {
                         Ok(t) if t.is_dir() => {
                             gone &= removed(&e.path().join(STORAGE));
-                            remove_temporary(&e.path());
+                            remove_temporary(&e.path(), false);
                         }
                         // A link where a plugin's directory should be leads elsewhere: the link
                         // goes, not what it leads to. Only such a name: the registry and the other
@@ -1243,11 +1297,16 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
     }
 }
 
-/// Removes the temporary files a write cut short left in `dir`, and data an update set aside.
-fn remove_temporary(dir: &Path) {
+/// Removes the temporary files a write cut short left in `dir`, and data an update set aside;
+/// with `keep_own`, not the ones this process is writing (see [`write_atomic`]).
+fn remove_temporary(dir: &Path, keep_own: bool) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let own = format!(".{}.", std::process::id());
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
+        if keep_own && name.ends_with(".tmp") && name.contains(&own) {
+            continue;
+        }
         // Data an update set aside (see `restore_aside`) go too: they are what was let go.
         if (name.ends_with(".tmp") || name.ends_with(".replaced")) && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
@@ -1255,29 +1314,26 @@ fn remove_temporary(dir: &Path) {
     }
 }
 
+/// Why turning off holds only until Mostik is closed: neither the registry nor [`OFF`] was written.
+fn off_unsaved(app: &AppHandle, e: &str) -> String {
+    t(
+        app,
+        format!("Плагины выключены до закрытия Мостика: выключение не записалось ({e})"),
+        format!("The plugins are off until Mostik is closed: turning them off was not written ({e})"),
+    )
+}
+
 /// A text in the UI language.
 fn t(app: &AppHandle, ru: String, en: String) -> String {
     if english(app) { en } else { ru }
 }
 
-/// Asks the user in a window of the system, over the main window: `true` only for `ok`.
-async fn confirm(app: &AppHandle, title: String, message: String, ok: String) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let cancel = t(app, "Отмена".into(), "Cancel".into());
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app
-        .dialog()
-        .message(message)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(ok, cancel));
-    if let Some(main) = app.get_webview_window("main") {
-        dialog = dialog.parent(&main);
-    }
-    dialog.show(move |yes| {
-        let _ = tx.send(yes);
-    });
-    rx.await.unwrap_or(false)
+/// Asks the user in a window of the system, over the main window: `true` only for `ok`. The answer
+/// that gives nothing, `keep`, is first, where Enter and the default button are (Windows, macOS):
+/// the page asks for the window when it likes, and a key the user meant for the message field must
+/// not approve. Closing the window gives nothing either.
+async fn confirm(app: &AppHandle, title: String, message: String, keep: String, ok: String) -> bool {
+    choose(app, title, message, keep, ok).await == Choice::Second
 }
 
 /// What the user picked in a window of [`choose`].
@@ -1691,7 +1747,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         None => {
             let title = t(&app, "Установить плагин?".into(), "Install the plugin?".into());
             let ok = t(&app, "Установить".into(), "Install".into());
-            if !confirm(&app, title, text, ok).await {
+            let keep = t(&app, "Не устанавливать".into(), "Do not install".into());
+            if !confirm(&app, title, text, keep, ok).await {
                 audit(&app, &m.id, "install", None, "cancelled");
                 return Ok(snapshot(&app));
             }
@@ -1703,7 +1760,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
                 // The same publisher signed both: its data go over, as an app's do on update (the
                 // window says so in its part on the update, see `replacement_text`).
                 let ok = t(&app, "Обновить".into(), "Update".into());
-                if !confirm(&app, title, text, ok).await {
+                let keep = t(&app, "Не обновлять".into(), "Do not update".into());
+                if !confirm(&app, title, text, keep, ok).await {
                     audit(&app, &m.id, "install", None, "cancelled");
                     return Ok(snapshot(&app));
                 }
@@ -1750,7 +1808,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     // start finds the data set aside for a module the registry does not name and puts them back.
     let aside = plugin_dir.join(format!("{STORAGE}.{}.replaced", &plugin.sha256[..16]));
     // What attempts cut short left (see `restore_aside`) is gone by now; their temporary files go.
-    remove_temporary(&plugin_dir);
+    remove_temporary(&plugin_dir, false);
     let mut moved = false;
     if !keep_data {
         match std::fs::rename(&storage, &aside) {
@@ -2024,14 +2082,17 @@ pub async fn set_plugin_enabled(
         if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
             e.record.install = install;
         }
-        if inner.problem.is_none() {
-            save_registry(&app, &mut inner)?;
-        }
+        let kept = if inner.problem.is_none() {
+            save_registry(&app, &mut inner).or_else(|e| note_off(&app, &[(&id, install)]).map_err(|_| e))
+        } else {
+            Ok(())
+        };
         drop(inner);
         if was_on {
             audit(&app, &id, "disable", None, "ok");
         }
-        return Ok(changed(&app));
+        let state = changed(&app);
+        return kept.map(|()| state).map_err(|e| off_unsaved(&app, &e));
     }
     refuse_in_safe_mode(&app)?;
     let _one = one_at_a_time(&app, &state)?;
@@ -2121,6 +2182,7 @@ pub async fn set_plugin_enabled(
     let fresh = unverified;
     let title = t(&app, "Включить плагин?".into(), "Turn the plugin on?".into());
     let ok = t(&app, "Включить".into(), "Turn on".into());
+    let keep = t(&app, "Не включать".into(), "Do not turn on".into());
     let mut text = consent_text(&app, &plugin.manifest, &plugin.sha256, signed.as_deref(), None);
     if fresh {
         text = format!(
@@ -2136,7 +2198,7 @@ pub async fn set_plugin_enabled(
             )
         );
     }
-    if !confirm(&app, title, text, ok).await {
+    if !confirm(&app, title, text, keep, ok).await {
         audit(&app, &id, "enable", None, "cancelled");
         return Ok(snapshot(&app));
     }
@@ -2167,7 +2229,7 @@ pub async fn set_plugin_enabled(
         record.chat_key = new_chat_key();
         let plugin_dir = real_plugin_dir(&dir(&app)?, &id)?;
         // Data an update set aside go too: they would come back at the next start.
-        remove_temporary(&plugin_dir);
+        remove_temporary(&plugin_dir, false);
         let storage = plugin_dir.join(STORAGE);
         if !removed(&storage) {
             return Err(t(
@@ -2265,7 +2327,8 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
         format!("“{name}” ({id}) and its data will be removed."),
     );
     let ok = t(&app, "Удалить".into(), "Remove".into());
-    if !confirm(&app, title, message, ok).await {
+    let keep = t(&app, "Не удалять".into(), "Do not remove".into());
+    if !confirm(&app, title, message, keep, ok).await {
         return Ok(snapshot(&app));
     }
     {
@@ -2392,7 +2455,8 @@ pub async fn grant_plugin_chats(
         ),
     );
     let ok = t(&app, "Разрешить".into(), "Allow".into());
-    if !confirm(&app, title, message, ok).await {
+    let keep = t(&app, "Не разрешать".into(), "Do not allow".into());
+    if !confirm(&app, title, message, keep, ok).await {
         audit_in(&app, generation, &id, "grant", None, "cancelled");
         return Ok(snapshot(&app));
     }
@@ -2454,7 +2518,7 @@ pub async fn revoke_plugin_chats(
 #[tauri::command]
 pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPlugins>, String> {
     ensure_loaded(&app).await;
-    let any = {
+    let (any, kept) = {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.inner);
         // New numbers too, so no window open now turns one on again (see `set_plugin_enabled`).
@@ -2469,15 +2533,18 @@ pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPl
         let last = inner.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
         inner.last_install = inner.last_install.max(last);
         inner.grants.clear();
-        if inner.problem.is_none() {
-            save_registry(&app, &mut inner)?;
-        }
-        any
+        let kept = if inner.problem.is_none() {
+            save_registry(&app, &mut inner).or_else(|e| note_off(&app, &[(ALL_OFF, first)]).map_err(|_| e))
+        } else {
+            Ok(())
+        };
+        (any, kept)
     };
     if any {
         audit(&app, "*", "disable_all", None, "ok");
     }
-    Ok(changed(&app))
+    let state = changed(&app);
+    kept.map(|()| state).map_err(|e| off_unsaved(&app, &e))
 }
 
 /// The latest lines of the plugins' log, newest first.
@@ -3515,6 +3582,56 @@ mod tests {
                 ..signed.clone()
             }
         ));
+    }
+
+    #[test]
+    fn turning_off_noted_beside_the_registry_holds() {
+        let record = |id: &str, install: u64| -> Record {
+            serde_json::from_str(&format!(
+                r#"{{"id":"{id}","sha256":"00","permissions":[],"enabled":true,"installedMs":1,"install":{install}}}"#
+            ))
+            .unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("mostik-off-{}", new_chat_key()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(OFF);
+        // None noted: nothing is off.
+        let off = read_off(&path);
+        assert!(!noted_off(&off, &record("org.example.a", 5)));
+        // Off from approval 10 on: the record of approval 5 loads off, one approved later does not.
+        std::fs::write(&path, r#"{"org.example.a":10}"#).unwrap();
+        let off = read_off(&path);
+        assert!(noted_off(&off, &record("org.example.a", 5)));
+        assert!(!noted_off(&off, &record("org.example.a", 11)));
+        assert!(!noted_off(&off, &record("org.example.b", 5)));
+        // All of them.
+        std::fs::write(&path, r#"{"*":10}"#).unwrap();
+        let off = read_off(&path);
+        assert!(noted_off(&off, &record("org.example.b", 9)));
+        // A file there that does not read takes every plugin off.
+        std::fs::write(&path, "junk").unwrap();
+        assert!(noted_off(&read_off(&path), &record("org.example.b", u64::MAX - 1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_record_that_did_not_verify_sets_no_approval_number() {
+        let entry = |id: &str, install: u64| Entry {
+            record: serde_json::from_str(&format!(
+                r#"{{"id":"{id}","sha256":"00","permissions":[],"enabled":false,"installedMs":1,"install":{install}}}"#
+            ))
+            .unwrap(),
+            plugin: None,
+            problem: None,
+        };
+        let mut inner = Inner {
+            plugins: vec![entry("org.example.a", 7), entry("org.example.b", u64::MAX)],
+            ..Inner::default()
+        };
+        inner.unverified.insert("org.example.b".into());
+        let next = inner.next_install();
+        assert!(next > 7 && next < 1 << 53);
+        assert!(inner.next_install() > next);
     }
 
     #[test]

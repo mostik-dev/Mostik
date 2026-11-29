@@ -43,7 +43,9 @@ command or menu item may be there only while its switch is on. A switch gives no
   million units of fuel. Two plugin calls run at a time at most, and a plugin called again while
   it runs is refused.
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
-  installing or turning it on. The page cannot approve anything for you.
+  installing or turning it on. The page cannot approve anything for you. In every such dialog
+  (install, turn on, allow chats, remove) the answer that gives nothing comes first and is the
+  default, and closing the dialog gives nothing: a key meant for the message field never approves.
 - **Pinned module.** Mostik keeps the SHA-256 of the module you approved and checks it before any
   of the module's code runs. The list of what you approved is signed, record by record and as a
   whole, with a key kept in the system's password store, which also keeps the signature of the
@@ -85,7 +87,9 @@ command or menu item may be there only while its switch is on. A switch gives no
   so it never learns Telemost's IDs, which name the people of a direct chat. (Titles and the time of
   messages are the same for every plugin: two plugins that read the same chat can still tell so.) The IDs stay while the plugin keeps its data and change at sign-out.
 - **Off switch.** "Turn off all plugins" in Preferences, or start Mostik with `--safe-mode` (or
-  `MOSTIK_NO_PLUGINS=1`): no plugin loads.
+  `MOSTIK_NO_PLUGINS=1`): no plugin loads. Turning off holds after a restart even when the list of
+  plugins cannot be written (the password store refuses): it is noted beside the list, and only
+  if that fails too does Mostik say the plugins are off until it is closed.
 
 Sign-out removes the plugins' storage and log; the plugins stay installed. A list of installed
 plugins that does not read (written by a newer Mostik, say) stays as it is: plugins are off and

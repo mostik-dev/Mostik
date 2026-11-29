@@ -170,10 +170,10 @@ struct Inner {
     /// Plugins whose records did not verify (see [`Record::mac`]): they are never signed again
     /// as they are, only once the user approves them anew.
     unverified: std::collections::BTreeSet<String>,
-    /// The key the registry was read with, from the password store (`store::plugins_key`), and
-    /// the generation it had: what the next write signs with and counts from.
+    /// The key the registry was read with, from the password store (`store::plugins_key`): what
+    /// the next write signs with. And the place of the registry: its entries in the store.
     key: Option<String>,
-    generation: u64,
+    place: String,
     /// Why the registry could not be read; it stays as it is, not written over.
     problem: Option<String>,
     /// The session whose account the plugins' data were checked to be of (see `note_account`):
@@ -384,11 +384,11 @@ const MAX_STORAGE_FILE: usize = 2 * limits::MAX_STORAGE_BYTES;
 #[derive(Serialize, Deserialize)]
 struct RegistryFile {
     version: u32,
-    /// How many times Mostik wrote the registry, as the password store keeps it too: an older
-    /// copy put back does not verify.
+    /// A random number of this write: no two writes of the registry have one signature.
     #[serde(default)]
-    generation: u64,
-    /// HMAC of the generation and of the records' order and signatures.
+    nonce: String,
+    /// HMAC of the nonce and of the records' order and signatures. The password store keeps the
+    /// one Mostik wrote last (`store::plugins_marks`): an older copy put back does not verify.
     #[serde(default)]
     mac: String,
     plugins: Vec<Record>,
@@ -413,16 +413,20 @@ fn record_mac(key: &str, record: &Record) -> String {
         "name": record.name,
         "version": record.version,
         "description": record.description,
-        "commands": record.commands.iter().map(|c| (&c.name, &c.usage, &c.when)).collect::<Vec<_>>(),
+        "commands": record
+            .commands
+            .iter()
+            .map(|c| (&c.name, &c.description, &c.usage, &c.when))
+            .collect::<Vec<_>>(),
         "actions": record.message_actions.iter().map(|a| (&a.id, &a.title, &a.when)).collect::<Vec<_>>(),
         "settings": record.settings,
     });
     hmac_hex(key, fields.to_string().as_bytes())
 }
 
-/// The HMAC of the registry as a whole: its generation and its records' order and signatures.
-fn registry_mac(key: &str, generation: u64, records: &[Record]) -> String {
-    let mut text = format!("mostik plugins registry {generation}");
+/// The HMAC of the registry as a whole: its nonce and its records' order and signatures.
+fn registry_mac(key: &str, nonce: &str, records: &[Record]) -> String {
+    let mut text = format!("mostik plugins registry {nonce}");
     for r in records {
         text += &format!("\n{}:{}", r.id, r.mac);
     }
@@ -481,11 +485,12 @@ fn save_records(
             r.mac.clear();
         }
     }
-    let generation = inner.generation + 1;
+    let nonce = new_chat_key();
+    let mac = registry_mac(&key, &nonce, &records);
     let file = RegistryFile {
         version: REGISTRY_VERSION,
-        generation,
-        mac: registry_mac(&key, generation, &records),
+        nonce,
+        mac: mac.clone(),
         plugins: records,
     };
     let json = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
@@ -493,12 +498,16 @@ fn save_records(
     if json.len() > MAX_REGISTRY_BYTES {
         return Err("too many plugins: the list of them would grow too large".into());
     }
+    // The password store learns the new signature before the file has it (a crash between leaves
+    // the old file, which it still knows), and keeps it as the only one once the file is written:
+    // then no older copy of the registry verifies. If it will not learn it, nothing is written.
+    crate::store::set_plugins_mark(&inner.place, true, Some(&mac))?;
     write_atomic(&dir(app)?.join(REGISTRY), &json)?;
-    // The password store learns the generation after the file has it: a crash between leaves the
-    // file one ahead, which reads. Should the store refuse, the next write takes the same number.
-    match crate::store::set_plugins_generation(generation) {
-        Ok(()) => inner.generation = generation,
-        Err(e) => eprintln!("password store: the plugins' generation: {e}"),
+    if let Err(e) = crate::store::set_plugins_mark(&inner.place, false, Some(&mac))
+        .and_then(|()| crate::store::set_plugins_mark(&inner.place, true, None))
+    {
+        // The file is the pending one: it verifies and is committed at the next start.
+        eprintln!("password store: the plugins' registry: {e}");
     }
     Ok(())
 }
@@ -511,7 +520,7 @@ fn parse_registry(bytes: &[u8]) -> Result<RegistryFile, String> {
         let plugins = serde_json::from_value(value).map_err(|e| e.to_string())?;
         return Ok(RegistryFile {
             version: 0,
-            generation: 0,
+            nonce: String::new(),
             mac: String::new(),
             plugins,
         });
@@ -524,12 +533,22 @@ fn parse_registry(bytes: &[u8]) -> Result<RegistryFile, String> {
 }
 
 /// What a registry read says about its records: which verify, given the password store's key and
-/// generation. A registry whose own signature or generation does not verify (an older copy, one
-/// put together of records of different times) has none that do.
-fn verified_records(file: &RegistryFile, key: &str, generation: u64) -> Vec<bool> {
-    let fresh = file.generation == generation || file.generation == generation + 1;
-    let whole = fresh && !file.mac.is_empty() && file.mac == registry_mac(key, file.generation, &file.plugins);
-    file.plugins.iter().map(|r| whole && verified(key, r)).collect()
+/// the signatures it knows (`marks`). A registry that is not the one Mostik wrote last (an older
+/// copy, one put together of records of different times, one of another place) has none that do;
+/// no registry and no marks (the first start) is an empty one that does.
+fn verified_records(file: &RegistryFile, key: &str, marks: &crate::store::PluginsMarks) -> (bool, Vec<bool>) {
+    let known = |mac: &str| marks.committed.as_deref() == Some(mac) || marks.pending.as_deref() == Some(mac);
+    let first = file.plugins.is_empty() && file.mac.is_empty() && marks.committed.is_none();
+    let whole = first
+        || (!file.mac.is_empty() && known(&file.mac) && file.mac == registry_mac(key, &file.nonce, &file.plugins));
+    let each = file.plugins.iter().map(|r| whole && verified(key, r)).collect();
+    (whole, each)
+}
+
+/// The place of the plugins' directory `dir` in the password store: a hash of its path.
+fn place(dir: &Path) -> String {
+    let path = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    sha256_hex(path.to_string_lossy().as_bytes())[..16].to_owned()
 }
 
 /// Reads the registry and loads the modules once, on the first use: a module must be the approved
@@ -564,7 +583,7 @@ async fn ensure_loaded(app: &AppHandle) {
         // over it: taken for none, it would drop every plugin and the publishers they are bound to.
         let empty = || RegistryFile {
             version: REGISTRY_VERSION,
-            generation: 0,
+            nonce: String::new(),
             mac: String::new(),
             plugins: vec![],
         };
@@ -576,32 +595,27 @@ async fn ensure_loaded(app: &AppHandle) {
                 Err(e) => (empty(), Some(format!("{}: {e}", path.display()))),
             },
         };
-        // The key and the generation from the password store, once: without them nothing of the
+        // The key and the signatures from the password store, once: without them nothing of the
         // registry can be told to be Mostik's, so no plugin loads and nothing is written.
-        let (key, generation) = match (crate::store::plugins_key(), crate::store::plugins_generation()) {
-            (Some(key), Some(generation)) => (Some(key), generation),
+        let place = place(&dir);
+        let (key, fine) = match (crate::store::plugins_key(&place), crate::store::plugins_marks(&place)) {
+            (Some(key), Some(marks)) => {
+                let (whole, fine) = verified_records(&file, &key, &marks);
+                // The registry the last write left pending is the one: it is committed now.
+                if whole && marks.pending.as_deref() == Some(file.mac.as_str()) {
+                    let _ = crate::store::set_plugins_mark(&place, false, Some(&file.mac))
+                        .and_then(|()| crate::store::set_plugins_mark(&place, true, None));
+                }
+                (Some(key), fine)
+            }
             _ => {
                 problem.get_or_insert_with(|| {
                     "the system's password store could not be had: Mostik cannot tell the list of plugins \
                      is its own, so the plugins are off"
                         .into()
                 });
-                (None, 0)
+                (None, vec![false; file.plugins.len()])
             }
-        };
-        let fine = key.as_deref().map_or_else(
-            || vec![false; file.plugins.len()],
-            |k| verified_records(&file, k, generation),
-        );
-        // A registry one ahead of the password store (a crash between the two writes) is caught up.
-        let generation = if key.is_some()
-            && file.generation == generation + 1
-            && fine.iter().all(|f| *f)
-            && crate::store::set_plugins_generation(file.generation).is_ok()
-        {
-            file.generation
-        } else {
-            generation
         };
         let entries = file
             .plugins
@@ -637,10 +651,10 @@ async fn ensure_loaded(app: &AppHandle) {
                 }
             })
             .collect::<Vec<_>>();
-        (entries, problem, key, generation)
+        (entries, problem, key, place)
     })
     .await;
-    let (entries, problem, key, generation) = loaded.unwrap_or_else(|e| (vec![], Some(e.to_string()), None, 0));
+    let (entries, problem, key, place) = loaded.unwrap_or_else(|e| (vec![], Some(e.to_string()), None, String::new()));
     let mut inner = lock(&plugins.inner);
     if !inner.loaded {
         inner.unverified = entries
@@ -653,7 +667,7 @@ async fn ensure_loaded(app: &AppHandle) {
             .map(|e| e.record.id.clone())
             .collect();
         inner.key = key;
-        inner.generation = generation;
+        inner.place = place;
         inner.plugins = entries;
         // Two enabled plugins with the same command (a registry written outside Mostik): the
         // later one stays off, so a command always goes to the plugin approved for it.
@@ -1128,19 +1142,20 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
         Err(_) if missing(&path) => gone,
         Err(_) => false,
         Ok(bytes) => {
-            let (Ok(file), Some(key), Some(generation)) = (
+            let place = place(&dir);
+            let (Ok(file), Some(key), Some(marks)) = (
                 parse_registry(&bytes),
-                crate::store::plugins_key(),
-                crate::store::plugins_generation(),
+                crate::store::plugins_key(&place),
+                crate::store::plugins_marks(&place),
             ) else {
                 return false;
             };
             // Only records that verify get a new chat key and a new signature: one written by
-            // something else stays as it came.
-            let fine = verified_records(&file, &key, generation);
+            // something else loses its signature.
+            let (_, fine) = verified_records(&file, &key, &marks);
             let mut registry = Inner {
                 key: Some(key),
-                generation: generation.max(file.generation),
+                place,
                 ..Inner::default()
             };
             let mut records = file.plugins;
@@ -1618,10 +1633,16 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
                 format!("A plugin of the same name is installed: “{other}”"),
             ));
         }
-        inner.entry(&m.id).map(|e| e.record.clone())
+        let installed = inner.entry(&m.id).map(|e| e.record.clone());
+        (installed, inner.unverified.contains(&m.id))
     };
+    let (installed, untrusted) = installed;
+    // What is installed as far as Mostik can vouch for it: a record that did not verify counts as
+    // none (its name, version, permissions and publisher are whatever wrote it), and its data do
+    // not go over.
+    let trusted = installed.as_ref().filter(|_| !untrusted);
     // A signed plugin is replaced only by its publisher.
-    if let Some(key) = installed.as_ref().and_then(|r| r.publisher.as_ref())
+    if let Some(key) = trusted.and_then(|r| r.publisher.as_ref())
         && m.publisher.as_ref() != Some(key)
     {
         return Err(t(
@@ -1638,8 +1659,21 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             ),
         ));
     }
-    let text = consent_text(&app, &m, &plugin.sha256, signed.as_deref(), installed.as_ref());
-    let keep_data = match &installed {
+    let mut text = consent_text(&app, &m, &plugin.sha256, signed.as_deref(), trusted);
+    if untrusted {
+        text = format!(
+            "{}\n\n{text}",
+            t(
+                &app,
+                "⚠ Запись установленного плагина с этим ID изменена не Мостиком: его данные и настройки будут удалены."
+                    .into(),
+                "⚠ The record of the installed plugin of this ID was changed by something other than Mostik: its data \
+                 and settings will be removed."
+                    .into(),
+            )
+        );
+    }
+    let keep_data = match trusted {
         None => {
             let title = t(&app, "Установить плагин?".into(), "Install the plugin?".into());
             let ok = t(&app, "Установить".into(), "Install".into());
@@ -1740,7 +1774,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         commands: m.commands.clone(),
         message_actions: m.message_actions.clone(),
         // The user's own switches stay with a new build.
-        settings: installed.as_ref().map(|r| r.settings.clone()).unwrap_or_default(),
+        settings: trusted.map(|r| r.settings.clone()).unwrap_or_default(),
         publisher: m.publisher.clone(),
         install: inner.next_install(),
         // Chat IDs it kept in its data still mean the same chats when the data stay.
@@ -2069,7 +2103,8 @@ pub async fn set_plugin_enabled(
     let signed = before.publisher.as_deref().and_then(mostik_plugin_host::publisher_id);
     // A record that did not verify and names no publisher: Mostik cannot tell this is the module
     // the user installed, so it gets nothing of the plugin's (data, chat IDs, switches).
-    let fresh = unverified && plugin.manifest.publisher.is_none();
+    // (Signed or not: whoever wrote the record may have signed the module with a key of their own.)
+    let fresh = unverified;
     let title = t(&app, "Включить плагин?".into(), "Turn the plugin on?".into());
     let ok = t(&app, "Включить".into(), "Turn on".into());
     let mut text = consent_text(&app, &plugin.manifest, &plugin.sha256, signed.as_deref(), None);
@@ -3469,7 +3504,8 @@ mod tests {
     }
 
     #[test]
-    fn an_old_copy_of_the_registry_does_not_verify() {
+    fn only_the_registry_written_last_verifies() {
+        use crate::store::PluginsMarks;
         let key = new_chat_key();
         let record = |id: &str| {
             let r: Record = serde_json::from_str(&format!(
@@ -3481,25 +3517,46 @@ mod tests {
                 ..r
             }
         };
-        let plugins = vec![record("org.example.a"), record("org.example.b")];
-        let file = |generation: u64, plugins: Vec<Record>| RegistryFile {
+        let file = |nonce: &str, plugins: Vec<Record>| RegistryFile {
             version: REGISTRY_VERSION,
-            generation,
-            mac: registry_mac(&key, generation, &plugins),
+            nonce: nonce.into(),
+            mac: registry_mac(&key, nonce, &plugins),
             plugins,
         };
-        assert_eq!(verified_records(&file(5, plugins.clone()), &key, 5), [true, true]);
-        // One ahead of the password store: a crash between the two writes.
-        assert_eq!(verified_records(&file(6, plugins.clone()), &key, 5), [true, true]);
-        // An older copy put back, or one too far ahead.
-        assert_eq!(verified_records(&file(4, plugins.clone()), &key, 5), [false, false]);
-        assert_eq!(verified_records(&file(7, plugins.clone()), &key, 5), [false, false]);
-        // Records of different times put together: the registry's own signature fails.
-        let mut mixed = file(5, plugins.clone());
-        mixed.plugins.reverse();
-        assert_eq!(verified_records(&mixed, &key, 5), [false, false]);
-        mixed.plugins.pop();
-        assert_eq!(verified_records(&mixed, &key, 5), [false]);
+        let marks = |committed: &RegistryFile, pending: Option<&RegistryFile>| PluginsMarks {
+            committed: Some(committed.mac.clone()),
+            pending: pending.map(|f| f.mac.clone()),
+        };
+        let old = file("1", vec![record("org.example.a"), record("org.example.b")]);
+        let new = file("2", vec![record("org.example.b")]);
+        // The one committed, and one being written (a crash between).
+        assert_eq!(verified_records(&new, &key, &marks(&new, None)), (true, vec![true]));
+        assert_eq!(
+            verified_records(&new, &key, &marks(&old, Some(&new))),
+            (true, vec![true])
+        );
+        // An older copy put back, though Mostik signed it.
+        assert_eq!(
+            verified_records(&old, &key, &marks(&new, None)),
+            (false, vec![false, false])
+        );
+        // Records of different times put together.
+        let mut mixed = file("2", vec![record("org.example.a"), record("org.example.b")]);
+        mixed.mac = new.mac.clone();
+        assert!(!verified_records(&mixed, &key, &marks(&new, None)).0);
+        // The first start: no registry, nothing known.
+        let none = RegistryFile {
+            version: REGISTRY_VERSION,
+            nonce: String::new(),
+            mac: String::new(),
+            plugins: vec![],
+        };
+        assert!(verified_records(&none, &key, &PluginsMarks::default()).0);
+        // A registry with records and nothing known (from before, or of another place) is not one.
+        assert_eq!(
+            verified_records(&old, &key, &PluginsMarks::default()),
+            (false, vec![false, false])
+        );
     }
 
     #[test]

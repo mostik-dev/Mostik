@@ -46,11 +46,13 @@ pub fn delete() -> Result<(), String> {
     delete_parts(&service(), 0)
 }
 
-/// The key the plugins' registry is signed with (hex), kept in the password store beside the
-/// session: whoever can write the app's data directory cannot, without it, approve a plugin by
-/// editing the registry. Made on first use. `None` when the password store cannot be had.
-pub fn plugins_key() -> Option<String> {
-    let entry = keyring::Entry::new(&service(), PLUGINS_KEY).ok()?;
+/// The key the plugins' registry at `place` (a hash of its directory's path) is signed with
+/// (hex), kept in the password store beside the session: whoever can write the app's data
+/// directory cannot, without it, approve a plugin by editing the registry. Made on first use.
+/// `None` when the password store cannot be had. Each place has its own, so two data directories
+/// (a test copy beside the user's Mostik) do not sign each other's registries.
+pub fn plugins_key(place: &str) -> Option<String> {
+    let entry = keyring::Entry::new(&service(), &format!("plugins-key-{place}")).ok()?;
     match entry.get_password() {
         Ok(key) if key.len() == 64 => Some(key),
         Ok(_) | Err(keyring::Error::NoEntry) => {
@@ -67,29 +69,50 @@ pub fn plugins_key() -> Option<String> {
     }
 }
 
-/// The name of the plugins' key in the password store.
-const PLUGINS_KEY: &str = "plugins-registry";
-/// The name of the plugins' registry generation in the password store.
-const PLUGINS_GENERATION: &str = "plugins-registry-generation";
+/// Which signature of the plugins' registry at `place` Mostik wrote last: the one it committed,
+/// and one it is writing now (set before the file is written, so a crash between leaves either
+/// file one it knows). `None` when the password store cannot be had.
+pub fn plugins_marks(place: &str) -> Option<PluginsMarks> {
+    let read = |name: &str| -> Option<Option<String>> {
+        let entry = keyring::Entry::new(&service(), &format!("{name}-{place}")).ok()?;
+        match entry.get_password() {
+            Ok(mark) => Some(Some(mark)),
+            Err(keyring::Error::NoEntry) => Some(None),
+            Err(e) => {
+                eprintln!("password store: the plugins' registry: {e}");
+                None
+            }
+        }
+    };
+    Some(PluginsMarks {
+        committed: read(COMMITTED)?,
+        pending: read(PENDING)?,
+    })
+}
 
-/// The generation of the plugins' registry last written, kept beside the key: a registry of an
-/// older generation is an old copy put back. 0 when none was written; `None` when the password
-/// store cannot be had.
-pub fn plugins_generation() -> Option<u64> {
-    let entry = keyring::Entry::new(&service(), PLUGINS_GENERATION).ok()?;
-    match entry.get_password() {
-        Ok(n) => n.parse().ok(),
-        Err(keyring::Error::NoEntry) => Some(0),
-        Err(_) => None,
+/// See [`plugins_marks`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginsMarks {
+    pub committed: Option<String>,
+    pub pending: Option<String>,
+}
+
+/// Notes `mark` as the signature of the plugins' registry at `place` being written (`pending`) or
+/// written (not `pending`); `None` forgets the pending one.
+pub fn set_plugins_mark(place: &str, pending: bool, mark: Option<&str>) -> Result<(), String> {
+    let name = if pending { PENDING } else { COMMITTED };
+    let entry = keyring::Entry::new(&service(), &format!("{name}-{place}")).map_err(|e| e.to_string())?;
+    match mark {
+        Some(mark) => entry.set_password(mark).map_err(|e| e.to_string()),
+        None => match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        },
     }
 }
 
-/// Notes `generation` as the plugins' registry's last written.
-pub fn set_plugins_generation(generation: u64) -> Result<(), String> {
-    keyring::Entry::new(&service(), PLUGINS_GENERATION)
-        .and_then(|e| e.set_password(&generation.to_string()))
-        .map_err(|e| e.to_string())
-}
+const COMMITTED: &str = "plugins-registry";
+const PENDING: &str = "plugins-registry-pending";
 
 fn entry(service: &str, part: usize) -> keyring::Result<keyring::Entry> {
     if part == 0 {

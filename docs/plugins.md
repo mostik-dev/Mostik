@@ -46,12 +46,13 @@ command or menu item may be there only while its switch is on. A switch gives no
   installing or turning it on. The page cannot approve anything for you.
 - **Pinned module.** Mostik keeps the SHA-256 of the module you approved and checks it before any
   of the module's code runs. The list of what you approved is signed, record by record and as a
-  whole with a count of its writes, with a key kept in the system's password store (the count too):
-  a record changed by anything but Mostik, or an older copy of the list put back, leaves its
-  plugins off until you turn them on and approve them again (one that names no publisher then
-  loses its data and settings). Without the password store plugins are off. The key protects
-  against what can write files but not read the password store as you (a sync folder, a restored
-  backup, on macOS another app); a program that runs as you on Linux or Windows can read it too.
+  whole, with a key kept in the system's password store, which also keeps the signature of the
+  list Mostik wrote last: a record changed by anything but Mostik, an older copy of the list put
+  back, or a list of another data directory leaves its plugins off until you turn them on and
+  approve them again, and then they start as new (no data, settings or chat IDs of before).
+  Without the password store plugins are off. The key protects against what can write files but
+  not read the password store as you (a sync folder, a restored backup, on macOS another app); a
+  program that runs as you on Linux or Windows can read it too.
   Two plugins may not have names that read alike. A module changed on disk stays off and is not started; install the
   plugin again. One that asks for other permissions stays off until you approve it again.
 - **Publisher.** A plugin may be signed with its publisher's [minisign](https://jedisct1.github.io/minisign/)

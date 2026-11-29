@@ -45,9 +45,14 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you.
 - **Pinned module.** Mostik keeps the SHA-256 of the module you approved and checks it before any
-  of the module's code runs. The record of what you approved is signed with a key in the system's
-  password store: a record changed by anything but Mostik leaves its plugin off until you turn it
-  on and approve it again. Two plugins may not have names that read alike. A module changed on disk stays off and is not started; install the
+  of the module's code runs. The list of what you approved is signed, record by record and as a
+  whole with a count of its writes, with a key kept in the system's password store (the count too):
+  a record changed by anything but Mostik, or an older copy of the list put back, leaves its
+  plugins off until you turn them on and approve them again (one that names no publisher then
+  loses its data and settings). Without the password store plugins are off. The key protects
+  against what can write files but not read the password store as you (a sync folder, a restored
+  backup, on macOS another app); a program that runs as you on Linux or Windows can read it too.
+  Two plugins may not have names that read alike. A module changed on disk stays off and is not started; install the
   plugin again. One that asks for other permissions stays off until you approve it again.
 - **Publisher.** A plugin may be signed with its publisher's [minisign](https://jedisct1.github.io/minisign/)
   key. The approval window says whether it is and shows the key's fingerprint (a hash of the key
@@ -240,12 +245,13 @@ the suggestions, and refused if called anyway.
   `sslip.io`, `localtest.me`, `lvh.me`…); no user name or password; no host label mixing Latin,
   Cyrillic and Greek. A name its owner points at a private address cannot be told before it is
   opened: Mostik does not look names up before you agree, the lookup itself would carry them out.
-- A draft is what you may send to other people, so it is held to more: its punctuation and
-  symbols are ASCII, the usual typographic ones (`«»„“”‘’—–…№•·°±×÷≈≠≤≥€₽£¥`) or emoji; no
-  IPA or other Latin letters drawn like plain ones; a word made only of letters Latin and Cyrillic
-  share (`а`, `о`, `OK`) is written in the script most of the draft is in. What no check can see
-  stays possible: a plugin with `read_chats` and `drafts` can still choose words and their order.
-  Read a draft before you send it.
+- A draft is what you may send to other people, so it is held to more: no sign drawn like an
+  ASCII one (`U+037E` for `;`, `U+2024` for `.`, `U+2011` for `-`, `ː` for `:`, fullwidth
+  punctuation, ornament brackets and bars), and in every text of a plugin no IPA or other Latin
+  letter drawn like a plain one (`ɡ`, `ɑ`, `ǀ`, small capitals; letters of living alphabets such as
+  `ə` or `ɛ` are fine). What no check can see stays possible: a plugin with `read_chats` and
+  `drafts` can still choose words, their order, or write a word in look-alike letters of another
+  script. Read a draft before you send it.
 
 ### The contract underneath
 

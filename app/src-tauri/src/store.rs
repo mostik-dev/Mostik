@@ -69,6 +69,27 @@ pub fn plugins_key() -> Option<String> {
 
 /// The name of the plugins' key in the password store.
 const PLUGINS_KEY: &str = "plugins-registry";
+/// The name of the plugins' registry generation in the password store.
+const PLUGINS_GENERATION: &str = "plugins-registry-generation";
+
+/// The generation of the plugins' registry last written, kept beside the key: a registry of an
+/// older generation is an old copy put back. 0 when none was written; `None` when the password
+/// store cannot be had.
+pub fn plugins_generation() -> Option<u64> {
+    let entry = keyring::Entry::new(&service(), PLUGINS_GENERATION).ok()?;
+    match entry.get_password() {
+        Ok(n) => n.parse().ok(),
+        Err(keyring::Error::NoEntry) => Some(0),
+        Err(_) => None,
+    }
+}
+
+/// Notes `generation` as the plugins' registry's last written.
+pub fn set_plugins_generation(generation: u64) -> Result<(), String> {
+    keyring::Entry::new(&service(), PLUGINS_GENERATION)
+        .and_then(|e| e.set_password(&generation.to_string()))
+        .map_err(|e| e.to_string())
+}
 
 fn entry(service: &str, part: usize) -> keyring::Result<keyring::Entry> {
     if part == 0 {

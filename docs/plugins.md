@@ -290,8 +290,9 @@ the suggestions, and refused if called anyway.
   letter drawn like a plain one (`ɡ`, `ɑ`, `ǀ`, small capitals, superscript and subscript letters,
   ligatures such as `ﬁ`, historic Cyrillic variants; letters of living alphabets such as `ə` or `ɛ`
   are fine). What no check can see stays possible: a plugin with `read_chats` and
-  `drafts` can still choose words, their order, or write a word in look-alike letters of another
-  script. Read a draft before you send it.
+  `drafts` can still choose words, their order, write a word in look-alike letters of another
+  script, or pick among the organization's own emoji codes (`:name:`, shown as pictures; the offer
+  bar shows the codes). Read a draft before you send it.
 
 ### The contract underneath
 

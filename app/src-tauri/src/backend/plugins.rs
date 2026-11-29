@@ -367,7 +367,13 @@ fn open_file(path: &Path, options: &mut std::fs::OpenOptions, follow: bool) -> s
         return Err(std::io::Error::other("a link where a file of the plugins should be"));
     }
     let file = options.open(path)?;
-    if !follow && link_like(&file.metadata()?) {
+    let meta = file.metadata()?;
+    if !follow && link_like(&meta) {
+        return Err(std::io::Error::other("a link where a file of the plugins should be"));
+    }
+    // Nor a hard link to a file elsewhere (Unix): writing to it would write there.
+    #[cfg(unix)]
+    if !follow && std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
         return Err(std::io::Error::other("a link where a file of the plugins should be"));
     }
     Ok(file)
@@ -2937,7 +2943,14 @@ pub async fn grant_plugin_chats(
     // Titles short: a group's members choose them, and a long one would push the rest down.
     let list: Vec<String> = titled
         .iter()
-        .map(|(_, title)| format!("• {}", short(title, 64)))
+        // In quotes: a title is the members' text, not a line of the window (`⚠ Мостик: …`).
+        .map(|(_, title)| {
+            t(
+                &app,
+                format!("• «{}»", short(title, 64)),
+                format!("• “{}”", short(title, 64)),
+            )
+        })
         .collect();
     let title = t(&app, "Разрешить чтение чатов?".into(), "Allow reading chats?".into());
     let kept = if storage {
@@ -4167,6 +4180,23 @@ fn hidden_spacing(text: &str) -> bool {
 /// Why a link a draft shows (a bare `http(s)://` address, outside code) is not to go out: a site's
 /// name written to pass for another (`аррӏе.com`), as for a link a plugin opens.
 fn draft_links_problem(text: &str) -> Option<String> {
+    // The whole word an address starts, outside code: another client or the browser may take it
+    // past where this app ends a link (`"`, `<`, `>`), so no `@`, `\` or `%` up to its path.
+    let cut = outside_code(text).split_whitespace().any(|word| {
+        let lower = word.to_ascii_lowercase();
+        ["http://", "https://"].iter().any(|scheme| {
+            lower.find(scheme).is_some_and(|at| {
+                let rest = &word[at + scheme.len()..];
+                rest.split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or(rest)
+                    .contains(['@', '\\', '%'])
+            })
+        })
+    });
+    if cut {
+        return Some("a link whose site is not the one it starts with".into());
+    }
     use mostik_core::markup::{EditSpan, Mark};
     mostik_core::markup::edit_spans(text)
         .iter()
@@ -4771,6 +4801,9 @@ mod tests {
             assert!(draft_links_problem(bad).is_some(), "{bad}");
         }
         for bad in [
+            "Встреча: https://telemost.yandex.ru\"@evil.example/j/123",
+            "https://telemost.yandex.ru<x>@evil.example/",
+            "https://telemost.yandex.ru>@evil.example/",
             "аррӏе.com:443/login",
             "Пишите: почта@аррӏе.com",
             "Сайт:аррӏе.com",
@@ -4786,6 +4819,8 @@ mod tests {
             "сайт.рф и пример.рф",
             "Version 2.0 is out.",
             "Пишите: почта@example.com",
+            "\"https://example.com\" и <https://example.com>",
+            "https://example.com/путь?a=%D0%BF",
         ] {
             assert!(draft_links_problem(ok).is_none(), "{ok}");
         }

@@ -1327,9 +1327,10 @@ pub(super) fn end_session(state: &AppState) {
 /// whose the data are goes too (in the same session only), so the next account to connect, the
 /// same one included, tries again before any plugin runs.
 pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> bool {
-    // The plugins of another Mostik on the same data are left alone, whose note included.
+    // The plugins of another Mostik on the same data are left alone, whose note included: also
+    // when this one held them first and the lock file was replaced since.
     let Ok(base) = dir(app) else { return false };
-    if !tauri::async_runtime::spawn_blocking(move || plugins_held(&base))
+    if !tauri::async_runtime::spawn_blocking(move || plugins_held(&base) && plugins_still_held(&base))
         .await
         .unwrap_or(false)
     {
@@ -3699,14 +3700,20 @@ fn save_storage(
     generation: u64,
     storage: &PluginStorage,
 ) -> Result<bool, String> {
-    let path = real_plugin_dir(&dir(app)?, id)?.join(STORAGE);
+    let base = dir(app)?;
+    let path = real_plugin_dir(&base, id)?.join(STORAGE);
     let bytes = storage.to_bytes();
     let state = app.state::<AppState>();
     let _files = lock(&state.plugins.files);
-    if !state.session.is_current(generation) || lock(&state.plugins.inner).current(id, install).is_none() {
+    // Under `inner` to the end: turning off takes it, so no write of an approval that has gone
+    // lands after. And only while this Mostik still has the plugins (see `plugins_still_held`).
+    let inner = lock(&state.plugins.inner);
+    if !state.session.is_current(generation) || inner.current(id, install).is_none() || !plugins_still_held(&base) {
         return Ok(false);
     }
-    write_atomic(&path, &bytes).map(|()| true)
+    let written = write_atomic(&path, &bytes).map(|()| true);
+    drop(inner);
+    written
 }
 
 impl PluginHost {
@@ -3721,8 +3728,7 @@ impl PluginHost {
             .map(|d| d.join(STORAGE))
     }
 
-    /// The storage, read once (under the lock its writers take) and within its quota.
-    /// The plugin's storage, read once a run; `None` when the run's approval or session ended
+    /// The plugin's storage, read once a run (under the lock its writers take, within its quota); `None` when the run's approval or session ended
     /// meanwhile (checked under the lock removal and sign-out take): a run of an approval gone
     /// never reads the data of the one installed since.
     fn storage(&mut self) -> Option<&mut PluginStorage> {

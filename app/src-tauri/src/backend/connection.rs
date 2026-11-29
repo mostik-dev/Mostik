@@ -87,6 +87,13 @@ impl Session {
 /// chats, which also catches up on their changes made while offline. `false` when session
 /// `generation` has ended meanwhile.
 async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live) -> bool {
+    // A reconnection that came back as another account (the saved session changed meanwhile, by
+    // another Mostik on macOS, say): what the plugins were given for the one before ends, and
+    // they wait until the new one is known to be the data's.
+    let before = state.live.lock().await.as_ref().map(|l| l.me.0.clone());
+    if before.is_some_and(|me| me != live.me.0) {
+        super::plugins::end_session(state);
+    }
     // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
     // expired session keeps them for the same account signing in again). Apart from connecting:
     // the password store this may need can take its time (an unlock prompt), and no plugin runs

@@ -260,7 +260,11 @@ fn PluginGrants(
         }
     };
     let list = move || {
-        // A grant past its time is gone (the backend no longer counts it), shown or not.
+        // A grant past its time is gone (the backend no longer counts it), shown or not; so is
+        // every grant once the session ends.
+        if c.phase.get() != super::state::Phase::Ready {
+            return view! { <p class="pref-hint flush">{tr().plugin_no_grants}</p> }.into_any();
+        }
         let now = c.now.get();
         let list: Vec<_> = grants.get().into_iter().filter(|g| g.until_ms as f64 > now).collect();
         if list.is_empty() {
@@ -458,6 +462,14 @@ fn PluginLog() -> impl IntoView {
         c.plugins.track();
         if seen.is_some() && open.get_untracked() {
             load();
+        }
+    });
+    // The log is the session's account's: it closes and goes when the session ends (Preferences
+    // may stay open over the sign-in screen).
+    Effect::new(move |_| {
+        if c.phase.get() != super::state::Phase::Ready {
+            open.set(false);
+            entries.set(None);
         }
     });
     let line = move |e: AuditEntry| {

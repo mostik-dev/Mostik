@@ -640,15 +640,21 @@ fn samples_load_and_answer() {
 #[test]
 fn deeply_nested_blocks_do_not_load() {
     let deep = |n: usize| format!("{}{}", "(block ".repeat(n), ")".repeat(n));
-    assert!(
-        Runtime::default()
-            .load(&plugin(&deep(MAX_NESTING as usize + 1)))
-            .is_err()
-    );
+    refused_for(plugin(&deep(MAX_NESTING as usize + 1)), "nests blocks deeper");
     assert!(Runtime::default().load(&plugin(&deep(100))).is_ok());
-    // Flat, but many branches in one function.
+    // Flat, but many branches in one function: over the body's size (work alone: see below).
     let flat = "(if (local.get $p) (then) (else))".repeat(MAX_WORK_PER_FUNCTION as usize);
-    assert!(Runtime::default().load(&plugin(&flat)).is_err());
+    refused_for(plugin(&flat), "is over 256 KB");
+    let flat = "(if (local.get $p) (then) (else))".repeat(1_000);
+    assert!(Runtime::default().load(&plugin(&flat)).is_ok());
+}
+
+/// `wasm` does not load, for a reason that says `why`.
+fn refused_for(wasm: Vec<u8>, why: &str) {
+    match Runtime::default().load(&wasm) {
+        Err(Error::Invalid(reason)) => assert!(reason.contains(why), "{reason}"),
+        other => panic!("{why}: {:?}", other.map(|p| p.manifest.id)),
+    }
 }
 
 /// A type of many results makes every branch to it copy them all when translated: such types do
@@ -669,7 +675,7 @@ fn branches_that_copy_much_do_not_load() {
         );
         wat::parse_str(text).unwrap()
     };
-    assert!(Runtime::default().load(&module(&wide, "")).is_err());
+    refused_for(module(&wide, ""), "a function type of over");
     // Sixteen values, copied by each of 8 000 branches: 136 000 units of work in one function.
     let sixteen = format!("(type $t (func (result {})))", many(MAX_TYPE_RESULTS));
     let values = "(i32.const 0)".repeat(MAX_TYPE_RESULTS);
@@ -678,7 +684,17 @@ fn branches_that_copy_much_do_not_load() {
         "(block (type $t) {values} {branches}) {}",
         "(drop)".repeat(MAX_TYPE_RESULTS)
     );
-    assert!(Runtime::default().load(&module(&sixteen, &body)).is_err());
+    refused_for(module(&sixteen, &body), "asks too much of its translation");
+    // Under the limits it gets past them (to fail on its manifest, which these modules lack).
+    let few = format!(
+        "(block (type $t) {values} {}) {}",
+        "(br_if 0 (local.get 0))".repeat(100),
+        "(drop)".repeat(MAX_TYPE_RESULTS)
+    );
+    match Runtime::default().load(&module(&sixteen, &few)) {
+        Err(Error::Invalid(reason)) => assert!(!reason.contains("translation") && !reason.contains("type"), "{reason}"),
+        other => assert!(other.is_err()),
+    }
 }
 
 /// Passive element segments are held while the plugin is loaded: their elements are counted.
@@ -696,7 +712,7 @@ fn too_many_table_elements_do_not_load() {
   (func (export "mostik_alloc") (param i32) (result i32) (i32.const 65536))
   (func (export "mostik_call") (param i32 i32) (result i64) (i64.const 0)))"#
     );
-    assert!(Runtime::default().load(&wat::parse_str(text).unwrap()).is_err());
+    refused_for(wat::parse_str(text).unwrap(), "table elements");
 }
 
 /// A module is counted before it is translated: too many exports or locals do not load.

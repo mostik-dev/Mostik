@@ -1305,12 +1305,15 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
     {
         return false;
     }
-    let done = forget_account_data(app, generation).await;
     let state = app.state::<AppState>();
     let Ok(dir) = dir(app) else { return false };
-    if done {
-        let _ = std::fs::remove_file(dir.join(FORGET));
-    } else if generation.is_none_or(|g| state.session.is_current(g)) {
+    // Done only once the note that it was not goes too: one left would remove the data of the
+    // account at the next start.
+    let done = forget_account_data(app, generation).await && {
+        let _files = lock(&state.plugins.files);
+        removed(&dir.join(FORGET))
+    };
+    if !done && generation.is_none_or(|g| state.session.is_current(g)) {
         {
             let _files = lock(&state.plugins.files);
             let _ = write_atomic(&dir.join(FORGET), b"");

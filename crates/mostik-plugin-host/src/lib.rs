@@ -321,41 +321,47 @@ impl Host for NoHost {
 }
 
 /// The effects of a reply the plugin's manifest allows, as they are carried out: at most
-/// [`limits::MAX_EFFECTS`], each with its permission, texts within their lengths and without
-/// characters that would hide part of them, links only `http` and `https`. One bad effect makes
-/// the whole reply an error: half a reply could mislead more than none.
+/// [`limits::MAX_EFFECTS`], each with its permission, texts within their lengths and with nothing
+/// hidden in them ([`mostik_plugin_api::text_problem`]), links only `http` and `https`. One bad
+/// effect makes the whole reply an error: half a reply could mislead more than none. A draft loses
+/// the spaces at the ends of its lines: they show nothing, so they could only carry something.
 pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<Effect>, String> {
     if effects.len() > limits::MAX_EFFECTS {
         return Err(format!("more than {} effects", limits::MAX_EFFECTS));
     }
-    for effect in &effects {
-        match effect {
+    effects
+        .into_iter()
+        .map(|effect| match effect {
             Effect::Draft { text } => {
                 need(manifest, Permission::Drafts)?;
-                // A draft may have line breaks and tabs; nothing else that hides text.
-                let bad = text
-                    .chars()
-                    .any(|c| c != '\n' && c != '\t' && mostik_plugin_api::hidden(c));
-                if text.trim().is_empty() || text.chars().count() > limits::MAX_DRAFT || bad {
+                let text: String = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+                if text.trim().is_empty() || text.chars().count() > limits::MAX_DRAFT {
                     return Err("bad draft".into());
                 }
+                if let Some(problem) = mostik_plugin_api::text_problem(&text, true) {
+                    return Err(format!("bad draft: {problem}"));
+                }
+                Ok(Effect::Draft { text })
             }
             Effect::Notice { text } => {
                 need(manifest, Permission::Notices)?;
-                let bad = text.chars().any(mostik_plugin_api::hidden);
-                if text.trim().is_empty() || text.chars().count() > limits::MAX_NOTICE || bad {
+                if text.trim().is_empty() || text.chars().count() > limits::MAX_NOTICE {
                     return Err("bad notice".into());
                 }
+                if let Some(problem) = mostik_plugin_api::text_problem(&text, false) {
+                    return Err(format!("bad notice: {problem}"));
+                }
+                Ok(Effect::Notice { text })
             }
             Effect::OpenLink { url } => {
                 need(manifest, Permission::OpenLinks)?;
-                if !link_ok(url) {
+                if !link_ok(&url) {
                     return Err("bad link".into());
                 }
+                Ok(Effect::OpenLink { url })
             }
-        }
-    }
-    Ok(effects)
+        })
+        .collect()
 }
 
 fn need(manifest: &Manifest, p: Permission) -> Result<(), String> {

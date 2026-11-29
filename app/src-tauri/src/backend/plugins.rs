@@ -437,17 +437,12 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
     t(app, ru.into(), en.into())
 }
 
-/// The consent text for installing or turning on `m`, a module with hash `sha256`.
+/// The consent text for installing or turning on `m`, a module with hash `sha256`. What Mostik
+/// vouches for comes first: what the plugin will be able to do and the warnings about it, then
+/// the sandbox; the plugin's own words (name, version, description) last, each on one line and
+/// the description cut short, so they cannot push the permissions out of sight.
 fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str) -> String {
-    let mut lines = vec![
-        format!("{} {} ({})", m.name, m.version, m.id),
-        format!("SHA-256: {}…", &sha256[..16.min(sha256.len())]),
-    ];
-    if !m.description.is_empty() {
-        lines.push(m.description.clone());
-    }
-    lines.push(String::new());
-    lines.push(t(app, "Плагин сможет:".into(), "The plugin will be able to:".into()));
+    let mut lines = vec![t(app, "Плагин сможет:".into(), "The plugin will be able to:".into())];
     for p in &m.permissions {
         lines.push(format!("• {}", permission_text(app, *p)));
     }
@@ -457,6 +452,7 @@ fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str) -> String {
     for a in &m.message_actions {
         lines.push(format!("  «{}»", a.title));
     }
+    lines.extend(consent_warnings(app, m));
     lines.push(String::new());
     lines.push(t(
         app,
@@ -467,7 +463,54 @@ fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str) -> String {
          It sends nothing by itself."
             .into(),
     ));
+    lines.push(String::new());
+    lines.push(t(
+        app,
+        format!("Плагин: {} {}", m.name, m.version),
+        format!("Plugin: {} {}", m.name, m.version),
+    ));
+    lines.push(format!("ID: {}", m.id));
+    lines.push(format!("SHA-256: {}…", &sha256[..16.min(sha256.len())]));
+    if !m.description.is_empty() {
+        lines.push(t(
+            app,
+            format!("Описание: {}", short(&m.description, 200)),
+            format!("Description: {}", short(&m.description, 200)),
+        ));
+    }
     lines.join("\n")
+}
+
+/// What the user should know about a set of permissions together: what a plugin reads may leave
+/// through a draft the user sends or a link they open, and stays in its storage after the grant.
+fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
+    let mut lines = vec![];
+    if m.has(Permission::ReadChats) && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks)) {
+        lines.push(t(
+            app,
+            "⚠ Прочитанное в чатах плагин может вставить в предложенный текст или ссылку: проверяйте, что \
+             отправляете и открываете."
+                .into(),
+            "⚠ What it reads in chats it can put into a text it offers or a link: check what you send and open."
+                .into(),
+        ));
+    }
+    if m.has(Permission::ReadChats) && m.has(Permission::Storage) {
+        lines.push(t(
+            app,
+            "⚠ Прочитанное может остаться в его данных и после того, как разрешение на чтение кончится.".into(),
+            "⚠ What it reads may stay in its data after the permission to read ends.".into(),
+        ));
+    }
+    lines
+}
+
+/// `s` cut to `max` characters, with `…` when cut.
+fn short(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    s.chars().take(max - 1).chain(['…']).collect()
 }
 
 /// The command name of another enabled plugin that `m` would take over, if any.
@@ -770,8 +813,9 @@ pub async fn grant_plugin_chats(
                 if sh.service.contains(&c.0) {
                     return Err("a service chat cannot be granted".to_owned());
                 }
-                let title = sh.titles.get(&c.0).cloned().ok_or("an unknown chat")?;
-                Ok((c.0.clone(), title))
+                // A group's title is its members' to set: on one line and with nothing hidden.
+                let title = sh.titles.get(&c.0).ok_or("an unknown chat")?;
+                Ok((c.0.clone(), mostik_plugin_api::cleaned(title, false, 100)))
             })
             .collect::<Result<_, String>>()?
     };
@@ -1013,10 +1057,7 @@ fn view(m: &Message, author: String, text: &str) -> MessageView {
 
 /// `s` without hidden characters (line breaks and tabs stay), at most `max` characters.
 fn clean(s: &str, max: usize) -> String {
-    s.chars()
-        .filter(|c| *c == '\n' || *c == '\t' || !mostik_plugin_api::hidden(*c))
-        .take(max)
-        .collect()
+    mostik_plugin_api::cleaned(s, true, max)
 }
 
 /// Refuses a draft with a link whose caption is not its address: the user who inserts and sends it
@@ -1103,7 +1144,8 @@ async fn run(
     };
     let effects = match reply {
         Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects).and_then(no_hidden_links),
-        Ok(PluginReply::Error { message }) => Err(clean(&message, limits::MAX_NOTICE)),
+        // Shown as an error of the plugin: on one line, as a notice is.
+        Ok(PluginReply::Error { message }) => Err(mostik_plugin_api::cleaned(&message, false, limits::MAX_NOTICE)),
         Ok(PluginReply::Manifest { .. }) => Err("not an answer to the call".into()),
         Err(e) => Err(e.to_string()),
     };
@@ -1327,7 +1369,7 @@ impl mostik_plugin_host::Host for PluginHost {
             }
             HostCall::Log { message } => {
                 if cfg!(debug_assertions) {
-                    eprintln!("plugin {}: {}", self.id, clean(&message, 500));
+                    eprintln!("plugin {}: {}", self.id, mostik_plugin_api::cleaned(&message, false, 500));
                 }
                 HostReply::Done
             }

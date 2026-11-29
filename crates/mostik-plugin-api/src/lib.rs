@@ -26,6 +26,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "guest")]
 pub mod guest;
+mod text;
+
+pub use text::{cleaned, first_hidden, hidden, mixed_script_word, text_problem};
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
 /// a newer Mostik or a rebuild.
@@ -285,31 +288,16 @@ pub fn slug_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// A text shown to the user: within `max` characters, not empty unless `empty` allows it, and
-/// with no control or hidden characters that could make it read as something else.
+/// A text shown to the user: within `max` characters, not empty unless `empty` allows it, on one
+/// line, with nothing hidden in it and no word of mixed scripts (see [`text_problem`]).
 fn text_ok(what: &str, s: &str, max: usize, empty: bool) -> Result<(), String> {
-    if (!empty && s.trim().is_empty()) || s.chars().count() > max || s.chars().any(hidden) {
+    if (!empty && s.trim().is_empty()) || s.chars().count() > max {
         return Err(format!("bad {what}"));
     }
-    Ok(())
-}
-
-/// A character a plugin's own texts (names, titles, descriptions) may not have: controls, bidi
-/// controls, zero-width spaces, word joiners, byte order marks and Unicode tags. Zero-width
-/// joiners stay: emoji and scripts need them.
-pub fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{FEFF}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    match text_problem(s, false) {
+        Some(problem) => Err(format!("bad {what}: {problem}")),
+        None => Ok(()),
+    }
 }
 
 /// A call from Mostik to a plugin.
@@ -583,23 +571,5 @@ mod tests {
         assert_eq!(m.permissions, vec![Permission::ReadChats, Permission::OpenLinks]);
         // An unknown field is a mistake of the plugin, not something to ignore.
         assert!(serde_json::from_value::<HostCall>(json!({"call": "storage_get", "key": "k", "extra": 1})).is_err());
-    }
-
-    #[test]
-    fn hidden_characters_are_caught() {
-        for c in [
-            '\n',
-            '\u{0}',
-            '\u{202E}',
-            '\u{200B}',
-            '\u{2066}',
-            '\u{FEFF}',
-            '\u{E0041}',
-        ] {
-            assert!(hidden(c), "{:?}", c);
-        }
-        for c in ['a', 'я', ' ', '😀', '\u{200C}', '\u{200D}'] {
-            assert!(!hidden(c), "{:?}", c);
-        }
     }
 }

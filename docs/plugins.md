@@ -157,7 +157,12 @@ the suggestions, and refused if called anyway.
   with a letter. A `when` names a switch of the same manifest.
   A command name an enabled plugin already uses cannot be installed twice.
 - Commands need `commands`, message actions need `message_actions`, each effect needs its permission.
-- Names, titles and descriptions have no control or invisible characters.
+- Every text of a plugin (names, titles, descriptions, notices, drafts, links) shows all it has: no
+  control, format or invisible characters (zero-width characters, variation selectors, soft
+  hyphens, fillers, line and paragraph separators, spaces other than the plain one, private use),
+  except a zero-width joiner between two emoji and `U+FE0F` right after an emoji. No word mixes
+  Latin, Cyrillic and Greek letters. Names, titles, descriptions and notices are one line; a
+  draft may have line breaks and tabs, and loses the spaces at the ends of its lines.
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply; a draft up to 4000 characters, a notice
   up to 300 on one line, a link up to 2048.
 - A draft has no link with a caption (`[text](url)`): a reader would not see where it leads. Write

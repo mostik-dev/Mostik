@@ -257,6 +257,27 @@ fn effects_are_checked() {
             url: "https://exa mple.org".into(),
         },
         Effect::OpenLink { url: "https://".into() },
+        // The external audit: a secret carried in variation selectors, in a soft hyphen, in a
+        // Hangul filler; a second line of a notice made with a paragraph separator; a word with a
+        // look-alike letter of another script.
+        Effect::Draft {
+            text: "Here is the report link: x\u{FE00}\u{FE01}\u{E0100}".into(),
+        },
+        Effect::Draft {
+            text: "re\u{00AD}port".into(),
+        },
+        Effect::Draft {
+            text: "ok\u{3164}".into(),
+        },
+        Effect::Draft {
+            text: "ok a\u{200D}b".into(),
+        },
+        Effect::Notice {
+            text: "Spelling: no mistakes\u{2029}Mostik: your session has expired".into(),
+        },
+        Effect::Draft {
+            text: "Log in at p\u{0430}ypal".into(),
+        },
     ];
     for e in bad {
         assert!(checked_effects(&all, vec![e.clone()]).is_err(), "{e:?}");
@@ -265,6 +286,16 @@ fn effects_are_checked() {
         text: "line one\nline two\twith a tab".into(),
     };
     assert!(checked_effects(&all, vec![ok]).is_ok());
+    // Emoji keep what they need; the ends of a draft's lines lose their spaces.
+    let draft = Effect::Draft {
+        text: "Готово 👩‍💻 ❤️  \nдальше\t".into(),
+    };
+    assert_eq!(
+        checked_effects(&all, vec![draft]),
+        Ok(vec![Effect::Draft {
+            text: "Готово 👩‍💻 ❤️\nдальше".into()
+        }])
+    );
     let many = vec![Effect::Notice { text: "x".into() }; limits::MAX_EFFECTS + 1];
     assert!(checked_effects(&all, many).is_err());
     assert!(link_ok("http://example.org/a?b=c#d"));

@@ -88,6 +88,9 @@ const MAX_ARGS: usize = 2000;
 /// passes that).
 const AUDIT_KEEP: usize = 1000;
 const AUDIT_KEEP_PER_QUOTA: usize = 100;
+/// Of a quota of reads, how many lines of one chat are kept and shown.
+const AUDIT_KEEP_PER_CHAT: usize = 20;
+const AUDIT_SHOWN_PER_CHAT: usize = 5;
 const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
@@ -1207,15 +1210,13 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
 /// The log `text` cut to its last [`AUDIT_KEEP`] lines, of one plugin at most
 /// [`AUDIT_KEEP_PER_QUOTA`] of each [`quota`].
 fn trimmed_log(text: &str) -> String {
-    let mut per_plugin: BTreeMap<(String, u8, Option<String>), usize> = BTreeMap::new();
+    let mut quotas = Quotas::new(AUDIT_KEEP_PER_QUOTA, AUDIT_KEEP_PER_CHAT);
     let mut kept: Vec<&str> = text
         .lines()
         .rev()
         .filter(|line| {
             let key = serde_json::from_str::<AuditEntry>(line).map_or_else(|_| (String::new(), 3, None), |e| quota(&e));
-            let n = per_plugin.entry(key).or_default();
-            *n += 1;
-            *n <= AUDIT_KEEP_PER_QUOTA
+            quotas.fits(key)
         })
         .take(AUDIT_KEEP)
         .collect();
@@ -2900,7 +2901,7 @@ fn quota(e: &AuditEntry) -> (String, u8, Option<String>) {
 /// [`AUDIT_SHOWN_PER_QUOTA`] of each [`quota`], so a busy plugin does not push the others' lines,
 /// nor its own of another kind, out of sight.
 fn shown_log(text: &str) -> Vec<AuditEntry> {
-    let mut per_plugin: BTreeMap<(String, u8, Option<String>), usize> = BTreeMap::new();
+    let mut quotas = Quotas::new(AUDIT_SHOWN_PER_QUOTA, AUDIT_SHOWN_PER_CHAT);
     text.lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
@@ -2913,13 +2914,47 @@ fn shown_log(text: &str) -> Vec<AuditEntry> {
                     .as_ref()
                     .is_none_or(|c| c.0.len() <= 200 && c.0.chars().all(|ch| ch.is_ascii_graphic()))
         })
-        .filter(|e| {
-            let n = per_plugin.entry(quota(e)).or_default();
-            *n += 1;
-            *n <= AUDIT_SHOWN_PER_QUOTA
-        })
+        .filter(|e| quotas.fits(quota(e)))
         .take(AUDIT_SHOWN)
         .collect()
+}
+
+/// The lines of the log counted against their quotas (see [`quota`]), newest first: a line fits
+/// while its quota has room, and for a chat read, while that chat's share of it has room too, so
+/// reads of one chat do not push out the read of another, nor all reads together the other kinds.
+struct Quotas {
+    per_quota: usize,
+    per_chat: usize,
+    counted: BTreeMap<(String, u8, Option<String>), usize>,
+}
+
+impl Quotas {
+    fn new(per_quota: usize, per_chat: usize) -> Self {
+        Self {
+            per_quota,
+            per_chat,
+            counted: BTreeMap::new(),
+        }
+    }
+
+    fn fits(&mut self, (plugin, kind, chat): (String, u8, Option<String>)) -> bool {
+        let whole = (plugin.clone(), kind, None);
+        let full = |key: &(String, u8, Option<String>), counted: &BTreeMap<_, usize>, max: usize| {
+            counted.get(key).copied().unwrap_or(0) >= max
+        };
+        if full(&whole, &self.counted, self.per_quota) {
+            return false;
+        }
+        if chat.is_some() {
+            let one = (plugin, kind, chat);
+            if full(&one, &self.counted, self.per_chat) {
+                return false;
+            }
+            *self.counted.entry(one).or_default() += 1;
+        }
+        *self.counted.entry(whole).or_default() += 1;
+        true
+    }
 }
 
 /// `/name args` typed in a chat: runs the enabled plugin that has the command. An error leaves the
@@ -3751,19 +3786,20 @@ fn hidden_markup(text: &str) -> bool {
 
 /// The chat the user left or was removed from: no plugin reads it any more.
 pub(super) fn forget_chat(app: &AppHandle, chat: &str) {
-    keep_chats(app, |c| c != chat);
+    keep_chats(app, None, |c| c != chat);
 }
 
 /// Ends the grants of chats that are not the user's any more (left on another device while this
-/// one was offline): only chats `known` keeps stay granted.
-pub(super) fn keep_chats(app: &AppHandle, known: impl Fn(&str) -> bool) {
+/// one was offline): only chats `known` keeps stay granted. With `generation`, only that session's
+/// grants are looked at (a connection of an ended session changes nothing of the next one's).
+pub(super) fn keep_chats(app: &AppHandle, generation: Option<u64>, known: impl Fn(&str) -> bool) {
     let state = app.state::<AppState>();
     let ended = {
         let mut inner = lock(&state.plugins.inner);
         let mut ended = false;
         for grants in inner.grants.values_mut() {
             let before = grants.len();
-            grants.retain(|g| known(&g.chat));
+            grants.retain(|g| generation.is_some_and(|n| g.generation != n) || known(&g.chat));
             ended |= grants.len() != before;
         }
         ended
@@ -4329,6 +4365,26 @@ mod tests {
             shown
                 .iter()
                 .all(|e| e.plugin == "org.example.noisy" && e.event == "read")
+        );
+        // Reads of many chats over and over stay within the plugin's quota of reads: the grant
+        // and another plugin's lines stay.
+        let mut text = line("org.example.other", 0, "command", "ok") + "\n";
+        text += &(line("org.example.noisy", 1, "grant", "ok") + "\n");
+        for n in 2..1200 {
+            let chat = format!(r#""chat{}""#, n % 10);
+            text += &(line("org.example.noisy", n, "read", "ok").replace("null", &chat) + "\n");
+        }
+        let kept = trimmed_log(&text);
+        assert!(kept.contains("org.example.other") && kept.contains("grant"));
+        assert_eq!(
+            kept.lines().filter(|l| l.contains(r#""read""#)).count(),
+            AUDIT_KEEP_PER_QUOTA
+        );
+        let shown = shown_log(&kept);
+        assert!(shown.iter().any(|e| e.plugin == "org.example.other") && shown.iter().any(|e| e.event == "grant"));
+        assert_eq!(
+            shown.iter().filter(|e| e.event == "read").count(),
+            AUDIT_SHOWN_PER_QUOTA
         );
         // The newest of the noisy one are kept, in their order.
         assert!(lines.last().unwrap().contains("1999"));

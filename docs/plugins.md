@@ -83,11 +83,11 @@ command or menu item may be there only while its switch is on. A switch gives no
   outcome, notices and writes to its storage included. Never the text of a message, nor anything
   a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
   that is not the service chat. The log keeps its last 1000 lines and shows the last 200. Each
-  plugin has quotas in it: what you did (installs, turning on and off, grants), each chat it read,
+  plugin has quotas in it: what you did (installs, turning on and off, grants), history it read,
   the links it opened, and the rest (commands, offers, notices, storage writes, anything refused).
-  Of each, at most 100 lines are kept and 20 shown, so a plugin that calls on and on, or reads one
-  chat over and over, pushes out only its own lines of that kind. It is shown only while the
-  account it is of is signed in.
+  Of each, at most 100 lines are kept and 20 shown, and of the reads at most 20 and 5 of one chat,
+  so a plugin that calls on and on, or reads one chat over and over, pushes out only its own lines
+  of that kind. It is shown only while the account it is of is signed in.
 - **Chat IDs of its own.** A plugin sees a chat by an ID made for it (a keyed hash of Telemost's),
   so it never learns Telemost's IDs, which name the people of a direct chat. (Titles and the time of
   messages are the same for every plugin: two plugins that read the same chat can still tell so.) The IDs stay while the plugin keeps its data and change at sign-out.

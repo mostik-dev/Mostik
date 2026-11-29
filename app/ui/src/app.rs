@@ -3,10 +3,13 @@
 
 mod avatar;
 mod composer;
+mod dates;
 mod dialogs;
+mod downloads;
 pub(crate) mod drafts;
 mod feed;
 mod field;
+mod file_kind;
 mod files;
 mod menus;
 mod message;
@@ -18,6 +21,7 @@ mod sidebar;
 mod state;
 mod text;
 mod topbar;
+mod viewer;
 mod views;
 mod voice;
 
@@ -35,17 +39,18 @@ use crate::{bridge, folders, hidden, ops, order, storage};
 
 // Paths the rest of the UI uses as `crate::app::…`.
 pub(crate) use avatar::{Avatar, display_title};
+pub(crate) use downloads::progress as download_progress;
 pub(crate) use field::{place_caret, selection, wrap_selection};
 pub(crate) use org::current_org;
 pub use org::org_key;
-pub use state::{ChatTab, Ctx, Phase, ViewMode};
+pub use state::{ChatTab, Ctx, Detached, DetailsTab, ListPlace, Phase, ViewMode};
 pub(crate) use voice::ended as voice_ended;
 
 use avatar::HoverTip;
 use composer::Composer;
 use dialogs::{
-    AboutDialog, AudienceDialog, BrowseChannelsDialog, ChannelDetailsDialog, CreateChannelDialog, DeleteDialog,
-    FolderDialog, ForwardDialog, LeaveDialog, NewMessageDialog,
+    AboutDialog, AudienceDialog, BrowseChannelsDialog, BugReportDialog, CallLinkDialog, ChannelDetailsDialog,
+    CreateChannelDialog, DeleteDialog, FolderDialog, ForwardDialog, LeaveDialog, NewMessageDialog,
 };
 use feed::{ChannelHeader, MessageList, PinsView};
 use files::FilesView;
@@ -89,6 +94,8 @@ pub fn App() -> impl IntoView {
         collapsed: RwSignal::new(HashSet::new()),
         sb_query: RwSignal::new(String::new()),
         about: RwSignal::new(false),
+        bug_report: RwSignal::new(false),
+        call_link: RwSignal::new(None),
         update: RwSignal::new(bridge::UpdateStatus::None),
         live,
         phase: RwSignal::new(Phase::Loading(tr().connecting)),
@@ -97,6 +104,11 @@ pub fn App() -> impl IntoView {
         last_typing: RwSignal::new(0.0),
         exhausted: RwSignal::new(HashSet::new()),
         loading_older: RwSignal::new(Default::default()),
+        detached: RwSignal::new(None),
+        loading_newer: RwSignal::new(false),
+        jumping: RwSignal::new(None),
+        place: RwSignal::new(None),
+        date_picker: RwSignal::new(None),
         editing: RwSignal::new(None),
         editing_in_thread: RwSignal::new(false),
         confirm_delete: RwSignal::new(None),
@@ -106,6 +118,7 @@ pub fn App() -> impl IntoView {
         ctx_menu: RwSignal::new(None),
         error: RwSignal::new(None),
         notice: RwSignal::new(None),
+        downloads: RwSignal::new(Vec::new()),
         lightbox: RwSignal::new(None),
         me_menu: RwSignal::new(false),
         org,
@@ -468,6 +481,12 @@ pub fn App() -> impl IntoView {
             c.prefs.set(false);
         } else if c.about.get_untracked() {
             c.about.set(false);
+        } else if c.bug_report.get_untracked() {
+            c.bug_report.set(false);
+        } else if c.call_link.with_untracked(Option::is_some) {
+            c.call_link.set(None);
+        } else if c.date_picker.with_untracked(Option::is_some) {
+            c.date_picker.set(None);
         } else if c.editing.with_untracked(Option::is_none) && drafts::cancel_reply(c) {
         } else {
             return;
@@ -526,6 +545,9 @@ pub fn App() -> impl IntoView {
         <Show when=move || c.about.get()>
             <AboutDialog/>
         </Show>
+        {move || c.bug_report.get().then(|| view! { <BugReportDialog/> })}
+        {move || c.call_link.get().map(|(url, why)| view! { <CallLinkDialog url=url why=why/> })}
+        {move || c.date_picker.get().map(|day| view! { <dates::DatePickerDialog initial=day/> })}
         {move || c.creating_channel.get().map(|to| view! { <CreateChannelDialog to=to/> })}
         {move || c.new_message.get().then(|| view! { <NewMessageDialog/> })}
         {move || c.forwarding.get().map(|m| view! { <ForwardDialog msg=m/> })}
@@ -557,12 +579,10 @@ pub fn App() -> impl IntoView {
                 <div class="toast ok" on:click=move |_| c.notice.set(None)>{e}</div>
             })}
         </div>
-        {move || c.lightbox.get().map(|a| view! {
-            <div class="lightbox" on:click=move |_| c.lightbox.set(None)>
-                <img src=bridge::file_url(&a.file_id, None) alt=a.name.clone()/>
-                <div class="lightbox-name">{a.name.clone()}</div>
-            </div>
-        })}
+        <Show when=move || c.lightbox.with(Option::is_some)>
+            <viewer::Viewer/>
+        </Show>
+        <downloads::DownloadCards/>
     }
 }
 

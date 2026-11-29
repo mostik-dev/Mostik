@@ -11,8 +11,10 @@ use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::{bridge, ops, time};
 
-use super::message::{human_size, save_attachment};
+use super::file_kind::FileIcon;
+use super::message::human_size;
 use super::state::{ChatTab, ctx};
+use super::viewer::Gallery;
 
 /// What the tab shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,6 +30,7 @@ struct Row {
     file: Attachment,
     ts: Timestamp,
     thread_parent: Option<Timestamp>,
+    author_id: UserId,
     author: String,
 }
 
@@ -49,6 +52,7 @@ fn rows(s: &Snapshot, id: &ChatId, kind: Kind, query: &str) -> Vec<Row> {
             file: a.clone(),
             ts: m.ts,
             thread_parent: m.thread_parent,
+            author_id: m.author.clone(),
             author: s.user(&m.author).map(|u| u.display_name.clone()).unwrap_or_default(),
         })
         .collect();
@@ -135,6 +139,7 @@ fn FileRow(row: Row) -> impl IntoView {
         file,
         ts,
         thread_parent,
+        author_id,
         author,
     } = row;
     let image = file.kind == AttachmentKind::Image;
@@ -142,15 +147,16 @@ fn FileRow(row: Row) -> impl IntoView {
         view! { <img class="files-thumb" src=bridge::file_url(&file.file_id, Some("middle")) alt="" loading="lazy"/> }
             .into_any()
     } else {
-        view! { <span class="file-icon"><Icon icon=I::Files size=20/></span> }.into_any()
+        view! { <FileIcon name=file.name.clone()/> }.into_any()
     };
     let open = {
         let file = file.clone();
         move |_| {
             if image {
-                c.lightbox.set(Some(file.clone()));
+                c.lightbox
+                    .set(Some(Gallery::single(file.clone(), Some((author_id.clone(), ts)))));
             } else {
-                save_attachment(c, file.file_id.clone(), file.name.clone());
+                super::downloads::save(c, &file);
             }
         }
     };

@@ -1,0 +1,453 @@
+//! The image viewer, as in Slack: the picture over the dimmed and blurred window, who sent it and
+//! when at the top left, round arrows to the neighbouring pictures at the sides, rotation and zoom
+//! at the bottom left, "Download" at the bottom right. ← and → page through the pictures, + and −
+//! zoom, 0 fits the picture back, Esc closes (with the other popups, in `app.rs`).
+
+use std::sync::Arc;
+
+use leptos::ev;
+use leptos::html;
+use leptos::prelude::*;
+use mostik_core::*;
+
+use crate::i18n::tr;
+use crate::icons::{I, Icon};
+use crate::{bridge, time};
+
+use super::avatar::{Avatar, face};
+use super::scoped_window_listener;
+use super::state::ctx;
+
+/// A picture the viewer pages through, with who sent it and when, for its header.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub file: Attachment,
+    pub from: Option<(UserId, Timestamp)>,
+}
+
+/// What the viewer shows: the pictures it pages through and the open one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gallery {
+    pub items: Arc<[Shown]>,
+    pub index: usize,
+}
+
+impl Gallery {
+    pub(crate) fn new(items: Vec<Shown>, index: usize) -> Self {
+        let index = index.min(items.len().saturating_sub(1));
+        Self {
+            items: items.into(),
+            index,
+        }
+    }
+
+    /// One picture without neighbours.
+    pub(crate) fn single(file: Attachment, from: Option<(UserId, Timestamp)>) -> Self {
+        Self::new(vec![Shown { file, from }], 0)
+    }
+
+    fn current(&self) -> Option<&Shown> {
+        self.items.get(self.index)
+    }
+
+    fn has_prev(&self) -> bool {
+        self.index > 0
+    }
+
+    fn has_next(&self) -> bool {
+        self.index + 1 < self.items.len()
+    }
+
+    /// One picture forward or back. At either end it stays, as in Slack: the arrow there is hidden.
+    fn step(&mut self, forward: bool) {
+        if forward && self.has_next() {
+            self.index += 1;
+        } else if !forward && self.has_prev() {
+            self.index -= 1;
+        }
+    }
+}
+
+/// Zoom over the fitted picture: from fitted (1) to four times that.
+const ZOOM_MAX: f64 = 4.0;
+/// What one press of + or − adds or takes.
+const ZOOM_STEP: f64 = 0.5;
+/// A pointer that moved less than this between press and release clicked rather than dragged.
+const DRAG_SLOP: f64 = 4.0;
+
+/// The scale at which a picture of `size` turned by `turns` quarters fits `area`: never above its
+/// own size, so a small picture is not blown up.
+fn fit_scale(size: (f64, f64), turns: u8, area: (f64, f64)) -> f64 {
+    let (w, h) = if turns % 2 == 1 { (size.1, size.0) } else { size };
+    if w <= 0.0 || h <= 0.0 || area.0 <= 0.0 || area.1 <= 0.0 {
+        return 1.0;
+    }
+    (area.0 / w).min(area.1 / h).min(1.0)
+}
+
+/// `pan` held so the picture, `shown` big on screen, does not leave a gap at an edge of `area` it
+/// covers, and stays centred along a side it does not fill.
+fn clamp_pan(pan: (f64, f64), shown: (f64, f64), area: (f64, f64)) -> (f64, f64) {
+    let max_x = ((shown.0 - area.0) / 2.0).max(0.0);
+    let max_y = ((shown.1 - area.1) / 2.0).max(0.0);
+    (pan.0.clamp(-max_x, max_x), pan.1.clamp(-max_y, max_y))
+}
+
+#[component]
+pub(crate) fn Viewer() -> impl IntoView {
+    let c = ctx();
+    let root = NodeRef::<html::Div>::new();
+    let stage = NodeRef::<html::Div>::new();
+    // Where the focus was: it goes back there when the viewer closes.
+    let before = leptos::__reexports::send_wrapper::SendWrapper::new(document().active_element());
+    on_cleanup(move || {
+        if let Some(el) = before.take()
+            && el.is_connected()
+            && let Ok(el) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(el)
+        {
+            let _ = el.focus();
+        }
+    });
+    let zoom = RwSignal::new(1.0_f64);
+    let turns = RwSignal::new(0_u8);
+    let pan = RwSignal::new((0.0_f64, 0.0_f64));
+    // The picture's own size: the attachment's until the image has loaded and tells its own.
+    let natural = RwSignal::new(None::<(f64, f64)>);
+    let area = RwSignal::new((0.0_f64, 0.0_f64));
+    let current = Memo::new(move |_| c.lightbox.with(|g| g.as_ref().and_then(|g| g.current().cloned())));
+    let has_prev = move || c.lightbox.with(|g| g.as_ref().is_some_and(Gallery::has_prev));
+    let has_next = move || c.lightbox.with(|g| g.as_ref().is_some_and(Gallery::has_next));
+
+    // Another picture opens fitted and upright.
+    Effect::new(move |_| {
+        let size = current.with(|s| {
+            s.as_ref()
+                .filter(|s| s.file.width > 0 && s.file.height > 0)
+                .map(|s| (f64::from(s.file.width), f64::from(s.file.height)))
+        });
+        zoom.set(1.0);
+        turns.set(0);
+        pan.set((0.0, 0.0));
+        natural.set(size);
+    });
+    let measure = move || {
+        if let Some(el) = stage.get_untracked() {
+            area.set((f64::from(el.client_width()), f64::from(el.client_height())));
+        }
+    };
+    Effect::new(move |_| {
+        if stage.get().is_some() {
+            measure();
+        }
+        if let Some(el) = root.get() {
+            let _ = el.focus();
+        }
+    });
+    scoped_window_listener(ev::resize, move |_| measure());
+
+    let fit = move || {
+        natural
+            .get()
+            .map_or(1.0, |size| fit_scale(size, turns.get(), area.get()))
+    };
+    // How big the picture is on screen, turned: what panning is held to.
+    let shown_size = move || {
+        let Some((w, h)) = natural.get() else { return (0.0, 0.0) };
+        let k = fit() * zoom.get();
+        if turns.get() % 2 == 1 {
+            (h * k, w * k)
+        } else {
+            (w * k, h * k)
+        }
+    };
+    // The picture stays within reach whatever changes its size on screen: the window, its own size
+    // once loaded, a turn or the zoom; a drag stays within it too.
+    Effect::new(move |_| {
+        let (shown, room) = (shown_size(), area.get());
+        let now = pan.get_untracked();
+        let held = clamp_pan(now, shown, room);
+        if held != now {
+            pan.set(held);
+        }
+    });
+    let set_zoom = move |z: f64| zoom.set(z.clamp(1.0, ZOOM_MAX));
+    let zoom_by = move |d: f64| set_zoom(zoom.get_untracked() + d);
+    let rotate = move |_| {
+        turns.update(|t| *t = (*t + 1) % 4);
+        set_zoom(1.0);
+        pan.set((0.0, 0.0));
+    };
+    let go = move |forward: bool| {
+        c.lightbox.update(|g| {
+            if let Some(g) = g {
+                g.step(forward)
+            }
+        })
+    };
+    let close = move || c.lightbox.set(None);
+    let download = move |_| {
+        if let Some(s) = current.get_untracked() {
+            super::downloads::save(c, &s.file);
+        }
+    };
+
+    // Over the whole window, not on the viewer: a clicked arrow or zoom button that disappears or is
+    // switched off at an end takes the focus with it, and the keys must still work. The zoom slider
+    // keeps its own arrows.
+    scoped_window_listener(ev::keydown, move |e| {
+        if e.ctrl_key() || e.meta_key() || e.alt_key() || e.default_prevented() {
+            return;
+        }
+        let in_field = e
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+            .is_some_and(|el| {
+                matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA")
+                    || el.closest("[contenteditable]").ok().flatten().is_some()
+            });
+        if in_field {
+            return;
+        }
+        match e.key().as_str() {
+            "ArrowLeft" => go(false),
+            "ArrowRight" => go(true),
+            "+" | "=" => zoom_by(ZOOM_STEP),
+            "-" | "_" => zoom_by(-ZOOM_STEP),
+            "0" => set_zoom(1.0),
+            _ => return,
+        }
+        e.prevent_default();
+    });
+    // Ctrl and the wheel zoom, as over a page; the wheel alone does nothing here.
+    let wheel = move |e: ev::WheelEvent| {
+        if e.ctrl_key() || e.meta_key() {
+            e.prevent_default();
+            zoom_by(if e.delta_y() < 0.0 {
+                ZOOM_STEP / 2.0
+            } else {
+                -ZOOM_STEP / 2.0
+            });
+        }
+    };
+
+    // A zoomed picture moves with the pointer held on it.
+    let drag = StoredValue::new(None::<((f64, f64), (f64, f64))>);
+    let moved = StoredValue::new(false);
+    let pointerdown = move |e: ev::PointerEvent| {
+        if e.button() != 0 {
+            return;
+        }
+        moved.set_value(false);
+        let (w, h) = shown_size();
+        let (aw, ah) = area.get_untracked();
+        if w > aw + 0.5 || h > ah + 0.5 {
+            drag.set_value(Some((
+                (f64::from(e.client_x()), f64::from(e.client_y())),
+                pan.get_untracked(),
+            )));
+            if let Some(el) = e
+                .target()
+                .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+            {
+                let _ = el.set_pointer_capture(e.pointer_id());
+            }
+        }
+    };
+    let pointermove = move |e: ev::PointerEvent| {
+        let Some(((x0, y0), (px, py))) = drag.get_value() else {
+            return;
+        };
+        let (dx, dy) = (f64::from(e.client_x()) - x0, f64::from(e.client_y()) - y0);
+        if dx.abs() > DRAG_SLOP || dy.abs() > DRAG_SLOP {
+            moved.set_value(true);
+        }
+        pan.set(clamp_pan((px + dx, py + dy), shown_size(), area.get_untracked()));
+    };
+    let pointerup = move |_: ev::PointerEvent| drag.set_value(None);
+    let dragging = move || {
+        let (w, h) = shown_size();
+        let (aw, ah) = area.get();
+        w > aw + 0.5 || h > ah + 0.5
+    };
+
+    let image = move || {
+        current.get().map(|s| {
+            let style = move || {
+                let Some((w, h)) = natural.get() else { return "visibility:hidden".to_owned() };
+                let k = fit();
+                let (px, py) = pan.get();
+                format!(
+                    "width:{:.1}px;height:{:.1}px;transform:translate(-50%,-50%) translate({px:.1}px,{py:.1}px) rotate({}deg) scale({:.3})",
+                    w * k,
+                    h * k,
+                    u32::from(turns.get()) * 90,
+                    zoom.get(),
+                )
+            };
+            let img = NodeRef::<html::Img>::new();
+            let loaded = move |_| {
+                if let Some(el) = img.get_untracked()
+                    && el.natural_width() > 0
+                {
+                    natural.set(Some((f64::from(el.natural_width()), f64::from(el.natural_height()))));
+                }
+            };
+            view! {
+                <img node_ref=img class="viewer-img" class:grab=dragging src=bridge::file_url(&s.file.file_id, None)
+                    alt=s.file.name.clone() draggable="false" style=style on:load=loaded
+                    on:click=move |e| {
+                        e.stop_propagation();
+                        // A click on a fitted picture zooms it in; a zoomed one only moves.
+                        if !moved.get_value() && zoom.get_untracked() <= 1.0 {
+                            set_zoom(2.0);
+                        }
+                    }
+                    on:pointerdown=pointerdown on:pointermove=pointermove on:pointerup=pointerup on:pointercancel=pointerup/>
+            }
+        })
+    };
+
+    let header = move || {
+        current.get().map(|s| {
+            let who = s.from.as_ref().map(|(id, _)| {
+                c.snap.with_untracked(|st| {
+                    let user = st.user(id);
+                    (
+                        user.map(face),
+                        user.map(|u| u.display_name.clone())
+                            .unwrap_or_else(|| tr().user.to_owned()),
+                    )
+                })
+            });
+            let minor = match s.from {
+                Some((_, ts)) => format!("{} · {}", time::relative(ts), s.file.name),
+                None => s.file.name.clone(),
+            };
+            let (avatar, name) = match who {
+                Some((Some(u), name)) => (Some(view! { <Avatar user=u size=40/> }.into_any()), Some(name)),
+                Some((None, name)) => (
+                    Some(view! { <span class="avatar unknown viewer-face"></span> }.into_any()),
+                    Some(name),
+                ),
+                None => (None, None),
+            };
+            view! {
+                <div class="viewer-who">
+                    {avatar}
+                    <div class="viewer-meta">
+                        {name.map(|n| view! { <div class="viewer-name">{n}</div> })}
+                        <div class="viewer-minor">{minor}</div>
+                    </div>
+                </div>
+            }
+        })
+    };
+
+    view! {
+        <div class="viewer" node_ref=root tabindex="-1" on:click=move |_| close()>
+          <div class="viewer-panel">
+            <div class="viewer-top" on:click=|e| e.stop_propagation()>
+                {header}
+                <button class="viewer-btn" title=tr().close aria-label=tr().close on:click=move |_| close()>
+                    <Icon icon=I::X size=22/>
+                </button>
+            </div>
+            <div class="viewer-stage" node_ref=stage on:wheel=wheel>
+                {image}
+            </div>
+            <Show when=has_prev>
+                <button class="viewer-nav prev" title=tr().prev_image aria-label=tr().prev_image
+                    on:click=move |e| { e.stop_propagation(); go(false); }>
+                    <Icon icon=I::ArrowLeft size=20/>
+                </button>
+            </Show>
+            <Show when=has_next>
+                <button class="viewer-nav next" title=tr().next_image aria-label=tr().next_image
+                    on:click=move |e| { e.stop_propagation(); go(true); }>
+                    <Icon icon=I::ArrowRight size=20/>
+                </button>
+            </Show>
+            <div class="viewer-bottom" on:click=|e| e.stop_propagation()>
+                <div class="viewer-tools">
+                    <button class="viewer-btn" title=tr().rotate aria-label=tr().rotate on:click=rotate>
+                        <Icon icon=I::RotateCw size=20/>
+                    </button>
+                    <button class="viewer-btn" title=tr().zoom_out aria-label=tr().zoom_out
+                        disabled=move || { zoom.get() <= 1.0 } on:click=move |_| zoom_by(-ZOOM_STEP)>
+                        <Icon icon=I::ZoomOut size=20/>
+                    </button>
+                    <input class="viewer-zoom" type="range" min="1" max=ZOOM_MAX step="0.01" aria-label=tr().zoom_level
+                        prop:value=move || zoom.get().to_string()
+                        on:input=move |e| set_zoom(event_target_value(&e).parse().unwrap_or(1.0))/>
+                    <button class="viewer-btn" title=tr().zoom_in aria-label=tr().zoom_in
+                        disabled=move || { zoom.get() >= ZOOM_MAX } on:click=move |_| zoom_by(ZOOM_STEP)>
+                        <Icon icon=I::ZoomIn size=20/>
+                    </button>
+                </div>
+                <button class="viewer-btn" title=tr().download aria-label=tr().download on:click=download>
+                    <Icon icon=I::Download size=20/>
+                </button>
+            </div>
+          </div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(name: &str) -> Shown {
+        Shown {
+            file: Attachment {
+                kind: AttachmentKind::Image,
+                file_id: name.to_owned(),
+                name: name.to_owned(),
+                size: 1,
+                width: 10,
+                height: 10,
+            },
+            from: None,
+        }
+    }
+
+    #[test]
+    fn paging_stops_at_the_ends() {
+        let mut g = Gallery::new(vec![image("a"), image("b"), image("c")], 1);
+        assert!(g.has_prev() && g.has_next());
+        g.step(true);
+        assert_eq!(g.index, 2);
+        assert!(!g.has_next());
+        g.step(true);
+        assert_eq!(g.index, 2);
+        g.step(false);
+        g.step(false);
+        g.step(false);
+        assert_eq!(g.index, 0);
+        assert!(!g.has_prev());
+    }
+
+    #[test]
+    fn a_single_picture_has_no_neighbours() {
+        let g = Gallery::single(image("a").file, None);
+        assert!(!g.has_prev() && !g.has_next());
+        assert_eq!(Gallery::new(vec![image("a")], 5).index, 0);
+    }
+
+    #[test]
+    fn fit_never_enlarges_and_swaps_sides_when_turned() {
+        assert_eq!(fit_scale((100.0, 50.0), 0, (1000.0, 1000.0)), 1.0);
+        assert_eq!(fit_scale((2000.0, 1000.0), 0, (1000.0, 1000.0)), 0.5);
+        // A wide picture turned on its side is held by the height.
+        assert_eq!(fit_scale((2000.0, 1000.0), 1, (1000.0, 500.0)), 0.25);
+    }
+
+    #[test]
+    fn pan_is_held_to_what_the_picture_covers() {
+        assert_eq!(clamp_pan((50.0, -50.0), (800.0, 600.0), (1000.0, 1000.0)), (0.0, 0.0));
+        assert_eq!(
+            clamp_pan((500.0, -500.0), (1400.0, 1200.0), (1000.0, 1000.0)),
+            (200.0, -100.0)
+        );
+    }
+}

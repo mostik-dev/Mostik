@@ -14,6 +14,7 @@ use crate::settings::{Settings, SidebarFilter, SidebarSort};
 use crate::{folders, ops, storage};
 
 use super::avatar::{avatar_url, display_title};
+use super::dates::day_menu_items;
 use super::message::message_menu_items;
 use super::org::{ORG_KEY, current_org, org_avatar, org_name};
 use super::sidebar::section_icon;
@@ -50,8 +51,10 @@ pub(super) fn ContextMenu(menu: CtxMenu) -> impl IntoView {
     let c = ctx();
     let node = NodeRef::<html::Div>::new();
     let pos = RwSignal::new((menu.x, menu.y));
-    // The "⋮" menu of a channel header hangs from the right edge of its button, as in Slack.
+    // The "⋮" menu of a channel header hangs from the right edge of its button, as in Slack, and
+    // the menu of a day pill from the middle of the pill.
     let end = matches!(menu.target, CtxTarget::ChatHeader(_));
+    let center = matches!(menu.target, CtxTarget::DayJump(_));
     // Near the right edge of the window the submenus open to the left.
     let subs_left = RwSignal::new(false);
     Effect::new(move |_| {
@@ -60,7 +63,9 @@ pub(super) fn ContextMenu(menu: CtxMenu) -> impl IntoView {
         let win = window();
         let vw = win.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(f64::MAX);
         let vh = win.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(f64::MAX);
-        let x = if end || menu.x + w > vw - 4.0 {
+        let x = if center {
+            (menu.x - w / 2.0).min(vw - w - 4.0).max(4.0)
+        } else if end || menu.x + w > vw - 4.0 {
             (menu.x - w).max(4.0)
         } else {
             menu.x
@@ -94,9 +99,10 @@ pub(super) fn ContextMenu(menu: CtxMenu) -> impl IntoView {
         CtxTarget::Organizations => {
             view! { <div class="menu-label">{tr().organizations}</div>{organization_menu_items(c)} }.into_any()
         }
+        CtxTarget::DayJump(day) => day_menu_items(c, day).into_any(),
     };
     view! {
-        <div class="popover menu ctx-menu" class:subs-left=subs_left class:header-menu=end node_ref=node
+        <div class="popover menu ctx-menu" class:subs-left=subs_left class:header-menu=end class:day-menu=center node_ref=node
             style=move || { let (x, y) = pos.get(); format!("left:{x}px;top:{y}px") }
             on:contextmenu=|e| e.prevent_default()>
             {items}
@@ -328,6 +334,22 @@ pub(super) fn open_menu_below(c: Ctx, e: &ev::MouseEvent, target: CtxTarget) {
     let r = el.get_bounding_client_rect();
     c.ctx_menu.set(Some(CtxMenu {
         x: r.left(),
+        y: r.bottom() + 4.0,
+        target,
+    }));
+}
+
+/// Opens a menu under the middle of the clicked element.
+pub(super) fn open_menu_below_center(c: Ctx, e: &ev::MouseEvent, target: CtxTarget) {
+    let Some(el) = e
+        .current_target()
+        .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+    else {
+        return;
+    };
+    let r = el.get_bounding_client_rect();
+    c.ctx_menu.set(Some(CtxMenu {
+        x: (r.left() + r.right()) / 2.0,
         y: r.bottom() + 4.0,
         target,
     }));

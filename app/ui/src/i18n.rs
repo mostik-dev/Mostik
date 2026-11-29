@@ -154,6 +154,12 @@ pub struct Tr {
     pub call_leave: &'static str,
     pub call_go_to_chat: &'static str,
     pub call_busy: &'static str,
+    pub call_no_chat: &'static str,
+    pub call_link: &'static str,
+    pub call_link_copied: &'static str,
+    pub call_link_copied_not_admin: &'static str,
+    pub call_link_not_copied: &'static str,
+    pub call_link_not_copied_not_admin: &'static str,
     pub call_started: &'static str,
     pub call_incoming: &'static str,
     pub call_missed: &'static str,
@@ -193,6 +199,24 @@ pub struct Tr {
     /// "today" and "yesterday" inside a sentence: "today at 10:41".
     pub today_in_text: &'static str,
     pub yesterday_in_text: &'static str,
+    /// The day pill's menu, as in Slack: "Jump to…" and where to.
+    pub jump_to: &'static str,
+    pub jump_last_week: &'static str,
+    pub jump_last_month: &'static str,
+    pub jump_beginning: &'static str,
+    pub jump_to_date: &'static str,
+    /// The calendar of "Jump to a specific date".
+    pub jump_date_title: &'static str,
+    pub prev_month: &'static str,
+    pub next_month: &'static str,
+    /// Months as a calendar names them ("November 2026"), January first.
+    pub months: [&'static str; 12],
+    /// Weekdays as a calendar heads its columns, Monday first.
+    pub weekdays_short: [&'static str; 7],
+    /// The week in the calendar starts on Sunday.
+    pub week_from_sunday: bool,
+    /// The button that takes a date jumped to back to the latest messages.
+    pub jump_to_recent: &'static str,
     pub edited: &'static str,
     pub important: &'static str,
     pub add_reaction: &'static str,
@@ -212,6 +236,13 @@ pub struct Tr {
     pub mark_important: &'static str,
     pub unmark_important: &'static str,
     pub download: &'static str,
+    /// Image viewer: paging, zoom and rotation.
+    pub prev_image: &'static str,
+    pub next_image: &'static str,
+    pub zoom_in: &'static str,
+    pub zoom_out: &'static str,
+    pub zoom_level: &'static str,
+    pub rotate: &'static str,
     pub copy_text: &'static str,
     pub reply: &'static str,
     pub quote_selection: &'static str,
@@ -249,6 +280,14 @@ pub struct Tr {
     // Avatar menu
     pub active: &'static str,
     pub preferences: &'static str,
+    pub report_bug: &'static str,
+    // "Report a bug" dialog
+    pub bug_intro: &'static str,
+    pub bug_public: &'static str,
+    pub bug_open: &'static str,
+    pub bug_no_browser: &'static str,
+    pub bug_no_link: &'static str,
+    pub copy_failed: &'static str,
     // About
     pub about_title: &'static str,
     pub update_button: &'static str,
@@ -283,6 +322,7 @@ pub struct Tr {
     // Errors
     pub err_history: &'static str,
     pub err_older: &'static str,
+    pub err_jump: &'static str,
     pub err_thread: &'static str,
     pub err_delete: &'static str,
     pub err_reaction: &'static str,
@@ -301,7 +341,11 @@ pub struct Tr {
     pub message_too_long: &'static str,
     pub only_in_app_calls: &'static str,
     pub only_in_app_notifications: &'static str,
-    pub saved_to: &'static str,
+    /// Download cards: the kind of a file without an extension, the bar, the link to the file.
+    pub file: &'static str,
+    pub downloading: &'static str,
+    pub show_in_folder: &'static str,
+    pub err_show_file: &'static str,
     // Sidebar filter and sorting
     pub manage_sidebar: &'static str,
     pub filter_and_sort: &'static str,
@@ -620,6 +664,12 @@ pub static RU: Tr = Tr {
     call_leave: "Выйти",
     call_go_to_chat: "Перейти в чат созвона",
     call_busy: "Сначала выйдите из текущего созвона",
+    call_no_chat: "У встречи по ссылке нет своего чата в Мостике",
+    call_link: "Ссылка на созвон",
+    call_link_copied: "Ссылка на созвон скопирована: отправьте её тем, кого хотите позвать",
+    call_link_copied_not_admin: "Добавлять людей в этот чат могут только его администраторы. Ссылка на созвон скопирована: отправьте её тем, кого хотите позвать",
+    call_link_not_copied: "Скопировать ссылку не удалось: скопируйте её отсюда и отправьте тем, кого хотите позвать",
+    call_link_not_copied_not_admin: "Добавлять людей в этот чат могут только его администраторы. Скопировать ссылку не удалось: скопируйте её отсюда и отправьте тем, кого хотите позвать",
     call_started: "Созвон начался",
     call_incoming: "Входящий звонок",
     call_missed: "Пропущенный звонок",
@@ -655,6 +705,31 @@ pub static RU: Tr = Tr {
     yesterday: "Вчера",
     today_in_text: "сегодня",
     yesterday_in_text: "вчера",
+    jump_to: "Перейти к…",
+    jump_last_week: "Неделю назад",
+    jump_last_month: "Месяц назад",
+    jump_beginning: "В самое начало",
+    jump_to_date: "К определённой дате…",
+    jump_date_title: "Перейти к дате",
+    prev_month: "Предыдущий месяц",
+    next_month: "Следующий месяц",
+    months: [
+        "Январь",
+        "Февраль",
+        "Март",
+        "Апрель",
+        "Май",
+        "Июнь",
+        "Июль",
+        "Август",
+        "Сентябрь",
+        "Октябрь",
+        "Ноябрь",
+        "Декабрь",
+    ],
+    weekdays_short: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
+    week_from_sunday: false,
+    jump_to_recent: "К последним сообщениям",
     edited: "(изменено)",
     important: "Важное",
     add_reaction: "Добавить реакцию",
@@ -684,6 +759,12 @@ pub static RU: Tr = Tr {
     mark_important: "Отметить как важное",
     unmark_important: "Снять отметку «Важное»",
     download: "Скачать",
+    prev_image: "Предыдущая",
+    next_image: "Следующая",
+    zoom_in: "Увеличить",
+    zoom_out: "Уменьшить",
+    zoom_level: "Масштаб",
+    rotate: "Повернуть",
     copy_text: "Скопировать текст",
     reply: "Ответить",
     quote_selection: "Цитировать выделенное",
@@ -719,6 +800,13 @@ pub static RU: Tr = Tr {
     thread: "Тред",
     active: "В сети",
     preferences: "Настройки",
+    report_bug: "Сообщить об ошибке",
+    bug_intro: "Отчёты об ошибках принимаются на GitHub. Расскажите в форме, что пошло не так.",
+    bug_public: "Отчёт будет публичным. Не добавляйте переписку, имена коллег и другие личные данные.",
+    bug_open: "Открыть GitHub",
+    bug_no_browser: "Не удалось открыть браузер. Скопируйте ссылку и откройте её вручную.",
+    bug_no_link: "Не удалось подготовить ссылку",
+    copy_failed: "Не удалось скопировать",
     about_title: "О Мостике",
     update_button: "Обновить",
     p_updates: "Обновления",
@@ -751,6 +839,7 @@ pub static RU: Tr = Tr {
     about_protocol: "Мостик работает с вашей учётной записью через тот же протокол, что и веб-клиент Телемоста. Пароль вы вводите только на странице Яндекс ID, приложение его не видит.",
     err_history: "Не удалось загрузить историю",
     err_older: "Не удалось загрузить старые сообщения",
+    err_jump: "Не удалось перейти к дате",
     err_thread: "Не удалось загрузить тред",
     err_delete: "Не удалось удалить сообщение",
     err_reaction: "Не удалось изменить реакцию",
@@ -769,7 +858,10 @@ pub static RU: Tr = Tr {
     message_too_long: "сообщение слишком длинное",
     only_in_app_calls: "Созвоны работают только в приложении",
     only_in_app_notifications: "Уведомления работают только в приложении",
-    saved_to: "Сохранено",
+    file: "Файл",
+    downloading: "Скачивается",
+    show_in_folder: "Показать в папке",
+    err_show_file: "Не удалось показать файл",
     // Sidebar filter and sorting
     manage_sidebar: "Управление боковой панелью",
     filter_and_sort: "Фильтр и сортировка",
@@ -1084,6 +1176,12 @@ pub static EN: Tr = Tr {
     call_leave: "Leave",
     call_go_to_chat: "Go to the call’s chat",
     call_busy: "Leave the current call first",
+    call_no_chat: "A meeting from a link has no chat of its own in Mostik",
+    call_link: "Call link",
+    call_link_copied: "Call link copied: send it to the people you want to invite",
+    call_link_copied_not_admin: "Only admins of this chat can add people to it. Call link copied: send it to the people you want to invite",
+    call_link_not_copied: "The link could not be copied: copy it from here and send it to the people you want to invite",
+    call_link_not_copied_not_admin: "Only admins of this chat can add people to it. The link could not be copied: copy it from here and send it to the people you want to invite",
     call_started: "A call started",
     call_incoming: "Incoming call",
     call_missed: "Missed call",
@@ -1119,6 +1217,31 @@ pub static EN: Tr = Tr {
     yesterday: "Yesterday",
     today_in_text: "today",
     yesterday_in_text: "yesterday",
+    jump_to: "Jump to…",
+    jump_last_week: "Last week",
+    jump_last_month: "Last month",
+    jump_beginning: "The very beginning",
+    jump_to_date: "Jump to a specific date",
+    jump_date_title: "Jump to a date",
+    prev_month: "Previous month",
+    next_month: "Next month",
+    months: [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ],
+    weekdays_short: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+    week_from_sunday: true,
+    jump_to_recent: "Jump to recent messages",
     edited: "(edited)",
     important: "Important",
     add_reaction: "Add reaction",
@@ -1148,6 +1271,12 @@ pub static EN: Tr = Tr {
     mark_important: "Mark as important",
     unmark_important: "Remove “Important”",
     download: "Download",
+    prev_image: "Previous",
+    next_image: "Next",
+    zoom_in: "Zoom in",
+    zoom_out: "Zoom out",
+    zoom_level: "Zoom",
+    rotate: "Rotate",
     copy_text: "Copy text",
     reply: "Reply",
     quote_selection: "Quote selection",
@@ -1183,6 +1312,13 @@ pub static EN: Tr = Tr {
     thread: "Thread",
     active: "Active",
     preferences: "Preferences",
+    report_bug: "Report a bug",
+    bug_intro: "Bug reports are filed on GitHub. Tell us in the form what went wrong.",
+    bug_public: "The report will be public. Leave out messages, colleagues’ names and other personal data.",
+    bug_open: "Open GitHub",
+    bug_no_browser: "Could not open the browser. Copy the link and open it manually.",
+    bug_no_link: "Could not prepare the link",
+    copy_failed: "Could not copy",
     about_title: "About Mostik",
     update_button: "Update",
     p_updates: "Updates",
@@ -1215,6 +1351,7 @@ pub static EN: Tr = Tr {
     about_protocol: "Mostik works with your account through the same protocol as the Telemost web client. You enter your password only on the Yandex ID page; the app never sees it.",
     err_history: "Couldn't load history",
     err_older: "Couldn't load older messages",
+    err_jump: "Couldn't jump to the date",
     err_thread: "Couldn't load the thread",
     err_delete: "Couldn't delete the message",
     err_reaction: "Couldn't change the reaction",
@@ -1233,7 +1370,10 @@ pub static EN: Tr = Tr {
     message_too_long: "the message is too long",
     only_in_app_calls: "Calls work only in the desktop app",
     only_in_app_notifications: "Notifications work only in the desktop app",
-    saved_to: "Saved",
+    file: "File",
+    downloading: "Downloading",
+    show_in_folder: "Show in folder",
+    err_show_file: "Couldn't show the file",
     // Sidebar filter and sorting
     manage_sidebar: "Manage my sidebar",
     filter_and_sort: "Filter and sort",
@@ -1608,6 +1748,17 @@ impl Tr {
         }
     }
 
+    /// "3 new messages": what has come in a chat while it shows a date jumped to.
+    pub fn new_messages(&self, n: u32) -> String {
+        match self.lang {
+            Lang::Ru => format!(
+                "{n} {}",
+                ru_plural(n, "новое сообщение", "новых сообщения", "новых сообщений")
+            ),
+            Lang::En => format!("{n} new message{}", if n == 1 { "" } else { "s" }),
+        }
+    }
+
     pub fn members_count(&self, n: u32) -> String {
         match self.lang {
             Lang::Ru => format!("{n} {}", ru_plural(n, "участник", "участника", "участников")),
@@ -1970,6 +2121,27 @@ impl Tr {
         }
     }
 
+    pub fn empty_file(&self, name: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Файл «{name}» пустой, Телемост его не примет"),
+            Lang::En => format!("“{name}” is empty, Telemost would refuse it"),
+        }
+    }
+
+    pub fn file_refused(&self, name: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Телемост не принял файл «{name}». Уберите его и повторите"),
+            Lang::En => format!("Telemost refused “{name}”. Remove it and retry"),
+        }
+    }
+
+    pub fn attempt(&self, n: u32) -> String {
+        match self.lang {
+            Lang::Ru => format!("попытка {n}"),
+            Lang::En => format!("attempt {n}"),
+        }
+    }
+
     pub fn version(&self, v: &str) -> String {
         match self.lang {
             Lang::Ru => format!("Версия {v}"),
@@ -2020,6 +2192,11 @@ mod tests {
         assert_eq!(RU.in_call(3), "3 человека в звонке");
         assert_eq!(RU.in_call(5), "5 человек в звонке");
         assert_eq!(EN.in_call(2), "2 in the call");
+        assert_eq!(RU.new_messages(1), "1 новое сообщение");
+        assert_eq!(RU.new_messages(3), "3 новых сообщения");
+        assert_eq!(RU.new_messages(11), "11 новых сообщений");
+        assert_eq!(EN.new_messages(1), "1 new message");
+        assert_eq!(EN.new_messages(5), "5 new messages");
         let members = [1, 2, 5, 11, 12, 21, 22, 112].map(|n| RU.members_count(n));
         assert_eq!(
             members,

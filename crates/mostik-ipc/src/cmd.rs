@@ -34,12 +34,16 @@ pub const ARGS: &str = "args";
 
 // History and threads.
 
-/// A history page of a chat or thread: the latest messages before `before` (exclusive).
+/// A history page of a chat or thread: the latest messages before `before` (exclusive), or with
+/// `after` the first ones after it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryArgs {
     pub chat_id: ChatId,
     pub before: Option<Timestamp>,
+    /// The first messages after this time (exclusive) instead, behind the last one at or before
+    /// it: a page going towards the present, from a date jumped to. `before` is not looked at.
+    pub after: Option<Timestamp>,
     /// The parent of the thread, for a thread page.
     pub thread: Option<Timestamp>,
     /// How many records at most; `None` for the page size the app picks. One message is looked
@@ -239,6 +243,10 @@ pub const DISK_FULL: &str = "there is no room left on Yandex Disk";
 /// How [`SendFiles`] fails, after `<file name>: `, when a file is larger than Yandex Disk takes.
 /// The UI shows it in its own words.
 pub const DISK_FILE_TOO_LARGE: &str = "the file is larger than Yandex Disk takes";
+
+/// How [`SendFiles`] fails, after `<file name>: `, when the Messenger storage refuses the file
+/// itself (`bad_file`: empty, or of a kind it does not take): a retry cannot help.
+pub const FILE_REFUSED: &str = "Telemost refused the file";
 
 /// How sending or editing a message fails when Telemost refuses its text as too big
 /// (`message too big`). The UI shows it in its own words.
@@ -580,7 +588,11 @@ commands! {
     ForwardMessage = "forward_message", ForwardArgs => Sent;
 
     // Files.
+    /// Downloads an attachment to "Downloads" and returns its path; how far it has got comes as
+    /// `mostik://download`. A file saved before and still there is not downloaded again.
     SaveFile = "save_file", FileArgs => String;
+    /// Shows an attachment [`SaveFile`] saved in the file manager.
+    ShowSavedFile = "show_saved_file", FileArgs => ();
     OpenYandexId = "open_yandex_id", () => ();
     OpenUrl = "open_url", UrlArgs => ();
     PickFiles = "pick_files", () => Vec<PendingFile>;
@@ -628,6 +640,9 @@ commands! {
     FocusCall = "focus_call", () => ();
     LeaveCall = "leave_call", () => ();
     CurrentCall = "current_call", () => Option<CallInfo>;
+    /// Puts the link of the call open now in the clipboard, if it is still `url`: the main window
+    /// may not have the focus to do it, after a click in the call window.
+    CopyCallLink = "copy_call_link", UrlArgs => ();
     RingInfo = "ring_info", () => Option<Ring>;
     AnswerRing = "answer_ring", AnswerArgs => ();
 
@@ -644,6 +659,10 @@ commands! {
     PickEmojiImage = "pick_emoji_image", () => Option<PendingFile>;
     AddCustomEmoji = "add_custom_emoji", NewEmoji => Vec<EmojiSet>;
     DeleteCustomEmoji = "delete_custom_emoji", DeleteEmojiArgs => Vec<EmojiSet>;
+
+    // Help.
+    /// "Report a bug": the address of a new GitHub issue with the version and system filled in.
+    BugReport = "bug_report", () => String;
 
     // Updates.
     UpdateStatus = "update_status", () => crate::UpdateStatus;
@@ -743,6 +762,7 @@ mod tests {
             HistoryArgs {
                 chat_id: ChatId("c1".into()),
                 before: None,
+                after: None,
                 thread: None,
                 limit: None,
             }
@@ -827,10 +847,21 @@ mod tests {
             HistoryArgs {
                 chat_id: chat(),
                 before: Some(10),
+                after: None,
                 thread: None,
                 limit: Some(1),
             },
-            json!({ "chatId": "c1", "before": 10, "thread": null, "limit": 1 }),
+            json!({ "chatId": "c1", "before": 10, "after": null, "thread": null, "limit": 1 }),
+        );
+        pinned(
+            HistoryArgs {
+                chat_id: chat(),
+                before: None,
+                after: Some(10),
+                thread: None,
+                limit: None,
+            },
+            json!({ "chatId": "c1", "before": null, "after": 10, "thread": null, "limit": null }),
         );
         pinned(ChatArgs { chat_id: chat() }, json!({ "chatId": "c1" }));
         pinned(

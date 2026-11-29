@@ -4,7 +4,6 @@
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use mostik_core::markup::Me;
 use mostik_core::*;
 
@@ -15,13 +14,10 @@ use crate::{bridge, ops, time};
 use super::avatar::{Avatar, display_title, status_badge};
 use super::composer::InlineEditor;
 use super::feed::feed_names;
+use super::file_kind::FileIcon;
 use super::state::{Ctx, CtxMenu, CtxTarget, close_menus, ctx, selected_in_message, wants_native_menu};
 use super::text::render_text;
-
-/// Threads are supported in group chats (`0/<ns>/<uuid>`).
-fn threads_supported(chat: &ChatId) -> bool {
-    chat.0.starts_with("0/")
-}
+use super::viewer::{Gallery, Shown};
 
 /// Avatars under a message with a thread, as in Slack.
 const MAX_THREAD_FACES: usize = 5;
@@ -51,6 +47,8 @@ pub(super) fn MessageRow(
     });
     let mine = author_id == me_id;
     let key = (chat_id.clone(), ts);
+    // Who sent the attachments and when: the image viewer's header.
+    let from = (author_id.clone(), ts);
     // Only what the line shows of the author: their presence changes as they write, and the
     // avatar would be built again and blink.
     let author = {
@@ -276,7 +274,7 @@ pub(super) fn MessageRow(
             })
         }
     };
-    let reply_btn = (!in_thread && threads_supported(&chat_id)).then(|| {
+    let reply_btn = (!in_thread && chat_id.has_threads()).then(|| {
         view! {
             <Show when=move || can(Right::WriteToThread)>
                 <button title=tr().reply_in_thread on:click=open_thread><Icon icon=I::Threads size=16/></button>
@@ -342,7 +340,7 @@ pub(super) fn MessageRow(
                     }}
                     {move || media.get().map(|m| view! { <MediaView media=m/> })}
                     {forwarded_blocks}
-                    {move || view! { <Attachments list=attachments.get()/> }}
+                    {move || view! { <Attachments list=attachments.get() from=from.clone()/> }}
                     {reactions_view}
                     {thread_view}
                 </div>
@@ -519,7 +517,7 @@ pub(super) fn ForwardedBlock(f: Forwarded) -> impl IntoView {
             </button>
             {text.map(|text| view! { <div class="msg-text">{text}</div> })}
             {f.media.clone().map(|m| view! { <MediaView media=m/> })}
-            <Attachments list=f.attachments.clone()/>
+            <Attachments list=f.attachments.clone() from=(f.author.clone(), f.ts)/>
             {footer}
         </div>
     }
@@ -690,26 +688,37 @@ pub(super) fn ReplyBar(target: ops::ReplyTarget) -> impl IntoView {
     }
 }
 
-/// Saves attachment `id` named `name` to "Downloads" and shows it in its folder, as a click on its
-/// card does; the toast says where it went.
-pub(super) fn save_attachment(c: Ctx, id: String, name: String) {
-    spawn_local(async move {
-        match bridge::save_file(&id, &name).await {
-            Ok(path) => c.notice.set(Some(format!("{}: {path}", tr().saved_to))),
-            Err(e) => ops::failed(c, tr().err_download, e),
-        }
-    });
-}
-
 pub(super) fn human_size(bytes: u64) -> String {
     tr().size(bytes)
 }
 
+/// The attachments of a message `from` its author at its time: pictures in a gallery (or as
+/// links), files as cards. A picture opens in the viewer, which pages through the message's pictures.
 #[component]
-fn Attachments(list: Vec<Attachment>) -> impl IntoView {
+fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoView {
     let c = ctx();
     (!list.is_empty()).then(|| {
         let inline = c.settings.with_untracked(|s| s.inline_media);
+        let pictures: std::sync::Arc<[Shown]> = list
+            .iter()
+            .filter(|a| a.kind == AttachmentKind::Image)
+            .map(|a| Shown {
+                file: a.clone(),
+                from: Some(from.clone()),
+            })
+            .collect();
+        // The `n`-th picture of the message in the viewer.
+        let open = move |n: usize| {
+            c.lightbox.set(Some(Gallery {
+                items: pictures.clone(),
+                index: n,
+            }))
+        };
+        let mut picture = 0;
+        let mut next_picture = move || {
+            picture += 1;
+            picture - 1
+        };
         let (images, files): (Vec<_>, Vec<_>) = list
             .into_iter()
             .partition(|a| a.kind == AttachmentKind::Image && inline);
@@ -717,6 +726,7 @@ fn Attachments(list: Vec<Attachment>) -> impl IntoView {
         view! {
             <div class="images">
                 {images.into_iter().map(|a| {
+                    let (n, open) = (next_picture(), open.clone());
                     // Original proportions, at most 360×240 (a single image) or 160×160 (a gallery).
                     let (max_w, max_h) = if single { (360.0, 240.0) } else { (160.0, 160.0) };
                     let (w, h) = if a.width > 0 && a.height > 0 {
@@ -741,10 +751,9 @@ fn Attachments(list: Vec<Attachment>) -> impl IntoView {
                             el.set_src(&full);
                         }
                     };
-                    let shown = a.clone();
                     view! {
                         <button class="image" style=format!("width:{w:.0}px;height:{h:.0}px") title=a.name.clone()
-                            on:click=move |_| c.lightbox.set(Some(shown.clone()))>
+                            on:click=move |_| open(n)>
                             <img node_ref=img src=src alt=a.name.clone() loading="lazy" on:load=check_preview/>
                         </button>
                     }
@@ -753,18 +762,18 @@ fn Attachments(list: Vec<Attachment>) -> impl IntoView {
             {files.into_iter().map(|a| {
                 if a.kind == AttachmentKind::Image {
                     // Images outside the feed: a link with the name, they open in the viewer.
-                    let shown = a.clone();
+                    let (n, open) = (next_picture(), open.clone());
                     return view! {
-                        <button class="image-link" on:click=move |_| c.lightbox.set(Some(shown.clone()))>
+                        <button class="image-link" on:click=move |_| open(n)>
                             {format!("🖼 {}", a.name)}
                         </button>
                     }.into_any();
                 }
-                let (id, name) = (a.file_id.clone(), a.name.clone());
-                let download = move |_| save_attachment(c, id.clone(), name.clone());
+                let file = a.clone();
+                let download = move |_| super::downloads::save(c, &file);
                 view! {
                     <button class="file-card" title=tr().download on:click=download>
-                        <span class="file-icon"><Icon icon=I::Files size=22/></span>
+                        <FileIcon name=a.name.clone()/>
                         <span class="file-meta">
                             <span class="file-name">{a.name.clone()}</span>
                             <span class="file-size">{human_size(a.size)}</span>
@@ -817,6 +826,7 @@ pub(super) fn message_menu_items(
         s.chat(&msg.chat_id)
             .map_or((true, true), |ch| (ch.can_post(in_pane), ch.can(Right::EditMessage)))
     });
+    let may_edit = may_edit && msg.editable();
     let copy = |text: String| {
         let _ = window().navigator().clipboard().write_text(&text);
     };
@@ -1006,6 +1016,13 @@ pub(super) fn Outbox(#[prop(optional)] in_thread: bool) -> impl IntoView {
 
 /// Why a sending failed, in the interface's language where the backend's words are known.
 fn failure_reason(why: &str) -> String {
+    // Telemost refused the file itself (empty, or of a kind it does not take): a retry cannot help.
+    if let Some(name) = why
+        .strip_suffix(mostik_ipc::cmd::FILE_REFUSED)
+        .and_then(|n| n.strip_suffix(": "))
+    {
+        return tr().file_refused(name);
+    }
     let known = [
         (mostik_ipc::cmd::UPLOAD_STALLED, tr().upload_stalled),
         (mostik_ipc::cmd::DISK_FULL, tr().disk_full),
@@ -1050,6 +1067,10 @@ fn OutgoingRow(out: ops::Outgoing) -> impl IntoView {
             let length = 2.0 * std::f64::consts::PI * 9.0;
             let dash = format!("{:.1} {length:.1}", share * length);
             let can_cancel = !f.cancelled && !f.done() && failed.is_none();
+            // A message that was not sent can go without any of its files: one uploaded whole may
+            // still be the one Telemost refused.
+            let can_remove = !f.cancelled && failed.is_some();
+            let (remove_id, remove_path) = (id.clone(), path.clone());
             let ring = view! {
                 <svg class="out-ring" viewBox="0 0 24 24" width="24" height="24">
                     <circle class="out-ring-track" cx="12" cy="12" r="9"/>
@@ -1059,7 +1080,7 @@ fn OutgoingRow(out: ops::Outgoing) -> impl IntoView {
             };
             view! {
                 <div class="file-card out-file" class:cancelled=f.cancelled>
-                    <span class="file-icon">{if f.file.image { "🖼" } else { "📄" }}</span>
+                    <FileIcon name=f.file.name.clone()/>
                     <span class="file-meta">
                         <span class="file-name">{mostik_core::plain_file_name(&f.file.name)}</span>
                         <span class="file-size">{if f.cancelled { tr().upload_cancelled.to_owned() } else { human_size(f.file.size) }}</span>
@@ -1068,6 +1089,12 @@ fn OutgoingRow(out: ops::Outgoing) -> impl IntoView {
                         view! {
                             <button class="out-cancel" title=tr().cancel_upload on:click=move |_| ops::cancel_file(c, &id, &path)>{ring}</button>
                         }.into_any()
+                    } else if can_remove {
+                        view! {
+                            <button class="icon-btn out-remove" title=tr().remove on:click=move |_| ops::remove_failed_file(c, &remove_id, &remove_path)>
+                                <Icon icon=I::X size=16/>
+                            </button>
+                        }.into_any()
                     } else {
                         view! { <span class="out-cancel">{ring}</span> }.into_any()
                     }}
@@ -1075,11 +1102,16 @@ fn OutgoingRow(out: ops::Outgoing) -> impl IntoView {
             }
         })
         .collect_view();
+    let attempts = out.attempts;
     let actions = failed.map(|why| {
         let (retry, remove) = (id.clone(), id.clone());
+        let why = match attempts {
+            0 | 1 => failure_reason(&why),
+            n => format!("{} ({})", failure_reason(&why), tr().attempt(n)),
+        };
         view! {
             <div class="out-failed">
-                <span class="out-why">{failure_reason(&why)}</span>
+                <span class="out-why">{why}</span>
                 <button class="btn small" on:click=move |_| ops::retry_upload(c, &retry)>{tr().retry}</button>
                 <button class="btn small" on:click=move |_| ops::drop_upload(c, &remove)>{tr().remove}</button>
             </div>

@@ -21,9 +21,35 @@
 .modal p { margin: 12px 0 0; }
 .modal .muted { color: var(--text-muted); font-size: 13px; }
 
+/* "Report a bug". Taller than a short window at a large zoom: it scrolls, so that its buttons stay
+   in reach. The link, shown when the browser did not start, is selected whole on focus. */
+.modal.bug-report { max-height: calc(100vh - 32px); overflow-y: auto; }
+/* "Copy link": a quiet link at the left end of the buttons' row, not a second button. */
+.modal.bug-report .modal-actions { align-items: center; }
+.modal.bug-report .bug-copy { margin: 0 auto 0 0; font-size: 13px; }
+/* The call link, when the clipboard did not take it, is selected whole on focus as well. */
+.modal.bug-report .bug-link,
+.modal.call-link .call-link-field {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
 /* ── Loading and login ──────────────────────────────────────────── */
 
 .window.center { display: grid; place-items: center; }
+/* The start screens are the app's own, not a page: their text does not select, nor does the logo
+   drag away. The sign-in error does select, to be copied into a bug report. */
+.window.center { -webkit-user-select: none; user-select: none; }
+.window.center img { -webkit-user-drag: none; }
+.window.center .login-error { -webkit-user-select: text; user-select: text; }
 
 .splash { display: grid; justify-items: center; gap: 16px; color: rgba(var(--chrome-ink), 0.85); }
 .spinner {
@@ -91,7 +117,8 @@
   position: fixed;
   left: 50%;
   bottom: 24px;
-  z-index: 20;
+  /* Over the image viewer: a failure there must show. */
+  z-index: 35;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
@@ -162,6 +189,37 @@
 /* As tall empty as with its spinner (18px and the padding): the spinner comes and goes between
    the pages, and the feed under it must not move. */
 .loading-older { min-height: 34px; display: grid; place-items: center; padding: 8px 0; }
+
+/* A jump to a date on its way, and the way back from it to the latest messages, as in Slack. */
+.jump-progress, .jump-recent {
+  position: absolute;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 16px;
+  font-size: 13px;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+.jump-progress { top: 44px; border: 1px solid var(--border); background: var(--bg-popover); color: var(--text); }
+.jump-recent { bottom: 12px; gap: 6px; background: var(--accent-blue); color: #fff; font-weight: 700; cursor: pointer; }
+.jump-recent:hover { filter: brightness(1.1); }
+
+/* "Jump to a specific date": a month of days. */
+.modal.date-picker { width: min(360px, calc(100vw - 32px)); }
+.cal-nav { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
+.cal-month { color: var(--text-strong); font-weight: 700; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal-weekday { padding: 4px 0; text-align: center; font-size: 12px; color: var(--text-muted); }
+.cal-day { height: 38px; border-radius: 19px; cursor: pointer; }
+.cal-day:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-strong); }
+.cal-day.today { color: var(--link); font-weight: 700; }
+.cal-day.marked, .cal-day.marked:hover:not(:disabled) { background: var(--accent-blue); color: #fff; }
 .spinner.small { width: 18px; height: 18px; border-width: 2px; }
 
 .msg.active .msg-actions, .msg.active { background: var(--bg-hover); }
@@ -187,8 +245,10 @@
 .popover.ctx-menu { position: fixed; right: auto; z-index: 50; }
 .ctx-menu.subs-left .me-submenu { left: auto; right: 100%; }
 /* The channel header's "⋮" menu, as in Slack: roomier than the right-click menus. */
-.ctx-menu.header-menu { min-width: 260px; padding: 10px 0; }
-.ctx-menu.header-menu button, .ctx-menu.header-menu .menu-label { padding-left: 24px; padding-right: 24px; }
+.ctx-menu.header-menu, .ctx-menu.day-menu { min-width: 260px; padding: 10px 0; }
+.ctx-menu.header-menu button, .ctx-menu.header-menu .menu-label,
+.ctx-menu.day-menu button, .ctx-menu.day-menu .menu-label { padding-left: 24px; padding-right: 24px; }
+.ctx-menu.day-menu .menu-sep { margin: 8px 0; }
 .ctx-menu.header-menu .me-submenu { top: -10px; padding: 10px 0; }
 .ctx-menu.header-menu .menu-sep { margin: 8px 0; }
 .me-sub-btn svg { color: var(--text-muted); }
@@ -259,23 +319,157 @@
   color: #fff;
   flex: none;
 }
+/* Tiles by the kind of file (app/file_kind.rs): a PDF, a document and a spreadsheet differ at a glance. */
+.file-icon.fk-pdf { background: #e5484d; }
+.file-icon.fk-doc { background: #2f72d8; }
+.file-icon.fk-sheet { background: #1f9d55; }
+.file-icon.fk-slides { background: #e8762d; }
+.file-icon.fk-archive { background: #a87a2a; }
+.file-icon.fk-audio { background: #8e5bd6; }
+.file-icon.fk-video { background: #d6407a; }
+.file-icon.fk-image { background: #0f9aa8; }
+.file-icon.fk-code { background: #5b6bd8; }
+.file-icon.fk-text { background: #6b7785; }
 .file-meta { display: flex; flex-direction: column; min-width: 0; }
 .file-name { color: var(--text-strong); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-size { font-size: 12px; color: var(--text-muted); }
-.lightbox {
+/* Image viewer (app/viewer.rs), as in Slack: a blurred panel over the dimmed window, dark in both
+   themes. A click outside the picture and the controls closes it. */
+.viewer {
   position: fixed;
   inset: 0;
   z-index: 30;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  outline: none;
+}
+.viewer-panel {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(32, 32, 36, 0.94);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+  color: #fff;
+}
+.viewer-top, .viewer-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 16px;
+}
+.viewer-top { top: 0; }
+.viewer-bottom { bottom: 0; }
+.viewer-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.viewer-meta { display: flex; flex-direction: column; min-width: 0; }
+.viewer-name { font-size: 15px; font-weight: 700; }
+.viewer-minor { font-size: 13px; color: rgba(255, 255, 255, 0.75); }
+.viewer-name, .viewer-minor { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-face { width: 40px; height: 40px; flex: none; }
+.viewer-tools { display: flex; align-items: center; gap: 4px; }
+.viewer-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.9);
+}
+.viewer-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.viewer-btn:disabled { opacity: 0.4; cursor: default; }
+.viewer-zoom { width: 96px; margin: 0 4px; accent-color: #1d9bd1; cursor: pointer; }
+.viewer-stage { position: absolute; inset: 72px 16px; }
+.viewer-img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  border-radius: 8px;
+  transform-origin: center;
+  user-select: none;
+  cursor: zoom-in;
+}
+.viewer-img.grab { cursor: grab; }
+.viewer-img.grab:active { cursor: grabbing; }
+.viewer-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  margin-top: -22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(16, 16, 18, 0.92);
+  color: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.viewer-nav:hover { background: #000; }
+.viewer-nav.prev { left: 16px; }
+.viewer-nav.next { right: 16px; }
+/* Download cards (app/downloads.rs), as in Slack: at the bottom right, over the image viewer too. */
+.downloads {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 45;
+  width: min(400px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  background: rgba(0, 0, 0, 0.85);
-  cursor: zoom-out;
+  gap: 8px;
+  pointer-events: none;
 }
-.lightbox img { max-width: 92vw; max-height: 84vh; object-fit: contain; border-radius: 6px; }
-.lightbox-name { color: #fff; font-size: 14px; }
+/* Over the viewer the cards stand above its bottom bar, clear of its "Download". */
+.viewer ~ .downloads { bottom: 88px; right: 24px; }
+.dl-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 10px 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-popover);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  pointer-events: auto;
+}
+.dl-icon { position: relative; flex: none; }
+.dl-done {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  color: #1d1c1d;
+  box-shadow: 0 0 0 2px var(--bg-popover);
+}
+.dl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dl-name { color: var(--text-strong); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-kind, .dl-failed { font-size: 13px; color: var(--text-muted); }
+.dl-failed { color: #e5484d; }
+.dl-show { align-self: flex-start; margin-top: 2px; font-size: 14px; }
+.dl-bar { height: 6px; margin-top: 10px; overflow: hidden; border-radius: 3px; background: rgba(127, 127, 127, 0.25); }
+.dl-fill { height: 100%; border-radius: 3px; background: #1d9bd1; transition: width 0.15s linear; }
+.dl-fill.moving { width: 30%; animation: dl-moving 1.2s ease-in-out infinite; }
+@keyframes dl-moving {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+.dl-close { flex: none; }
 .toast.ok { background: var(--accent-green); }
 
 /* ── Avatar menu and preferences ────────────────────────────────── */

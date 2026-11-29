@@ -5,8 +5,8 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::{
-    Audience, Boot, CallInfo, ChatDetails, Dropped, FoundMessages, HistoryPage, OpenTarget, PendingFile, Ring, Sent,
-    Threads, UpdateStatus, UploadProgress, VoiceEnded,
+    Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
+    HistoryPage, OpenTarget, PendingFile, Ring, Sent, Threads, UpdateStatus, UploadProgress, VoiceEnded,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -80,6 +80,8 @@ pub const SNAPSHOT_EVENT: &str = "mostik://snapshot";
 pub const SIGNED_OUT_EVENT: &str = "mostik://signed_out";
 /// The current call changed: [`CallInfo`] or `null`.
 pub const CALL_EVENT: &str = "mostik://call";
+/// A button of the meeting page asks for the chat of the call or to add people: [`CallRequest`].
+pub const CALL_ACTION_EVENT: &str = "mostik://call-action";
 /// The call ringing for the user changed: [`Ring`] or `null`.
 pub const RING_EVENT: &str = "mostik://ring";
 
@@ -87,6 +89,8 @@ pub const RING_EVENT: &str = "mostik://ring";
 pub const UPDATE_EVENT: &str = "mostik://update";
 /// How far the upload of a file of a sending has got: [`UploadProgress`].
 pub const UPLOAD_EVENT: &str = "mostik://upload";
+/// How far a [`save_file`] has got: [`DownloadProgress`].
+pub const DOWNLOAD_EVENT: &str = "mostik://download";
 
 pub async fn bootstrap() -> Result<Boot, String> {
     call::<cmd::Bootstrap>(()).await
@@ -118,16 +122,34 @@ pub async fn install_update() -> Result<(), String> {
     call::<cmd::InstallUpdate>(()).await
 }
 
+/// Which messages of a chat or thread a history page holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    /// The latest ones.
+    Latest,
+    /// The latest ones before this time (exclusive).
+    Before(Timestamp),
+    /// The first ones after this time (exclusive), behind the last one at or before it: a page
+    /// going towards the present, from a date jumped to.
+    After(Timestamp),
+}
+
 /// A history page; `limit` makes it shorter than the app's page (see [`cmd::HistoryArgs`]).
 pub async fn history(
     chat_id: &str,
-    before: Option<Timestamp>,
+    page: Page,
     thread: Option<Timestamp>,
     limit: Option<u32>,
 ) -> Result<HistoryPage, String> {
+    let (before, after) = match page {
+        Page::Latest => (None, None),
+        Page::Before(ts) => (Some(ts), None),
+        Page::After(ts) => (None, Some(ts)),
+    };
     let args = cmd::HistoryArgs {
         chat_id: ChatId(chat_id.into()),
         before,
+        after,
         thread,
         limit,
     };
@@ -222,6 +244,15 @@ pub async fn save_file(file_id: &str, name: &str) -> Result<String, String> {
         name: name.into(),
     };
     call::<cmd::SaveFile>(args).await
+}
+
+/// Shows attachment `file_id` named `name`, saved by [`save_file`], in the file manager.
+pub async fn show_saved_file(file_id: &str, name: &str) -> Result<(), String> {
+    let args = cmd::FileArgs {
+        file_id: file_id.into(),
+        name: name.into(),
+    };
+    call::<cmd::ShowSavedFile>(args).await
 }
 
 /// Attachment URL for `<img>`: the backend serves it over the `mostikfile` scheme.
@@ -485,6 +516,11 @@ pub async fn open_yandex_id() -> Result<(), String> {
     call::<cmd::OpenYandexId>(()).await
 }
 
+/// "Report a bug": the address of a new GitHub issue with the version and system filled in.
+pub async fn bug_report() -> Result<String, String> {
+    call::<cmd::BugReport>(()).await
+}
+
 pub async fn open_url(url: &str) -> Result<(), String> {
     call::<cmd::OpenUrl>(cmd::UrlArgs { url: url.into() }).await
 }
@@ -595,6 +631,11 @@ pub async fn current_call() -> Result<Option<CallInfo>, String> {
     call::<cmd::CurrentCall>(()).await
 }
 
+/// Puts `url`, the link of the open call, in the clipboard, from the backend.
+pub async fn copy_call_link(url: &str) -> Result<(), String> {
+    call::<cmd::CopyCallLink>(cmd::UrlArgs { url: url.into() }).await
+}
+
 pub async fn recommended_chats() -> Result<Vec<mostik_core::Chat>, String> {
     call::<cmd::RecommendedChats>(()).await
 }
@@ -639,9 +680,12 @@ pub async fn delete_custom_emoji(
     call::<cmd::DeleteCustomEmoji>(args).await
 }
 
-/// A file the user has just picked, for a preview: the backend serves only picked files.
-pub fn local_file_url(path: &str) -> String {
-    file_url(&format!("local/{path}"), None)
+/// A file the user has just picked, for a preview: the backend serves only picked files. The
+/// address changes with the file's time and size, so a picture overwritten under the same name
+/// is not shown from the cache (#74).
+pub fn local_file_url(file: &PendingFile) -> String {
+    let url = file_url(&format!("local/{}", file.path), None);
+    format!("{url}?v={}-{}", file.modified.unwrap_or(0), file.size)
 }
 
 /// Image of a custom emoji: the backend serves it from its disk cache.

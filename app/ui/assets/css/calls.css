@@ -167,7 +167,7 @@
 .files-open .dm-name { color: var(--text-strong); }
 .files-open .dm-preview { color: var(--text-muted); opacity: 1; }
 .files-thumb { width: 40px; height: 40px; flex: none; border-radius: 6px; object-fit: cover; background: var(--bg-hover); }
-.files-open .file-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 6px; background: var(--bg-hover); }
+.files-open .file-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 6px; }
 .files-row .link { flex: none; }
 .files-more { display: flex; justify-content: center; padding: 16px 0 4px; }
 .files-end { font-size: 13px; color: var(--text-muted); }

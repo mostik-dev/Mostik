@@ -58,14 +58,31 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["s
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# A second start shows the window of the running Mostik and exits (see instance.rs).
+tauri-plugin-single-instance = "2"
 # Session cookies of the call window straight into WebView2 (see call.rs). Same versions as wry uses.
 webview2-com = "0.39"
 windows-core = "0.62"
 # ShellExecuteW for links and saved files: `cmd /C start` would parse `&` in a link as a command separator.
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The registry for the Windows version in a bug report. The clipboard for the call link (see clipboard.rs).
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# WebKit's spell checking switch in the app's defaults (see webview.rs). Same versions as wry uses.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSUserDefaults", "NSValue"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # fd setup for the DevTools pipe of the call browser; close-on-exec flags before the restart after an update.
 libc = "0.2"
 # Same version as wry uses: needed to customise the WebKitGTK context menu.
 webkit2gtk = "=2.0.2"
+# Same version as tao uses: the clipboard for the call link (see clipboard.rs).
+gtk = "0.18"

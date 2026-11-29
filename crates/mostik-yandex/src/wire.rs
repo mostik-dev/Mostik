@@ -36,6 +36,20 @@ impl HistoryRequest {
             offset: 0,
         }
     }
+
+    /// The first `limit` messages of a chat after `after` (exclusive), behind the last one at or
+    /// before it, as the web client asks for the messages below a place: the page of `limit + 1`
+    /// ends `limit` messages after `after`. With fewer messages after it, the page is the chat's
+    /// latest `limit + 1`; with none before it, just the first `limit`.
+    pub fn page_after(chat_id: &str, limit: u32, after: u64) -> Self {
+        Self {
+            request_id: request_id(),
+            chat_id: Some(chat_id.to_owned()),
+            limit: limit.saturating_add(1),
+            max_timestamp: Some(after.saturating_add(1)),
+            offset: limit,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -343,6 +357,18 @@ mod tests {
             serde_json::to_value(&req).unwrap(),
             json!({"RequestId": "r", "ChatId": "0/0/abc", "Limit": 50, "MaxTimestamp": 1_700_000_000_000_000u64, "Offset": 0})
         );
+    }
+
+    #[test]
+    fn page_after_ends_limit_messages_past_the_time() {
+        let mut req = HistoryRequest::page_after("0/0/abc", 40, 1_700_000_000_000_000);
+        req.request_id = "r".into();
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            json!({"RequestId": "r", "ChatId": "0/0/abc", "Limit": 41, "MaxTimestamp": 1_700_000_000_000_001u64, "Offset": 40})
+        );
+        // The very beginning: nothing at or before 0.
+        assert_eq!(HistoryRequest::page_after("c", 40, 0).max_timestamp, Some(1));
     }
 
     #[test]

@@ -125,6 +125,10 @@ pub fn subscribe(c: Ctx) {
             }
         })
         .await;
+        bridge::listen(bridge::CALL_ACTION_EVENT, move |r: bridge::CallRequest| {
+            super::call_request(c, r)
+        })
+        .await;
         bridge::listen(bridge::CALL_EVENT, move |call: Option<bridge::CallInfo>| {
             if call.is_some() {
                 c.notice.set(None);
@@ -139,6 +143,10 @@ pub fn subscribe(c: Ctx) {
         let heard = rang.clone();
         bridge::listen(bridge::UPLOAD_EVENT, move |p: bridge::UploadProgress| {
             super::upload_progress(c, p)
+        })
+        .await;
+        bridge::listen(bridge::DOWNLOAD_EVENT, move |p: bridge::DownloadProgress| {
+            crate::app::download_progress(c, p)
         })
         .await;
         bridge::listen(bridge::VOICE_EVENT, move |v: bridge::VoiceEnded| {

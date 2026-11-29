@@ -5,9 +5,9 @@ use leptos::task::spawn_local;
 use mostik_core::*;
 
 use crate::app::Ctx;
-use crate::bridge;
 #[cfg(doc)]
 use crate::bridge::LiveEvent;
+use crate::bridge::{self, Page};
 use crate::i18n::tr;
 
 use super::chats::load_latest;
@@ -76,7 +76,7 @@ pub fn open_thread(c: Ctx, parent: Timestamp) {
 /// Loads the replies of the open thread of message `parent` in chat `id` and marks it read.
 pub(super) fn load_thread(c: Ctx, id: ChatId, parent: Timestamp) {
     spawn_local(async move {
-        match bridge::history(&id.0, None, Some(parent), None).await {
+        match bridge::history(&id.0, Page::Latest, Some(parent), None).await {
             Ok(page) => {
                 let last = page.messages.iter().max_by_key(|m| m.ts).map(|m| (m.ts, m.seq_no));
                 // A thread that fits in one page gives the exact reply count, without the
@@ -179,6 +179,8 @@ pub(super) fn merge_threads(c: Ctx, mut fresh: Vec<FollowedThread>) {
                 && old.last_ts > t.last_ts
             {
                 (t.unread, t.last_ts, t.last_seq, t.seen_seq) = (old.unread, old.last_ts, old.last_seq, old.seen_seq);
+                // Its count too: a thread the list has with all replies deleted got one since.
+                t.parent.thread.clone_from(&old.parent.thread);
             }
         }
         for old in list.iter() {
@@ -222,7 +224,14 @@ pub(super) fn track_thread(c: Ctx, m: &Message, parent: Timestamp) {
             .iter()
             .position(|t| t.parent.chat_id == m.chat_id && t.parent.ts == parent);
         let at = match (at, parent_msg) {
-            (Some(i), _) => i,
+            (Some(i), _) => {
+                // One more reply, unless the fetched list counts it already. A thread added below
+                // takes its parent from the chat, which counts the reply already.
+                if m.seq_no == 0 || m.seq_no > list[i].last_seq {
+                    list[i].add_reply(m.ts);
+                }
+                i
+            }
             (None, Some(p)) if mine || mentioned || (p.author == me && !left) => {
                 list.push(FollowedThread {
                     parent: p,

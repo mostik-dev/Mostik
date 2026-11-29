@@ -30,6 +30,11 @@ pub struct Ctx {
     /// only the conversations whose name has it.
     pub sb_query: RwSignal<String>,
     pub about: RwSignal<bool>,
+    /// The "Report a bug" dialog is open.
+    pub bug_report: RwSignal<bool>,
+    /// The call link to copy by hand, with what the dialog says over it: the clipboard did not take
+    /// it (#76).
+    pub call_link: RwSignal<Option<(String, &'static str)>>,
     /// New version of Mostik: the "Update" button in the top bar.
     pub update: RwSignal<bridge::UpdateStatus>,
     /// `true` means data from Telemost (in Tauri), `false` means demo data in a browser.
@@ -42,6 +47,16 @@ pub struct Ctx {
     pub exhausted: RwSignal<HashSet<ChatId>>,
     /// Chats an older history page is being loaded for.
     pub loading_older: RwSignal<std::collections::HashSet<ChatId>>,
+    /// The stretch of history a jump to a date has opened in place of the latest messages.
+    pub detached: RwSignal<Option<Detached>>,
+    /// A newer page of the stretch is being loaded.
+    pub loading_newer: RwSignal<bool>,
+    /// The chat whose history a jump to a date is asking for.
+    pub jumping: RwSignal<Option<ChatId>>,
+    /// Where the message list of a chat is to scroll once it has what is asked for.
+    pub place: RwSignal<Option<(ChatId, ListPlace)>>,
+    /// "Jump to a specific date": the calendar, opened on the month of this time.
+    pub date_picker: RwSignal<Option<Timestamp>>,
     pub editing: RwSignal<Option<Message>>,
     /// Whether the edit was opened in the thread pane: a thread's parent shows both in the chat
     /// and on top of the pane, and only one of them opens the editor.
@@ -56,7 +71,10 @@ pub struct Ctx {
     pub ctx_menu: RwSignal<Option<CtxMenu>>,
     pub error: RwSignal<Option<String>>,
     pub notice: RwSignal<Option<String>>,
-    pub lightbox: RwSignal<Option<Attachment>>,
+    /// Download cards at the bottom right, oldest first (see `downloads.rs`).
+    pub downloads: RwSignal<Vec<super::downloads::Download>>,
+    /// The image viewer, when open: the pictures it pages through and the one shown.
+    pub lightbox: RwSignal<Option<super::viewer::Gallery>>,
     pub me_menu: RwSignal<bool>,
     /// Selected organization (if there are several): the sidebar shows its chats and direct messages.
     pub org: RwSignal<Option<u64>>,
@@ -152,6 +170,27 @@ pub struct Ctx {
     pub voice_clock: RwSignal<f64>,
 }
 
+/// A stretch of a chat's history away from its latest messages, opened by a jump to a date (see
+/// `ops::jump_to_date`): the feed shows it alone, up to `to`, and loads newer pages below it until
+/// it meets the latest messages, or "Jump to recent" takes the feed back to them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detached {
+    pub chat: ChatId,
+    /// The newest record of the stretch: the next newer page goes on after it.
+    pub to: Timestamp,
+}
+
+/// Where the message list is to scroll.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ListPlace {
+    /// The top: the start of the chat.
+    Top,
+    /// The day of this message at the top of the view, as after a jump to a date in Slack.
+    Day(Timestamp),
+    /// The bottom, with the latest messages.
+    Bottom,
+}
+
 /// What the section name dialog does.
 #[derive(Clone, PartialEq)]
 pub enum FolderEdit {
@@ -222,6 +261,8 @@ pub enum CtxTarget {
     Organizations,
     /// "Add channels": create or browse.
     AddChannels,
+    /// "Jump to…": the menu of the day pill whose day starts with this message.
+    DayJump(Timestamp),
 }
 
 impl CtxMenu {
@@ -246,7 +287,7 @@ pub(super) fn wants_native_menu(e: &ev::MouseEvent) -> bool {
         .target()
         .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
         .and_then(|el| {
-            el.closest("input, textarea, [contenteditable], a[href], .images img, .lightbox img")
+            el.closest("input, textarea, [contenteditable], a[href], .images img, .viewer img")
                 .ok()
                 .flatten()
         })
@@ -358,6 +399,8 @@ pub fn enter_sends() -> bool {
 pub enum DetailsTab {
     About,
     Members,
+    /// "Members" with adding people open over it, for "Invite" in the call window.
+    AddPeople,
 }
 
 /// The tabs of the chat header, as in Slack: the messages, the pinned message, the files.

@@ -683,8 +683,9 @@ impl WebClient {
         disk_answer(resp.status(), resp.headers())
     }
 
-    /// How many bytes of the file Yandex Disk has got: `Content-Length` of a `HEAD`.
-    async fn disk_offset(&self, url: &str) -> Result<u64, WebError> {
+    /// How many bytes of the file Yandex Disk has got at `url`: `Content-Length` of a `HEAD`.
+    /// Asked once, with no tries again: also tells whether an old address still answers.
+    pub async fn disk_offset(&self, url: &str) -> Result<u64, WebError> {
         let resp = self.http.head(url).headers(self.disk_headers()).send().await?;
         let status = resp.status();
         disk_logged(status, "head");

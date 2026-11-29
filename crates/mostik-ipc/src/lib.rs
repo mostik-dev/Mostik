@@ -27,12 +27,16 @@ pub enum Boot {
 pub struct HistoryPage {
     pub messages: Vec<Message>,
     pub users: Vec<User>,
-    /// The server may have older messages. Decided by the raw page: service records such as
-    /// joins are dropped by the parser, so fewer messages than asked does not mean the end.
+    /// The server may have older messages (newer ones for a page asked for with `after`).
+    /// Decided by the raw page: service records such as joins are dropped by the parser, so
+    /// fewer messages than asked does not mean the end.
     pub more: bool,
     /// The time of the oldest record of the page, deleted messages and service records included:
     /// the next page starts before it, or a run of deleted messages would be asked for again.
     pub oldest: Option<Timestamp>,
+    /// The time of the newest record of the page, counted the same way: a page asked for with
+    /// `after` is followed by the one after it.
+    pub newest: Option<Timestamp>,
     /// How far the others have read the chat (`LastSeenTsMcs`); 0 for a thread.
     pub peer_seen: Timestamp,
 }
@@ -117,6 +121,9 @@ pub struct PendingFile {
     pub name: String,
     pub size: u64,
     pub image: bool,
+    /// When the file was last changed, in milliseconds since the Unix epoch; none for a pasted
+    /// one, which never changes. With `size` it tells a file overwritten under the same name.
+    pub modified: Option<u64>,
 }
 
 /// How far the upload of a file of a sending has gone (`mostik://upload`).
@@ -128,6 +135,15 @@ pub struct UploadProgress {
     pub path: String,
     pub sent: u64,
     pub total: u64,
+}
+
+/// How much of an attachment [`cmd::SaveFile`] has written so far (`mostik://download`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadProgress {
+    pub file_id: String,
+    /// The attachment's name: one file may be saved under several.
+    pub name: String,
+    pub got: u64,
 }
 
 /// What [`cmd::SendMessage`] sent: its messages, in order, and when a long text went only in part,
@@ -177,6 +193,28 @@ pub struct CallInfo {
     pub chat_id: Option<ChatId>,
     /// `#dev`, a person's name or "Telemost meeting".
     pub label: String,
+}
+
+/// A button of the meeting page that Telemost leaves to the messenger around the page
+/// (`mostik://call-action`): the call window has no messenger around it, so Mostik answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallAction {
+    /// "Chat": the chat of the call.
+    Chat,
+    /// "Invite to the meeting": add people to the chat of the call.
+    Invite,
+}
+
+/// [`CallAction`] of the call that is open now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallRequest {
+    pub action: CallAction,
+    /// The chat whose meeting it is; `None` for a meeting link from a message.
+    pub chat_id: Option<ChatId>,
+    /// The meeting link, to share where there is no chat to add people to.
+    pub url: String,
 }
 
 /// What the UI shows in the top bar and in Preferences → Updates.
@@ -261,6 +299,14 @@ mod tests {
             json!({ "chatId": "c1", "label": "#dev" }),
         );
         pinned(
+            CallRequest {
+                action: CallAction::Invite,
+                chat_id: None,
+                url: "https://telemost.yandex.ru/j/1".into(),
+            },
+            json!({ "action": "invite", "chatId": null, "url": "https://telemost.yandex.ru/j/1" }),
+        );
+        pinned(
             OpenTarget {
                 chat_id: chat("c1"),
                 ts: 10,
@@ -285,12 +331,13 @@ mod tests {
                     name: "a.png".into(),
                     size: 5,
                     image: true,
+                    modified: Some(1_700_000_000_000),
                 }],
                 x: 1.5,
                 y: 2.0,
             },
             json!({
-                "files": [{ "path": "/tmp/a.png", "name": "a.png", "size": 5, "image": true }],
+                "files": [{ "path": "/tmp/a.png", "name": "a.png", "size": 5, "image": true, "modified": 1_700_000_000_000u64 }],
                 "x": 1.5, "y": 2.0,
             }),
         );
@@ -308,6 +355,7 @@ mod tests {
                 users: vec![User::named(UserId("u1".into()), "Ann")],
                 more: true,
                 oldest: Some(90),
+                newest: Some(95),
                 peer_seen: 80,
             },
             json!({
@@ -316,7 +364,7 @@ mod tests {
                     "id": "u1", "display_name": "Ann", "title": null, "presence": "Offline",
                     "status": null, "availability": "Default", "is_robot": false, "avatar": null,
                 }],
-                "more": true, "oldest": 90, "peer_seen": 80,
+                "more": true, "oldest": 90, "newest": 95, "peer_seen": 80,
             }),
         );
         pinned(

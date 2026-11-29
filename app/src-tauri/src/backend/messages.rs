@@ -29,8 +29,9 @@ const THREAD_PAGE: u32 = 50;
 /// Seconds a history page may take: twice that with the repeat, about what one wait used to be.
 pub(super) const HISTORY_TIMEOUT_S: u64 = 12;
 
-/// History page: the latest messages before `before` (exclusive). The page comes back at once;
-/// directory profiles of its new authors follow as [`LiveEvent::Users`].
+/// History page: the latest messages before `before` (exclusive), or with `after` the first ones
+/// after it. The page comes back at once; directory profiles of its new authors follow as
+/// [`LiveEvent::Users`].
 #[tauri::command]
 pub async fn history(
     app: AppHandle,
@@ -40,20 +41,23 @@ pub async fn history(
     let HistoryArgs {
         chat_id: ChatId(chat_id),
         before,
+        after,
         thread,
         limit,
     } = args;
     let live = live(&state).await?;
     let target = target_chat(&chat_id, thread)?;
-    let page = match (thread, before) {
+    let span = after.map_or(Span::Before(before), Span::After);
+    let page = match (thread, span) {
         (Some(_), _) => THREAD_PAGE,
-        (None, None) => FIRST_PAGE,
-        (None, Some(_)) => OLDER_PAGE,
+        (None, Span::Before(None)) => FIRST_PAGE,
+        (None, _) => OLDER_PAGE,
     };
     // A smaller page when asked, never a larger one.
     let limit = limit.map_or(page, |l| l.clamp(1, page));
     let started = std::time::Instant::now();
-    let (live, body) = history_page(&state, live, &target, limit, before).await?;
+    let (live, body) = history_page(&state, live, &target, limit, span).await?;
+    let times = convert::record_times(&body);
     let raw = body
         .pointer("/Chats/0/Messages")
         .and_then(Value::as_array)
@@ -62,7 +66,7 @@ pub async fn history(
     let mut users = data.users;
     users.extend(unnamed_mentions(&data.messages, &users));
     if let Ok(mut sh) = live.shared.lock() {
-        if before.is_none() && thread.is_none() {
+        if span == Span::Before(None) && thread.is_none() {
             sh.last.extend(data.last);
         }
         // Someone already known by name needs no directory request; a stand-in name is not known.
@@ -98,10 +102,40 @@ pub async fn history(
     Ok(HistoryPage {
         messages: data.messages,
         users,
-        more: raw >= limit as usize,
-        oldest: convert::oldest_record(&body),
+        more: more_records(span, raw, &times, limit),
+        oldest: times.iter().copied().min(),
+        newest: times.iter().copied().max(),
         peer_seen,
     })
+}
+
+/// Which records of a chat a history page holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Span {
+    /// The latest ones before this time (exclusive), the latest of all with `None`.
+    Before(Option<Timestamp>),
+    /// The first ones after this time (exclusive), behind the last one at or before it.
+    After(Timestamp),
+}
+
+impl Span {
+    fn request(self, target: &str, limit: u32) -> HistoryRequest {
+        match self {
+            Span::Before(before) => HistoryRequest::page(target, limit, before),
+            Span::After(after) => HistoryRequest::page_after(target, limit, after),
+        }
+    }
+}
+
+/// Whether the server may have more records past a page of `raw` records at `times`, asked for
+/// `limit` at a time: older ones for [`Span::Before`], newer for [`Span::After`]. Towards the
+/// present the page is full while `limit` of its records come after the time asked for: short of
+/// that the server fills it with earlier ones, as it ends with the latest record.
+fn more_records(span: Span, raw: usize, times: &[Timestamp], limit: u32) -> bool {
+    match span {
+        Span::Before(_) => raw >= limit as usize,
+        Span::After(after) => times.iter().filter(|&&t| t > after).count() >= limit as usize,
+    }
 }
 
 /// One history page. Reading is safe to repeat, so a slow answer is asked for once more, and
@@ -112,17 +146,13 @@ pub(super) async fn history_page(
     mut live: Arc<Live>,
     target: &str,
     limit: u32,
-    before: Option<Timestamp>,
+    span: Span,
 ) -> Result<(Arc<Live>, Value), String> {
     let mut retried = false;
     loop {
         let result = live
             .xiva
-            .call(
-                "history",
-                &HistoryRequest::page(target, limit, before),
-                HISTORY_TIMEOUT_S,
-            )
+            .call("history", &span.request(target, limit), HISTORY_TIMEOUT_S)
             .await;
         let err = match result {
             Ok(body) if body.get("Chats").is_some() => return Ok((live, body)),
@@ -506,4 +536,23 @@ pub async fn forward_message(
         plain["Text"] = json!({ "MessageText": text.trim() });
     }
     sent_from_reply(&push(&live, json!({ "Plain": plain })).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_towards_the_present_is_full_while_limit_records_follow_the_time() {
+        // The anchor at 10, then three records after it: full with a limit of 3.
+        assert!(more_records(Span::After(10), 4, &[10, 11, 12, 13], 3));
+        // Two after it: the server put an earlier one in front, the latest record is in.
+        assert!(!more_records(Span::After(10), 4, &[8, 10, 11, 12], 3));
+        // The very beginning: no anchor, the first three records.
+        assert!(more_records(Span::After(0), 3, &[1, 2, 3], 3));
+        assert!(!more_records(Span::After(0), 0, &[], 3));
+        // Older pages count the records as before.
+        assert!(more_records(Span::Before(Some(20)), 3, &[1, 2, 3], 3));
+        assert!(!more_records(Span::Before(None), 2, &[1, 2], 3));
+    }
 }

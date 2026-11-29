@@ -57,7 +57,12 @@ const SIGNATURE: &str = "plugin.wasm.minisig";
 const STORAGE: &str = "storage.json";
 const AUDIT: &str = "audit.jsonl";
 /// Held locked while a Mostik runs with the plugins of its data directory (see [`plugins_held`]).
-const LOCK: &str = "lock";
+/// Not a name a plugin's directory of the first builds could have (an ID starts with a letter).
+const LOCK: &str = ".lock";
+/// Left when removing an account's data failed: the next account to connect, the same one
+/// included, removes them again first, whatever the password store says (it may not have taken
+/// the owner's note away either).
+const FORGET: &str = ".forget";
 /// Where the first builds noted whose the plugins' data are; the password store keeps it now
 /// (`store::plugins_owner`), and the file goes.
 const OWNER: &str = "account";
@@ -1302,10 +1307,14 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
     }
     let done = forget_account_data(app, generation).await;
     let state = app.state::<AppState>();
-    if !done
-        && generation.is_none_or(|g| state.session.is_current(g))
-        && let Ok(dir) = dir(app)
-    {
+    let Ok(dir) = dir(app) else { return false };
+    if done {
+        let _ = std::fs::remove_file(dir.join(FORGET));
+    } else if generation.is_none_or(|g| state.session.is_current(g)) {
+        {
+            let _files = lock(&state.plugins.files);
+            let _ = write_atomic(&dir.join(FORGET), b"");
+        }
         let place = place(&dir);
         let _ = tauri::async_runtime::spawn_blocking(move || crate::store::set_plugins_owner(&place, None)).await;
     }
@@ -1503,6 +1512,8 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
             .flatten();
     // Without the password store nothing is known: plugins do not run (they are off then anyway).
     let Some(known) = known else { return };
+    // Data whose removal failed are removed again first, the owner noted or not.
+    let known = known.filter(|_| missing(&dir.join(FORGET)));
     if known.as_deref() != Some(owner.as_str()) {
         // The new owner is noted, and plugins run, only once the old one's data are gone.
         if !forget_account(app, Some(generation)).await || !state.session.is_current(generation) {

@@ -59,7 +59,10 @@ command or menu item may be there only while its switch is on. A switch gives no
   grants live in memory and end at sign-out or when Mostik exits. Each grant gives at most 1000
   messages; service chats cannot be granted.
 - **Nothing is sent by a plugin.** Drafts go into the field only when you insert them.
-- **Limits.** 20 runs per minute per plugin, 3 links per minute, 5 history reads per run; a read
+- **Storage after success only.** What a run puts in its storage is written once the run has
+  answered and its answer passed the checks; a run that fails or is refused keeps nothing.
+- **Limits.** 20 runs per minute per plugin, 3 links per minute, 30 changes of its switches per
+  minute, 5 history reads per run; a read
   waits for Telemost at most 5 seconds, all reads of a run 15 seconds. A page that does not fit
   into one reply (256 KB) comes shorter.
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat, the
@@ -73,7 +76,9 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Off switch.** "Turn off all plugins" in Preferences, or start Mostik with `--safe-mode` (or
   `MOSTIK_NO_PLUGINS=1`): no plugin loads.
 
-Sign-out removes the plugins' storage and log; the plugins stay installed. So does signing in with
+Sign-out removes the plugins' storage and log; the plugins stay installed. A list of installed
+plugins that does not read (written by a newer Mostik, say) stays as it is: plugins are off and
+nothing can be installed until it reads again or is removed by hand. So does signing in with
 another account than the one they are of (after a session expired, say). Plugins do not run
 until Mostik knows which account it is connected as.
 
@@ -88,7 +93,7 @@ when you turn it on.
 | `message_actions` | add items to a message's menu and get the message picked |
 | `drafts` | offer text above the message field |
 | `notices` | show short notices |
-| `storage` | keep up to 256 KB of its own data as JSON (256 keys, 16 KB per value), written once a call is over |
+| `storage` | keep up to 256 KB of its own data as JSON (256 keys, 16 KB per value), written once a call has succeeded |
 | `read_chats` | read the history of chats you grant |
 | `open_links` | ask to open links |
 

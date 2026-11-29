@@ -63,6 +63,8 @@ const MAX_RUNNING: usize = 2;
 /// How often one plugin may run, and open links.
 const RUNS_PER_MINUTE: usize = 20;
 const LINKS_PER_MINUTE: usize = 3;
+/// How often a plugin's switches may change.
+const SWITCHES_PER_MINUTE: usize = 30;
 /// History reads one run may make, and messages one grant may give in all.
 const READS_PER_RUN: u32 = 5;
 const MESSAGES_PER_GRANT: u32 = 1000;
@@ -154,7 +156,10 @@ struct Inner {
     grants: BTreeMap<String, Vec<Grant>>,
     runs: BTreeMap<String, VecDeque<Instant>>,
     links: BTreeMap<String, VecDeque<Instant>>,
-    /// Why the registry could not be read; it is kept aside, not written over.
+    switches: BTreeMap<String, VecDeque<Instant>>,
+    /// The last approval number given: numbers only grow, also past a removed plugin's.
+    last_install: u64,
+    /// Why the registry could not be read; it stays as it is, not written over.
     problem: Option<String>,
     /// The session whose account the plugins' data were checked to be of (see `note_account`):
     /// plugins run only in it.
@@ -173,10 +178,18 @@ impl Inner {
             .filter(|e| e.record.enabled && e.record.install == install)
     }
 
-    /// A number for a new approval, greater than any so far.
-    fn next_install(&self) -> u64 {
-        let last = self.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
-        clock::now_ms().max(last + 1)
+    /// A number for a new approval, greater than any so far, a removed plugin's included, and
+    /// whatever the clock does.
+    fn next_install(&mut self) -> u64 {
+        let last = self
+            .plugins
+            .iter()
+            .map(|e| e.record.install)
+            .max()
+            .unwrap_or(0)
+            .max(self.last_install);
+        self.last_install = clock::now_ms().max(last + 1);
+        self.last_install
     }
 }
 
@@ -229,6 +242,10 @@ fn private_dir(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir).map_err(|e| e.to_string())?;
+    // A link in the directory's place would lead the plugins' files elsewhere.
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -246,8 +263,11 @@ fn open_file(path: &Path, options: &mut std::fs::OpenOptions, follow: bool) -> s
         let no_follow = if follow { 0 } else { libc::O_NOFOLLOW };
         options.custom_flags(libc::O_NONBLOCK | no_follow);
     }
-    #[cfg(not(unix))]
-    let _ = follow;
+    // A link is refused on every system before it is opened (Windows has no O_NOFOLLOW); on
+    // Unix O_NOFOLLOW also closes the moment between.
+    if !follow && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::other("a link where a file of the plugins should be"));
+    }
     options.open(path)
 }
 
@@ -357,15 +377,14 @@ fn parse_registry(bytes: &[u8]) -> Result<Vec<Record>, String> {
 /// Reads the registry and loads the modules once, on the first use: a module must be the approved
 /// one and ask for the approved permissions, or it stays off with the reason shown. In safe mode
 /// only the records are read, so they can be turned off or removed, and no module runs. A registry
-/// that does not read is moved aside, kept, and named in Preferences, never taken for an empty one.
+/// that does not read stays as it is and is named in Preferences, never taken for an empty one.
 async fn ensure_loaded(app: &AppHandle) {
     let state = app.state::<AppState>();
     let plugins = &state.plugins;
     if lock(&plugins.inner).loaded {
         return;
     }
-    // One load at a time: a second one would find the registry the first moved aside and take
-    // the missing file for an empty registry.
+    // One load at a time, and none while sign-out changes the registry on disk.
     let _loading = plugins.loading.lock().await;
     if lock(&plugins.inner).loaded {
         return;
@@ -375,19 +394,14 @@ async fn ensure_loaded(app: &AppHandle) {
     let safe_mode = plugins.safe_mode;
     let loaded = tauri::async_runtime::spawn_blocking(move || {
         let path = dir.join(REGISTRY);
+        // A registry that does not read stays where it is, every start, and nothing is written
+        // over it: taken for none, it would drop every plugin and the publishers they are bound to.
         let (records, problem) = match read_bounded(&path, MAX_REGISTRY_BYTES) {
-            Err(_) if !path.exists() => (vec![], None),
-            Err(e) => (vec![], Some(format!("registry.json: {e}"))),
+            Err(_) if missing(&path) => (vec![], None),
+            Err(e) => (vec![], Some(format!("{}: {e}", path.display()))),
             Ok(bytes) => match parse_registry(&bytes) {
                 Ok(records) => (records, None),
-                Err(e) => {
-                    let aside = dir.join(format!("{REGISTRY}.unread-{}", clock::now_ms()));
-                    let _ = std::fs::rename(&path, &aside);
-                    (
-                        vec![],
-                        Some(format!("registry.json ({e}) is kept as {}", aside.display())),
-                    )
-                }
+                Err(e) => (vec![], Some(format!("{}: {e}", path.display()))),
             },
         };
         let entries = records
@@ -448,7 +462,8 @@ fn legacy_dir(base: &Path, id: &str) -> Option<PathBuf> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
     let dir = base.join(id);
-    (ok && dir.is_dir()).then_some(dir)
+    let real = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
+    (ok && real).then_some(dir)
 }
 
 /// A record's module, loaded only when it is the approved one: the file's hash is checked before
@@ -684,9 +699,17 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
     };
     let Ok(mut file) = file else { return };
     let _ = writeln!(file, "{line}");
-    if file.metadata().is_ok_and(|m| m.len() > AUDIT_TRIM_BYTES) {
-        let text = read_bounded(&path, MAX_AUDIT_BYTES).unwrap_or_default();
-        let _ = write_atomic(&path, trimmed_log(&String::from_utf8_lossy(&text)).as_bytes());
+    let long = file.metadata().is_ok_and(|m| m.len() > AUDIT_TRIM_BYTES);
+    // Closed before it is replaced: Windows does not rename over a file open for writing.
+    drop(file);
+    if long {
+        // A log too large to read (put there, or grown where trimming failed) starts anew with
+        // this line rather than empty.
+        let trimmed = match read_bounded(&path, MAX_AUDIT_BYTES) {
+            Ok(text) => trimmed_log(&String::from_utf8_lossy(&text)),
+            Err(_) => format!("{line}\n"),
+        };
+        let _ = write_atomic(&path, trimmed.as_bytes());
     }
 }
 
@@ -719,16 +742,20 @@ pub(super) fn end_session(state: &AppState) {
 
 /// At sign-out: the plugins' storage and the log go with the account's other data; the plugins
 /// themselves stay installed.
-pub(super) async fn forget_account(app: &AppHandle) {
-    let Ok(dir) = dir(app) else { return };
+pub(super) async fn forget_account(app: &AppHandle) -> bool {
+    let Ok(dir) = dir(app) else { return false };
     let state = app.state::<AppState>();
+    // Whether every storage and the log are gone (or were not there): a file held open (Windows)
+    // stays, and then the data are not to be taken for another account's.
+    let mut gone = true;
     {
         let _files = lock(&state.plugins.files);
-        let _ = std::fs::remove_file(dir.join(AUDIT));
+        gone &= removed(&dir.join(AUDIT));
         remove_temporary(&dir);
         if let Ok(entries) = std::fs::read_dir(&dir) {
-            for e in entries.flatten() {
-                let _ = std::fs::remove_file(e.path().join(STORAGE));
+            // Only real directories: one a link put in the plugins' place leads elsewhere.
+            for e in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+                gone &= removed(&e.path().join(STORAGE));
                 remove_temporary(&e.path());
             }
         }
@@ -738,29 +765,46 @@ pub(super) async fn forget_account(app: &AppHandle) {
     let _loading = state.plugins.loading.lock().await;
     let mut inner = lock(&state.plugins.inner);
     if inner.problem.is_some() {
-        return;
+        return false;
     }
     if inner.loaded {
         for e in &mut inner.plugins {
             e.record.chat_key = new_chat_key();
         }
-        let _ = save_registry(app, &inner);
-        return;
+        return gone && save_registry(app, &inner).is_ok();
     }
     drop(inner);
     let path = dir.join(REGISTRY);
-    if let Ok(mut records) = read_bounded(&path, MAX_REGISTRY_BYTES).and_then(|b| parse_registry(&b)) {
-        for r in &mut records {
-            r.chat_key = new_chat_key();
-        }
-        let file = RegistryFile {
-            version: REGISTRY_VERSION,
-            plugins: records,
-        };
-        if let Ok(json) = serde_json::to_vec_pretty(&file) {
-            let _ = write_atomic(&path, &json);
+    match read_bounded(&path, MAX_REGISTRY_BYTES) {
+        Err(_) if missing(&path) => gone,
+        Err(_) => false,
+        Ok(bytes) => {
+            let Ok(mut records) = parse_registry(&bytes) else {
+                return false;
+            };
+            for r in &mut records {
+                r.chat_key = new_chat_key();
+            }
+            let file = RegistryFile {
+                version: REGISTRY_VERSION,
+                plugins: records,
+            };
+            gone && serde_json::to_vec_pretty(&file).is_ok_and(|json| write_atomic(&path, &json).is_ok())
         }
     }
+}
+
+/// Removes the file at `path`; whether it is gone (or was not there).
+fn removed(path: &Path) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether nothing is at `path`, not even a link.
+fn missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Called when an account connects in session `generation`: if the plugins' storage, log and chat
@@ -782,7 +826,10 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
         .ok()
         .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
     if known.as_deref() != Some(owner.as_str()) {
-        forget_account(app).await;
+        // The new owner is noted, and plugins run, only once the old one's data are gone.
+        if !forget_account(app).await {
+            return;
+        }
         let _files = lock(&state.plugins.files);
         if !state.session.is_current(generation) || write_atomic(&path, owner.as_bytes()).is_err() {
             return;
@@ -799,7 +846,7 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
 fn remove_temporary(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
-        if e.file_name().to_string_lossy().ends_with(".tmp") {
+        if e.file_name().to_string_lossy().ends_with(".tmp") && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -1103,6 +1150,13 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     .await
     .map_err(|e| e.to_string())?;
     let (wasm, signature) = read;
+    let signature = signature.map_err(|e| {
+        t(
+            &app,
+            format!("Подпись рядом с файлом не читается: {e}"),
+            format!("The signature next to the file does not read: {e}"),
+        )
+    })?;
     let wasm = wasm.map_err(|e| {
         t(
             &app,
@@ -1292,13 +1346,19 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     Ok(changed(&app))
 }
 
-/// The text of the signature file next to module `path` (`<file>.minisig`), when there is one.
-fn read_signature(path: &Path) -> Option<String> {
+/// The text of the signature file next to module `path` (`<file>.minisig`), when there is one; a
+/// file there that does not read (too large, not text, not a file) is an error, not no signature.
+fn read_signature(path: &Path) -> Result<Option<String>, String> {
     let mut name = path.as_os_str().to_owned();
     name.push(".minisig");
     let sig = PathBuf::from(name);
-    let bytes = read_file(&sig, MAX_SIGNATURE_BYTES as usize, true).ok()?;
-    String::from_utf8(bytes).ok()
+    if missing(&sig) {
+        return Ok(None);
+    }
+    let bytes = read_file(&sig, MAX_SIGNATURE_BYTES as usize, true).map_err(|e| format!("{}: {e}", sig.display()))?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| format!("{}: not a text", sig.display()))
 }
 
 fn file_name(path: &Path) -> String {
@@ -1570,6 +1630,17 @@ pub async fn set_plugin_setting(
     let PluginSettingArgs { id, setting, on } = args;
     ensure_loaded(&app).await;
     let state = app.state::<AppState>();
+    // A person does not flip a switch that often: whatever does, does not fill the log.
+    if !within_rate(
+        lock(&state.plugins.inner).switches.entry(id.clone()).or_default(),
+        SWITCHES_PER_MINUTE,
+    ) {
+        return Err(t(
+            &app,
+            "Переключатель плагина меняется слишком часто".into(),
+            "The plugin's switch changes too often".into(),
+        ));
+    }
     let _one = state.plugins.lifecycle.lock().await;
     let mut inner = lock(&state.plugins.inner);
     inner.problem_refuses(&app)?;
@@ -1764,6 +1835,7 @@ pub async fn revoke_plugin_chats(
     args: Args<cmd::RevokePluginChats>,
 ) -> Result<Out<cmd::RevokePluginChats>, String> {
     let PluginIdArgs { id } = args;
+    ensure_loaded(&app).await;
     let ended = {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.inner);
@@ -1771,9 +1843,10 @@ pub async fn revoke_plugin_chats(
     };
     // Only when grants of an installed plugin ended: never any string the page sent, nor a line
     // for nothing done, which would push the plugin's real lines out of the log.
-    if ended {
-        audit(&app, &id, "revoke", None, "ok");
+    if !ended {
+        return Ok(snapshot(&app));
     }
+    audit(&app, &id, "revoke", None, "ok");
     Ok(changed(&app))
 }
 
@@ -1983,7 +2056,8 @@ async fn chat_title(state: &AppState, chat: &str) -> String {
 fn plugin_title(title: &str, chat: &str) -> String {
     let title = mostik_plugin_api::cleaned(title, false, 200).trim().to_owned();
     let id_like = title.len() >= 16 && title.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    if title == mostik_core::UNKNOWN_USER || id_like || (!title.is_empty() && chat.contains(&title)) {
+    let peer_id = !chat.contains('/') && chat.split('_').any(|part| part == title);
+    if title == mostik_core::UNKNOWN_USER || id_like || (!title.is_empty() && peer_id) {
         return String::new();
     }
     title
@@ -2101,8 +2175,7 @@ async fn run(
             "Other plugins are still running: try again in a few seconds".into(),
         ));
     };
-    let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let save_failed = Arc::new(StdMutex::new(None));
+    let kept = Arc::new(StdMutex::new(None));
     let mut host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
@@ -2113,9 +2186,8 @@ async fn run(
         storage: None,
         reads: 0,
         deadline: Instant::now(),
-        wrote: wrote.clone(),
         dirty: false,
-        save_failed: save_failed.clone(),
+        kept: kept.clone(),
     };
     let reply = tauri::async_runtime::spawn_blocking(move || {
         let _held = (run, slot);
@@ -2128,17 +2200,6 @@ async fn run(
     // in the log the sign-out removed.
     if !state.session.is_current(generation) {
         return Err("the session ended".into());
-    }
-    if wrote.load(Ordering::Relaxed) {
-        audit_in(app, generation, id, "storage", None, "ok");
-    }
-    if let Some(e) = lock(&save_failed).take() {
-        audit_in(app, generation, id, "storage", None, "failed");
-        return Err(t(
-            app,
-            format!("плагин «{}»: его данные не сохранились: {e}", plugin_name(app, id)),
-            format!("plugin “{}”: its data were not saved: {e}", plugin_name(app, id)),
-        ));
     }
     // Nor one whose plugin was turned off, removed or approved anew meanwhile: its answer is
     // checked against, and signed with, the approval it ran under.
@@ -2153,7 +2214,14 @@ async fn run(
     let effects = match reply {
         Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects),
         // Shown as an error of the plugin: on one line, as a notice is.
-        Ok(PluginReply::Error { message }) => Err(mostik_plugin_api::cleaned(&message, false, limits::MAX_NOTICE)),
+        Ok(PluginReply::Error { message }) => Err(match mostik_plugin_api::text_problem(&message, false) {
+            None if message.chars().count() <= limits::MAX_NOTICE && !message.trim().is_empty() => message,
+            _ => t(
+                app,
+                "плагин вернул ошибку, которую нельзя показать".into(),
+                "the plugin returned an error that cannot be shown".into(),
+            ),
+        }),
         Ok(PluginReply::Manifest { .. }) => Err("not an answer to the call".into()),
         Err(e) => Err(run_error(app, e)),
     };
@@ -2168,6 +2236,23 @@ async fn run(
             ));
         }
     };
+    // The storage a run changed is written only now, after the run answered and its answer
+    // passed: a run that failed or was refused keeps nothing of what it gathered.
+    let changed_storage = lock(&kept).take();
+    if let Some(storage) = changed_storage {
+        match save_storage(app, id, install, generation, &storage) {
+            Ok(true) => audit_in(app, generation, id, "storage", None, "ok"),
+            Ok(false) => {}
+            Err(e) => {
+                audit_in(app, generation, id, "storage", None, "failed");
+                return Err(t(
+                    app,
+                    format!("плагин «{}»: его данные не сохранились: {e}", manifest.name),
+                    format!("plugin “{}”: its data were not saved: {e}", manifest.name),
+                ));
+            }
+        }
+    }
     audit_in(app, generation, id, event, Some(&chat_id.0), "ok");
     // Every effect, also after a window of an earlier one, only while the session and the approval
     // the run began under last.
@@ -2264,6 +2349,13 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
         ),
     );
     let ok = t(app, "Открыть".into(), "Open".into());
+    // One window of the plugins at a time: a click meant for one never lands on another.
+    let state = app.state::<AppState>();
+    let _one = state.plugins.lifecycle.lock().await;
+    if !still(app) {
+        audit_in(app, generation, id, "open_link", None, "denied");
+        return;
+    }
     if !confirm(app, title, message, ok).await {
         audit_in(app, generation, id, "open_link", None, "cancelled");
         return;
@@ -2280,13 +2372,6 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
         }
     };
     audit_in(app, generation, id, "open_link", None, outcome);
-}
-
-/// The name of plugin `id` as approved, for a message.
-fn plugin_name(app: &AppHandle, id: &str) -> String {
-    let state = app.state::<AppState>();
-    let inner = lock(&state.plugins.inner);
-    inner.entry(id).map_or_else(|| id.to_owned(), |e| e.record.name.clone())
 }
 
 /// Whether one more event fits into the last minute's `limit`; counts it if so.
@@ -2322,19 +2407,39 @@ struct PluginHost {
     reads: u32,
     /// Until when the run may wait for history reads, all of them together.
     deadline: Instant,
-    /// Whether the run wrote its storage: one line of the log says so.
-    wrote: Arc<std::sync::atomic::AtomicBool>,
-    /// The storage changed and is to be written when the run is over.
+    /// The storage changed: it goes to `kept` when the run is over.
     dirty: bool,
-    /// Why that write failed: the run then fails too, its answer took the data for kept.
-    save_failed: Arc<StdMutex<Option<String>>>,
+    /// The changed storage, for the run to write once its answer passed (see `run`).
+    kept: Arc<StdMutex<Option<PluginStorage>>>,
 }
 
 impl Drop for PluginHost {
-    /// The run is over (the sandbox drops its host with the instance): its storage is written.
+    /// The run is over (the sandbox drops its host with the instance): a changed storage is
+    /// handed over, not written.
     fn drop(&mut self) {
-        self.save_storage();
+        if self.dirty {
+            *lock(&self.kept) = self.storage.take();
+        }
     }
+}
+
+/// Writes plugin `id`'s storage: still in session `generation` and under approval `install`, under
+/// the lock sign-out and removal take. `Ok(false)` when they have ended: nothing is written then.
+fn save_storage(
+    app: &AppHandle,
+    id: &str,
+    install: u64,
+    generation: u64,
+    storage: &PluginStorage,
+) -> Result<bool, String> {
+    let path = plugin_dir(&dir(app)?, id).join(STORAGE);
+    let bytes = storage.to_bytes();
+    let state = app.state::<AppState>();
+    let _files = lock(&state.plugins.files);
+    if !state.session.is_current(generation) || lock(&state.plugins.inner).current(id, install).is_none() {
+        return Ok(false);
+    }
+    write_atomic(&path, &bytes).map(|()| true)
 }
 
 impl PluginHost {
@@ -2359,29 +2464,6 @@ impl PluginHost {
             self.storage = Some(PluginStorage::from_bytes(&bytes));
         }
         self.storage.get_or_insert_with(PluginStorage::default)
-    }
-
-    /// Writes the storage back once the run is over, if it changed: still in the session and
-    /// under the approval the run began in, under the lock sign-out and removal take.
-    fn save_storage(&mut self) {
-        if !self.dirty {
-            return;
-        }
-        let (Some(storage), Some(path)) = (self.storage.as_ref(), self.storage_path()) else {
-            return;
-        };
-        let bytes = storage.to_bytes();
-        let state = self.app.state::<AppState>();
-        let _files = lock(&state.plugins.files);
-        if !state.session.is_current(self.generation)
-            || lock(&state.plugins.inner).current(&self.id, self.install).is_none()
-        {
-            return;
-        }
-        match write_atomic(&path, &bytes) {
-            Ok(()) => self.wrote.store(true, Ordering::Relaxed),
-            Err(e) => *lock(&self.save_failed) = Some(e),
-        }
     }
 
     fn read_history(&mut self, seen: String, before: Option<u64>, limit: u16) -> HostReply {

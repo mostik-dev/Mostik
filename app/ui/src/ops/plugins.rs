@@ -61,13 +61,14 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
             set_plugins(c, state);
         }
         // What a plugin turned off, removed or approved anew sent before the page heard of it is
-        // not shown.
+        // not shown, nor what comes when no session is (a run that ended with a sign-out).
         PluginEvent::Draft {
             ref plugin_id, install, ..
         }
         | PluginEvent::Notice {
             ref plugin_id, install, ..
-        } if !c.plugins.with_untracked(|s| current(s, plugin_id, install)) => {}
+        } if !c.plugins.with_untracked(|s| current(s, plugin_id, install))
+            || c.phase.get_untracked() != crate::app::Phase::Ready => {}
         PluginEvent::Draft {
             plugin_id,
             install,

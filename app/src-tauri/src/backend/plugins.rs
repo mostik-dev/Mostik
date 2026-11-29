@@ -407,6 +407,11 @@ fn read_file(path: &Path, max: usize, follow: bool) -> Result<Vec<u8>, String> {
 /// know it, and one's turning a plugin off would not stop the other. Waits a few seconds for the
 /// lock: the Mostik a restart replaces may still be closing. Blocks, so not on an async thread.
 fn plugins_held(dir: &Path) -> bool {
+    held_lock(dir).is_some()
+}
+
+/// The lock file this process holds for `dir` (see [`plugins_held`]).
+fn held_lock(dir: &Path) -> Option<&'static std::fs::File> {
     static HELD: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
     HELD.get_or_init(|| {
         let mut options = std::fs::OpenOptions::new();
@@ -423,7 +428,28 @@ fn plugins_held(dir: &Path) -> bool {
         eprintln!("plugins: another Mostik runs with this data directory, its plugins are off here");
         None
     })
-    .is_some()
+    .as_ref()
+}
+
+/// Whether the lock this process holds is still the file at its place: one removed or replaced
+/// (so a second Mostik could take the new one) leaves this process no writes or runs. Unix; on
+/// Windows a second Mostik does not start.
+fn plugins_still_held(dir: &Path) -> bool {
+    let Some(held) = held_lock(dir) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let same = |a: &std::fs::Metadata, b: &std::fs::Metadata| a.dev() == b.dev() && a.ino() == b.ino();
+        match (held.metadata(), std::fs::symlink_metadata(dir.join(LOCK))) {
+            (Ok(a), Ok(b)) => same(&a, &b),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = held;
+        true
+    }
 }
 
 /// The plugins directory, made private to the user.
@@ -612,6 +638,10 @@ fn save_records(
     // then no older copy of the registry verifies. If it will not learn them, nothing is written.
     if let Some(current) = inner.current.as_ref().filter(|_| !inner.current_committed) {
         crate::store::set_plugins_mark(&inner.place, false, Some(current))?;
+    }
+    // Not when another Mostik may have the plugins now (the lock file was replaced).
+    if !plugins_still_held(&dir(app)?) {
+        return Err("another Mostik may run with this data directory: the plugins do not change here".into());
     }
     // A pending signature of a write given up on is forgotten (once the store gets to it): with
     // no registry yet, it would make the next start take the missing file for one removed.
@@ -2859,6 +2889,24 @@ pub async fn grant_plugin_chats(
         return Ok(snapshot(&app));
     }
     let duration = Duration::from_secs(u64::from(hours) * 3600);
+    // Only chats that are still the user's: one left while the window was open (on another
+    // device) is not granted, to be read once they join it again.
+    let titled: Vec<(String, String)> = {
+        let now = super::live(&state).await?;
+        let sh = now.shared.lock().map_err(|e| e.to_string())?;
+        titled
+            .into_iter()
+            .filter(|(chat, _)| sh.titles.contains_key(chat) && !sh.service.contains(chat))
+            .collect()
+    };
+    let granted: Vec<String> = titled.iter().map(|(chat, _)| chat.clone()).collect();
+    if titled.is_empty() {
+        return Err(t(
+            &app,
+            "Этих чатов больше нет в списке: доступ не выдан".into(),
+            "These chats are no longer in the list: no access was given".into(),
+        ));
+    }
     {
         let mut inner = lock(&state.plugins.inner);
         // Given to the approval and the session the window was for, or not at all.
@@ -2888,8 +2936,8 @@ pub async fn grant_plugin_chats(
             });
         }
     }
-    for c in &chats {
-        audit_in(&app, generation, &id, "grant", Some(&c.0), "ok");
+    for chat in &granted {
+        audit_in(&app, generation, &id, "grant", Some(chat), "ok");
     }
     Ok(changed(&app))
 }
@@ -3323,6 +3371,9 @@ async fn run(
             "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
             "Plugins do not run until Mostik knows your account: reconnect or sign in again".into(),
         ));
+    }
+    if !dir(app).is_ok_and(|d| plugins_still_held(&d)) {
+        return Err("another Mostik may run with this data directory: plugins do not run here".into());
     }
     let (plugin, permissions, settings, install, key) = {
         let mut inner = lock(&state.plugins.inner);
@@ -4414,6 +4465,11 @@ mod tests {
             .open(dir.join(LOCK))
             .unwrap();
         assert!(other.try_lock().is_err());
+        assert!(plugins_still_held(&dir));
+        // The file put back anew: a second Mostik could lock that one, so this one stops.
+        std::fs::remove_file(dir.join(LOCK)).unwrap();
+        std::fs::write(dir.join(LOCK), "").unwrap();
+        assert!(!plugins_still_held(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

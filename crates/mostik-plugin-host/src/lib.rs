@@ -513,6 +513,8 @@ fn run_within<P: WasmParams, R: WasmResults>(
         // Host calls move the deadline by the time they waited.
         let deadline = store.data().deadline;
         match call.map_err(|e| failure(e, deadline))? {
+            // Not even an answer that came in time for its last slice but past the deadline.
+            TypedResumableCall::Finished(_) if Instant::now() >= deadline => return Err(Error::TimedOut),
             TypedResumableCall::Finished(result) => return Ok(result),
             TypedResumableCall::HostTrap(trap) => {
                 return Err(failure(wasmi::Error::new(trap.host_error().to_string()), deadline));

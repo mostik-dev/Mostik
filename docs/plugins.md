@@ -11,14 +11,15 @@ A plugin runs only when you call it:
 - an item the plugin adds to a message's menu runs it with that one message.
 
 A command of a plugin that is off is not sent as text either, nor is any `/word` while the list of
-plugins does not read. To send a text that starts with `/`, start it with `//`: `//hello` goes as
-`/hello`.
+plugins does not read. Only a word a command may be named by counts (lowercase Latin letters,
+digits and `-`): a path such as `/etc/hosts`, `/Привет` or `// a comment` goes as it is. To send a
+`/word` that could be a command as text, start it with `//`: `//hello` goes as `/hello`.
 
 It answers with **effects**, and Mostik carries them out:
 
 | Effect | What happens |
 |---|---|
-| Draft | A text is offered above the message field, with the plugin's name and its length. You insert it or dismiss it; nothing is sent. A link in it must show its address. Inserted at the start of an empty field, a text that begins with `/` gets a second one, so it goes as text and never runs a command. The offer goes when the plugin is turned off, removed or updated. |
+| Draft | A text is offered above the message field, with the plugin's name and its length. You insert it or dismiss it; nothing is sent. A link in it is its address as it is, never `[caption](address)` markup. Inserted at the start of an empty field, a text that begins with `/` gets a second one, so it goes as text and never runs a command. The offer goes when the plugin is turned off, removed or updated. |
 | Notice | A short notice, shown as the plugin's: «Plugin “Name”: …». |
 | Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you press "Open": "Do not open" comes first and is the default, and closing the window opens nothing. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
 
@@ -96,11 +97,11 @@ command or menu item may be there only while its switch is on. A switch gives no
   plugins cannot be written (the password store refuses): it is noted beside the list, and only
   if that fails too does Mostik say the plugins are off until it is closed.
 
-Sign-out removes the plugins' storage and log; the plugins stay installed. A list of installed
-plugins that does not read (written by a newer Mostik, say) stays as it is: plugins are off and
-nothing can be installed until it reads again or is removed by hand. So does signing in with
+Sign-out removes the plugins' storage and log; the plugins stay installed. So does signing in with
 another account than the one they are of (after a session expired, say). Plugins do not run, and
-no chat can be granted to them, until Mostik knows which account it is connected as.
+no chat can be granted to them, until Mostik knows which account it is connected as. A list of
+installed plugins that does not read (written by a newer Mostik, say) stays as it is: plugins are
+off and nothing can be installed until it reads again or is removed by hand.
 
 A plugin that is off is not loaded: Mostik only checks its module's hash at start, and loads it
 when you turn it on.
@@ -169,6 +170,7 @@ impl Plugin for Hello {
             }],
             message_actions: vec![],
             settings: vec![],
+            publisher: None,
         }
     }
 

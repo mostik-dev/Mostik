@@ -600,10 +600,10 @@ async fn discover(app: &AppHandle, live: &Live) -> Vec<(String, Vec<u64>)> {
         }
         // Whether the user is in the chat is Telemost's word, not the disk's: a chat they left or
         // were removed from may still be cached.
-        let cached = with_disk(app, |d| {
+        let (cached, was_expected) = with_disk(app, |d| {
             d.aliased.insert(id.clone());
-            d.expected.insert(id.clone(), org);
-            d.sets.iter().any(|c| c.set.chat_id.0 == id)
+            let was_expected = d.expected.insert(id.clone(), org);
+            (d.sets.iter().any(|c| c.set.chat_id.0 == id), was_expected)
         });
         eprintln!(
             "service chat by alias: {}, joinable: {joinable}, cached: {cached}",
@@ -612,9 +612,11 @@ async fn discover(app: &AppHandle, live: &Live) -> Vec<(String, Vec<u64>)> {
         if !joinable && cached {
             continue;
         }
-        if let Ok(mut sh) = live.shared.lock() {
-            sh.service.insert(id.clone());
-        }
+        let was_service = live
+            .shared
+            .lock()
+            .map(|mut sh| !sh.service.insert(id.clone()))
+            .unwrap_or(true);
         if joinable {
             // A public chat is joined by its invite, as by a link: `activate_chat` answers a
             // non-member with `no_permissions_for_this_chat_operation`.
@@ -623,7 +625,18 @@ async fn discover(app: &AppHandle, live: &Live) -> Vec<(String, Vec<u64>)> {
                 None => web.rpc("activate_chat", json!({ "chat_id": id })).await,
             };
             if let Err(e) = join.as_ref().map_err(ToString::to_string).and_then(rpc_ok) {
-                with_disk(app, |d| d.aliased.remove(&id));
+                // Not joined: what this found is taken back, the chat's events go to the user as
+                // any chat's (unless it was a service chat before).
+                with_disk(app, |d| {
+                    d.aliased.remove(&id);
+                    match was_expected {
+                        Some(before) => d.expected.insert(id.clone(), before),
+                        None => d.expected.remove(&id),
+                    };
+                });
+                if !was_service && let Ok(mut sh) = live.shared.lock() {
+                    sh.service.remove(&id);
+                }
                 eprintln!("service chat join {}: {e}", id_pattern(&id));
                 continue;
             }

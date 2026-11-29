@@ -440,12 +440,24 @@ fn waiting_for_the_host_does_not_count() {
         }
     }
     let deadline = std::time::Duration::from_millis(300);
-    let body = "(drop (call $host_call (i32.const 16384) (i32.const 23))) (call $host_take (i32.const 32768))";
-    let twice = format!("{body} {body}");
+    // Three history reads of 200 ms each: 600 ms of waiting for a deadline of 300.
+    let read = r#"{"call":"read_history","chat":"c","before":null,"limit":1}"#;
+    let data = format!(r#"(data (i32.const 20480) "{}")"#, wat_string(read));
+    let body = format!(
+        "(drop (call $host_call (i32.const 20480) (i32.const {}))) (call $host_take (i32.const 32768))",
+        read.len()
+    );
+    let thrice = format!("{body} {body} {body}");
     let p = Runtime::with_limits(FUEL_PER_CALL, deadline)
-        .load(&plugin(&twice))
+        .load(&module(1, MANIFEST, NOTICE, &data, &thrice, 2))
         .unwrap();
     assert!(p.call(&command(), Box::new(Slow)).is_ok());
+    // Any other host call is the plugin's own time: two of 200 ms end past the deadline.
+    let keys = "(drop (call $host_call (i32.const 16384) (i32.const 23))) (call $host_take (i32.const 32768))";
+    let p = Runtime::with_limits(FUEL_PER_CALL, deadline)
+        .load(&plugin(&format!("{keys} {keys}")))
+        .unwrap();
+    assert_eq!(p.call(&command(), Box::new(Slow)), Err(Error::TimedOut));
 }
 
 /// A block that costs more than a slice still runs, as Go's function bodies do: the slice grows

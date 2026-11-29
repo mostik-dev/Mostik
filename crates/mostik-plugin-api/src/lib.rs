@@ -230,11 +230,12 @@ impl Manifest {
             return Err(format!("the name {:?}: {problem}", self.name));
         }
         // Nor an ID that reads as theirs (`dev.mostik.official`): the windows show it.
-        if reserved_name(&self.name) || reserved_name(&self.version) || reserved_name(&self.id) {
-            return Err(format!(
-                "the name {:?} reads as Mostik's, Telemost's or the system's own",
-                self.name
-            ));
+        for (what, text) in [("name", &self.name), ("version", &self.version), ("id", &self.id)] {
+            if reserved_name(text) {
+                return Err(format!(
+                    "the {what} {text:?} reads as Mostik's, Telemost's or the system's own"
+                ));
+            }
         }
         text_ok("version", &self.version, MAX_VERSION, false)?;
         text_ok("description", &self.description, MAX_DESCRIPTION, true)?;

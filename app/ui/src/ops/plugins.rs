@@ -133,20 +133,27 @@ pub fn with_offer(field: &str, offer: &str) -> String {
 /// What a message that starts with `/` is.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Slash<'a> {
-    /// `/name args`: plugin command `name`, if an enabled plugin has it.
+    /// `/name args`: plugin command `name` (a name a command may have), if an enabled plugin has it.
     Command(&'a str),
-    /// `//text`: the text that goes, `/text`, with the first `/` taken off.
+    /// `//name args`: the text that goes, `/name args`, with the first `/` taken off.
     Escaped(&'a str),
-    /// Anything else: it goes as it is.
+    /// Anything else (`/etc/hosts`, `/Привет`, `// a comment`): it goes as it is.
     Text,
 }
 
-/// What `text` is by its first word (white space before it does not count).
+/// What `text` is by its first word (white space before it does not count): only a word a command
+/// may be named by is one, so a path or any other text that starts with `/` goes as it is.
 pub fn slash(text: &str) -> Slash<'_> {
+    let command = |rest: &str| {
+        rest.split(char::is_whitespace)
+            .next()
+            .filter(|name| bridge::slug_ok(name))
+            .map(|_| ())
+    };
     match text.trim_start().strip_prefix('/') {
-        Some(rest) if rest.starts_with('/') => Slash::Escaped(rest),
+        Some(rest) if rest.strip_prefix('/').and_then(command).is_some() => Slash::Escaped(rest),
         Some(rest) => match rest.split(char::is_whitespace).next() {
-            Some(name) if !name.is_empty() => Slash::Command(name),
+            Some(name) if bridge::slug_ok(name) => Slash::Command(name),
             _ => Slash::Text,
         },
         None => Slash::Text,
@@ -249,7 +256,13 @@ mod tests {
         assert_eq!(slash("  /echo"), Slash::Command("echo"));
         assert_eq!(slash("/echo\nnext line"), Slash::Command("echo"));
         assert_eq!(slash("//echo hi"), Slash::Escaped("/echo hi"));
-        assert_eq!(slash("// a path"), Slash::Escaped("/ a path"));
+        // Only what could be a command is one: paths, other words and comments go as they are.
+        assert_eq!(slash("// a comment"), Slash::Text);
+        assert_eq!(slash("/etc/hosts"), Slash::Text);
+        assert_eq!(slash("//etc/hosts"), Slash::Text);
+        assert_eq!(slash("/Привет"), Slash::Text);
+        assert_eq!(slash("/2026/11"), Slash::Text);
+        assert_eq!(slash("/Echo"), Slash::Text);
         assert_eq!(slash("/ echo"), Slash::Text);
         assert_eq!(slash("/"), Slash::Text);
         assert_eq!(slash("a /echo"), Slash::Text);

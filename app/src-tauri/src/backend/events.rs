@@ -289,9 +289,11 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
     {
         // Only a service chat the user made or the organization's alias leads to: a look-alike
         // someone added the user to shows as an ordinary chat.
+        // Asked over the connection the chat came on: not a newer one's, which may be another
+        // account's.
         let vouched = match live(&state).await {
-            Ok(live) => service::vouched_new(&app, &live, chat).await,
-            Err(_) => false,
+            Ok(live) if Arc::ptr_eq(&live.shared, &shared) => service::vouched_new(&app, &live, chat).await,
+            _ => false,
         };
         if vouched {
             if let Ok(mut sh) = shared.lock() {

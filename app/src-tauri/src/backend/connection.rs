@@ -88,8 +88,13 @@ impl Session {
 /// `generation` has ended meanwhile.
 async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live) -> bool {
     // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
-    // expired session keeps them for the same account signing in again).
-    super::plugins::note_account(app, &live.me.0, generation).await;
+    // expired session keeps them for the same account signing in again). Apart from connecting:
+    // the password store this may need can take its time (an unlock prompt), and no plugin runs
+    // until it is done (see `plugins::account_known`, which tries again).
+    {
+        let (app, me) = (app.clone(), live.me.0.clone());
+        tauri::async_runtime::spawn(async move { super::plugins::note_account(&app, &me, generation).await });
+    }
     // Chats left while offline (on another device) end their grants.
     let known: Option<std::collections::BTreeSet<String>> =
         live.shared.lock().ok().map(|sh| sh.titles.keys().cloned().collect());

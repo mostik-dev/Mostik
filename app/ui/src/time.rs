@@ -187,6 +187,17 @@ fn ordinal(n: u32) -> &'static str {
     }
 }
 
+/// "today at 23:10", "tomorrow at 04:00": a time ahead, such as when a plugin's grant ends (and
+/// the Russian equivalent).
+pub fn ahead(ts: Timestamp) -> String {
+    let t = Date::new(&JsValue::from_f64(Date::new_0().get_time() + 86_400_000.0));
+    if day_key(ts) == (t.get_full_year(), t.get_month(), t.get_date()) {
+        let tr = crate::i18n::for_lang(format().0);
+        return tr.day_at(tr.tomorrow_in_text, &hm(ts));
+    }
+    relative(ts)
+}
+
 /// "today at 10:41" (and the Russian equivalent).
 pub fn relative(ts: Timestamp) -> String {
     let tr = crate::i18n::for_lang(format().0);

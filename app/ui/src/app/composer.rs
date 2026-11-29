@@ -242,8 +242,13 @@ fn MessageField(thread: bool) -> impl IntoView {
     let c = ctx();
     let (draft, set_draft) = signal(String::new());
     let sending = RwSignal::new(false);
-    // A plugin command typed in the field is running.
-    let running = RwSignal::new(false);
+    // The field a plugin command typed in it is running for: that field waits for it, not the
+    // field of another chat or thread this one moves to meanwhile.
+    let running: RwSignal<Option<DraftKey>> = RwSignal::new(None);
+    let running_here = move || {
+        let here = DraftKey::field(c.current.get(), if thread { c.thread.get() } else { None });
+        running.with(|r| r.as_ref() == Some(&here))
+    };
     let area = NodeRef::<html::Div>::new();
     let parent = move || if thread { c.thread.get_untracked() } else { None };
     let suggestions: RwSignal<Vec<Suggestion>> = RwSignal::new(vec![]);
@@ -367,6 +372,10 @@ fn MessageField(thread: bool) -> impl IntoView {
     // An offered text goes after what the field has, never over it, and never as a command; the
     // offer is done then.
     let insert_offer = move |o: ops::Offer| {
+        // Not into the command that is still running here: it is cleared once it answers.
+        if running_here() {
+            return;
+        }
         let edited = field.edit(|el| {
             let value = ops::with_offer(&crate::editor::value(el), &o.text);
             place_caret(el, &value, utf16_len(&value));
@@ -412,10 +421,15 @@ fn MessageField(thread: bool) -> impl IntoView {
     let run_command = move |typed: String| {
         let chat = c.current.get_untracked();
         let thread_parent = parent();
-        running.set(true);
+        let key = DraftKey::field(chat.clone(), thread_parent);
+        running.set(Some(key.clone()));
         spawn_local(async move {
             let result = bridge::run_plugin_command(&chat, thread_parent, &typed).await;
-            running.try_set(false);
+            running.try_update(|r| {
+                if r.as_ref() == Some(&key) {
+                    *r = None;
+                }
+            });
             match result {
                 Ok(()) => clear_sent(
                     &DraftKey::field(chat.clone(), thread_parent),
@@ -430,7 +444,7 @@ fn MessageField(thread: bool) -> impl IntoView {
     let submit = move || {
         let typed = draft.get_untracked().trim().to_owned();
         let with_files = !ops::attached(c, &c.current.get_untracked(), parent()).is_empty();
-        if (typed.is_empty() && !with_files) || sending.get_untracked() || running.get_untracked() {
+        if (typed.is_empty() && !with_files) || sending.get_untracked() || untrack(running_here) {
             return;
         }
         // Telemost has no commands: any other `/text` goes as it is, and `//text` as `/text`. A
@@ -783,7 +797,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                         </button>
                     </Show>
                     {move || sending.get().then(|| view! { <span class="composer-hint">{tr().uploading}</span> })}
-                    {move || running.get().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}
+                    {move || running_here().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}
                     // Follows the Enter choice in Preferences at once, not only in a field made after it.
                     <span class="composer-hint">{move || {
                         let enter_sends = c.settings.with(|s| s.enter_sends);
@@ -791,7 +805,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                         if enter_sends { tr().hint_newline(&newline) } else { tr().hint_send(&send) }
                     }}</span>
                     <div class="spacer"></div>
-                    <div class=move || if (draft.with(|d| d.trim().is_empty()) && files().is_empty()) || sending.get() || running.get() { "send-group empty" } else { "send-group" }>
+                    <div class=move || if (draft.with(|d| d.trim().is_empty()) && files().is_empty()) || sending.get() || running_here() { "send-group empty" } else { "send-group" }>
                         <button class="send" title=tr().send on:click=move |_| submit()><Icon icon=I::Send size=16/></button>
                     </div>
                 </div>

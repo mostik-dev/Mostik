@@ -163,7 +163,7 @@ pub struct Ctx {
     /// The backend has told the plugins (always so in the browser demo, which has none): until
     /// then a `/command` is not sent as text, it may be a plugin's.
     pub plugins_known: RwSignal<bool>,
-    /// Texts plugins offer for the message fields, at most one per field; in memory only.
+    /// Texts plugins offer for the message fields, at most one per field and plugin; in memory only.
     pub offers: RwSignal<Vec<crate::ops::Offer>>,
 }
 

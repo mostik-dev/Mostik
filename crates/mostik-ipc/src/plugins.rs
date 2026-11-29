@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use mostik_core::{ChatId, Timestamp};
-pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, cleaned};
+pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, cleaned, slug_ok};
 
 /// The installed plugins, for Preferences → Plugins, the composer's commands and the message menu.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +61,8 @@ pub struct PluginInfo {
     pub description: String,
     /// SHA-256 of the module the user approved, hex.
     pub sha256: String,
-    /// The ID of the publisher's minisign key (16 hex digits), when the plugin is signed.
+    /// The fingerprint of the publisher's minisign key (32 hex digits in groups of four, a hash of
+    /// the key itself), when the plugin is signed.
     #[serde(default)]
     pub publisher: Option<String>,
     /// The number of the user's approval: a new install, update or turning on gives a new one,

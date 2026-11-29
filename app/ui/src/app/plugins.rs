@@ -110,7 +110,9 @@ pub(super) fn PrefPlugins() -> impl IntoView {
             <p class="plugin-banner">{tr().plugins_unread(&why)}</p>
         })}
         <div class="pref-actions">
-            <button class="btn primary small" disabled=move || busy.get() || safe_mode() on:click=install>
+            <button class="btn primary small"
+                disabled=move || busy.get() || safe_mode() || c.plugins.with(|s| s.problem.is_some())
+                on:click=install>
                 {tr().install_plugin}
             </button>
             <button class="btn small" disabled=move || busy.get() || !any_on() on:click=disable_all>
@@ -152,7 +154,8 @@ fn PluginCard(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>)
             {move || info.get().map(|p| plugin_about(c, p, busy, error))}
             {move || reads.get().then(|| view! { <PluginGrants id=id.clone() info busy error/> })}
             <div class="pref-actions">
-                <button class="btn small" disabled=move || busy.get() on:click=remove>{tr().remove_plugin}</button>
+                <button class="btn small" disabled=move || busy.get() || c.plugins.with(|s| s.problem.is_some())
+                    on:click=remove>{tr().remove_plugin}</button>
             </div>
         </div>
     }
@@ -205,10 +208,19 @@ fn plugin_about(c: Ctx, p: PluginInfo, busy: RwSignal<bool>, error: RwSignal<Opt
                 <span>{tr().plugin_on}</span>
             </label>
         </div>
-        <div class="plugin-meta">{format!("{} · SHA-256 {sha}", p.id)}</div>
-        <div class="plugin-meta">
-            {p.publisher.as_deref().map_or_else(|| tr().plugin_unsigned.to_owned(), |key| tr().plugin_signed(key))}
-        </div>
+        // A record that did not verify comes with its ID only (see the backend's `snapshot`): no
+        // hash, and nothing to say of its signature; its problem says why.
+        {if sha.is_empty() {
+            view! { <div class="plugin-meta">{p.id.clone()}</div> }.into_any()
+        } else {
+            view! {
+                <div class="plugin-meta">{format!("{} · SHA-256 {sha}", p.id)}</div>
+                <div class="plugin-meta">
+                    {p.publisher.as_deref().map_or_else(|| tr().plugin_unsigned.to_owned(), |key| tr().plugin_signed(key))}
+                </div>
+            }
+            .into_any()
+        }}
         {(!p.description.is_empty()).then(|| view! { <p class="plugin-desc">{p.description.clone()}</p> })}
         {p.problem.clone().map(|why| view! { <p class="plugin-problem">{why}</p> })}
         {(!p.permissions.is_empty()).then(|| view! {
@@ -248,7 +260,9 @@ fn PluginGrants(
         }
     };
     let list = move || {
-        let list = grants.get();
+        // A grant past its time is gone (the backend no longer counts it), shown or not.
+        let now = c.now.get();
+        let list: Vec<_> = grants.get().into_iter().filter(|g| g.until_ms as f64 > now).collect();
         if list.is_empty() {
             return view! { <p class="pref-hint flush">{tr().plugin_no_grants}</p> }.into_any();
         }
@@ -257,7 +271,7 @@ fn PluginGrants(
                 {list.into_iter().map(|g| view! {
                     <li>
                         <span>{g.title}</span>
-                        <span class="plugin-until">{tr().grant_expires(&time::relative(g.until_ms.saturating_mul(1000)))}</span>
+                        <span class="plugin-until">{tr().grant_expires(&time::ahead(g.until_ms.saturating_mul(1000)))}</span>
                     </li>
                 }).collect_view()}
             </ul>
@@ -298,6 +312,10 @@ fn GrantPicker(
     let hours = RwSignal::new(GRANT_HOURS[0]);
     let chats = Memo::new(move |_| {
         let q = query.with(|q| q.trim().to_lowercase());
+        // Not the chats of a session that has ended (Preferences open over the sign-in screen).
+        if c.phase.get() != super::state::Phase::Ready {
+            return vec![];
+        }
         c.snap.with(|s| {
             let mut list: Vec<(ChatId, String)> = s
                 .chats
@@ -319,17 +337,29 @@ fn GrantPicker(
         }
         let (id, h) = (id.clone(), hours.get_untracked());
         let (ask_id, ask_chats) = (id.clone(), picked.clone());
+        // Until when each picked chat was granted before: a grant made longer is one given, a
+        // window answered "no" leaves them as they were.
+        let until_of = |state: &PluginsState, id: &str, chat: &ChatId| {
+            state
+                .plugins
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.grants.iter().find(|g| &g.chat_id == chat))
+                .map(|g| g.until_ms)
+        };
+        let before: Vec<Option<u64>> = c
+            .plugins
+            .with_untracked(|s| picked.iter().map(|ch| until_of(s, &id, ch)).collect());
         act(
             c,
             busy,
             error,
             async move { bridge::grant_plugin_chats(&ask_id, ask_chats, h).await },
             move |state| {
-                let granted = state
-                    .plugins
+                let granted = picked
                     .iter()
-                    .find(|p| p.id == id)
-                    .is_some_and(|p| picked.iter().all(|chat| p.grants.iter().any(|g| &g.chat_id == chat)));
+                    .zip(&before)
+                    .all(|(chat, was)| until_of(state, &id, chat).is_some_and(|until| was.is_none_or(|w| until > w)));
                 if granted {
                     open.try_set(false);
                 }
@@ -407,12 +437,7 @@ fn PluginLog() -> impl IntoView {
     let c = ctx();
     let open = RwSignal::new(false);
     let entries: RwSignal<Option<Result<Vec<AuditEntry>, String>>> = RwSignal::new(None);
-    let toggle = move |_| {
-        let now = !open.get_untracked();
-        open.set(now);
-        if !now {
-            return;
-        }
+    let load = move || {
         if !c.live {
             return entries.set(Some(Ok(vec![])));
         }
@@ -421,6 +446,20 @@ fn PluginLog() -> impl IntoView {
             entries.try_set(Some(got));
         });
     };
+    let toggle = move |_| {
+        let now = !open.get_untracked();
+        open.set(now);
+        if now {
+            load();
+        }
+    };
+    // While it is open, what changes the plugins shows in it too.
+    Effect::new(move |seen: Option<()>| {
+        c.plugins.track();
+        if seen.is_some() && open.get_untracked() {
+            load();
+        }
+    });
     let line = move |e: AuditEntry| {
         let plugin = if e.plugin == "*" {
             tr().all_plugins.to_owned()
@@ -433,9 +472,11 @@ fn PluginLog() -> impl IntoView {
             c.snap
                 .with_untracked(|s| s.chat(id).map(|ch| bridge::cleaned(&place_title(s, ch), false, 80)))
         });
-        let what = match chat {
-            Some(chat) => format!("{}: {chat}", tr().plugin_event(&e.event)),
-            None => tr().plugin_event(&e.event),
+        let what = match (chat, &e.chat_id) {
+            (Some(chat), _) => format!("{}: {chat}", tr().plugin_event(&e.event)),
+            // A chat the user has left since: said so, not left out.
+            (None, Some(_)) => format!("{}: {}", tr().plugin_event(&e.event), tr().chat_left),
+            (None, None) => tr().plugin_event(&e.event),
         };
         let tone = match e.outcome.as_str() {
             "denied" | "failed" => "bad",
@@ -485,43 +526,64 @@ pub(super) fn PrefPluginSettings(id: String) -> impl IntoView {
     let c = ctx();
     let error: RwSignal<Option<String>> = RwSignal::new(None);
     let busy = RwSignal::new(false);
-    let info = Memo::new(move |_| {
-        c.plugins
-            .with(|s| s.plugins.iter().find(|p| p.id == id && p.enabled).cloned())
+    // What the section shows (its switches and their texts) apart from whether each is on: a
+    // switch changed is not made anew, so it keeps the focus.
+    let shape = Memo::new({
+        let id = id.clone();
+        move |_| {
+            c.plugins.with(|s| {
+                s.plugins.iter().find(|p| p.id == id && p.enabled).map(|p| {
+                    let switches: Vec<(String, String, String)> = p
+                        .settings
+                        .iter()
+                        .map(|s| (s.id.clone(), s.title.clone(), s.description.clone()))
+                        .collect();
+                    (p.name.clone(), switches)
+                })
+            })
+        }
     });
-    let switch = move |plugin: String, s: bridge::PluginSetting| {
-        let on = s.on;
+    let switch = move |plugin: String, (setting, title, description): (String, String, String)| {
+        let on = {
+            let (plugin, setting) = (plugin.clone(), setting.clone());
+            move || {
+                c.plugins.with(|s| {
+                    s.plugins
+                        .iter()
+                        .find(|p| p.id == plugin)
+                        .and_then(|p| p.settings.iter().find(|x| x.id == setting))
+                        .is_some_and(|x| x.on)
+                })
+            }
+        };
+        let now = on.clone();
         let toggle = move |e: ev::Event| {
+            let was = untrack(&now);
             // The box follows the backend.
-            event_target::<web_sys::HtmlInputElement>(&e).set_checked(on);
-            let (plugin, setting) = (plugin.clone(), s.id.clone());
+            event_target::<web_sys::HtmlInputElement>(&e).set_checked(was);
+            let (plugin, setting) = (plugin.clone(), setting.clone());
             act(
                 c,
                 busy,
                 error,
-                async move { bridge::set_plugin_setting(&plugin, &setting, !on).await },
+                async move { bridge::set_plugin_setting(&plugin, &setting, !was).await },
                 |_| {},
             );
         };
         view! {
             <label class="pref-check">
                 <input type="checkbox" prop:checked=on disabled=move || busy.get() on:change=toggle/>
-                <span>{s.title.clone()}</span>
+                <span>{title}</span>
             </label>
-            {(!s.description.is_empty()).then(|| view! { <p class="pref-hint">{s.description.clone()}</p> })}
+            {(!description.is_empty()).then(|| view! { <p class="pref-hint">{description}</p> })}
         }
     };
-    move || match info.get() {
+    move || match shape.get() {
         None => view! { <p class="pref-hint flush">{tr().plugin_settings_gone}</p> }.into_any(),
-        Some(p) => {
-            let switches = p
-                .settings
-                .iter()
-                .cloned()
-                .map(|s| switch(p.id.clone(), s))
-                .collect_view();
+        Some((name, switches)) => {
+            let switches = switches.into_iter().map(|s| switch(id.clone(), s)).collect_view();
             view! {
-                <h3>{p.name.clone()}</h3>
+                <h3>{name}</h3>
                 <p class="pref-hint flush">{tr().plugin_settings_hint}</p>
                 {move || error.get().map(|e| view! { <p class="pref-error">{e}</p> })}
                 {switches}

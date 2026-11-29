@@ -202,8 +202,10 @@ struct Inner {
     /// the next write signs with. And the place of the registry: its entries in the store.
     key: Option<String>,
     place: String,
-    /// The signature of the registry file as it is now, when Mostik knows it for its own.
+    /// The signature of the registry file as it is now, when Mostik knows it for its own, and
+    /// whether the password store holds it as committed (else the next write commits it first).
     current: Option<String>,
+    current_committed: bool,
     /// Why the registry could not be read; it stays as it is, not written over.
     problem: Option<String>,
     /// The registry is not the one Mostik wrote last (gone, emptied, an older copy, records of
@@ -562,7 +564,7 @@ fn save_records(
     // before is made now), then learns the new signature before the file has it (a crash between
     // leaves the old file, which it knows), and keeps it as the only one once the file is written:
     // then no older copy of the registry verifies. If it will not learn them, nothing is written.
-    if let Some(current) = &inner.current {
+    if let Some(current) = inner.current.as_ref().filter(|_| !inner.current_committed) {
         crate::store::set_plugins_mark(&inner.place, false, Some(current))?;
     }
     // A pending signature of a write given up on is forgotten (once the store gets to it): with
@@ -575,14 +577,15 @@ fn save_records(
     let base = dir(app).map_err(given_up)?;
     write_atomic(&base.join(REGISTRY), &json).map_err(given_up)?;
     inner.current = Some(mac.clone());
+    inner.current_committed = false;
     // The registry now has every turning off of this session, the ones read from `OFF` at the
     // start included (not so for one written before the start: see `forget_account`).
     if inner.loaded {
         let _ = std::fs::remove_file(base.join(OFF));
     }
-    if let Err(e) = crate::store::set_plugins_mark(&inner.place, false, Some(&mac))
-        .and_then(|()| crate::store::set_plugins_mark(&inner.place, true, None))
-    {
+    let committed = crate::store::set_plugins_mark(&inner.place, false, Some(&mac));
+    inner.current_committed = committed.is_ok();
+    if let Err(e) = committed.and_then(|()| crate::store::set_plugins_mark(&inner.place, true, None)) {
         // The file is the pending one: it verifies, and is committed at the next write or start.
         eprintln!("password store: the plugins' registry: {e}");
     }
@@ -1443,6 +1446,19 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
     }
 }
 
+/// Whether the plugins' data are known to be of the account of session `generation`; if not yet
+/// (the password store answered late when it connected, say), noted now.
+async fn account_known(app: &AppHandle, generation: u64) -> bool {
+    let state = app.state::<AppState>();
+    if lock(&state.plugins.inner).account == Some(generation) {
+        return true;
+    }
+    if let Ok(live) = live(&state).await {
+        note_account(app, &live.me.0, generation).await;
+    }
+    lock(&state.plugins.inner).account == Some(generation)
+}
+
 /// Removes the temporary files a write cut short left in `dir`, and data an update set aside;
 /// with `keep_own`, not the ones of the registry and of [`OFF`] this process may be writing now
 /// (see [`write_atomic`]): they are written under `inner`, not `files`. Every other file is
@@ -1674,11 +1690,9 @@ fn short(s: &str, max: usize) -> String {
     s.chars().take(max - 1).chain(['…']).collect()
 }
 
-/// The command name of another enabled plugin that `m` would take over, if any.
-/// The name of another installed plugin that reads as `m`'s: two plugins one cannot tell apart in
-/// the windows, the offers and the notices.
-/// The installed plugin whose name reads as `m`'s, if any: not one whose record did not verify,
-/// whose name is whatever wrote it (it would keep the real plugin out).
+/// The name of another installed plugin that reads as `m`'s, if any: two plugins one cannot tell
+/// apart in the windows, the offers and the notices. Not one whose record did not verify, whose
+/// name is whatever wrote it (it would keep the real plugin out).
 fn name_clash(inner: &Inner, m: &Manifest) -> Option<String> {
     inner
         .plugins
@@ -1688,6 +1702,7 @@ fn name_clash(inner: &Inner, m: &Manifest) -> Option<String> {
         .map(|e| e.record.name.clone())
 }
 
+/// The command name of another enabled plugin that `m` would take over, if any.
 fn command_clash(inner: &Inner, m: &Manifest) -> Option<String> {
     inner
         .plugins
@@ -1764,6 +1779,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     ensure_loaded(&app).await;
     let state = app.state::<AppState>();
     let _one = one_at_a_time(&app, &state)?;
+    // Before a file is picked and its module run for the manifest: nothing could be installed.
+    lock(&state.plugins.inner).problem_refuses(&app)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -2339,6 +2356,10 @@ pub async fn set_plugin_enabled(
     // A record that did not verify is approved again here, from its module; any other problem
     // stands.
     let unverified = lock(&state.plugins.inner).unverified.contains(&id);
+    // On already, and running: no window, no new approval (it would end the plugin's grants).
+    if before.enabled && loaded.is_some() && problem.is_none() && !unverified {
+        return Ok(snapshot(&app));
+    }
     if let Some(problem) = problem.filter(|_| !unverified) {
         return Err(problem);
     }
@@ -2631,6 +2652,7 @@ pub async fn grant_plugin_chats(
     }
     let _one = one_at_a_time(&app, &state)?;
     let generation = state.session.current();
+    account_known(&app, generation).await;
     let (name, install, storage, key) = {
         let inner = lock(&state.plugins.inner);
         // As a run: only once the plugins' data are known to be this account's.
@@ -2866,6 +2888,7 @@ pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPl
 pub async fn plugin_audit(app: AppHandle) -> Result<Out<cmd::PluginAudit>, String> {
     let path = dir(&app)?.join(AUDIT);
     let state = app.state::<AppState>();
+    account_known(&app, state.session.current()).await;
     let _files = lock(&state.plugins.files);
     // The log is of the account the plugins' data are of: shown only in its session (not on the
     // login screen, nor to another account before its data replaced them).
@@ -3164,7 +3187,7 @@ async fn run(
     if !state.session.is_current(generation) {
         return Err("the session ended".into());
     }
-    if lock(&state.plugins.inner).account != Some(generation) {
+    if !account_known(app, generation).await {
         return Err(t(
             app,
             "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
@@ -3828,8 +3851,8 @@ async fn fetch_history(
         }
     }
     let request = mostik_yandex::wire::HistoryRequest::page(chat, u32::from(limit), before);
-    // Telemost gets the app's own time to answer, so a late answer tells about the connection as
-    // it does for the app's pages; the plugin stops waiting sooner (see `read_history`).
+    // Telemost gets the app's own time to answer; the plugin stops waiting sooner (see
+    // `read_history`), and a call it gave up on is dropped before it could count as unanswered.
     let body = live
         .xiva
         .call("history", &request, super::messages::HISTORY_TIMEOUT_S)

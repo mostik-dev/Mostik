@@ -174,6 +174,8 @@ struct Inner {
     /// the next write signs with. And the place of the registry: its entries in the store.
     key: Option<String>,
     place: String,
+    /// The signature of the registry file as it is now, when Mostik knows it for its own.
+    current: Option<String>,
     /// Why the registry could not be read; it stays as it is, not written over.
     problem: Option<String>,
     /// The session whose account the plugins' data were checked to be of (see `note_account`):
@@ -498,15 +500,20 @@ fn save_records(
     if json.len() > MAX_REGISTRY_BYTES {
         return Err("too many plugins: the list of them would grow too large".into());
     }
-    // The password store learns the new signature before the file has it (a crash between leaves
-    // the old file, which it still knows), and keeps it as the only one once the file is written:
-    // then no older copy of the registry verifies. If it will not learn it, nothing is written.
+    // The password store first holds the file as it is now as committed (a commit that failed
+    // before is made now), then learns the new signature before the file has it (a crash between
+    // leaves the old file, which it knows), and keeps it as the only one once the file is written:
+    // then no older copy of the registry verifies. If it will not learn them, nothing is written.
+    if let Some(current) = &inner.current {
+        crate::store::set_plugins_mark(&inner.place, false, Some(current))?;
+    }
     crate::store::set_plugins_mark(&inner.place, true, Some(&mac))?;
     write_atomic(&dir(app)?.join(REGISTRY), &json)?;
+    inner.current = Some(mac.clone());
     if let Err(e) = crate::store::set_plugins_mark(&inner.place, false, Some(&mac))
         .and_then(|()| crate::store::set_plugins_mark(&inner.place, true, None))
     {
-        // The file is the pending one: it verifies and is committed at the next start.
+        // The file is the pending one: it verifies, and is committed at the next write or start.
         eprintln!("password store: the plugins' registry: {e}");
     }
     Ok(())
@@ -598,6 +605,7 @@ async fn ensure_loaded(app: &AppHandle) {
         // The key and the signatures from the password store, once: without them nothing of the
         // registry can be told to be Mostik's, so no plugin loads and nothing is written.
         let place = place(&dir);
+        let mut current = None;
         let (key, fine) = match (crate::store::plugins_key(&place), crate::store::plugins_marks(&place)) {
             (Some(key), Some(marks)) => {
                 let (whole, fine) = verified_records(&file, &key, &marks);
@@ -605,6 +613,9 @@ async fn ensure_loaded(app: &AppHandle) {
                 if whole && marks.pending.as_deref() == Some(file.mac.as_str()) {
                     let _ = crate::store::set_plugins_mark(&place, false, Some(&file.mac))
                         .and_then(|()| crate::store::set_plugins_mark(&place, true, None));
+                }
+                if whole && !file.mac.is_empty() {
+                    current = Some(file.mac.clone());
                 }
                 (Some(key), fine)
             }
@@ -651,10 +662,11 @@ async fn ensure_loaded(app: &AppHandle) {
                 }
             })
             .collect::<Vec<_>>();
-        (entries, problem, key, place)
+        (entries, problem, key, place, current)
     })
     .await;
-    let (entries, problem, key, place) = loaded.unwrap_or_else(|e| (vec![], Some(e.to_string()), None, String::new()));
+    let (entries, problem, key, place, current) =
+        loaded.unwrap_or_else(|e| (vec![], Some(e.to_string()), None, String::new(), None));
     let mut inner = lock(&plugins.inner);
     if !inner.loaded {
         inner.unverified = entries
@@ -668,6 +680,7 @@ async fn ensure_loaded(app: &AppHandle) {
             .collect();
         inner.key = key;
         inner.place = place;
+        inner.current = current;
         inner.plugins = entries;
         // Two enabled plugins with the same command (a registry written outside Mostik): the
         // later one stays off, so a command always goes to the plugin approved for it.
@@ -1152,10 +1165,11 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
             };
             // Only records that verify get a new chat key and a new signature: one written by
             // something else loses its signature.
-            let (_, fine) = verified_records(&file, &key, &marks);
+            let (whole, fine) = verified_records(&file, &key, &marks);
             let mut registry = Inner {
                 key: Some(key),
                 place,
+                current: Some(file.mac.clone()).filter(|m| whole && !m.is_empty()),
                 ..Inner::default()
             };
             let mut records = file.plugins;

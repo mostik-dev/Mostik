@@ -4073,8 +4073,9 @@ fn hidden_spacing(text: &str) -> bool {
     outside.contains("  ") || outside.contains('\t') || outside.lines().any(|l| l.starts_with(' '))
 }
 
-/// `text` with the code in it (inline, blocks, also inside bold and the like) as `x`, the line
-/// breaks of a block's markers kept: what is shown in the proportional font.
+/// `text` with the code in it (inline, blocks, also inside bold and the like) as `x`: what is shown
+/// in the proportional font. A code block shows on lines of its own: what follows it starts a new
+/// line (a space there would be dropped, as at any line's start).
 fn outside_code(text: &str) -> String {
     use mostik_core::markup::{EditSpan, Mark};
     mostik_core::markup::edit_spans(text)

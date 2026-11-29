@@ -190,14 +190,18 @@ pub fn mixed_scripts(s: &str) -> bool {
         .any(|sc| *seen.get_or_insert(sc) != sc)
 }
 
-/// Whether every letter of `a` and `b` is of one and the same of the scripts that look alike
-/// (`орех` and `рф` are; `аррӏе` and `中国` are not).
+/// Whether `a` and `b` both have letters, and every one of them is of one and the same of the
+/// scripts that look alike (`орех` and `рф` are; `аррӏе` and `中国`, or `१२३` with no letter, are
+/// not).
 pub fn one_script(a: &str, b: &str) -> bool {
+    let has_letter = |s: &str| s.chars().any(|c| c.is_alphabetic());
     let mut seen = None;
-    a.chars()
-        .chain(b.chars())
-        .filter(|c| c.is_alphabetic())
-        .all(|c| script(c).is_some_and(|s| *seen.get_or_insert(s) == s))
+    has_letter(a)
+        && has_letter(b)
+        && a.chars()
+            .chain(b.chars())
+            .filter(|c| c.is_alphabetic())
+            .all(|c| script(c).is_some_and(|s| *seen.get_or_insert(s) == s))
 }
 
 /// Whether `label` (a part of a site's name) is written wholly in letters of Cyrillic, Greek or
@@ -223,7 +227,6 @@ pub fn reads_as_latin(label: &str) -> bool {
                 | 'ԁ'
                 | 'ԛ'
                 | 'ԝ'
-                | 'ϲ'
                 | 'ϳ'
                 | 'ο'
                 | 'ν'
@@ -1024,6 +1027,15 @@ mod tests {
         for bad in ["don\u{00B4}t", "a\u{2036}b", "a\u{2571}b", "\u{2C7C}"] {
             assert!(draft_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn letters_of_one_script_are_told() {
+        assert!(one_script("орех", "рф"));
+        assert!(one_script("ελλάδα", "ελ"));
+        assert!(!one_script("аррӏе", "中国"));
+        assert!(!one_script("аррӏе", "ελ"));
+        assert!(!one_script("аррӏе", "१२३"));
     }
 
     #[test]

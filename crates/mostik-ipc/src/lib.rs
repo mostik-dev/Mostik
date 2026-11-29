@@ -133,6 +133,15 @@ pub struct UploadProgress {
     pub total: u64,
 }
 
+/// How much of an attachment [`cmd::SaveFile`] has written so far (`mostik://download`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadProgress {
+    pub file_id: String,
+    /// The attachment's name: one file may be saved under several.
+    pub name: String,
+    pub got: u64,
+}
+
 /// What [`cmd::SendMessage`] sent: its messages, in order, and when a long text went only in part,
 /// what did not go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

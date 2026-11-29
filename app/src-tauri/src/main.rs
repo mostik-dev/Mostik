@@ -430,6 +430,7 @@ fn main() {
             backend::files::open_yandex_id,
             backend::report::bug_report,
             backend::files::save_file,
+            backend::files::show_saved_file,
             backend::notify::test_notification,
             backend::notify::play_sound,
             backend::voice::play_voice,

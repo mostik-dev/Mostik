@@ -584,7 +584,11 @@ commands! {
     ForwardMessage = "forward_message", ForwardArgs => Sent;
 
     // Files.
+    /// Downloads an attachment to "Downloads" and returns its path; how far it has got comes as
+    /// `mostik://download`. A file saved before and still there is not downloaded again.
     SaveFile = "save_file", FileArgs => String;
+    /// Shows an attachment [`SaveFile`] saved in the file manager.
+    ShowSavedFile = "show_saved_file", FileArgs => ();
     OpenYandexId = "open_yandex_id", () => ();
     OpenUrl = "open_url", UrlArgs => ();
     PickFiles = "pick_files", () => Vec<PendingFile>;

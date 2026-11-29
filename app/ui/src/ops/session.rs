@@ -145,6 +145,10 @@ pub fn subscribe(c: Ctx) {
             super::upload_progress(c, p)
         })
         .await;
+        bridge::listen(bridge::DOWNLOAD_EVENT, move |p: bridge::DownloadProgress| {
+            crate::app::download_progress(c, p)
+        })
+        .await;
         bridge::listen(bridge::VOICE_EVENT, move |v: bridge::VoiceEnded| {
             crate::app::voice_ended(c, &v.file_id)
         })

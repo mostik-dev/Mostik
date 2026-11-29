@@ -4,9 +4,11 @@
 mod avatar;
 mod composer;
 mod dialogs;
+mod downloads;
 pub(crate) mod drafts;
 mod feed;
 mod field;
+mod file_kind;
 mod files;
 mod menus;
 mod message;
@@ -18,6 +20,7 @@ mod sidebar;
 mod state;
 mod text;
 mod topbar;
+mod viewer;
 mod views;
 mod voice;
 
@@ -35,6 +38,7 @@ use crate::{bridge, folders, hidden, ops, order, storage};
 
 // Paths the rest of the UI uses as `crate::app::…`.
 pub(crate) use avatar::{Avatar, display_title};
+pub(crate) use downloads::progress as download_progress;
 pub(crate) use field::{place_caret, selection, wrap_selection};
 pub(crate) use org::current_org;
 pub use org::org_key;
@@ -108,6 +112,7 @@ pub fn App() -> impl IntoView {
         ctx_menu: RwSignal::new(None),
         error: RwSignal::new(None),
         notice: RwSignal::new(None),
+        downloads: RwSignal::new(Vec::new()),
         lightbox: RwSignal::new(None),
         me_menu: RwSignal::new(false),
         org,
@@ -565,12 +570,10 @@ pub fn App() -> impl IntoView {
                 <div class="toast ok" on:click=move |_| c.notice.set(None)>{e}</div>
             })}
         </div>
-        {move || c.lightbox.get().map(|a| view! {
-            <div class="lightbox" on:click=move |_| c.lightbox.set(None)>
-                <img src=bridge::file_url(&a.file_id, None) alt=a.name.clone()/>
-                <div class="lightbox-name">{a.name.clone()}</div>
-            </div>
-        })}
+        <Show when=move || c.lightbox.with(Option::is_some)>
+            <viewer::Viewer/>
+        </Show>
+        <downloads::DownloadCards/>
     }
 }
 

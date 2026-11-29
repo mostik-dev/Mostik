@@ -5,8 +5,8 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::{
-    Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, Dropped, FoundMessages, HistoryPage, OpenTarget,
-    PendingFile, Ring, Sent, Threads, UpdateStatus, UploadProgress, VoiceEnded,
+    Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
+    HistoryPage, OpenTarget, PendingFile, Ring, Sent, Threads, UpdateStatus, UploadProgress, VoiceEnded,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -89,6 +89,8 @@ pub const RING_EVENT: &str = "mostik://ring";
 pub const UPDATE_EVENT: &str = "mostik://update";
 /// How far the upload of a file of a sending has got: [`UploadProgress`].
 pub const UPLOAD_EVENT: &str = "mostik://upload";
+/// How far a [`save_file`] has got: [`DownloadProgress`].
+pub const DOWNLOAD_EVENT: &str = "mostik://download";
 
 pub async fn bootstrap() -> Result<Boot, String> {
     call::<cmd::Bootstrap>(()).await
@@ -224,6 +226,15 @@ pub async fn save_file(file_id: &str, name: &str) -> Result<String, String> {
         name: name.into(),
     };
     call::<cmd::SaveFile>(args).await
+}
+
+/// Shows attachment `file_id` named `name`, saved by [`save_file`], in the file manager.
+pub async fn show_saved_file(file_id: &str, name: &str) -> Result<(), String> {
+    let args = cmd::FileArgs {
+        file_id: file_id.into(),
+        name: name.into(),
+    };
+    call::<cmd::ShowSavedFile>(args).await
 }
 
 /// Attachment URL for `<img>`: the backend serves it over the `mostikfile` scheme.

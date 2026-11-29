@@ -400,10 +400,13 @@ pub(super) fn prefetch_previews(live: Arc<Live>, messages: &[Message]) {
     });
 }
 
-/// Downloads an attachment to "Downloads" and shows it in its folder, without opening it.
-/// Returns the file path. Only an attachment of a message the UI got is saved, under its own
-/// name (see [`KnownFiles`]), only a few at a time, and only once: a file saved before and still
-/// there is shown again instead.
+/// The event with how far a download of [`save_file`] has got ([`mostik_ipc::DownloadProgress`]).
+pub const DOWNLOAD_EVENT: &str = "mostik://download";
+
+/// Downloads an attachment to "Downloads" and returns the file path, without opening or showing
+/// it: the UI shows a card with the progress and offers [`show_saved_file`], as Slack does. Only an
+/// attachment of a message the UI got is saved, under its own name (see [`KnownFiles`]), only a few
+/// at a time, and only once: a file saved before and still there is returned again instead.
 #[tauri::command]
 pub async fn save_file(
     app: AppHandle,
@@ -442,7 +445,7 @@ pub async fn save_file(
             let (path, file) = crate::downloads::create_new(&dir, &crate::downloads::safe_name(&name))
                 .await
                 .map_err(|e| format!("could not save the file: {e}"))?;
-            download_to(&live, &file_id, file, &path, rule.limit).await?;
+            download_to(&app, &live, (&file_id, &name), file, &path, rule.limit).await?;
             crate::downloads::mark_from_internet(&path);
             if let Ok(mut known) = state.known_files.lock() {
                 known.saved(&file_id, &name, path.clone());
@@ -451,25 +454,108 @@ pub async fn save_file(
             path
         }
     };
-    let shown = path.display().to_string();
+    Ok(path.display().to_string())
+}
+
+/// Shows an attachment [`save_file`] saved in the file manager, selected. Only a file this account
+/// saved and that is still there: the UI names the attachment, never a path.
+#[tauri::command]
+pub async fn show_saved_file(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::ShowSavedFile>,
+) -> Result<Out<cmd::ShowSavedFile>, String> {
+    let FileArgs { file_id, name } = args;
+    let live = live(&state).await?;
+    let path = state
+        .known_files
+        .lock()
+        .ok()
+        .and_then(|known| known.rule(&live.me, &file_id, &name))
+        .and_then(|rule| rule.saved)
+        .filter(|p| p.is_file())
+        .or_else(|| SavedFiles::load(&app).find(&live.me, &file_id, &name))
+        .ok_or_else(|| {
+            text(
+                &app,
+                "Файла больше нет в «Загрузках»",
+                "The file is no longer in Downloads",
+            )
+            .to_owned()
+        })?;
     // D-Bus may have to start the file manager first: off the async threads.
     tokio::task::spawn_blocking(move || crate::downloads::reveal(&path))
         .await
-        .map_err(|e| e.to_string())??;
-    Ok(shown)
+        .map_err(|e| e.to_string())?
 }
 
-/// Writes an attachment into `file`, just created at `path`, as it arrives, up to `limit` bytes;
-/// a failed download leaves no file behind.
+/// A writer that tells how many bytes have gone through it.
+struct Counting<W, F> {
+    inner: W,
+    got: u64,
+    report: F,
+}
+
+impl<W: tokio::io::AsyncWrite + Unpin, F: FnMut(u64) + Unpin> tokio::io::AsyncWrite for Counting<W, F> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = &mut *self;
+        let written = std::task::ready!(std::pin::Pin::new(&mut this.inner).poll_write(cx, buf))?;
+        this.got += written as u64;
+        (this.report)(this.got);
+        std::task::Poll::Ready(Ok(written))
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Writes an attachment into `file`, just created at `path`, as it arrives, up to `limit` bytes,
+/// telling the UI how far it has got ([`DOWNLOAD_EVENT`]); a failed download leaves no file behind.
 async fn download_to(
+    app: &AppHandle,
     live: &Live,
-    file_id: &str,
-    mut file: tokio::fs::File,
+    (file_id, name): (&str, &str),
+    file: tokio::fs::File,
     path: &std::path::Path,
     limit: u64,
 ) -> Result<(), String> {
-    let downloaded = live.web.download(file_id, &mut file, limit).await;
-    drop(file);
+    let mut reported: Option<std::time::Instant> = None;
+    let report = {
+        let (app, file_id, name) = (app.clone(), file_id.to_owned(), name.to_owned());
+        move |got: u64| {
+            if reported.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
+                reported = Some(std::time::Instant::now());
+                let event = mostik_ipc::DownloadProgress {
+                    file_id: file_id.clone(),
+                    name: name.clone(),
+                    got,
+                };
+                let _ = app.emit(DOWNLOAD_EVENT, event);
+            }
+        }
+    };
+    let mut out = Counting {
+        inner: file,
+        got: 0,
+        report,
+    };
+    let downloaded = live.web.download(file_id, &mut out, limit).await;
+    drop(out);
     if let Err(e) = downloaded {
         let _ = tokio::fs::remove_file(path).await;
         return Err(e.to_string());

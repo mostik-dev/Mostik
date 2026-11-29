@@ -716,7 +716,7 @@ pub(super) fn FileThumb(file: bridge::PendingFile) -> impl IntoView {
         if thumb && !broken.get() {
             view! { <img class="file-thumb small" src=url.clone() alt="" decoding="async" on:error=move |_| broken.set(true)/> }.into_any()
         } else {
-            view! { <span class="file-icon small">{if file.image { "🖼" } else { "📄" }}</span> }.into_any()
+            view! { <super::file_kind::FileIcon name=file.name.clone() small=true/> }.into_any()
         }
     }
 }

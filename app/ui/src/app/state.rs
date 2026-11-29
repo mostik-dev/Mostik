@@ -61,7 +61,10 @@ pub struct Ctx {
     pub ctx_menu: RwSignal<Option<CtxMenu>>,
     pub error: RwSignal<Option<String>>,
     pub notice: RwSignal<Option<String>>,
-    pub lightbox: RwSignal<Option<Attachment>>,
+    /// Download cards at the bottom right, oldest first (see `downloads.rs`).
+    pub downloads: RwSignal<Vec<super::downloads::Download>>,
+    /// The image viewer, when open: the pictures it pages through and the one shown.
+    pub lightbox: RwSignal<Option<super::viewer::Gallery>>,
     pub me_menu: RwSignal<bool>,
     /// Selected organization (if there are several): the sidebar shows its chats and direct messages.
     pub org: RwSignal<Option<u64>>,
@@ -251,7 +254,7 @@ pub(super) fn wants_native_menu(e: &ev::MouseEvent) -> bool {
         .target()
         .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
         .and_then(|el| {
-            el.closest("input, textarea, [contenteditable], a[href], .images img, .lightbox img")
+            el.closest("input, textarea, [contenteditable], a[href], .images img, .viewer img")
                 .ok()
                 .flatten()
         })

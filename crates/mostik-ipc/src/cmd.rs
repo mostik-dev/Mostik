@@ -725,6 +725,7 @@ commands! {
     GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
     RevokePluginChats = "revoke_plugin_chats", PluginIdArgs => crate::plugins::PluginsState;
     DisableAllPlugins = "disable_all_plugins", () => crate::plugins::PluginsState;
+    AcceptPluginsList = "accept_plugins_list", () => crate::plugins::PluginsState;
     PluginAudit = "plugin_audit", () => Vec<crate::plugins::AuditEntry>;
     RunPluginCommand = "run_plugin_command", PluginCommandArgs => ();
     RunPluginAction = "run_plugin_action", PluginActionArgs => ();

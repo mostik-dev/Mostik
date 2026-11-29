@@ -51,7 +51,10 @@ command or menu item may be there only while its switch is on. A switch gives no
   whole, with a key kept in the system's password store, which also keeps the signature of the
   list Mostik wrote last: a record changed by anything but Mostik, an older copy of the list put
   back, or a list of another data directory leaves its plugins off until you turn them on and
-  approve them again, and then they start as new (no data, settings or chat IDs of before).
+  approve them again, and then they start as new (no data, settings or chat IDs of before). A
+  list that is not the one Mostik wrote last (removed, emptied, put back) is named in Preferences:
+  plugins stay off, nothing can be installed and no `/word` is sent as text until you accept the
+  list as it is; plugins missing from it have to be installed again.
   Without the password store plugins are off. The key protects against what can write files but
   not read the password store as you (a sync folder, a restored backup, on macOS another app); a
   program that runs as you on Linux or Windows can read it too.
@@ -79,10 +82,12 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat, the
   outcome, notices and writes to its storage included. Never the text of a message, nor anything
   a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
-  that is not the service chat. The log keeps its last 1000 lines, at most 300 of one plugin, and
-  shows the last 200, at most 50 of one plugin (its installs, grants, reads, links and storage
-  writes have a quota of their own, apart from its commands, offers and notices). It is shown only
-  while the account it is of is signed in.
+  that is not the service chat. The log keeps its last 1000 lines and shows the last 200. Each
+  plugin has three quotas in it: what you did (installs, turning on and off, grants), what it got
+  (history read, links opened) and the rest (commands, offers, notices, storage writes, anything
+  refused). Of each, at most 100 lines are kept and 20 shown, so a plugin that calls on and on
+  pushes out only its own lines of that kind. It is shown only while the account it is of is
+  signed in.
 - **Chat IDs of its own.** A plugin sees a chat by an ID made for it (a keyed hash of Telemost's),
   so it never learns Telemost's IDs, which name the people of a direct chat. (Titles and the time of
   messages are the same for every plugin: two plugins that read the same chat can still tell so.) The IDs stay while the plugin keeps its data and change at sign-out.

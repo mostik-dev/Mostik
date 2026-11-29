@@ -474,6 +474,7 @@ fn main() {
             backend::plugins::grant_plugin_chats,
             backend::plugins::revoke_plugin_chats,
             backend::plugins::disable_all_plugins,
+            backend::plugins::accept_plugins_list,
             backend::plugins::plugin_audit,
             backend::plugins::run_plugin_command,
             backend::plugins::run_plugin_action,

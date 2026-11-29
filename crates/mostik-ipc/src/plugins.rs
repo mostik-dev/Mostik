@@ -14,6 +14,10 @@ pub struct PluginsState {
     /// Why the list of installed plugins could not be read (it is kept aside, not overwritten).
     #[serde(default)]
     pub problem: Option<String>,
+    /// The list is not the one Mostik wrote last (removed, emptied, an older copy put back): its
+    /// plugins are off and nothing changes until the user accepts it as it is.
+    #[serde(default)]
+    pub changed_outside: bool,
     pub plugins: Vec<PluginInfo>,
 }
 

@@ -92,11 +92,21 @@ pub(super) fn PrefPlugins() -> impl IntoView {
     let any_on = move || c.plugins.with(|s| s.plugins.iter().any(|p| p.enabled));
     let install = move |_| act(c, busy, error, bridge::install_plugin(), |_| {});
     let disable_all = move |_| act(c, busy, error, bridge::disable_all_plugins(), |_| {});
+    let accept = move |_| act(c, busy, error, bridge::accept_plugins_list(), |_| {});
+    let changed_outside = move || c.plugins.with(|s| s.changed_outside);
     view! {
         <h3>{tr().p_plugins}</h3>
         <p class="pref-hint flush">{tr().plugins_hint}</p>
         {move || safe_mode().then(|| view! { <p class="plugin-banner">{tr().plugins_safe_mode}</p> })}
-        {move || c.plugins.with(|s| s.problem.clone()).map(|why| view! {
+        {move || changed_outside().then(|| view! {
+            <div class="plugin-banner">
+                <p>{tr().plugins_changed_outside}</p>
+                <button class="btn small" disabled=move || busy.get() on:click=accept>
+                    {tr().accept_plugins_list}
+                </button>
+            </div>
+        })}
+        {move || c.plugins.with(|s| s.problem.clone()).filter(|_| !changed_outside()).map(|why| view! {
             <p class="plugin-banner">{tr().plugins_unread(&why)}</p>
         })}
         <div class="pref-actions">

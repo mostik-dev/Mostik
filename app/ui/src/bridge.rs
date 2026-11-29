@@ -719,6 +719,12 @@ pub async fn disable_all_plugins() -> Result<PluginsState, String> {
     call::<cmd::DisableAllPlugins>(()).await
 }
 
+/// Takes the list of plugins changed outside Mostik as it is, after a window of the system;
+/// returns the plugins.
+pub async fn accept_plugins_list() -> Result<PluginsState, String> {
+    call::<cmd::AcceptPluginsList>(()).await
+}
+
 /// The latest lines of the plugins' log, newest first.
 pub async fn plugin_audit() -> Result<Vec<AuditEntry>, String> {
     call::<cmd::PluginAudit>(()).await

@@ -218,6 +218,7 @@ mod tests {
         let state = |plugins| bridge::PluginsState {
             safe_mode: false,
             problem: None,
+            changed_outside: false,
             plugins,
         };
         let mut list = vec![at("dev", None, "one")];

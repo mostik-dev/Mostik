@@ -441,8 +441,11 @@ fn MessageField(thread: bool) -> impl IntoView {
                 ops::load_plugins(c);
                 return ops::report(c, tr().plugins_not_known.to_owned());
             }
-            // The list of plugins did not read: no one knows which words are commands, so none
-            // goes as text.
+            // The list of plugins did not read, or was changed outside Mostik: no one knows
+            // which words are commands, so none goes as text.
+            ops::Slash::Command(_) if c.plugins.with_untracked(|p| p.changed_outside) => {
+                return ops::report(c, tr().plugins_changed_commands.to_owned());
+            }
             ops::Slash::Command(_) if c.plugins.with_untracked(|p| p.problem.is_some()) => {
                 return ops::report(c, tr().plugins_unknown_commands.to_owned());
             }

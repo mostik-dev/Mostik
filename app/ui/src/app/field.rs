@@ -255,6 +255,7 @@ mod tests {
         };
         let mut state = PluginsState {
             problem: None,
+            changed_outside: false,
             safe_mode: false,
             plugins: vec![plugin("one", true, &["echo", "time"]), plugin("two", false, &["ech"])],
         };

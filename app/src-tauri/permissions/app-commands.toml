@@ -78,6 +78,7 @@ permissions = [
   "allow-grant-plugin-chats",
   "allow-revoke-plugin-chats",
   "allow-disable-all-plugins",
+  "allow-accept-plugins-list",
   "allow-plugin-audit",
   "allow-run-plugin-command",
   "allow-run-plugin-action",

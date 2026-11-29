@@ -83,14 +83,15 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const RUN_WAIT: Duration = Duration::from_secs(15);
 /// The longest arguments of a command.
 const MAX_ARGS: usize = 2000;
-/// How many lines of the log are kept, of one plugin at most, and how large the log may grow
-/// between two trims (it is appended to, and trimmed when it passes that).
+/// How many lines of the log are kept, of one plugin at most per quota (see [`quota`], three of
+/// them), and how large the log may grow between two trims (it is appended to, and trimmed when it
+/// passes that).
 const AUDIT_KEEP: usize = 1000;
-const AUDIT_KEEP_PER_PLUGIN: usize = 300;
+const AUDIT_KEEP_PER_QUOTA: usize = 100;
 const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
-/// How many lines Preferences shows, of one plugin at most.
+/// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
-const AUDIT_SHOWN_PER_PLUGIN: usize = 50;
+const AUDIT_SHOWN_PER_QUOTA: usize = 20;
 
 /// What is installed and what the user approved for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +183,11 @@ struct Inner {
     current: Option<String>,
     /// Why the registry could not be read; it stays as it is, not written over.
     problem: Option<String>,
+    /// The registry is not the one Mostik wrote last (gone, emptied, an older copy, records of
+    /// another): with `problem`, until the user takes it as it is (`accept_plugins_list`). Taken
+    /// silently, the plugins it lost would be gone with their publishers and their commands sent
+    /// as text.
+    changed_outside: bool,
     /// The session whose account the plugins' data were checked to be of (see `note_account`):
     /// plugins run only in it.
     account: Option<u64>,
@@ -593,17 +599,18 @@ fn parse_registry(bytes: &[u8]) -> Result<RegistryFile, String> {
 /// no registry and no marks (the first start) is an empty one that does.
 fn verified_records(file: &RegistryFile, key: &str, marks: &crate::store::PluginsMarks) -> (bool, Vec<bool>) {
     let known = |mac: &str| marks.committed.as_deref() == Some(mac) || marks.pending.as_deref() == Some(mac);
-    let first = file.plugins.is_empty() && file.mac.is_empty() && marks.committed.is_none();
+    let first = file.plugins.is_empty() && file.mac.is_empty() && marks.committed.is_none() && marks.pending.is_none();
     let whole = first
         || (!file.mac.is_empty() && known(&file.mac) && file.mac == registry_mac(key, &file.nonce, &file.plugins));
     let each = file.plugins.iter().map(|r| whole && verified(key, r)).collect();
     (whole, each)
 }
 
-/// The place of the plugins' directory `dir` in the password store: a hash of its path.
+/// The place of the plugins' directory `dir` in the password store: a hash of its path as Mostik
+/// makes it, not as the disk spells it: a directory renamed in another case (on a file system that
+/// ignores case) is not another place with no signatures.
 fn place(dir: &Path) -> String {
-    let path = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    sha256_hex(path.to_string_lossy().as_bytes())[..16].to_owned()
+    sha256_hex(dir.to_string_lossy().as_bytes())[..16].to_owned()
 }
 
 /// Reads the registry and loads the modules once, on the first use: a module must be the approved
@@ -654,9 +661,18 @@ async fn ensure_loaded(app: &AppHandle) {
         // registry can be told to be Mostik's, so no plugin loads and nothing is written.
         let place = place(&dir);
         let mut current = None;
+        let mut changed_outside = false;
         let (key, fine) = match (crate::store::plugins_key(&place), crate::store::plugins_marks(&place)) {
             (Some(key), Some(marks)) => {
                 let (whole, fine) = verified_records(&file, &key, &marks);
+                if !whole && problem.is_none() {
+                    changed_outside = true;
+                    problem = Some(
+                        "the list of plugins is not the one Mostik wrote last: it was removed, emptied or \
+                         replaced outside Mostik"
+                            .into(),
+                    );
+                }
                 // The registry the last write left pending is the one: it is committed now.
                 if whole && marks.pending.as_deref() == Some(file.mac.as_str()) {
                     let _ = crate::store::set_plugins_mark(&place, false, Some(&file.mac))
@@ -677,10 +693,15 @@ async fn ensure_loaded(app: &AppHandle) {
             }
         };
         let off = read_off(&dir.join(OFF));
+        // A record that did not verify and has an ID Mostik never gives (a path, a line break,
+        // megabytes), or a second record of one ID, is not kept: its ID would be shown, logged
+        // and used for a directory.
+        let mut seen = std::collections::BTreeSet::new();
         let entries = file
             .plugins
             .into_iter()
             .zip(fine)
+            .filter(|(record, fine)| (*fine || mostik_plugin_api::id_ok(&record.id)) && seen.insert(record.id.clone()))
             .map(|(mut record, fine)| {
                 migrate_dir(&dir, &record.id);
                 if noted_off(&off, &record) {
@@ -714,11 +735,11 @@ async fn ensure_loaded(app: &AppHandle) {
                 }
             })
             .collect::<Vec<_>>();
-        (entries, problem, key, place, current)
+        (entries, problem, key, place, current, changed_outside)
     })
     .await;
-    let (entries, problem, key, place, current) =
-        loaded.unwrap_or_else(|e| (vec![], Some(e.to_string()), None, String::new(), None));
+    let (entries, problem, key, place, current, changed_outside) =
+        loaded.unwrap_or_else(|e| (vec![], Some(e.to_string()), None, String::new(), None, false));
     let mut inner = lock(&plugins.inner);
     if !inner.loaded {
         inner.unverified = entries
@@ -733,6 +754,7 @@ async fn ensure_loaded(app: &AppHandle) {
         inner.key = key;
         inner.place = place;
         inner.current = current;
+        inner.changed_outside = changed_outside;
         inner.plugins = entries;
         // Two enabled plugins with the same command (a registry written outside Mostik): the
         // later one stays off, so a command always goes to the plugin approved for it.
@@ -755,9 +777,11 @@ async fn ensure_loaded(app: &AppHandle) {
                 e.plugin = None;
                 e.problem = Some("another plugin has one of its commands".into());
             }
-            // Nor two of names that read alike.
+            // Nor two of names that read alike (the name of a record that did not verify is
+            // whatever wrote it, and it is off anyway).
             let same_name = inner.plugins[..i]
                 .iter()
+                .filter(|e| !inner.unverified.contains(&e.record.id))
                 .any(|e| mostik_plugin_api::names_alike(&e.record.name, &inner.plugins[i].record.name));
             if same_name && inner.plugins[i].record.enabled {
                 let e = &mut inner.plugins[i];
@@ -797,7 +821,9 @@ fn migrate_dir(base: &Path, id: &str) {
 /// (3 to 64 lowercase letters, digits, `.` and `-`, starting with a letter), which never names a
 /// path outside `base`.
 fn legacy_dir(base: &Path, id: &str) -> Option<PathBuf> {
-    let ok = (3..=limits::MAX_ID).contains(&id.len())
+    // Never the directory of another plugin (see `plugin_dir`).
+    let ok = !plugin_dir_name(id)
+        && (3..=limits::MAX_ID).contains(&id.len())
         && id.starts_with(|c: char| c.is_ascii_lowercase())
         && id
             .chars()
@@ -944,6 +970,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     PluginsState {
         safe_mode: state.plugins.safe_mode,
         problem: inner.problem.clone(),
+        changed_outside: inner.changed_outside,
         plugins: inner
             .plugins
             .iter()
@@ -1051,7 +1078,7 @@ fn changed(app: &AppHandle) -> PluginsState {
 /// Appends a line to the log: what happened and to which chat, never a text. The chat is always
 /// one Mostik knows (Telemost's ID of a chat a command ran in or a grant names), never a string a
 /// plugin sent. The log is appended to and trimmed once it grows past [`AUDIT_TRIM_BYTES`]: to the
-/// last [`AUDIT_KEEP`] lines, of one plugin at most [`AUDIT_KEEP_PER_PLUGIN`], so no plugin pushes
+/// last [`AUDIT_KEEP`] lines, of one plugin at most [`AUDIT_KEEP_PER_QUOTA`] per quota, so no plugin pushes
 /// the others' lines out.
 fn audit(app: &AppHandle, plugin: &str, event: &str, chat: Option<&str>, outcome: &str) {
     write_audit(app, None, plugin, event, chat, outcome);
@@ -1117,18 +1144,18 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
 }
 
 /// The log `text` cut to its last [`AUDIT_KEEP`] lines, of one plugin at most
-/// [`AUDIT_KEEP_PER_PLUGIN`].
+/// [`AUDIT_KEEP_PER_QUOTA`] of each [`quota`].
 fn trimmed_log(text: &str) -> String {
-    let mut per_plugin: BTreeMap<(String, bool), usize> = BTreeMap::new();
+    let mut per_plugin: BTreeMap<(String, u8), usize> = BTreeMap::new();
     let mut kept: Vec<&str> = text
         .lines()
         .rev()
         .filter(|line| {
             let key = serde_json::from_str::<AuditEntry>(line)
-                .map_or_else(|_| (String::new(), false), |e| (e.plugin, weighty(&e.event)));
+                .map_or_else(|_| (String::new(), 2), |e| (e.plugin.clone(), quota(&e)));
             let n = per_plugin.entry(key).or_default();
             *n += 1;
-            *n <= AUDIT_KEEP_PER_PLUGIN
+            *n <= AUDIT_KEEP_PER_QUOTA
         })
         .take(AUDIT_KEEP)
         .collect();
@@ -1194,7 +1221,15 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
     // the registry is first read, and also when it has not been yet.
     let _loading = state.plugins.loading.lock().await;
     let mut inner = lock(&state.plugins.inner);
-    if inner.problem.is_some() || !current() {
+    if !current() {
+        return false;
+    }
+    // A registry changed outside Mostik has no record that verifies: each gets a new chat key
+    // when it is approved again, as new, and nothing is signed before the user takes it.
+    if inner.changed_outside {
+        return gone;
+    }
+    if inner.problem.is_some() {
         return false;
     }
     if inner.loaded {
@@ -1220,10 +1255,14 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
             // Only records that verify get a new chat key and a new signature: one written by
             // something else loses its signature.
             let (whole, fine) = verified_records(&file, &key, &marks);
+            // Not the registry Mostik wrote last: left for the user to see when it is read.
+            if !whole {
+                return gone;
+            }
             let mut registry = Inner {
                 key: Some(key),
                 place,
-                current: Some(file.mac.clone()).filter(|m| whole && !m.is_empty()),
+                current: Some(file.mac.clone()).filter(|m| !m.is_empty()),
                 ..Inner::default()
             };
             let mut records = file.plugins;
@@ -1525,11 +1564,13 @@ fn short(s: &str, max: usize) -> String {
 /// The command name of another enabled plugin that `m` would take over, if any.
 /// The name of another installed plugin that reads as `m`'s: two plugins one cannot tell apart in
 /// the windows, the offers and the notices.
+/// The installed plugin whose name reads as `m`'s, if any: not one whose record did not verify,
+/// whose name is whatever wrote it (it would keep the real plugin out).
 fn name_clash(inner: &Inner, m: &Manifest) -> Option<String> {
     inner
         .plugins
         .iter()
-        .filter(|e| e.record.id != m.id)
+        .filter(|e| e.record.id != m.id && !inner.unverified.contains(&e.record.id))
         .find(|e| mostik_plugin_api::names_alike(&e.record.name, &m.name))
         .map(|e| e.record.name.clone())
 }
@@ -2049,6 +2090,13 @@ fn one_at_a_time<'a>(app: &AppHandle, state: &'a AppState) -> Result<tokio::sync
 impl Inner {
     /// A registry that did not read refuses changes: they would write over what it had.
     fn problem_refuses(&self, app: &AppHandle) -> Result<(), String> {
+        if self.changed_outside {
+            return Err(t(
+                app,
+                "Список плагинов изменён не Мостиком: сначала примите его в «Настройки → Плагины»".into(),
+                "The list of plugins was changed outside Mostik: first accept it in Preferences → Plugins".into(),
+            ));
+        }
         match &self.problem {
             Some(problem) => Err(t(
                 app,
@@ -2519,6 +2567,55 @@ pub async fn revoke_plugin_chats(
     Ok(changed(&app))
 }
 
+/// Takes the list of plugins as it is after it was changed outside Mostik (see
+/// `Inner::changed_outside`), once the user agrees in a window of the system: its records are
+/// written without signatures, so each plugin stays off until it is approved again, as new.
+#[tauri::command]
+pub async fn accept_plugins_list(app: AppHandle) -> Result<Out<cmd::AcceptPluginsList>, String> {
+    ensure_loaded(&app).await;
+    let state = app.state::<AppState>();
+    let _one = one_at_a_time(&app, &state)?;
+    if !lock(&state.plugins.inner).changed_outside {
+        return Ok(snapshot(&app));
+    }
+    let title = t(
+        &app,
+        "Принять список плагинов?".into(),
+        "Accept the list of plugins?".into(),
+    );
+    let message = t(
+        &app,
+        "Список установленных плагинов изменён не Мостиком: удалён, очищен или заменён старой копией или \
+         чужой записью. Если принять его как есть, плагины из него останутся выключенными, пока вы не включите \
+         каждый заново (его данные при этом удалятся), а пропавшие из него не вернутся: их придётся установить \
+         снова."
+            .into(),
+        "The list of installed plugins was changed outside Mostik: removed, emptied, or replaced by an older copy \
+         or by records of another. If you accept it as it is, its plugins stay off until you turn each on again \
+         (which removes its data), and plugins missing from it do not come back: install them again."
+            .into(),
+    );
+    let ok = t(&app, "Принять".into(), "Accept".into());
+    let keep = t(&app, "Не принимать".into(), "Do not accept".into());
+    if !confirm(&app, title, message, keep, ok).await {
+        return Ok(snapshot(&app));
+    }
+    {
+        let mut inner = lock(&state.plugins.inner);
+        if !inner.changed_outside {
+            drop(inner);
+            return Ok(snapshot(&app));
+        }
+        // Every record is one that did not verify: written without a signature.
+        let records = inner.plugins.iter().map(|e| e.record.clone()).collect();
+        save_records(&app, &mut inner, records, None)?;
+        inner.changed_outside = false;
+        inner.problem = None;
+    }
+    audit(&app, "*", "accept_list", None, "ok");
+    Ok(changed(&app))
+}
+
 /// Turns every plugin off at once and ends their grants: waits for no window, and works even when
 /// the registry did not read (it then only ends what runs now).
 #[tauri::command]
@@ -2572,36 +2669,31 @@ pub async fn plugin_audit(app: AppHandle) -> Result<Out<cmd::PluginAudit>, Strin
     Ok(shown_log(&String::from_utf8_lossy(&text)))
 }
 
-/// Whether a line of the log tells what a plugin was allowed or got (an install, a grant, a read,
-/// a link, its storage): such lines have a quota of their own, so the lines of its commands, offers
-/// and notices do not push them out.
-fn weighty(event: &str) -> bool {
-    matches!(
-        event,
-        "install"
-            | "enable"
-            | "disable"
-            | "disable_all"
-            | "remove"
-            | "grant"
-            | "revoke"
-            | "read"
-            | "open_link"
-            | "storage"
-    )
+/// Which quota of the log a line counts against: 0 for what the user did (installs, turning on and
+/// off, grants), 1 for what a plugin got (a read, a link opened), 2 for the rest (its commands,
+/// offers, notices, storage, and everything it was refused). Each has a quota of its own per
+/// plugin, so a plugin that calls on and on, or asks for what it is refused, pushes out only its
+/// own lines of that kind, never the lines that say what it was allowed or got.
+fn quota(e: &AuditEntry) -> u8 {
+    match (e.event.as_str(), e.outcome.as_str()) {
+        ("install" | "enable" | "disable" | "disable_all" | "remove" | "grant" | "revoke" | "accept_list", _) => 0,
+        ("read" | "open_link", "ok") => 1,
+        _ => 2,
+    }
 }
 
 /// What the log shows: its last [`AUDIT_SHOWN`] lines, newest first, of one plugin at most
-/// [`AUDIT_SHOWN_PER_PLUGIN`], so a busy plugin does not push the others' lines out of sight.
+/// [`AUDIT_SHOWN_PER_QUOTA`] of each [`quota`], so a busy plugin does not push the others' lines,
+/// nor its own of another kind, out of sight.
 fn shown_log(text: &str) -> Vec<AuditEntry> {
-    let mut per_plugin: BTreeMap<(String, bool), usize> = BTreeMap::new();
+    let mut per_plugin: BTreeMap<(String, u8), usize> = BTreeMap::new();
     text.lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
         .filter(|e| {
-            let n = per_plugin.entry((e.plugin.clone(), weighty(&e.event))).or_default();
+            let n = per_plugin.entry((e.plugin.clone(), quota(e))).or_default();
             *n += 1;
-            *n <= AUDIT_SHOWN_PER_PLUGIN
+            *n <= AUDIT_SHOWN_PER_QUOTA
         })
         .take(AUDIT_SHOWN)
         .collect()
@@ -3339,10 +3431,12 @@ impl mostik_plugin_host::Host for PluginHost {
                 }
                 // Kept in memory and written once when the run is over (`save_storage`): a run
                 // that sets many values writes the file once, not once a value.
+                let before = self.storage().get(&key).map(str::to_owned);
                 if let Err(e) = self.storage().set(&key, value.as_deref()) {
                     return HostReply::Denied { reason: e };
                 }
-                self.dirty = true;
+                // Only a change is written (and logged).
+                self.dirty |= before.as_deref() != value.as_deref();
                 HostReply::Done
             }
             HostCall::ReadHistory { chat, before, limit } => {
@@ -3712,6 +3806,20 @@ mod tests {
             plugins: vec![],
         };
         assert!(verified_records(&none, &key, &PluginsMarks::default()).0);
+        // But no registry where Mostik wrote one (removed, or emptied) is not the one it wrote,
+        // also when the first write was not committed.
+        assert!(!verified_records(&none, &key, &marks(&new, None)).0);
+        assert!(
+            !verified_records(
+                &none,
+                &key,
+                &PluginsMarks {
+                    committed: None,
+                    pending: Some(new.mac.clone())
+                }
+            )
+            .0
+        );
         // A registry with records and nothing known (from before, or of another place) is not one.
         assert_eq!(
             verified_records(&old, &key, &PluginsMarks::default()),
@@ -3758,23 +3866,41 @@ mod tests {
 
     #[test]
     fn the_log_keeps_its_last_lines_and_some_of_each_plugin() {
-        let line = |plugin: &str, n: usize| {
-            format!(r#"{{"atMs":{n},"plugin":"{plugin}","event":"read","chatId":null,"outcome":"ok"}}"#)
+        let line = |plugin: &str, n: usize, event: &str, outcome: &str| {
+            format!(r#"{{"atMs":{n},"plugin":"{plugin}","event":"{event}","chatId":null,"outcome":"{outcome}"}}"#)
         };
         let mut text = String::new();
         for n in 0..50 {
-            text += &(line("quiet", n) + "\n");
+            text += &(line("quiet", n, "read", "ok") + "\n");
         }
-        for n in 0..2000 {
-            text += &(line("noisy", n) + "\n");
+        // The noisy one: a grant and a read, then reads it is refused, on and on.
+        text += &(line("noisy", 0, "grant", "ok") + "\n");
+        text += &(line("noisy", 1, "read", "ok") + "\n");
+        for n in 2..2000 {
+            text += &(line("noisy", n, "read", "denied") + "\n");
         }
         let kept = trimmed_log(&text);
         let lines: Vec<&str> = kept.lines().collect();
         assert_eq!(
-            lines.iter().filter(|l| l.contains("noisy")).count(),
-            AUDIT_KEEP_PER_PLUGIN
+            lines.iter().filter(|l| l.contains("denied")).count(),
+            AUDIT_KEEP_PER_QUOTA
         );
         assert_eq!(lines.iter().filter(|l| l.contains("quiet")).count(), 50);
+        // What it was allowed and got stays, in sight too.
+        assert!(lines.iter().any(|l| l.contains("grant")));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(r#""atMs":1,"plugin":"noisy","event":"read","chatId":null,"outcome":"ok""#))
+        );
+        let shown = shown_log(&kept);
+        assert!(
+            shown.iter().any(|e| e.event == "grant") && shown.iter().any(|e| e.plugin == "noisy" && e.outcome == "ok")
+        );
+        assert_eq!(
+            shown.iter().filter(|e| e.outcome == "denied").count(),
+            AUDIT_SHOWN_PER_QUOTA
+        );
         // The newest of the noisy one are kept, in their order.
         assert!(lines.last().unwrap().contains("1999"));
     }

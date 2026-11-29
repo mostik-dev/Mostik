@@ -428,16 +428,37 @@ fn bulk_copies_stop_at_the_deadline() {
     assert!(took < deadline * 4, "{took:?}");
 }
 
-/// The time a host call waits (a history read on a slow network) is not the plugin's: only its
-/// own work counts against the deadline.
+#[test]
+fn one_link_to_open_a_reply() {
+    let all = manifest(Permission::ALL.to_vec());
+    let link = || Effect::OpenLink {
+        url: "https://example.org/".into(),
+    };
+    let draft = Effect::Draft { text: "hi".into() };
+    assert!(checked_effects(&all, vec![link(), link()]).is_err());
+    assert!(checked_effects(&all, vec![draft, link()]).is_ok());
+}
+
 #[test]
 fn a_site_name_in_letters_that_read_as_latin_is_refused() {
     // `аррӏе.com`, all Cyrillic: not mixed, yet it reads as apple.com.
     assert!(checked_link("https://xn--80ak6aa92e.com/").is_err());
-    // A Cyrillic name with letters of its own reads as itself.
-    assert!(checked_link("https://xn--d1acpjx3f.xn--p1ai/").is_ok());
+    // Names of their own letters, of Latin with marks, or under a top level of their script.
+    for ok in [
+        "https://яндекс.рф/",
+        "https://кино.рф/",
+        "https://орех.рф/",
+        "https://münchen.de/",
+        "https://café.fr/",
+        "https://españa.es/",
+    ] {
+        assert!(checked_link(ok).is_ok(), "{ok}");
+    }
+    assert!(checked_link("https://орех.com/").is_err());
 }
 
+/// The time a host call waits (a history read on a slow network) is not the plugin's: only its
+/// own work counts against the deadline.
 #[test]
 fn waiting_for_the_host_does_not_count() {
     struct Slow;

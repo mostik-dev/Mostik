@@ -4069,19 +4069,28 @@ fn hidden_markup(text: &str) -> bool {
 /// tab, a space at the start of a line. One space or two between words is a few pixels apart: the
 /// choice could carry bits unseen. In code (monospaced) they show and stay.
 fn hidden_spacing(text: &str) -> bool {
+    let outside = outside_code(text);
+    outside.contains("  ") || outside.contains('\t') || outside.lines().any(|l| l.starts_with(' '))
+}
+
+/// `text` with the code in it (inline, blocks, also inside bold and the like) as `x`, the line
+/// breaks of a block's markers kept: what is shown in the proportional font.
+fn outside_code(text: &str) -> String {
     use mostik_core::markup::{EditSpan, Mark};
-    let outside_code: String = mostik_core::markup::edit_spans(text)
+    mostik_core::markup::edit_spans(text)
         .iter()
         .map(|span| match span {
+            EditSpan::Marked { kind: Mark::Code, .. } => "x".to_owned(),
             EditSpan::Marked {
-                kind: Mark::Code | Mark::CodeBlock,
+                kind: Mark::CodeBlock,
+                open,
+                close,
                 ..
-            } => "x".to_owned(),
-            EditSpan::Marked { open, inner, close, .. } => format!("{open}{inner}{close}"),
+            } => format!("{open}x{close}"),
+            EditSpan::Marked { open, inner, close, .. } => format!("{open}{}{close}", outside_code(inner)),
             EditSpan::Plain(p) => (*p).to_owned(),
         })
-        .collect();
-    outside_code.contains("  ") || outside_code.contains('\t') || outside_code.lines().any(|l| l.starts_with(' '))
+        .collect()
 }
 
 /// The chat the user left or was removed from: no plugin reads it any more.
@@ -4574,8 +4583,13 @@ mod tests {
 
     #[test]
     fn spacing_that_shows_nothing_is_no_draft() {
-        for bad in ["Встреча  в пятницу", "Встреча\tв пятницу", " Встреча", "итог\n  пункт"]
-        {
+        for bad in [
+            "Встреча  в пятницу",
+            "Встреча\tв пятницу",
+            " Встреча",
+            "итог\n  пункт",
+            "a\n```\ncode\n```\n дальше",
+        ] {
             assert!(hidden_spacing(bad), "{bad:?}");
         }
         for ok in [
@@ -4583,6 +4597,8 @@ mod tests {
             "строка\nстрока",
             "```\nfn main() {\n    run();\n}\n```",
             "`a  b`",
+            "**`a  b`**",
+            "~~`x  y`~~",
             "Hello, world!",
         ] {
             assert!(!hidden_spacing(ok), "{ok:?}");

@@ -190,16 +190,41 @@ pub fn mixed_scripts(s: &str) -> bool {
         .any(|sc| *seen.get_or_insert(sc) != sc)
 }
 
-/// Whether `label` (a part of a site's name) is written in letters of another script, each of which
-/// reads as a Latin one: `аррӏе` (Cyrillic) reads as `apple`. Not mixed, so [`mixed_scripts`]
-/// passes it, yet shown in a window it passes for the Latin name.
+/// Whether `label` (a part of a site's name) is written wholly in letters of Cyrillic, Greek or
+/// Armenian drawn exactly as Latin ones: `аррӏе` reads as `apple`. Not mixed, so
+/// [`mixed_scripts`] passes it, yet shown in a window it passes for the Latin name. A Latin name
+/// with marks (`münchen`) and words with letters of their own (`кино`) are not.
 pub fn reads_as_latin(label: &str) -> bool {
-    let letters = || label.chars().filter(|c| c.is_alphabetic());
-    letters().any(|c| !c.is_ascii())
-        && letters().all(|c| {
-            let plain = plain_letter(plain_style(c).to_lowercase().next().unwrap_or(c));
-            plain.is_ascii()
-        })
+    // Drawn as the Latin letter in the usual fonts, not merely like it.
+    let twin = |c: char| {
+        matches!(
+            c,
+            'а' | 'е'
+                | 'о'
+                | 'р'
+                | 'с'
+                | 'у'
+                | 'х'
+                | 'ѕ'
+                | 'і'
+                | 'ј'
+                | 'ӏ'
+                | 'һ'
+                | 'ԁ'
+                | 'ԛ'
+                | 'ԝ'
+                | 'ο'
+                | 'ν'
+                | 'ι'
+                | 'ρ'
+                | 'օ'
+                | 'ս'
+                | 'հ'
+                | 'ո'
+        )
+    };
+    let letters = || label.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase);
+    letters().any(|c| !c.is_ascii()) && letters().all(twin)
 }
 
 /// A word of `s` (letters and the marks on them) with letters of more than one of the scripts

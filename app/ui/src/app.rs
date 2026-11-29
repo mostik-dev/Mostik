@@ -3,6 +3,7 @@
 
 mod avatar;
 mod composer;
+mod dates;
 mod dialogs;
 mod downloads;
 pub(crate) mod drafts;
@@ -42,7 +43,7 @@ pub(crate) use downloads::progress as download_progress;
 pub(crate) use field::{place_caret, selection, wrap_selection};
 pub(crate) use org::current_org;
 pub use org::org_key;
-pub use state::{ChatTab, Ctx, DetailsTab, Phase, ViewMode};
+pub use state::{ChatTab, Ctx, Detached, DetailsTab, ListPlace, Phase, ViewMode};
 pub(crate) use voice::ended as voice_ended;
 
 use avatar::HoverTip;
@@ -103,6 +104,11 @@ pub fn App() -> impl IntoView {
         last_typing: RwSignal::new(0.0),
         exhausted: RwSignal::new(HashSet::new()),
         loading_older: RwSignal::new(Default::default()),
+        detached: RwSignal::new(None),
+        loading_newer: RwSignal::new(false),
+        jumping: RwSignal::new(None),
+        place: RwSignal::new(None),
+        date_picker: RwSignal::new(None),
         editing: RwSignal::new(None),
         editing_in_thread: RwSignal::new(false),
         confirm_delete: RwSignal::new(None),
@@ -479,6 +485,8 @@ pub fn App() -> impl IntoView {
             c.bug_report.set(false);
         } else if c.call_link.with_untracked(Option::is_some) {
             c.call_link.set(None);
+        } else if c.date_picker.with_untracked(Option::is_some) {
+            c.date_picker.set(None);
         } else if c.editing.with_untracked(Option::is_none) && drafts::cancel_reply(c) {
         } else {
             return;
@@ -539,6 +547,7 @@ pub fn App() -> impl IntoView {
         </Show>
         {move || c.bug_report.get().then(|| view! { <BugReportDialog/> })}
         {move || c.call_link.get().map(|(url, why)| view! { <CallLinkDialog url=url why=why/> })}
+        {move || c.date_picker.get().map(|day| view! { <dates::DatePickerDialog initial=day/> })}
         {move || c.creating_channel.get().map(|to| view! { <CreateChannelDialog to=to/> })}
         {move || c.new_message.get().then(|| view! { <NewMessageDialog/> })}
         {move || c.forwarding.get().map(|m| view! { <ForwardDialog msg=m/> })}

@@ -104,7 +104,10 @@
 /* ── Feed ───────────────────────────────────────────────────────── */
 
 /* The feed keeps its place itself (MessageList): no scroll anchoring of the engine on top of it. */
+/* The list and what floats over it: the spinner of a jump to a date and "Jump to recent messages". */
+.feed-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .messages { flex: 1; overflow-y: auto; overflow-anchor: none; padding-bottom: 12px; }
+.messages.detached { padding-bottom: 56px; }
 .messages::-webkit-scrollbar, .tp-scroll::-webkit-scrollbar { width: 10px; }
 .messages::-webkit-scrollbar-thumb, .tp-scroll::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.15);
@@ -153,6 +156,12 @@
   font-size: 13px;
   font-weight: 700;
   pointer-events: auto;
+  cursor: pointer;
+}
+/* It opens "Jump to…", as in Slack; the hover colour over the opaque ground, as messages scroll under it. */
+.day-pill:hover, .day-pill.open {
+  background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg);
+  color: var(--text-strong);
 }
 
 .msg { position: relative; padding: 8px 20px; }

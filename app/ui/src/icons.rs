@@ -37,6 +37,7 @@ pub enum I {
     Activity,
     Video,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     Kebab,
     Users,
@@ -156,6 +157,7 @@ fn paths(i: I) -> &'static str {
         }
         I::Video => r#"<path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/>"#,
         I::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+        I::ChevronLeft => r#"<path d="m15 18-6-6 6-6"/>"#,
         I::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
         I::Kebab => r#"<circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>"#,
         I::Users => {

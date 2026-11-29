@@ -12,9 +12,10 @@ use crate::icons::{I, Icon};
 use crate::{ops, time};
 
 use super::avatar::{Avatar, Mark, chat_face, display_title, kind_icon, status_badge};
-use super::menus::open_menu_below_end;
+use super::dates::JumpBar;
+use super::menus::{open_menu_below_center, open_menu_below_end};
 use super::message::{MessageRow, Outbox};
-use super::state::{ChatTab, Ctx, CtxMenu, CtxTarget, DetailsTab, close_menus, ctx};
+use super::state::{ChatTab, Ctx, CtxMenu, CtxTarget, DetailsTab, ListPlace, close_menus, ctx};
 
 #[component]
 pub(super) fn ChannelHeader() -> impl IntoView {
@@ -160,9 +161,23 @@ pub(super) fn typers(c: Ctx, chat: &ChatId) -> Vec<String> {
 pub(super) fn MessageList() -> impl IntoView {
     let c = ctx();
     let list_ref = NodeRef::<html::Div>::new();
+    // A date jumped to shows its stretch of history alone (see `ops::jump_to_date`): the latest
+    // messages, loaded or pushed meanwhile, wait below it.
+    let stretch_to = Memo::new(move |_| {
+        let id = c.current.get();
+        c.detached.with(|d| d.as_ref().filter(|d| d.chat == id).map(|d| d.to))
+    });
+    let stretch = Memo::new(move |_| stretch_to.with(Option::is_some));
     let messages = Memo::new(move |_| {
         let id = c.current.get();
-        c.snap.with(|s| s.channel_messages(&id))
+        let to = stretch_to.get();
+        c.snap.with(|s| {
+            let mut list = s.channel_messages(&id);
+            if let Some(to) = to {
+                list.retain(|m| m.ts <= to);
+            }
+            list
+        })
     });
     // Scrolling: at the bottom while the user is there, so that new messages show; otherwise the
     // message at the top of the view stays in place as the list changes. WebKitGTK has no scroll
@@ -214,17 +229,20 @@ pub(super) fn MessageList() -> impl IntoView {
         last_top.try_set_value(Some(el.scroll_top()));
     };
     // A message the user has just sent takes the list to the bottom, wherever it was scrolled,
-    // as in Slack: otherwise it would land below the view.
-    Effect::new(move |seen: Option<Option<Timestamp>>| {
+    // as in Slack: otherwise it would land below the view. Not a newer page of a stretch of
+    // history, nor the latest messages it joins, that end with one of the user's own: the list
+    // would jump from where it is read to their end.
+    Effect::new(move |seen: Option<(Option<Timestamp>, bool)>| {
         let me = c.snap.with_untracked(|s| s.me.clone());
+        let detached = stretch.get();
         let last = messages.with(|list| list.last().map(|m| (m.ts, m.author == me)));
         let newest = last.map(|(ts, _)| ts);
-        if let (Some(Some(before)), Some((ts, true))) = (seen, last)
+        if let (Some((Some(before), false)), false, Some((ts, true))) = (seen, detached, last)
             && ts > before
         {
             stick.set(true);
         }
-        newest
+        (newest, detached)
     });
     // A message with files the user has just sent shows at the end at once: it takes the list to
     // the bottom too, and the list keeps its place while it changes.
@@ -253,6 +271,82 @@ pub(super) fn MessageList() -> impl IntoView {
         c.loading_older.track();
         restoring.set_value(true);
         request_animation_frame(restore);
+    });
+    // Below a stretch of history are not the latest messages: the list never follows its bottom.
+    Effect::new(move |_| {
+        if stretch.get() {
+            stick.set(false);
+        }
+    });
+    // A place asked for (a date jumped to, the latest messages): once the list has it, it goes
+    // there, and keeps the message there as the list changes.
+    let place_day = move |ts: Timestamp| {
+        fn go(
+            list_ref: NodeRef<html::Div>,
+            ts: Timestamp,
+            tries: u32,
+            done: impl Fn(&web_sys::Element, Timestamp) + Copy + 'static,
+        ) {
+            let Some(el) = list_ref.try_get_untracked().flatten() else {
+                return;
+            };
+            // The message itself, once the list shows it; a list that does not (a line the feed
+            // leaves out) goes to the first one after it.
+            if row_offset(&el, ts).is_some() {
+                done(&el, ts);
+            } else if tries < 30 {
+                request_animation_frame(move || go(list_ref, ts, tries + 1, done));
+            } else if let Some(row_ts) = first_row_from(&el, ts) {
+                done(&el, row_ts);
+            }
+        }
+        let done = move |el: &web_sys::Element, row_ts: Timestamp| {
+            let Ok(Some(row)) = el.query_selector(&format!(".msg[data-ts=\"{row_ts}\"]")) else {
+                return;
+            };
+            // Its day starts at the top of the view, with the day pill over it.
+            let group = row.closest(".day-group").ok().flatten().unwrap_or_else(|| row.clone());
+            let shift = group.get_bounding_client_rect().top() - el.get_bounding_client_rect().top();
+            el.set_scroll_top(el.scroll_top() + shift.round() as i32);
+            last_top.try_set_value(Some(el.scroll_top()));
+            keep.try_set_value(row_offset(el, row_ts).map(|offset| (row_ts, offset)));
+        };
+        request_animation_frame(move || go(list_ref, ts, 0, done));
+    };
+    Effect::new(move |_| {
+        let Some((chat, place)) = c.place.get() else { return };
+        if chat != c.current.get_untracked() {
+            return;
+        }
+        c.place.set(None);
+        match place {
+            ListPlace::Bottom => {
+                stick.set(true);
+                restoring.set_value(true);
+                // The list has just changed whole: no scroll since is the user's.
+                request_animation_frame(move || {
+                    if let Some(el) = list_ref.try_get_untracked().flatten() {
+                        last_top.try_set_value(Some(el.scroll_top()));
+                    }
+                    restore();
+                });
+            }
+            ListPlace::Top => {
+                stick.set(false);
+                request_animation_frame(move || {
+                    let Some(el) = list_ref.try_get_untracked().flatten() else {
+                        return;
+                    };
+                    el.set_scroll_top(0);
+                    last_top.try_set_value(Some(el.scroll_top()));
+                    keep.try_set_value(top_row(&el));
+                });
+            }
+            ListPlace::Day(ts) => {
+                stick.set(false);
+                place_day(ts);
+            }
+        }
     });
     // A message highlighted in this chat holds the list where it is; one in another chat does not.
     Effect::new(move |_| {
@@ -286,21 +380,32 @@ pub(super) fn MessageList() -> impl IntoView {
     // its top: a wheel turned up there moves nothing and sends no scroll event, and the loading
     // stopped for good. Checked after every change of the list and of the loading, once laid out
     // (after `restore`, which runs in an earlier frame callback), however the chat was opened.
+    // A stretch of history goes on below the same way: newer pages load while it is short or sits
+    // at its bottom.
     Effect::new(move |_| {
         let id = c.current.get();
         messages.track();
-        let busy = c.loading_older.with(|l| l.contains(&id)) || c.exhausted.with(|e| e.contains(&id));
+        let older = !(c.loading_older.with(|l| l.contains(&id)) || c.exhausted.with(|e| e.contains(&id)));
+        let newer = stretch.get() && !c.loading_newer.get() && c.jumping.with(Option::is_none);
         // Before the latest page comes, the list has nothing to go on from.
-        if busy || !c.live || !ops::history_loaded(&id) {
+        if !(older || newer) || !c.live || !ops::history_loaded(&id) {
             return;
         }
         request_animation_frame(move || {
             let Some(el) = list_ref.try_get_untracked().flatten() else {
                 return;
             };
+            if c.current.get_untracked() != id {
+                return;
+            }
+            let short = el.scroll_height() <= el.client_height();
             let at_top = el.scroll_top() < NEAR_TOP && stick.try_get_untracked() == Some(false);
-            if c.current.get_untracked() == id && (el.scroll_height() <= el.client_height() || at_top) {
+            if older && (short || at_top) {
                 ops::load_older(c);
+            }
+            let at_bottom = el.scroll_height() - el.scroll_top() - el.client_height() < NEAR_TOP;
+            if newer && (short || at_bottom) {
+                ops::load_newer(c);
             }
         });
     });
@@ -432,12 +537,14 @@ pub(super) fn MessageList() -> impl IntoView {
         let last = last_top.get_value();
         last_top.set_value(Some(top));
         let up = last.is_some_and(|last| top < last);
+        let down = last.is_some_and(|last| top > last);
         // Near the bottom the list follows new messages. A step up lets go of it at once: in a
         // short chat the top is near the bottom too, and the list must not snap back down as an
         // older page comes. Right at the bottom it holds on, as when the last message goes away.
+        // The bottom of a stretch of history is not where new messages come.
         let below = el.scroll_height() - top - el.client_height();
         if placed.get_value() != Some(top) {
-            stick.set(below < 2 || (!up && below < 120));
+            stick.set(!stretch.get_untracked() && (below < 2 || (!up && below < 120)));
         }
         placed.set_value(None);
         if restoring.get_value() {
@@ -449,26 +556,43 @@ pub(super) fn MessageList() -> impl IntoView {
         }
         keep.set_value(top_row(&el));
         // Older messages load as the user scrolls up near the top. Not when the list moves by itself:
-        // another chat is shorter or it goes to the bottom.
+        // another chat is shorter or it goes to the bottom. Newer ones of a stretch of history, as
+        // the user scrolls down near its bottom.
         if up && top < NEAR_TOP {
             ops::load_older(c);
         }
+        if down && below < NEAR_TOP && stretch.get_untracked() {
+            ops::load_newer(c);
+        }
     };
     view! {
-        <div class="messages chat-feed" node_ref=list_ref on:scroll=on_scroll>
-            {move || {
-                let id = c.current.get();
-                let done = !c.live || c.exhausted.with(|e| e.contains(&id));
-                if done {
-                    view! { <ChannelIntro/> }.into_any()
-                } else if c.loading_older.with(|l| l.contains(&id)) {
-                    view! { <div class="loading-older"><div class="spinner small"></div></div> }.into_any()
+        <div class="feed-wrap">
+            <div class="messages chat-feed" class:detached=stretch node_ref=list_ref on:scroll=on_scroll>
+                {move || {
+                    let id = c.current.get();
+                    let done = !c.live || c.exhausted.with(|e| e.contains(&id));
+                    if done {
+                        view! { <ChannelIntro/> }.into_any()
+                    } else if c.loading_older.with(|l| l.contains(&id)) {
+                        view! { <div class="loading-older"><div class="spinner small"></div></div> }.into_any()
+                    } else {
+                        view! { <div class="loading-older"></div> }.into_any()
+                    }
+                }}
+                <Feed messages=messages/>
+                // A message being sent goes with the latest ones, not below a stretch of history.
+                {move || if stretch.get() {
+                    view! {
+                        <div class="loading-older">
+                            <Show when=move || c.loading_newer.get()><div class="spinner small"></div></Show>
+                        </div>
+                    }
+                    .into_any()
                 } else {
-                    view! { <div class="loading-older"></div> }.into_any()
-                }
-            }}
-            <Feed messages=messages/>
-            <Outbox/>
+                    view! { <Outbox/> }.into_any()
+                }}
+            </div>
+            <JumpBar stretch=stretch/>
         </div>
     }
 }
@@ -498,6 +622,29 @@ fn top_row(list: &web_sys::Element) -> Option<(Timestamp, f64)> {
     let el = row(lo)?;
     let ts = el.get_attribute("data-ts")?.parse().ok()?;
     Some((ts, el.get_bounding_client_rect().top() - edge))
+}
+
+/// The time of the first message of the list from time `ts` on.
+fn first_row_from(list: &web_sys::Element, ts: Timestamp) -> Option<Timestamp> {
+    let rows = list.query_selector_all(".msg[data-ts]").ok()?;
+    let row_ts = |i| -> Option<Timestamp> {
+        rows.item(i)
+            .and_then(|n| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(n).ok())?
+            .get_attribute("data-ts")?
+            .parse()
+            .ok()
+    };
+    // The rows go down the list in time order.
+    let (mut lo, mut hi) = (0, rows.length());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if row_ts(mid)? < ts {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    row_ts(lo)
 }
 
 /// How far below the top edge of the list's view the message `ts` starts.
@@ -982,11 +1129,28 @@ fn SystemRow(msg: Message) -> impl IntoView {
     .into_any()
 }
 
+/// The line of a day in the feed. Its pill opens "Jump to…", as in Slack (see `dates.rs`).
 #[component]
 fn DayDivider(ts: Timestamp) -> impl IntoView {
+    let c = ctx();
+    let open = move || {
+        c.ctx_menu
+            .with(|m| matches!(m, Some(CtxMenu { target: CtxTarget::DayJump(t), .. }) if *t == ts))
+    };
     view! {
         <div class="day-divider">
-            <span class="day-pill">{time::day_label(ts)}</span>
+            <button class="day-pill" class:open=open title=tr().jump_date_title
+                on:mousedown=|e| e.stop_propagation()
+                on:click=move |e| {
+                    if open() {
+                        close_menus(c);
+                    } else {
+                        open_menu_below_center(c, &e, CtxTarget::DayJump(ts));
+                    }
+                }>
+                <span>{time::day_label(ts)}</span>
+                <Icon icon=I::ChevronDown size=14/>
+            </button>
         </div>
     }
 }

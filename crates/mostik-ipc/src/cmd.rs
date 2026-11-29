@@ -34,12 +34,16 @@ pub const ARGS: &str = "args";
 
 // History and threads.
 
-/// A history page of a chat or thread: the latest messages before `before` (exclusive).
+/// A history page of a chat or thread: the latest messages before `before` (exclusive), or with
+/// `after` the first ones after it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryArgs {
     pub chat_id: ChatId,
     pub before: Option<Timestamp>,
+    /// The first messages after this time (exclusive) instead, behind the last one at or before
+    /// it: a page going towards the present, from a date jumped to. `before` is not looked at.
+    pub after: Option<Timestamp>,
     /// The parent of the thread, for a thread page.
     pub thread: Option<Timestamp>,
     /// How many records at most; `None` for the page size the app picks. One message is looked
@@ -758,6 +762,7 @@ mod tests {
             HistoryArgs {
                 chat_id: ChatId("c1".into()),
                 before: None,
+                after: None,
                 thread: None,
                 limit: None,
             }
@@ -842,10 +847,21 @@ mod tests {
             HistoryArgs {
                 chat_id: chat(),
                 before: Some(10),
+                after: None,
                 thread: None,
                 limit: Some(1),
             },
-            json!({ "chatId": "c1", "before": 10, "thread": null, "limit": 1 }),
+            json!({ "chatId": "c1", "before": 10, "after": null, "thread": null, "limit": 1 }),
+        );
+        pinned(
+            HistoryArgs {
+                chat_id: chat(),
+                before: None,
+                after: Some(10),
+                thread: None,
+                limit: None,
+            },
+            json!({ "chatId": "c1", "before": null, "after": 10, "thread": null, "limit": null }),
         );
         pinned(ChatArgs { chat_id: chat() }, json!({ "chatId": "c1" }));
         pinned(

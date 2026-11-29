@@ -631,17 +631,23 @@ pub struct HistoryData {
     pub alerts: BTreeMap<(String, Timestamp), Alert>,
 }
 
-/// The time of the oldest record of a `history` page. Deleted messages and service records count
-/// too: the feed leaves them out, but the next page must start before them.
-pub fn oldest_record(v: &Value) -> Option<Timestamp> {
-    v.pointer("/Chats/0/Messages")?
-        .as_array()?
-        .iter()
+/// The times of the records of a `history` page. Deleted messages and service records count
+/// too: the feed leaves them out, but the next page must start before (or after) them.
+pub fn record_times(v: &Value) -> Vec<Timestamp> {
+    v.pointer("/Chats/0/Messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
         .filter_map(|item| {
             let sm = item.get("ServerMessage").unwrap_or(item);
             n(sm, &["ServerMessageInfo", "Timestamp"]).or_else(|| n(sm, &["ClientMessage", "Plain", "Timestamp"]))
         })
-        .min()
+        .collect()
+}
+
+/// The time of the oldest record of a `history` page (see [`record_times`]).
+pub fn oldest_record(v: &Value) -> Option<Timestamp> {
+    record_times(v).into_iter().min()
 }
 
 /// Parses the response of the `history` WS method.

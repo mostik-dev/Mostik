@@ -81,7 +81,14 @@ until then Noto Sans is used.
   system one. A reply puts a bar over its chat's or thread's field (whom it answers, the quote or the
   start of the text, × and Escape cancel it); the sent reply shows the original above its text, and a
   click on it scrolls to the original.
-- The day separator is a centred pill that sticks to the top of the feed.
+- The day separator is a centred pill that sticks to the top of the feed. A click on it opens
+  "Jump to…", as in Slack: today, yesterday, a week or a month back, the very beginning, or a date
+  from a calendar (no days after today). The feed goes to the first message from that day on, the day
+  at the top. A date before the loaded history opens that part of the history with one page (Telemost's
+  `history` with `MaxTimestamp` and `Offset`, as the web client loads messages below a place), which
+  loads older pages above and newer ones below as it is scrolled and joins the latest messages when
+  it reaches them; until then "Jump to recent messages" floats over it, with the count of new messages,
+  and sending a message goes back to the latest ones too.
 - Read receipts, in the spirit of Slack: the time of a message underlines on hover and a second
   later its tip gives the date and time, "Nov 10th at 10:26:52 PM", with "(read)" after it for an
   own message someone has read (when and by how many is left out). None in "Notes", channels and

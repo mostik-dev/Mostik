@@ -27,12 +27,16 @@ pub enum Boot {
 pub struct HistoryPage {
     pub messages: Vec<Message>,
     pub users: Vec<User>,
-    /// The server may have older messages. Decided by the raw page: service records such as
-    /// joins are dropped by the parser, so fewer messages than asked does not mean the end.
+    /// The server may have older messages (newer ones for a page asked for with `after`).
+    /// Decided by the raw page: service records such as joins are dropped by the parser, so
+    /// fewer messages than asked does not mean the end.
     pub more: bool,
     /// The time of the oldest record of the page, deleted messages and service records included:
     /// the next page starts before it, or a run of deleted messages would be asked for again.
     pub oldest: Option<Timestamp>,
+    /// The time of the newest record of the page, counted the same way: a page asked for with
+    /// `after` is followed by the one after it.
+    pub newest: Option<Timestamp>,
     /// How far the others have read the chat (`LastSeenTsMcs`); 0 for a thread.
     pub peer_seen: Timestamp,
 }
@@ -351,6 +355,7 @@ mod tests {
                 users: vec![User::named(UserId("u1".into()), "Ann")],
                 more: true,
                 oldest: Some(90),
+                newest: Some(95),
                 peer_seen: 80,
             },
             json!({
@@ -359,7 +364,7 @@ mod tests {
                     "id": "u1", "display_name": "Ann", "title": null, "presence": "Offline",
                     "status": null, "availability": "Default", "is_robot": false, "avatar": null,
                 }],
-                "more": true, "oldest": 90, "peer_seen": 80,
+                "more": true, "oldest": 90, "newest": 95, "peer_seen": 80,
             }),
         );
         pinned(

@@ -47,6 +47,16 @@ pub struct Ctx {
     pub exhausted: RwSignal<HashSet<ChatId>>,
     /// Chats an older history page is being loaded for.
     pub loading_older: RwSignal<std::collections::HashSet<ChatId>>,
+    /// The stretch of history a jump to a date has opened in place of the latest messages.
+    pub detached: RwSignal<Option<Detached>>,
+    /// A newer page of the stretch is being loaded.
+    pub loading_newer: RwSignal<bool>,
+    /// The chat whose history a jump to a date is asking for.
+    pub jumping: RwSignal<Option<ChatId>>,
+    /// Where the message list of a chat is to scroll once it has what is asked for.
+    pub place: RwSignal<Option<(ChatId, ListPlace)>>,
+    /// "Jump to a specific date": the calendar, opened on the month of this time.
+    pub date_picker: RwSignal<Option<Timestamp>>,
     pub editing: RwSignal<Option<Message>>,
     /// Whether the edit was opened in the thread pane: a thread's parent shows both in the chat
     /// and on top of the pane, and only one of them opens the editor.
@@ -160,6 +170,27 @@ pub struct Ctx {
     pub voice_clock: RwSignal<f64>,
 }
 
+/// A stretch of a chat's history away from its latest messages, opened by a jump to a date (see
+/// `ops::jump_to_date`): the feed shows it alone, up to `to`, and loads newer pages below it until
+/// it meets the latest messages, or "Jump to recent" takes the feed back to them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detached {
+    pub chat: ChatId,
+    /// The newest record of the stretch: the next newer page goes on after it.
+    pub to: Timestamp,
+}
+
+/// Where the message list is to scroll.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ListPlace {
+    /// The top: the start of the chat.
+    Top,
+    /// The day of this message at the top of the view, as after a jump to a date in Slack.
+    Day(Timestamp),
+    /// The bottom, with the latest messages.
+    Bottom,
+}
+
 /// What the section name dialog does.
 #[derive(Clone, PartialEq)]
 pub enum FolderEdit {
@@ -230,6 +261,8 @@ pub enum CtxTarget {
     Organizations,
     /// "Add channels": create or browse.
     AddChannels,
+    /// "Jump to…": the menu of the day pill whose day starts with this message.
+    DayJump(Timestamp),
 }
 
 impl CtxMenu {

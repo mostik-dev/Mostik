@@ -2302,11 +2302,20 @@ impl Tr {
         }
     }
 
-    /// Above a text a plugin offers for the message field.
+    /// Above a text a plugin offers for the message field: always named as a plugin, so its name
+    /// cannot pass for the app's.
     pub fn plugin_offers(&self, plugin: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("{plugin} предлагает текст:"),
-            Lang::En => format!("{plugin} suggests:"),
+            Lang::Ru => format!("Плагин «{plugin}» предлагает текст:"),
+            Lang::En => format!("Plugin “{plugin}” suggests:"),
+        }
+    }
+
+    /// A plugin's notice: always named as a plugin's, never as the app's own.
+    pub fn plugin_notice(&self, plugin: &str, text: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Плагин «{plugin}»: {text}"),
+            Lang::En => format!("Plugin “{plugin}”: {text}"),
         }
     }
 }
@@ -2467,7 +2476,8 @@ mod tests {
         // A new event of the backend shows as it came.
         assert_eq!(EN.plugin_event("something_new"), "something_new");
         assert_eq!(EN.plugin_outcome("denied"), "denied");
-        assert_eq!(RU.plugin_offers("Echo"), "Echo предлагает текст:");
+        assert_eq!(RU.plugin_offers("Echo"), "Плагин «Echo» предлагает текст:");
+        assert_eq!(EN.plugin_notice("Echo", "done"), "Plugin “Echo”: done");
         assert_eq!(
             EN.plugin_is_off("Echo", "echo"),
             "Plugin Echo is off, so /echo did not run. To send the text as it is, start it with //"

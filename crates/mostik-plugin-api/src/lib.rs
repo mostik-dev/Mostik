@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 pub mod guest;
 mod text;
 
-pub use text::{cleaned, first_hidden, hidden, mixed_script_word, text_problem};
+pub use text::{cleaned, first_hidden, hidden, mixed_script_word, reserved_name, text_problem};
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
 /// a newer Mostik or a rebuild.
@@ -211,6 +211,12 @@ impl Manifest {
             return Err(format!("bad plugin id {:?}", self.id));
         }
         text_ok("name", &self.name, MAX_NAME, false)?;
+        if reserved_name(&self.name) {
+            return Err(format!(
+                "the name {:?} reads as Mostik's, Telemost's or the system's own",
+                self.name
+            ));
+        }
         text_ok("version", &self.version, MAX_VERSION, false)?;
         text_ok("description", &self.description, MAX_DESCRIPTION, true)?;
         let mut seen = self.permissions.clone();
@@ -473,6 +479,7 @@ mod tests {
             |m| m.id = "1abc".into(),
             |m| m.name = " ".into(),
             |m| m.name = "Hello\u{202E}olleH".into(),
+            |m| m.name = "Mostik".into(),
             |m| m.description = "line\nbreak".into(),
             |m| m.permissions = vec![Permission::Drafts],
             |m| m.permissions.push(Permission::Drafts),

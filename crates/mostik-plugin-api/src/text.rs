@@ -127,6 +127,54 @@ pub fn text_problem(s: &str, breaks: bool) -> Option<String> {
     mixed_script_word(s).map(|w| format!("a word of mixed scripts: {w:?}"))
 }
 
+/// Names a plugin may not take, nor anything that reads as one of them: whatever it shows would
+/// pass for the app's own or the service's.
+const RESERVED: [&str; 8] = [
+    "mostik",
+    "мостик",
+    "telemost",
+    "телемост",
+    "yandex",
+    "яндекс",
+    "system",
+    "система",
+];
+
+/// Whether a plugin's name reads as the app's, the service's or the system's: it has one of
+/// [`RESERVED`] in it after case, spaces, punctuation and look-alike letters and digits are
+/// set aside (`M0stik`, `Mоstik` with a Cyrillic `о`, `M o s t i k`).
+pub fn reserved_name(name: &str) -> bool {
+    let name = skeleton(name);
+    RESERVED.iter().any(|word| name.contains(&skeleton(word)))
+}
+
+/// `s` in lower case, letters and digits only, each look-alike as the Latin letter it looks like.
+fn skeleton(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| match c {
+            'а' | 'α' => 'a',
+            'в' | 'β' => 'b',
+            'с' | 'ϲ' => 'c',
+            'е' | 'ё' | 'ε' => 'e',
+            'н' | 'η' => 'h',
+            'і' | 'ї' | 'ι' | '1' | 'l' | '|' => 'i',
+            'к' | 'κ' => 'k',
+            'м' | 'μ' => 'm',
+            'о' | 'ο' | '0' => 'o',
+            'р' | 'ρ' => 'p',
+            'т' | 'τ' => 't',
+            'и' | 'υ' => 'u',
+            'у' | 'γ' => 'y',
+            'х' | 'χ' => 'x',
+            'ѕ' | '5' => 's',
+            'я' => 'r',
+            c => c,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +264,25 @@ mod tests {
         assert_eq!(mixed_script_word("Ελλάδα"), None);
         assert!(text_problem("Mostik\u{2029}", true).is_some());
         assert!(text_problem("Hello, мир", false).is_none());
+    }
+
+    #[test]
+    fn names_of_the_app_are_reserved() {
+        for name in [
+            "Mostik",
+            "mostik helper",
+            "M0stik",
+            "M\u{043E}stik",
+            "M o s t i k",
+            "Мостик",
+            "TELEMOST",
+            "Яндекс",
+            "System",
+        ] {
+            assert!(reserved_name(name), "{name}");
+        }
+        for name in ["Hello", "Spelling", "Орфография", "Most stickers"] {
+            assert!(!reserved_name(name), "{name}");
+        }
     }
 }

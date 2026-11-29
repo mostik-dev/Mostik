@@ -18,7 +18,7 @@ It answers with **effects**, and Mostik carries them out:
 | Effect | What happens |
 |---|---|
 | Draft | A text is offered above the message field. You insert it or dismiss it; nothing is sent. A link in it must show its address. |
-| Notice | A short notice with the plugin's name. |
+| Notice | A short notice, shown as the plugin's: «Plugin “Name”: …». |
 | Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you agree. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
 
 While it runs, a plugin may keep data in a small storage of its own and read the history of the
@@ -157,6 +157,8 @@ the suggestions, and refused if called anyway.
 ### Rules the manifest must follow
 
 - `id`: 3 to 64 lowercase letters, digits, `.` and `-`, starting with a letter (`org.example.hello`).
+- `name` does not read as Mostik's, Telemost's, Yandex's or the system's, in any case, spacing or
+  look-alike letters (`Mostik`, `M0stik`, `Мостик`, `System`).
 - Command names, action IDs and switch IDs: 1 to 32 lowercase letters, digits and `-`, starting
   with a letter. A `when` names a switch of the same manifest.
   A command name an enabled plugin already uses cannot be installed twice.

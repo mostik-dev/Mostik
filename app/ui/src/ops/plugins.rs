@@ -72,7 +72,7 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
                 },
             )
         }),
-        PluginEvent::Notice { plugin, text } => c.notice.set(Some(format!("{plugin}: {text}"))),
+        PluginEvent::Notice { plugin, text } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
     }
 }
 

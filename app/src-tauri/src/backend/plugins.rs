@@ -1194,7 +1194,11 @@ async fn run(
         Ok(effects) => effects,
         Err(e) => {
             audit(app, id, event, Some(&chat_id.0), "failed");
-            return Err(format!("{}: {e}", manifest.name));
+            return Err(t(
+                app,
+                format!("плагин «{}»: {e}", manifest.name),
+                format!("plugin “{}”: {e}", manifest.name),
+            ));
         }
     };
     audit(app, id, event, Some(&chat_id.0), "ok");

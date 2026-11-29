@@ -122,6 +122,11 @@ struct Record {
     /// name no one. New when its data go: at sign-out, and an update without them.
     #[serde(default)]
     chat_key: String,
+    /// HMAC of the record with the key in the password store (`store::plugins_key`): a record
+    /// written by anything but Mostik does not verify, and its plugin stays off until the user
+    /// approves it again.
+    #[serde(default)]
+    mac: String,
 }
 
 struct Entry {
@@ -159,6 +164,9 @@ struct Inner {
     switches: BTreeMap<String, VecDeque<Instant>>,
     /// The last approval number given: numbers only grow, also past a removed plugin's.
     last_install: u64,
+    /// Plugins whose records did not verify (see [`Record::mac`]): they are never signed again
+    /// as they are, only once the user approves them anew.
+    unverified: std::collections::BTreeSet<String>,
     /// Why the registry could not be read; it stays as it is, not written over.
     problem: Option<String>,
     /// The session whose account the plugins' data were checked to be of (see `note_account`):
@@ -373,7 +381,34 @@ struct RegistryFile {
 }
 
 fn save_registry(app: &AppHandle, inner: &Inner) -> Result<(), String> {
-    save_records(app, inner.plugins.iter().map(|e| e.record.clone()).collect())
+    save_records(
+        app,
+        inner,
+        inner.plugins.iter().map(|e| e.record.clone()).collect(),
+        None,
+    )
+}
+
+/// The HMAC of `record` (its `mac` left out) with `key`.
+fn record_mac(key: &str, record: &Record) -> String {
+    use hmac::{Hmac, Mac};
+    let unsigned = Record {
+        mac: String::new(),
+        ..record.clone()
+    };
+    let (Ok(bytes), Ok(mut mac)) = (
+        serde_json::to_vec(&unsigned),
+        Hmac::<Sha256>::new_from_slice(key.as_bytes()),
+    ) else {
+        return String::new();
+    };
+    mac.update(&bytes);
+    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `record` is as Mostik signed it. Without the password store nothing is checked.
+fn verified(key: Option<&str>, record: &Record) -> bool {
+    key.is_none_or(|key| !record.mac.is_empty() && record.mac == record_mac(key, record))
 }
 
 /// The registry's records with `record` in place of plugin `id`'s (or after them, for a new one).
@@ -391,7 +426,23 @@ fn records_with(inner: &Inner, id: &str, record: Record) -> Vec<Record> {
 /// Writes `records` as the registry. A change that gives something is written before it is made
 /// in memory: if the write fails, nothing was given. (Turning off is done in memory first: it
 /// takes effect now, whatever the disk says.)
-fn save_records(app: &AppHandle, records: Vec<Record>) -> Result<(), String> {
+fn save_records(
+    app: &AppHandle,
+    inner: &Inner,
+    mut records: Vec<Record>,
+    approved: Option<&str>,
+) -> Result<(), String> {
+    // Each record signed, but the ones that did not verify: they keep the signature they came
+    // with, so writing them again does not make them Mostik's. The one the user `approved` just
+    // now is signed whatever it was.
+    let key = crate::store::plugins_key();
+    for r in &mut records {
+        if let Some(key) = &key
+            && (!inner.unverified.contains(&r.id) || approved == Some(r.id.as_str()))
+        {
+            r.mac = record_mac(key, r);
+        }
+    }
     let file = RegistryFile {
         version: REGISTRY_VERSION,
         plugins: records,
@@ -455,10 +506,25 @@ async fn ensure_loaded(app: &AppHandle) {
                 Err(e) => (vec![], Some(format!("{}: {e}", path.display()))),
             },
         };
+        let key = crate::store::plugins_key();
+        if key.is_none() {
+            eprintln!("plugins: no password store, the registry's records are not checked");
+        }
         let entries = records
             .into_iter()
-            .map(|record| {
+            .map(|mut record| {
                 migrate_dir(&dir, &record.id);
+                if !verified(key.as_deref(), &record) {
+                    record.enabled = false;
+                    return Entry {
+                        record,
+                        plugin: None,
+                        problem: Some(
+                            "the record of this plugin was changed outside Mostik: turn it on to approve it again"
+                                .into(),
+                        ),
+                    };
+                }
                 if safe_mode {
                     Entry {
                         record,
@@ -476,7 +542,38 @@ async fn ensure_loaded(app: &AppHandle) {
     let (entries, problem) = loaded.unwrap_or_else(|e| (vec![], Some(e.to_string())));
     let mut inner = lock(&plugins.inner);
     if !inner.loaded {
+        inner.unverified = entries
+            .iter()
+            .filter(|e| {
+                e.problem
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("the record of this plugin was changed"))
+            })
+            .map(|e| e.record.id.clone())
+            .collect();
         inner.plugins = entries;
+        // Two enabled plugins with the same command (a registry written outside Mostik): the
+        // later one stays off, so a command always goes to the plugin approved for it.
+        for i in 1..inner.plugins.len() {
+            let clash = inner.plugins[i].plugin.as_ref().is_some_and(|p| {
+                inner.plugins[..i]
+                    .iter()
+                    .filter(|e| e.record.enabled)
+                    .filter_map(|e| e.plugin.as_ref())
+                    .any(|q| {
+                        q.manifest
+                            .commands
+                            .iter()
+                            .any(|c| p.manifest.commands.iter().any(|d| d.name == c.name))
+                    })
+            });
+            if clash {
+                let e = &mut inner.plugins[i];
+                e.record.enabled = false;
+                e.plugin = None;
+                e.problem = Some("another plugin has one of its commands".into());
+            }
+        }
         inner.problem = problem;
         inner.loaded = true;
         inner.last_install = inner.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
@@ -867,8 +964,18 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
             let Ok(mut records) = parse_registry(&bytes) else {
                 return false;
             };
+            // Only records that verify get a new key and a new signature: one written by something
+            // else stays as it came.
+            let key = crate::store::plugins_key();
             for r in &mut records {
-                r.chat_key = new_chat_key();
+                match &key {
+                    Some(key) if verified(Some(key), r) => {
+                        r.chat_key = new_chat_key();
+                        r.mac = record_mac(key, r);
+                    }
+                    Some(_) => {}
+                    None => r.chat_key = new_chat_key(),
+                }
             }
             let file = RegistryFile {
                 version: REGISTRY_VERSION,
@@ -1153,6 +1260,17 @@ fn short(s: &str, max: usize) -> String {
 }
 
 /// The command name of another enabled plugin that `m` would take over, if any.
+/// The name of another installed plugin that reads as `m`'s: two plugins one cannot tell apart in
+/// the windows, the offers and the notices.
+fn name_clash(inner: &Inner, m: &Manifest) -> Option<String> {
+    inner
+        .plugins
+        .iter()
+        .filter(|e| e.record.id != m.id)
+        .find(|e| mostik_plugin_api::names_alike(&e.record.name, &m.name))
+        .map(|e| e.record.name.clone())
+}
+
 fn command_clash(inner: &Inner, m: &Manifest) -> Option<String> {
     inner
         .plugins
@@ -1177,7 +1295,8 @@ fn load_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
             "Плагин собран для старой версии Мостика: его нужно пересобрать".into(),
             "The plugin is built for an older version of Mostik and needs a rebuild".into(),
         ),
-        e => e.to_string(),
+        // The words of an error may come from the module (an import's name): on one line, short.
+        e => mostik_plugin_api::cleaned(&e.to_string(), false, 300),
     }
 }
 
@@ -1194,7 +1313,8 @@ fn run_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
             "плагин сделал слишком много работы".into(),
             "the plugin did too much work".into(),
         ),
-        e => e.to_string(),
+        // The words of an error may come from the module (an import's name): on one line, short.
+        e => mostik_plugin_api::cleaned(&e.to_string(), false, 300),
     }
 }
 
@@ -1317,6 +1437,13 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
                 &app,
                 format!("Команду /{clash} уже выполняет другой плагин"),
                 format!("Another plugin already runs /{clash}"),
+            ));
+        }
+        if let Some(other) = name_clash(&inner, &m) {
+            return Err(t(
+                &app,
+                format!("Уже установлен плагин с таким же именем: «{other}»"),
+                format!("A plugin of the same name is installed: “{other}”"),
             ));
         }
         inner.entry(&m.id).map(|e| e.record.clone())
@@ -1447,8 +1574,9 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             Some(old) if keep_data && !old.chat_key.is_empty() => old.chat_key.clone(),
             _ => new_chat_key(),
         },
+        mac: String::new(),
     };
-    if let Err(e) = save_records(&app, records_with(&inner, &m.id, record.clone())) {
+    if let Err(e) = save_records(&app, &inner, records_with(&inner, &m.id, record.clone()), Some(&m.id)) {
         let _ = std::fs::remove_file(&staged);
         put_back();
         return Err(e);
@@ -1464,6 +1592,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     }
     inner.plugins.retain(|e| e.record.id != m.id);
     inner.grants.remove(&m.id);
+    inner.unverified.remove(&m.id);
     inner.plugins.push(Entry {
         record,
         plugin: Some(plugin),
@@ -1680,7 +1809,10 @@ pub async fn set_plugin_enabled(
         let e = inner.entry(&id).ok_or("no such plugin")?;
         (e.plugin.clone(), e.problem.clone(), e.record.clone())
     };
-    if let Some(problem) = problem {
+    // A record that did not verify is approved again here, from its module; any other problem
+    // stands.
+    let unverified = lock(&state.plugins.inner).unverified.contains(&id);
+    if let Some(problem) = problem.filter(|_| !unverified) {
         return Err(problem);
     }
     // A plugin that is off is not loaded: its module is checked against the approved hash and
@@ -1706,7 +1838,20 @@ pub async fn set_plugin_enabled(
             }
         }
     };
-    let clash = command_clash(&lock(&state.plugins.inner), &plugin.manifest);
+    let (clash, same_name) = {
+        let inner = lock(&state.plugins.inner);
+        (
+            command_clash(&inner, &plugin.manifest),
+            name_clash(&inner, &plugin.manifest),
+        )
+    };
+    if let Some(other) = same_name {
+        return Err(t(
+            &app,
+            format!("Уже установлен плагин с таким же именем: «{other}»"),
+            format!("A plugin of the same name is installed: “{other}”"),
+        ));
+    }
     if let Some(clash) = clash {
         return Err(t(
             &app,
@@ -1742,7 +1887,8 @@ pub async fn set_plugin_enabled(
     approve(&mut record, &plugin.manifest);
     record.enabled = true;
     record.install = install;
-    save_records(&app, records_with(&inner, &id, record.clone()))?;
+    save_records(&app, &inner, records_with(&inner, &id, record.clone()), Some(&id))?;
+    inner.unverified.remove(&id);
     if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
         e.record = record;
         e.plugin = Some(plugin);
@@ -1786,7 +1932,7 @@ pub async fn set_plugin_setting(
         return Err("no such plugin".into());
     };
     let before = record.settings.insert(setting, on);
-    save_records(&app, records_with(&inner, &id, record.clone()))?;
+    save_records(&app, &inner, records_with(&inner, &id, record.clone()), None)?;
     if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
         e.record = record;
     }
@@ -1830,8 +1976,9 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
             .filter(|e| e.record.id != id)
             .map(|e| e.record.clone())
             .collect();
-        save_records(&app, records)?;
+        save_records(&app, &inner, records, None)?;
         inner.plugins.retain(|e| e.record.id != id);
+        inner.unverified.remove(&id);
         inner.grants.remove(&id);
         inner.runs.remove(&id);
         inner.links.remove(&id);
@@ -2531,7 +2678,11 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
             link.url
         ),
     );
-    let ok = t(app, "Открыть".into(), "Open".into());
+    // "Do not open" first, where Enter and the default button are: the plugin chooses when the
+    // window comes, and a key the user meant for the field must not open the link. Closing the
+    // window does not open it either.
+    let keep = t(app, "Не открывать".into(), "Do not open".into());
+    let open = t(app, "Открыть".into(), "Open".into());
     // One window of the plugins at a time: a click meant for one never lands on another.
     let state = app.state::<AppState>();
     let _one = state.plugins.lifecycle.lock().await;
@@ -2539,7 +2690,7 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
         audit_in(app, generation, id, "open_link", None, "denied");
         return;
     }
-    if !confirm(app, title, message, ok).await {
+    if choose(app, title, message, keep, open).await != Choice::Second {
         audit_in(app, generation, id, "open_link", None, "cancelled");
         return;
     }
@@ -2972,6 +3123,7 @@ mod tests {
             publisher: None,
             install: 1,
             chat_key: String::new(),
+            mac: String::new(),
         };
         let ok = load_entry(&runtime, &dir, approved.clone());
         assert!(ok.record.enabled && ok.problem.is_none());
@@ -3021,6 +3173,43 @@ mod tests {
         assert_eq!(legacy_dir(&base, "../x"), None);
         assert_eq!(legacy_dir(&base, "Hello"), None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_record_verifies_only_as_signed() {
+        let key = new_chat_key();
+        let record: Record = serde_json::from_str(
+            r#"{"id":"org.example.x","sha256":"00","permissions":["commands"],"enabled":true,"installedMs":1}"#,
+        )
+        .unwrap();
+        // Unsigned: not Mostik's.
+        assert!(!verified(Some(&key), &record));
+        let signed = Record {
+            mac: record_mac(&key, &record),
+            ..record.clone()
+        };
+        assert!(verified(Some(&key), &signed));
+        // Any change written by something else (a hash, a permission, the publisher) does not verify.
+        for changed in [
+            Record {
+                sha256: "11".into(),
+                ..signed.clone()
+            },
+            Record {
+                permissions: vec![Permission::ReadChats],
+                ..signed.clone()
+            },
+            Record {
+                publisher: None,
+                enabled: false,
+                ..signed.clone()
+            },
+        ] {
+            assert!(changed == signed || !verified(Some(&key), &changed));
+        }
+        assert!(!verified(Some(&new_chat_key()), &signed));
+        // Without the password store nothing is checked.
+        assert!(verified(None, &record));
     }
 
     #[test]

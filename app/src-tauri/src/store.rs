@@ -46,6 +46,30 @@ pub fn delete() -> Result<(), String> {
     delete_parts(&service(), 0)
 }
 
+/// The key the plugins' registry is signed with (hex), kept in the password store beside the
+/// session: whoever can write the app's data directory cannot, without it, approve a plugin by
+/// editing the registry. Made on first use. `None` when the password store cannot be had.
+pub fn plugins_key() -> Option<String> {
+    let entry = keyring::Entry::new(&service(), PLUGINS_KEY).ok()?;
+    match entry.get_password() {
+        Ok(key) if key.len() == 64 => Some(key),
+        Ok(_) | Err(keyring::Error::NoEntry) => {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).ok()?;
+            let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            entry.set_password(&key).ok()?;
+            Some(key)
+        }
+        Err(e) => {
+            eprintln!("password store: the plugins' key: {e}");
+            None
+        }
+    }
+}
+
+/// The name of the plugins' key in the password store.
+const PLUGINS_KEY: &str = "plugins-registry";
+
 fn entry(service: &str, part: usize) -> keyring::Result<keyring::Entry> {
     if part == 0 {
         keyring::Entry::new(service, ACCOUNT)

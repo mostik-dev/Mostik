@@ -20,7 +20,7 @@ It answers with **effects**, and Mostik carries them out:
 |---|---|
 | Draft | A text is offered above the message field, with the plugin's name and its length. You insert it or dismiss it; nothing is sent. A link in it must show its address. Inserted at the start of an empty field, a text that begins with `/` gets a second one, so it goes as text and never runs a command. The offer goes when the plugin is turned off, removed or updated. |
 | Notice | A short notice, shown as the plugin's: «Plugin “Name”: …». |
-| Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you agree. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
+| Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you press "Open": "Do not open" comes first and is the default, and closing the window opens nothing. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
 
 While it runs, a plugin may keep data in a small storage of its own and read the history of the
 chats you granted it.
@@ -45,7 +45,9 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you.
 - **Pinned module.** Mostik keeps the SHA-256 of the module you approved and checks it before any
-  of the module's code runs. A module changed on disk stays off and is not started; install the
+  of the module's code runs. The record of what you approved is signed with a key in the system's
+  password store: a record changed by anything but Mostik leaves its plugin off until you turn it
+  on and approve it again. Two plugins may not have names that read alike. A module changed on disk stays off and is not started; install the
   plugin again. One that asks for other permissions stays off until you approve it again.
 - **Publisher.** A plugin may be signed with its publisher's [minisign](https://jedisct1.github.io/minisign/)
   key. The approval window says whether it is and shows the key's fingerprint (a hash of the key
@@ -74,8 +76,8 @@ command or menu item may be there only while its switch is on. A switch gives no
   writes have a quota of their own, apart from its commands, offers and notices). It is shown only
   while the account it is of is signed in.
 - **Chat IDs of its own.** A plugin sees a chat by an ID made for it (a keyed hash of Telemost's),
-  so it never learns Telemost's IDs, which name the people of a direct chat, and two plugins cannot
-  match their chats. The IDs stay while the plugin keeps its data and change at sign-out.
+  so it never learns Telemost's IDs, which name the people of a direct chat. (Titles and the time of
+  messages are the same for every plugin: two plugins that read the same chat can still tell so.) The IDs stay while the plugin keeps its data and change at sign-out.
 - **Off switch.** "Turn off all plugins" in Preferences, or start Mostik with `--safe-mode` (or
   `MOSTIK_NO_PLUGINS=1`): no plugin loads.
 
@@ -234,7 +236,16 @@ the suggestions, and refused if called anyway.
   and a title in quotes hides a text. Write the address itself.
 - A link to open is `http` or `https` with a named host outside the user's machine and network:
   no IP address in any notation, `localhost`, single-label name or suffix such as `.local`,
-  `.internal`, `.lan`; no user name or password; no host label mixing Latin, Cyrillic and Greek.
+  `.internal`, `.lan`, no name of a service that leads back to an address it spells (`nip.io`,
+  `sslip.io`, `localtest.me`, `lvh.me`…); no user name or password; no host label mixing Latin,
+  Cyrillic and Greek. A name its owner points at a private address cannot be told before it is
+  opened: Mostik does not look names up before you agree, the lookup itself would carry them out.
+- A draft is what you may send to other people, so it is held to more: its punctuation and
+  symbols are ASCII, the usual typographic ones (`«»„“”‘’—–…№•·°±×÷≈≠≤≥€₽£¥`) or emoji; no
+  IPA or other Latin letters drawn like plain ones; a word made only of letters Latin and Cyrillic
+  share (`а`, `о`, `OK`) is written in the script most of the draft is in. What no check can see
+  stays possible: a plugin with `read_chats` and `drafts` can still choose words and their order.
+  Read a draft before you send it.
 
 ### The contract underneath
 

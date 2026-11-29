@@ -35,10 +35,11 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Fresh instance per call.** Nothing survives a call except the plugin's storage. Each call has
   3 seconds of its own work (fuel is given in slices and the clock checked between them, so a
   looping plugin stops on time whatever its instructions), 32 MB of memory and at most 64 host
-  calls; the time host calls wait (a history read) moves the 3 seconds by 20 at most. Copying
+  calls; the time history reads wait for Telemost moves the 3 seconds, by 20 at most. Copying
   and filling memory cost a unit of fuel per 8 bytes, and growing memory past 32 MB answers -1.
-  A module may declare at most 50 000 functions, 10 000 globals, 100 000 data segments, one
-  table and one memory. Two plugin calls run at a time at most, and a plugin called again while
+  A module may declare at most 50 000 functions, 10 000 globals, 10 000 exports, 100 000 data
+  segments, 50 000 locals in a function, one table and one memory; its start function gets 20
+  million units of fuel. Two plugin calls run at a time at most, and a plugin called again while
   it runs is refused.
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you.
@@ -49,7 +50,8 @@ command or menu item may be there only while its switch is on. A switch gives no
   key. The approval window says whether it is and shows the key's fingerprint (a hash of the key
   itself, not minisign's key ID, which any key may carry). Once a signed plugin is installed,
   only a module signed by the same key replaces it; another one has to wait until you remove the
-  installed plugin (with its data).
+  installed plugin (with its data). A `.minisig` next to a module that names no key does not
+  install: it is not the plugin that was signed.
 - **Bound to your approval.** A run, a chat grant and what a run brings back (drafts, notices,
   links, storage writes) count only while the plugin keeps the approval they began under: turning
   it off and on, updating or removing it ends them.
@@ -71,7 +73,11 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Off switch.** "Turn off all plugins" in Preferences, or start Mostik with `--safe-mode` (or
   `MOSTIK_NO_PLUGINS=1`): no plugin loads.
 
-Sign-out removes the plugins' storage and log; the plugins stay installed.
+Sign-out removes the plugins' storage and log; the plugins stay installed. So does signing in with
+another account than the one they are of (after a session expired, say).
+
+A plugin that is off is not loaded: Mostik only checks its module's hash at start, and loads it
+when you turn it on.
 
 ## Permissions
 
@@ -208,8 +214,9 @@ the suggestions, and refused if called anyway.
   control, format or invisible characters (zero-width characters, variation selectors, soft
   hyphens, fillers, line and paragraph separators, spaces other than the plain one, private use),
   except a zero-width joiner between two emoji and `U+FE0F` right after an emoji, at most 32 of
-  them in a text. No combining mark on a Latin letter, and on a Cyrillic one only the stress mark
-  (`U+0301`), once: those letters are written without them. No word mixes Latin, Cyrillic, Greek,
+  them in a text. A combining mark sits on a letter, at most three on one; none on a Latin letter,
+  and on a Cyrillic one only the stress mark (`U+0301`), once: those letters are written without
+  them. No word mixes Latin, Cyrillic, Greek,
   Armenian, Georgian, Cherokee, Coptic, fullwidth or mathematical letters. Names, titles, descriptions and notices are one line; a
   draft may have line breaks and tabs, and loses the spaces at the ends of its lines.
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply; a draft up to 4000 characters, a notice

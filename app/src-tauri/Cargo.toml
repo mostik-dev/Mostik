@@ -88,9 +88,12 @@ windows = { version = "0.62", features = [
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSUserDefaults", "NSValue"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# fd setup for the DevTools pipe of the call browser; close-on-exec flags before the restart after an update.
+[target.'cfg(unix)'.dependencies]
+# fd setup for the DevTools pipe of the call browser; close-on-exec flags before the restart after an
+# update (Linux); plugin files opened without blocking on a pipe or following a link (see plugins.rs).
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 # Same version as wry uses: needed to customise the WebKitGTK context menu.
 webkit2gtk = "=2.0.2"
 # Same version as tao uses: the clipboard for the call link (see clipboard.rs).

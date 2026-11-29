@@ -381,6 +381,14 @@ fn main() {
             if !instance::claim(app.handle()) {
                 std::process::exit(0);
             }
+            // The release checks stand in for the backend by emitting its events from the page
+            // (debug builds only): a release page may only listen.
+            #[cfg(debug_assertions)]
+            app.add_capability(
+                tauri::ipc::CapabilityBuilder::new("debug-emit")
+                    .window("main")
+                    .permission("core:event:allow-emit"),
+            )?;
             create_main_window(app.handle())?;
             // Before anything can notify: clicks are reported only for notifications shown
             // after a handler exists.
@@ -506,11 +514,11 @@ mod tests {
 
     /// Tauri knows a command by the name of its function, which the compiler cannot match with
     /// the `Command` types the UI calls: the handler must register exactly [`cmd::ALL`].
-    /// The main window may call exactly the app's commands and use its own events: the
+    /// The main window may call exactly the app's commands and listen to their events: the
     /// `app-commands` permission set lists an `allow-` permission for every command of
-    /// [`cmd::ALL`] and nothing else, and the capability grants nothing more. (Emitting reaches
-    /// only the page's own listeners: the backend listens to none, and the release checks use it
-    /// to stand in for the backend.)
+    /// [`cmd::ALL`] and nothing else, and the capability grants nothing more. (A debug build lets
+    /// the page emit events too, for the release checks to stand in for the backend; a release
+    /// page cannot forge the backend's news of plugins, files or messages.)
     #[test]
     fn the_main_window_gets_only_the_app_commands() {
         let set = include_str!("../permissions/app-commands.toml");
@@ -526,12 +534,7 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert_eq!(
             capability["permissions"],
-            serde_json::json!([
-                "core:event:allow-listen",
-                "core:event:allow-unlisten",
-                "core:event:allow-emit",
-                "app-commands"
-            ])
+            serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten", "app-commands"])
         );
     }
 

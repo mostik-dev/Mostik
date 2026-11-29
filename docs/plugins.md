@@ -96,7 +96,9 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Off switch.** "Turn off all plugins" in Preferences, or start Mostik with `--safe-mode` (or
   `MOSTIK_NO_PLUGINS=1`): no plugin loads. Turning off holds after a restart even when the list of
   plugins cannot be written (the password store refuses): it is noted beside the list, and only
-  if that fails too does Mostik say the plugins are off until it is closed.
+  if that fails too does Mostik say the plugins are off until it is closed. That note is a file
+  of its own until the list is written again (at the next start with the password store): what
+  removes it, or puts back a copy of the data directory without it, turns them on again.
 
 Sign-out removes the plugins' storage and log; the plugins stay installed. A second Mostik started
 with the same data (macOS lets one start from a terminal) keeps its plugins off. So does signing in with

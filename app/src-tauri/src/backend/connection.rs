@@ -205,6 +205,8 @@ pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result
 /// player, the incoming ring, the files the user allowed for sending and saving, the people
 /// fetched and the chats plugins were allowed to read.
 async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
+    // The plugins' grants first, before anything is waited for.
+    super::plugins::end_session(state);
     super::voice::forget();
     let live = state.live.lock().await.take();
     // It waits for the call browser to go: not on an async worker.

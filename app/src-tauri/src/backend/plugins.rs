@@ -636,13 +636,16 @@ fn save_records(
     // before is made now), then learns the new signature before the file has it (a crash between
     // leaves the old file, which it knows), and keeps it as the only one once the file is written:
     // then no older copy of the registry verifies. If it will not learn them, nothing is written.
+    // Not when another Mostik may have the plugins now (the lock file was replaced): checked
+    // before the password store is asked, and again after its answer, which may take long.
+    let held = || dir(app).is_ok_and(|d| plugins_still_held(&d));
+    if !held() {
+        return Err("another Mostik may run with this data directory: the plugins do not change here".into());
+    }
     if let Some(current) = inner.current.as_ref().filter(|_| !inner.current_committed) {
         crate::store::set_plugins_mark(&inner.place, false, Some(current))?;
     }
-    // Not when another Mostik may have the plugins now (the lock file was replaced).
-    if !plugins_still_held(&dir(app)?) {
-        return Err("another Mostik may run with this data directory: the plugins do not change here".into());
-    }
+
     // A pending signature of a write given up on is forgotten (once the store gets to it): with
     // no registry yet, it would make the next start take the missing file for one removed.
     let given_up = |e: String| {
@@ -651,6 +654,11 @@ fn save_records(
     };
     crate::store::set_plugins_mark(&inner.place, true, Some(&mac)).map_err(given_up)?;
     let base = dir(app).map_err(given_up)?;
+    if !held() {
+        return Err(given_up(
+            "another Mostik may run with this data directory: the plugins do not change here".into(),
+        ));
+    }
     write_atomic(&base.join(REGISTRY), &json).map_err(given_up)?;
     inner.current = Some(mac.clone());
     inner.current_committed = false;
@@ -1292,6 +1300,11 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
         }
     };
     let Ok(mut file) = file else { return };
+    // Past what is read back (its trimming failed: held open on Windows, say), nothing more is
+    // added: the log does not grow without end.
+    if file.metadata().is_ok_and(|m| m.len() > MAX_AUDIT_BYTES as u64) {
+        return;
+    }
     let _ = writeln!(file, "{line}");
     let long = file.metadata().is_ok_and(|m| m.len() > AUDIT_TRIM_BYTES);
     // Closed before it is replaced: Windows does not rename over a file open for writing.
@@ -3198,6 +3211,8 @@ pub async fn run_plugin_command(
     let PluginCommandArgs { chat_id, thread, text } = args;
     refuse_in_safe_mode(&app)?;
     let generation = state.session.current();
+    // The account the command was typed under (see `same_account`).
+    let me = connected_as(&state).await;
     ensure_loaded(&app).await;
     known_chat(&state, &chat_id).await?;
     let (name, rest) = parse_command(&text).ok_or("not a command")?;
@@ -3219,6 +3234,7 @@ pub async fn run_plugin_command(
     };
     let (id, on, install) =
         owner.ok_or_else(|| t(&app, format!("Нет команды /{name}"), format!("No command /{name}")))?;
+    same_account(&app, &state, me).await?;
     if !on {
         return Err(t(
             &app,
@@ -3236,6 +3252,25 @@ pub async fn run_plugin_command(
         chat,
     };
     run(&app, &id, install, call, "command", &chat_id, thread, generation).await
+}
+
+/// The account connected now, by its ID, when there is a connection.
+async fn connected_as(state: &AppState) -> Option<String> {
+    live(state).await.ok().map(|l| l.me.0.clone())
+}
+
+/// Whether the account connected now is still `me`, the one a command or menu item came under.
+/// Asked after its plugin's approval number is taken: a reconnection as another account before
+/// fails here, one after gives every plugin a new number, so the run fails (see `end_account`).
+async fn same_account(app: &AppHandle, state: &AppState, me: Option<String>) -> Result<(), String> {
+    if me.is_some() && connected_as(state).await == me {
+        return Ok(());
+    }
+    Err(t(
+        app,
+        "Аккаунт сменился, пока команда ждала: она не выполнена".into(),
+        "The account changed while the command waited: it did not run".into(),
+    ))
 }
 
 /// A plugin runs only in a chat the user is in and that is not the service chat: the page names
@@ -3275,6 +3310,7 @@ pub async fn run_plugin_action(
     } = args;
     refuse_in_safe_mode(&app)?;
     let generation = state.session.current();
+    let me = connected_as(&state).await;
     ensure_loaded(&app).await;
     if message.chat_id != chat_id {
         return Err("the message is of another chat".into());
@@ -3301,6 +3337,7 @@ pub async fn run_plugin_action(
     let Some(install) = declared else {
         return Err("the plugin has no such action".into());
     };
+    same_account(&app, &state, me).await?;
     let view = match live(&state).await {
         Ok(live) => message_view(&live, &message),
         Err(_) => message_view_without_names(&message),
@@ -3874,15 +3911,17 @@ impl PluginHost {
         if reply_size(&messages) > limits::MAX_MESSAGE_BYTES - 1024 {
             messages.clear();
         }
-        // The grant may have ended while the page came: nothing of it goes to the plugin then.
-        let still = {
+        // The grant may have ended while the page came, or the session, the approval, this
+        // Mostik's hold on the plugins: nothing of it goes to the plugin then.
+        let still = state.session.is_current(self.generation) && still_held(&self.app) && {
             let inner = lock(&state.plugins.inner);
             let now = Instant::now();
-            inner.grants.get(&self.id).is_some_and(|grants| {
-                grants
-                    .iter()
-                    .any(|g| g.number == number && alive(g, now, self.generation, self.install))
-            })
+            inner.current(&self.id, self.install).is_some()
+                && inner.grants.get(&self.id).is_some_and(|grants| {
+                    grants
+                        .iter()
+                        .any(|g| g.number == number && alive(g, now, self.generation, self.install))
+                })
         };
         if !still {
             audit_in(&self.app, self.generation, &self.id, "read", Some(&chat), "denied");

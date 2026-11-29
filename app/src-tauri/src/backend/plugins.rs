@@ -56,7 +56,10 @@ const MODULE: &str = "plugin.wasm";
 const SIGNATURE: &str = "plugin.wasm.minisig";
 const STORAGE: &str = "storage.json";
 const AUDIT: &str = "audit.jsonl";
-/// Whose the plugins' data are: a hash of the account's ID.
+/// Held locked while a Mostik runs with the plugins of its data directory (see [`plugins_held`]).
+const LOCK: &str = "lock";
+/// Where the first builds noted whose the plugins' data are; the password store keeps it now
+/// (`store::plugins_owner`), and the file goes.
 const OWNER: &str = "account";
 /// Plugins turned off while the registry could not be written (see [`note_off`]).
 const OFF: &str = "off.json";
@@ -183,6 +186,15 @@ struct Grant {
     install: u64,
     /// Messages read so far.
     read: u32,
+    /// Its own number: a read counts against, and a page goes out under, the grant it began
+    /// under only, not one given to the same chat again since.
+    number: u64,
+}
+
+/// The number of a new grant (see [`Grant::number`]).
+fn next_grant() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -382,6 +394,31 @@ fn read_file(path: &Path, max: usize, follow: bool) -> Result<Vec<u8>, String> {
         return Err(format!("the file is over {max} bytes"));
     }
     Ok(bytes)
+}
+
+/// Whether this process has the plugins of the directory `dir` to itself: a lock on a file there,
+/// held while it runs (the system lets it go with the process). A second Mostik on the same data
+/// (on macOS nothing else stops one) leaves them alone: two would each sign the registry as they
+/// know it, and one's turning a plugin off would not stop the other. Waits a few seconds for the
+/// lock: the Mostik a restart replaces may still be closing. Blocks, so not on an async thread.
+fn plugins_held(dir: &Path) -> bool {
+    static HELD: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = open_file(&dir.join(LOCK), &mut options, false).ok()?;
+        for _ in 0..50 {
+            if file.try_lock().is_ok() {
+                return Some(file);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("plugins: another Mostik runs with this data directory, its plugins are off here");
+        None
+    })
+    .is_some()
 }
 
 /// The plugins directory, made private to the user.
@@ -705,6 +742,16 @@ async fn ensure_loaded(app: &AppHandle) {
             mac: String::new(),
             plugins: vec![],
         };
+        if !plugins_held(&dir) {
+            return (
+                vec![],
+                Some("another Mostik runs with this data directory: its plugins are off here".to_owned()),
+                None,
+                String::new(),
+                None,
+                false,
+            );
+        }
         let (file, mut problem) = match read_bounded(&path, MAX_REGISTRY_BYTES) {
             Err(_) if missing(&path) => (empty(), None),
             Err(e) => (empty(), Some(format!("{}: {e}", path.display()))),
@@ -1245,15 +1292,22 @@ pub(super) fn end_session(state: &AppState) {
 /// whose the data are goes too (in the same session only), so the next account to connect, the
 /// same one included, tries again before any plugin runs.
 pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> bool {
+    // The plugins of another Mostik on the same data are left alone, whose note included.
+    let Ok(base) = dir(app) else { return false };
+    if !tauri::async_runtime::spawn_blocking(move || plugins_held(&base))
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
     let done = forget_account_data(app, generation).await;
-    if !done {
-        let state = app.state::<AppState>();
-        let _files = lock(&state.plugins.files);
-        if generation.is_none_or(|g| state.session.is_current(g))
-            && let Ok(dir) = dir(app)
-        {
-            let _ = std::fs::remove_file(dir.join(OWNER));
-        }
+    let state = app.state::<AppState>();
+    if !done
+        && generation.is_none_or(|g| state.session.is_current(g))
+        && let Ok(dir) = dir(app)
+    {
+        let place = place(&dir);
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::store::set_plugins_owner(&place, None)).await;
     }
     done
 }
@@ -1417,7 +1471,9 @@ fn missing(path: &Path) -> bool {
 
 /// Called when an account connects in session `generation`: if the plugins' storage, log and chat
 /// keys are of another account (or of one not known, from before this was kept), they go as at a
-/// sign-out, and this account is noted as theirs. The account is kept as a hash of its ID. Nothing
+/// sign-out, and this account is noted as theirs. The account is kept as a hash of its ID, in the
+/// password store (`store::plugins_owner`): a note in the data directory could be written by what
+/// writes there, to have the data taken for another account's. Nothing
 /// is done for a connection whose session has ended (an old one finishing after another account
 /// connected), nor for an account whose ID is not known (the stand-in `me`): either would remove
 /// the data of the account that is theirs.
@@ -1435,17 +1491,29 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
     }
     let Ok(dir) = dir(app) else { return };
     let owner = sha256_hex(format!("mostik plugins of {me}").as_bytes());
-    let path = dir.join(OWNER);
-    let known = read_bounded(&path, 256)
-        .ok()
-        .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
+    // The note of the first builds, in a file anyone who writes the directory could write, means
+    // nothing now.
+    let _ = std::fs::remove_file(dir.join(OWNER));
+    let place = place(&dir);
+    let asked = place.clone();
+    let known =
+        tauri::async_runtime::spawn_blocking(move || crate::store::plugins_owner(&asked, crate::store::MARK_WAIT))
+            .await
+            .ok()
+            .flatten();
+    // Without the password store nothing is known: plugins do not run (they are off then anyway).
+    let Some(known) = known else { return };
     if known.as_deref() != Some(owner.as_str()) {
         // The new owner is noted, and plugins run, only once the old one's data are gone.
-        if !forget_account(app, Some(generation)).await {
+        if !forget_account(app, Some(generation)).await || !state.session.is_current(generation) {
             return;
         }
-        let _files = lock(&state.plugins.files);
-        if !state.session.is_current(generation) || write_atomic(&path, owner.as_bytes()).is_err() {
+        let noted = owner.clone();
+        let saved = tauri::async_runtime::spawn_blocking(move || crate::store::set_plugins_owner(&place, Some(&noted)))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+        if saved.is_err() {
             return;
         }
     }
@@ -1818,12 +1886,24 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     };
     let picked = path.clone();
     // Not waited for long: a file that does not answer (a pipe on Windows, a share gone away)
-    // must not hold the window lock, and with it every change of the plugins.
+    // must not hold the window lock, and with it every change of the plugins. A read given up on
+    // still holds its thread: two at most are left so, then picking waits for them.
+    static READING: AtomicU64 = AtomicU64::new(0);
+    if READING.load(Ordering::Relaxed) >= 2 {
+        return Err(t(
+            &app,
+            "Прежние файлы ещё читаются: попробуйте позже".into(),
+            "Files picked before are still being read: try again later".into(),
+        ));
+    }
+    READING.fetch_add(1, Ordering::Relaxed);
     let read = tokio::time::timeout(
         Duration::from_secs(20),
         tauri::async_runtime::spawn_blocking(move || {
             let wasm = read_file(&picked, limits::MAX_MODULE_BYTES, true);
-            (wasm, read_signature(&picked))
+            let signature = read_signature(&picked);
+            READING.fetch_sub(1, Ordering::Relaxed);
+            (wasm, signature)
         }),
     )
     .await
@@ -2790,6 +2870,7 @@ pub async fn grant_plugin_chats(
                 generation,
                 install,
                 read: 0,
+                number: next_grant(),
             });
         }
     }
@@ -3032,10 +3113,11 @@ pub async fn run_plugin_command(
                 let m = approved_manifest(e)?;
                 let c = m.commands.iter().find(|c| c.name == name)?;
                 let on = mostik_plugin_api::switched_on(c.when.as_deref(), &m.settings_with(&e.record.settings));
-                Some((e.record.id.clone(), on))
+                Some((e.record.id.clone(), on, e.record.install))
             })
     };
-    let (id, on) = owner.ok_or_else(|| t(&app, format!("Нет команды /{name}"), format!("No command /{name}")))?;
+    let (id, on, install) =
+        owner.ok_or_else(|| t(&app, format!("Нет команды /{name}"), format!("No command /{name}")))?;
     if !on {
         return Err(t(
             &app,
@@ -3052,7 +3134,7 @@ pub async fn run_plugin_command(
         args: rest.to_owned(),
         chat,
     };
-    run(&app, &id, call, "command", &chat_id, thread, generation).await
+    run(&app, &id, install, call, "command", &chat_id, thread, generation).await
 }
 
 /// A plugin runs only in a chat the user is in and that is not the service chat: the page names
@@ -3099,21 +3181,25 @@ pub async fn run_plugin_action(
     known_chat(&state, &chat_id).await?;
     let declared = {
         let inner = lock(&state.plugins.inner);
-        inner.plugins.iter().any(|e| {
-            e.record.id == id
-                && e.record.enabled
-                && e.record.permissions.contains(&Permission::MessageActions)
-                && approved_manifest(e).is_some_and(|m| {
-                    let on = m.settings_with(&e.record.settings);
-                    m.message_actions
-                        .iter()
-                        .any(|a| a.id == action && mostik_plugin_api::switched_on(a.when.as_deref(), &on))
-                })
-        })
+        inner
+            .plugins
+            .iter()
+            .find(|e| {
+                e.record.id == id
+                    && e.record.enabled
+                    && e.record.permissions.contains(&Permission::MessageActions)
+                    && approved_manifest(e).is_some_and(|m| {
+                        let on = m.settings_with(&e.record.settings);
+                        m.message_actions
+                            .iter()
+                            .any(|a| a.id == action && mostik_plugin_api::switched_on(a.when.as_deref(), &on))
+                    })
+            })
+            .map(|e| e.record.install)
     };
-    if !declared {
+    let Some(install) = declared else {
         return Err("the plugin has no such action".into());
-    }
+    };
     let view = match live(&state).await {
         Ok(live) => message_view(&live, &message),
         Err(_) => message_view_without_names(&message),
@@ -3127,7 +3213,7 @@ pub async fn run_plugin_action(
         chat,
         message: view,
     };
-    run(&app, &id, call, "action", &chat_id, thread, generation).await
+    run(&app, &id, install, call, "action", &chat_id, thread, generation).await
 }
 
 /// The title of `chat` as a plugin gets it: on one line, nothing hidden; "Notes" for the user's
@@ -3197,9 +3283,14 @@ fn clean(s: &str, max: usize) -> String {
 }
 
 /// Runs `call` of plugin `id` and carries out its effects for chat `chat_id` (and `thread`).
+/// Runs plugin `id` under approval `install`, the one its command or action was checked against:
+/// a plugin updated, turned off and on, or removed and installed again meanwhile does not get the
+/// call.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     app: &AppHandle,
     id: &str,
+    install: u64,
     mut call: PluginCall,
     event: &str,
     chat_id: &ChatId,
@@ -3231,10 +3322,8 @@ async fn run(
             ));
         }
         let e = inner
-            .plugins
-            .iter()
-            .find(|e| e.record.id == id && e.record.enabled)
-            .ok_or("the plugin is off")?;
+            .current(id, install)
+            .ok_or("the plugin was turned off, removed or changed")?;
         let plugin = e
             .plugin
             .clone()
@@ -3568,18 +3657,26 @@ impl PluginHost {
     }
 
     /// The storage, read once (under the lock its writers take) and within its quota.
-    fn storage(&mut self) -> &mut PluginStorage {
+    /// The plugin's storage, read once a run; `None` when the run's approval or session ended
+    /// meanwhile (checked under the lock removal and sign-out take): a run of an approval gone
+    /// never reads the data of the one installed since.
+    fn storage(&mut self) -> Option<&mut PluginStorage> {
         if self.storage.is_none() {
             let state = self.app.state::<AppState>();
             let bytes = {
                 let _files = lock(&state.plugins.files);
+                if !state.session.is_current(self.generation)
+                    || lock(&state.plugins.inner).current(&self.id, self.install).is_none()
+                {
+                    return None;
+                }
                 self.storage_path()
                     .and_then(|p| read_bounded(&p, MAX_STORAGE_FILE).ok())
                     .unwrap_or_default()
             };
             self.storage = Some(PluginStorage::from_bytes(&bytes));
         }
-        self.storage.get_or_insert_with(PluginStorage::default)
+        self.storage.as_mut()
     }
 
     fn read_history(&mut self, seen: String, before: Option<u64>, limit: u16) -> HostReply {
@@ -3615,10 +3712,10 @@ impl PluginHost {
                 .map(|g| {
                     let take = MESSAGES_PER_GRANT.saturating_sub(g.read).min(u32::from(limit));
                     g.read += take;
-                    (g.chat.clone(), take)
+                    (g.chat.clone(), take, g.number)
                 })
         };
-        let Some((chat, take)) = granted else {
+        let Some((chat, take, number)) = granted else {
             audit_in(&self.app, self.generation, &self.id, "read", None, "denied");
             return self.denied("the chat is not granted");
         };
@@ -3637,7 +3734,7 @@ impl PluginHost {
         let mut messages = match fetched {
             Ok(messages) => messages,
             Err(e) => {
-                self.give_back(&chat, take);
+                self.give_back(number, take);
                 audit_in(&self.app, self.generation, &self.id, "read", Some(&chat), "failed");
                 return HostReply::Denied { reason: e };
             }
@@ -3659,14 +3756,14 @@ impl PluginHost {
             inner.grants.get(&self.id).is_some_and(|grants| {
                 grants
                     .iter()
-                    .any(|g| g.chat == chat && alive(g, now, self.generation, self.install))
+                    .any(|g| g.number == number && alive(g, now, self.generation, self.install))
             })
         };
         if !still {
             audit_in(&self.app, self.generation, &self.id, "read", Some(&chat), "denied");
             return self.denied("the chat is not granted");
         }
-        self.give_back(&chat, take.saturating_sub(messages.len() as u32));
+        self.give_back(number, take.saturating_sub(messages.len() as u32));
         audit_in(&self.app, self.generation, &self.id, "read", Some(&chat), "ok");
         HostReply::Messages { messages }
     }
@@ -3690,14 +3787,14 @@ impl PluginHost {
         HostReply::Chats { chats }
     }
 
-    /// Returns `n` messages of the budget of the grant for `chat`, which the plugin did not get.
-    fn give_back(&self, chat: &str, n: u32) {
+    /// Returns `n` messages of the budget of grant `number`, which the plugin did not get.
+    fn give_back(&self, number: u64, n: u32) {
         let state = self.app.state::<AppState>();
         let mut inner = lock(&state.plugins.inner);
         if let Some(g) = inner.grants.get_mut(&self.id).and_then(|grants| {
             grants
                 .iter_mut()
-                .find(|g| g.chat == chat && g.generation == self.generation && g.install == self.install)
+                .find(|g| g.number == number && g.generation == self.generation && g.install == self.install)
         }) {
             g.read = g.read.saturating_sub(n);
         }
@@ -3727,16 +3824,20 @@ impl mostik_plugin_host::Host for PluginHost {
                 if !need(Permission::Storage) {
                     return self.denied("no storage permission");
                 }
-                HostReply::Value {
-                    value: self.storage().get(&key).map(str::to_owned),
+                match self.storage() {
+                    Some(s) => HostReply::Value {
+                        value: s.get(&key).map(str::to_owned),
+                    },
+                    None => self.denied("the plugin was turned off, removed or changed"),
                 }
             }
             HostCall::StorageKeys => {
                 if !need(Permission::Storage) {
                     return self.denied("no storage permission");
                 }
-                HostReply::Keys {
-                    keys: self.storage().keys(),
+                match self.storage() {
+                    Some(s) => HostReply::Keys { keys: s.keys() },
+                    None => self.denied("the plugin was turned off, removed or changed"),
                 }
             }
             HostCall::StorageSet { key, value } => {
@@ -3745,8 +3846,11 @@ impl mostik_plugin_host::Host for PluginHost {
                 }
                 // Kept in memory and written once when the run is over (`save_storage`): a run
                 // that sets many values writes the file once, not once a value.
-                let before = self.storage().get(&key).map(str::to_owned);
-                if let Err(e) = self.storage().set(&key, value.as_deref()) {
+                let Some(storage) = self.storage() else {
+                    return self.denied("the plugin was turned off, removed or changed");
+                };
+                let before = storage.get(&key).map(str::to_owned);
+                if let Err(e) = storage.set(&key, value.as_deref()) {
                     return HostReply::Denied { reason: e };
                 }
                 // Only a change is written (and logged).
@@ -4282,6 +4386,17 @@ mod tests {
         };
         assert!(verified_records(&with(vec![a.clone(), unsigned]), &key, &marks).0);
         assert!(!verified_records(&with(vec![a, more]), &key, &marks).0);
+    }
+
+    #[test]
+    fn a_second_mostik_does_not_get_the_plugins() {
+        let dir = std::env::temp_dir().join(format!("mostik-lock-{}", new_chat_key()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(plugins_held(&dir));
+        // What another process would find: the lock is taken.
+        let other = std::fs::OpenOptions::new().read(true).write(true).open(dir.join(LOCK)).unwrap();
+        assert!(other.try_lock().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -85,21 +85,50 @@ pub fn plugins_marks(place: &str, wait: std::time::Duration) -> Option<PluginsMa
 }
 
 fn read_plugins_marks(place: &str) -> Option<PluginsMarks> {
-    let read = |name: &str| -> Option<Option<String>> {
-        let entry = keyring::Entry::new(&service(), &format!("{name}-{place}")).ok()?;
-        match entry.get_password() {
-            Ok(mark) => Some(Some(mark)),
-            Err(keyring::Error::NoEntry) => Some(None),
-            Err(e) => {
-                eprintln!("password store: the plugins' registry: {e}");
-                None
-            }
-        }
-    };
     Some(PluginsMarks {
-        committed: read(COMMITTED)?,
-        pending: read(PENDING)?,
+        committed: read_entry(&format!("{COMMITTED}-{place}"))?,
+        pending: read_entry(&format!("{PENDING}-{place}"))?,
     })
+}
+
+/// The value of entry `name`: `Some(None)` when there is none, `None` when the store cannot be had.
+fn read_entry(name: &str) -> Option<Option<String>> {
+    let entry = keyring::Entry::new(&service(), name).ok()?;
+    match entry.get_password() {
+        Ok(value) => Some(Some(value)),
+        Err(keyring::Error::NoEntry) => Some(None),
+        Err(e) => {
+            eprintln!("password store: {name}: {e}");
+            None
+        }
+    }
+}
+
+/// Sets (`Some`) or removes entry `name`.
+fn write_entry(name: &str, value: Option<&str>) -> Result<(), String> {
+    let entry = keyring::Entry::new(&service(), name).map_err(|e| e.to_string())?;
+    match value {
+        Some(value) => entry.set_password(value).map_err(|e| e.to_string()),
+        None => match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        },
+    }
+}
+
+/// Whose the plugins' data at `place` are (a hash of the account's ID), kept in the password store:
+/// what can write the data directory cannot pass them off as another account's. `Some(None)` when
+/// none is noted, `None` when the store cannot be had (or did not answer within `wait`).
+pub fn plugins_owner(place: &str, wait: std::time::Duration) -> Option<Option<String>> {
+    let name = format!("{OWNER}-{place}");
+    in_order(move || read_entry(&name), Some(wait))?
+}
+
+/// Notes (`Some`) or forgets whose the plugins' data at `place` are (see [`plugins_owner`]).
+pub fn set_plugins_owner(place: &str, owner: Option<&str>) -> Result<(), String> {
+    let (name, owner) = (format!("{OWNER}-{place}"), owner.map(str::to_owned));
+    in_order(move || write_entry(&name, owner.as_deref()), Some(MARK_WAIT))
+        .unwrap_or_else(|| Err("the system's password store did not answer".into()))
 }
 
 /// See [`plugins_marks`].
@@ -175,18 +204,12 @@ fn in_order<T: Send + 'static>(
 
 fn write_plugins_mark(place: &str, pending: bool, mark: Option<&str>) -> Result<(), String> {
     let name = if pending { PENDING } else { COMMITTED };
-    let entry = keyring::Entry::new(&service(), &format!("{name}-{place}")).map_err(|e| e.to_string())?;
-    match mark {
-        Some(mark) => entry.set_password(mark).map_err(|e| e.to_string()),
-        None => match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        },
-    }
+    write_entry(&format!("{name}-{place}"), mark)
 }
 
 const COMMITTED: &str = "plugins-registry";
 const PENDING: &str = "plugins-registry-pending";
+const OWNER: &str = "plugins-owner";
 
 fn entry(service: &str, part: usize) -> keyring::Result<keyring::Entry> {
     if part == 0 {

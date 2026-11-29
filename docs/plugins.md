@@ -97,7 +97,8 @@ command or menu item may be there only while its switch is on. A switch gives no
   plugins cannot be written (the password store refuses): it is noted beside the list, and only
   if that fails too does Mostik say the plugins are off until it is closed.
 
-Sign-out removes the plugins' storage and log; the plugins stay installed. So does signing in with
+Sign-out removes the plugins' storage and log; the plugins stay installed. A second Mostik started
+with the same data (macOS lets one start from a terminal) keeps its plugins off. So does signing in with
 another account than the one they are of (after a session expired, say). Plugins do not run, and
 no chat can be granted to them, until Mostik knows which account it is connected as. A list of
 installed plugins that does not read (written by a newer Mostik, say) stays as it is: plugins are

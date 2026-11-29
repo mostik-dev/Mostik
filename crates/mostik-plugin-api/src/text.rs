@@ -88,41 +88,109 @@ pub fn cleaned(s: &str, breaks: bool, max: usize) -> String {
         .collect()
 }
 
-/// The script of a letter, for the three whose letters look alike.
+/// The script of a letter, for the scripts whose letters look like one another's: Latin and its
+/// fullwidth and mathematical styles count as scripts of their own, since they read as Latin.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     Latin,
     Cyrillic,
     Greek,
+    Armenian,
+    Georgian,
+    Cherokee,
+    Coptic,
+    Fullwidth,
+    Mathematical,
+    LetterLike,
 }
 
 fn script(c: char) -> Option<Script> {
-    match c {
-        'a'..='z' | 'A'..='Z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}' => Some(Script::Latin),
+    use Script::*;
+    Some(match c {
+        'a'..='z'
+        | 'A'..='Z'
+        | '\u{00C0}'..='\u{02AF}'
+        | '\u{1D00}'..='\u{1DBF}'
+        | '\u{1E00}'..='\u{1EFF}'
+        | '\u{2C60}'..='\u{2C7F}'
+        | '\u{A720}'..='\u{A7FF}'
+        | '\u{AB30}'..='\u{AB6F}' => Latin,
         '\u{0400}'..='\u{052F}' | '\u{1C80}'..='\u{1C8F}' | '\u{2DE0}'..='\u{2DFF}' | '\u{A640}'..='\u{A69F}' => {
-            Some(Script::Cyrillic)
+            Cyrillic
         }
-        '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}' => Some(Script::Greek),
-        _ => None,
-    }
+        '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}' => Greek,
+        '\u{0530}'..='\u{058F}' | '\u{FB13}'..='\u{FB17}' => Armenian,
+        '\u{10A0}'..='\u{10FF}' | '\u{1C90}'..='\u{1CBF}' | '\u{2D00}'..='\u{2D2F}' => Georgian,
+        '\u{13A0}'..='\u{13FF}' | '\u{AB70}'..='\u{ABBF}' => Cherokee,
+        '\u{2C80}'..='\u{2CFF}' => Coptic,
+        '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}' => Fullwidth,
+        '\u{1D400}'..='\u{1D7FF}' => Mathematical,
+        '\u{2100}'..='\u{214F}' | '\u{2160}'..='\u{2188}' => LetterLike,
+        _ => return None,
+    })
 }
 
-/// A word of `s` (a run of letters) with letters of more than one of Latin, Cyrillic and Greek:
-/// `pаypal` with a Cyrillic `а`.
+/// A combining mark: it joins the letter before it and does not part a word.
+fn combining(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+/// Whether the letters of `s` (whatever else it has) are of more than one of the scripts that
+/// look alike.
+pub fn mixed_scripts(s: &str) -> bool {
+    let mut seen = None;
+    s.chars().filter_map(script).any(|sc| *seen.get_or_insert(sc) != sc)
+}
+
+/// A word of `s` (letters and the marks on them) with letters of more than one of the scripts
+/// that look alike: `pаypal` with a Cyrillic `а`, `Mօstik` with an Armenian `օ`.
 pub fn mixed_script_word(s: &str) -> Option<String> {
-    s.split(|c: char| !c.is_alphabetic())
-        .find(|word| {
-            let mut seen = None;
-            word.chars().filter_map(script).any(|sc| *seen.get_or_insert(sc) != sc)
-        })
+    s.split(|c: char| !c.is_alphabetic() && !combining(c))
+        .find(|word| mixed_scripts(word))
         .map(str::to_owned)
 }
 
+/// The most zero-width joiners and emoji variation selectors one text may have: each one between
+/// or after emoji that look the same with it and without could carry a bit.
+pub const MAX_EMOJI_JOINERS: usize = 32;
+
+/// A combining mark on a Latin or Cyrillic letter that is written some other way too: Latin
+/// letters with marks and `й`, `ё` have forms of their own, so a mark after them could carry a bit
+/// unseen. Only the stress mark (`U+0301`) stays, once, on a Cyrillic letter.
+fn twin_mark(s: &str) -> Option<char> {
+    let chars: Vec<char> = s.chars().collect();
+    chars.iter().enumerate().skip(1).find_map(|(i, &c)| {
+        if !combining(c) {
+            return None;
+        }
+        let ok = match script(chars[i - 1]) {
+            Some(Script::Latin) => false,
+            Some(Script::Cyrillic) => c == '\u{0301}',
+            _ => !combining(chars[i - 1]) || script(chars[i - 2.min(i)]).is_none(),
+        };
+        (!ok).then_some(c)
+    })
+}
+
 /// Why a plugin's text `s` is refused, if it is: a hidden character (see [`first_hidden`]; `breaks`
-/// lets line breaks and tabs through) or a word of mixed scripts.
+/// lets line breaks and tabs through), a mark that writes a letter another way, too many emoji
+/// joiners, or a word of mixed scripts.
 pub fn text_problem(s: &str, breaks: bool) -> Option<String> {
     if let Some(c) = first_hidden(s, breaks) {
         return Some(format!("a hidden character U+{:04X}", c as u32));
+    }
+    if let Some(c) = twin_mark(s) {
+        return Some(format!(
+            "a combining mark U+{:04X} on a letter written without it",
+            c as u32
+        ));
+    }
+    if s.chars().filter(|c| matches!(c, '\u{200D}' | '\u{FE0F}')).count() > MAX_EMOJI_JOINERS {
+        return Some("too many emoji joiners".into());
     }
     mixed_script_word(s).map(|w| format!("a word of mixed scripts: {w:?}"))
 }
@@ -141,38 +209,89 @@ const RESERVED: [&str; 8] = [
 ];
 
 /// Whether a plugin's name reads as the app's, the service's or the system's: it has one of
-/// [`RESERVED`] in it after case, spaces, punctuation and look-alike letters and digits are
-/// set aside (`M0stik`, `Mоstik` with a Cyrillic `о`, `M o s t i k`).
+/// [`RESERVED`] in it after case, spaces, punctuation, marks, styles (fullwidth, mathematical)
+/// and look-alike letters and digits are set aside (`M0stik`, `Mоstik` with a Cyrillic `о`,
+/// `M o s t i k`, `Móstik`, `Мостік`).
 pub fn reserved_name(name: &str) -> bool {
     let name = skeleton(name);
     RESERVED.iter().any(|word| name.contains(&skeleton(word)))
 }
 
-/// `s` in lower case, letters and digits only, each look-alike as the Latin letter it looks like.
+/// `s` in lower case, letters and digits only, without marks, each styled or look-alike letter as
+/// the plain Latin one it looks like. `i`, `u` and the Cyrillic `и`, `і` are one letter here: they
+/// differ by a stroke or a dot.
 fn skeleton(s: &str) -> String {
     s.chars()
+        .map(plain_style)
         .flat_map(char::to_lowercase)
-        .filter(|c| c.is_alphanumeric())
+        .filter(|c| c.is_alphanumeric() && !combining(*c))
         .map(|c| match c {
-            'а' | 'α' => 'a',
+            'а' | 'α' | 'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
             'в' | 'β' => 'b',
-            'с' | 'ϲ' => 'c',
-            'е' | 'ё' | 'ε' => 'e',
-            'н' | 'η' => 'h',
-            'і' | 'ї' | 'ι' | '1' | 'l' | '|' => 'i',
-            'к' | 'κ' => 'k',
-            'м' | 'μ' => 'm',
-            'о' | 'ο' | '0' => 'o',
+            'с' | 'ϲ' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' | 'ⅽ' => 'c',
+            'е' | 'ё' | 'ε' | 'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ℯ' => 'e',
+            'н' | 'η' | 'ĥ' | 'ħ' => 'h',
+            'і'
+            | 'ї'
+            | 'ι'
+            | 'ı'
+            | 'ì'..='ï'
+            | 'ĩ'
+            | 'ī'
+            | 'ĭ'
+            | 'į'
+            | '1'
+            | 'l'
+            | 'ĺ'
+            | 'ļ'
+            | 'ľ'
+            | 'ł'
+            | 'ⅰ'
+            | 'ⅼ'
+            | 'ℹ'
+            | 'и'
+            | 'й'
+            | 'υ'
+            | 'u'
+            | 'ù'..='ü'
+            | 'ũ'
+            | 'ū'
+            | 'ŭ'
+            | 'ů'
+            | 'ű'
+            | 'ų'
+            | 'ս' => 'i',
+            'к' | 'κ' | 'ķ' | 'K' => 'k',
+            'м' | 'μ' | 'ⅿ' | 'ℳ' => 'm',
+            'о' | 'ο' | '0' | 'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'օ' | 'ℴ' => 'o',
             'р' | 'ρ' => 'p',
-            'т' | 'τ' => 't',
-            'и' | 'υ' => 'u',
-            'у' | 'γ' => 'y',
+            'т' | 'τ' | 'ţ' | 'ť' | 'ŧ' | 'ț' => 't',
+            'у' | 'γ' | 'ý' | 'ÿ' | 'ŷ' => 'y',
             'х' | 'χ' => 'x',
-            'ѕ' | '5' => 's',
+            'ѕ' | '5' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+            'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
             'я' => 'r',
             c => c,
         })
         .collect()
+}
+
+/// A fullwidth or mathematical letter or digit as the plain one it is a style of.
+fn plain_style(c: char) -> char {
+    let n = c as u32;
+    let shifted = match n {
+        0xFF21..=0xFF3A => n - 0xFF21 + 'A' as u32,
+        0xFF41..=0xFF5A => n - 0xFF41 + 'a' as u32,
+        0xFF10..=0xFF19 => n - 0xFF10 + '0' as u32,
+        // Mathematical alphanumerics: styles of A-Z a-z one after another, then digits.
+        0x1D400..=0x1D6A3 => {
+            let i = (n - 0x1D400) % 52;
+            if i < 26 { 'A' as u32 + i } else { 'a' as u32 + i - 26 }
+        }
+        0x1D7CE..=0x1D7FF => '0' as u32 + (n - 0x1D7CE) % 10,
+        _ => return c,
+    };
+    char::from_u32(shifted).unwrap_or(c)
 }
 
 #[cfg(test)]
@@ -284,5 +403,39 @@ mod tests {
         for name in ["Hello", "Spelling", "Орфография", "Most stickers"] {
             assert!(!reserved_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn styled_and_marked_names_of_the_app_are_reserved_too() {
+        for name in [
+            "Мостік",
+            "Móstik",
+            "Mostık",
+            "Ｍｏｓｔｉｋ",
+            "𝐌𝐨𝐬𝐭𝐢𝐤",
+            "Mօstik",
+            "Systēm",
+            "Сістема",
+            "Mos\u{0301}tik",
+        ] {
+            assert!(reserved_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn letters_written_another_way_are_refused() {
+        // й as и with a breve, é as e with an acute: a bit each, unseen.
+        assert!(text_problem("и\u{0306}", true).is_some());
+        assert!(text_problem("cafe\u{0301}", true).is_some());
+        // A stress mark on a Cyrillic vowel is how Russian marks stress.
+        assert!(text_problem("за\u{0301}мок", true).is_none());
+        assert!(text_problem("за\u{0301}\u{0301}мок", true).is_some());
+        // Other scripts keep their marks.
+        assert!(text_problem("नमस्ते", true).is_none());
+        assert!(mixed_script_word("M\u{0585}stik").is_some());
+        assert!(mixed_script_word("p\u{0430}\u{0301}ypal").is_some());
+        let many = "👍\u{FE0F}".repeat(MAX_EMOJI_JOINERS + 1);
+        assert!(text_problem(&many, true).is_some());
+        assert!(text_problem(&"👍\u{FE0F}".repeat(4), true).is_none());
     }
 }

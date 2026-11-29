@@ -11,9 +11,17 @@ pub struct PluginStorage {
 }
 
 impl PluginStorage {
-    /// The storage from its file; an unreadable one starts empty.
+    /// The storage from its file; an unreadable one, or one over the quotas (written by hand),
+    /// starts empty.
     pub fn from_bytes(bytes: &[u8]) -> Self {
-        serde_json::from_slice(bytes).unwrap_or_default()
+        let storage: Self = serde_json::from_slice(bytes).unwrap_or_default();
+        let fits = storage.values.len() <= MAX_STORAGE_KEYS
+            && storage.to_bytes().len() <= MAX_STORAGE_BYTES
+            && storage
+                .values
+                .iter()
+                .all(|(k, v)| !k.is_empty() && k.len() <= MAX_STORAGE_KEY && v.len() <= MAX_STORAGE_VALUE);
+        if fits { storage } else { Self::default() }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -30,7 +38,8 @@ impl PluginStorage {
 
     /// Sets (`Some`) or removes (`None`) a value, within the quotas: a key of 1 to
     /// [`MAX_STORAGE_KEY`] bytes, a value of at most [`MAX_STORAGE_VALUE`], at most
-    /// [`MAX_STORAGE_KEYS`] keys and [`MAX_STORAGE_BYTES`] in all. A refused change changes nothing.
+    /// [`MAX_STORAGE_KEYS`] keys and [`MAX_STORAGE_BYTES`] in all as the file has them (JSON, where
+    /// a control character takes six bytes). A refused change changes nothing.
     pub fn set(&mut self, key: &str, value: Option<&str>) -> Result<(), String> {
         if key.is_empty() || key.len() > MAX_STORAGE_KEY {
             return Err("bad key".into());
@@ -47,7 +56,7 @@ impl PluginStorage {
         if next.len() > MAX_STORAGE_KEYS {
             return Err(format!("more than {MAX_STORAGE_KEYS} keys"));
         }
-        let bytes: usize = next.iter().map(|(k, v)| k.len() + v.len()).sum();
+        let bytes = serde_json::to_vec(&next).map_or(usize::MAX, |b| b.len());
         if bytes > MAX_STORAGE_BYTES {
             return Err(format!("the storage is over {MAX_STORAGE_BYTES} bytes"));
         }
@@ -84,11 +93,20 @@ mod tests {
     fn the_total_is_bounded() {
         let mut s = PluginStorage::default();
         let value = "v".repeat(MAX_STORAGE_VALUE);
-        let fits = MAX_STORAGE_BYTES / (MAX_STORAGE_VALUE + 4);
+        let fits = MAX_STORAGE_BYTES / (MAX_STORAGE_VALUE + 16);
         for i in 0..fits {
             s.set(&format!("k{i:03}"), Some(&value)).unwrap();
         }
         assert!(s.set("over", Some(&value)).is_err());
         assert!(s.get("over").is_none());
+        // Counted as the file has it: a control character takes six bytes there.
+        let mut s = PluginStorage::default();
+        let zeros = "\0".repeat(MAX_STORAGE_VALUE);
+        let mut n = 0;
+        while s.set(&format!("z{n}"), Some(&zeros)).is_ok() {
+            n += 1;
+        }
+        assert!(s.to_bytes().len() <= MAX_STORAGE_BYTES);
+        assert_eq!(PluginStorage::from_bytes(&s.to_bytes()), s);
     }
 }

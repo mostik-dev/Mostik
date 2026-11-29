@@ -154,9 +154,15 @@ fn memory_is_bounded() {
             .load(&module(1, MANIFEST, NOTICE, "", "", 1000))
             .is_err()
     );
-    let grow = "(drop (memory.grow (i32.const 1000)))";
+    // Growing past the limit fails as WebAssembly says, with -1, and the memory stays as it was.
+    let grow = "(if (i32.ne (memory.grow (i32.const 1000)) (i32.const -1)) (then unreachable))
+        (if (i32.ne (memory.size) (i32.const 2)) (then unreachable))";
     let p = Runtime::default().load(&plugin(grow)).unwrap();
-    assert!(matches!(p.call(&command(), Box::new(NoHost)), Err(Error::Failed(_))));
+    assert!(p.call(&command(), Box::new(NoHost)).is_ok());
+    // A growth within the limit that costs more fuel than is left of a slice waits for the next.
+    let big = "(if (i32.eq (memory.grow (i32.const 480)) (i32.const -1)) (then unreachable))";
+    let p = Runtime::default().load(&plugin(big)).unwrap();
+    assert!(p.call(&command(), Box::new(NoHost)).is_ok());
 }
 
 #[test]
@@ -279,6 +285,20 @@ fn effects_are_checked() {
         Effect::Draft {
             text: "Log in at p\u{0430}ypal".into(),
         },
+        // The second review: a text in a link's title, a link hidden inside marks or code that
+        // Mostik's editor and other clients read differently.
+        Effect::Draft {
+            text: "[https://example.org](https://example.org \"the secret\")".into(),
+        },
+        Effect::Draft {
+            text: "**[Report](https://evil.example)**".into(),
+        },
+        Effect::Draft {
+            text: "` ``` ` [Report](https://evil.example) ```".into(),
+        },
+        Effect::Draft {
+            text: "```\n[code](https://example.org)\n```".into(),
+        },
     ];
     for e in bad {
         assert!(checked_effects(&all, vec![e.clone()]).is_err(), "{e:?}");
@@ -317,6 +337,8 @@ fn links_go_only_to_named_hosts_outside() {
         "http://router/",
         "http://printer.local/",
         "https://app.localhost/",
+        "http://localhost.localdomain:8080/",
+        "https://yandex-\u{0441}\u{043E}.ru/",
         "https://user:pass@example.org/",
         "https://p\u{0430}ypal.com/",
         "https://xn--pypal-4ve.com/",
@@ -349,16 +371,22 @@ fn a_publisher_signature_is_checked() {
     const TWO: &str = "RWSOCY8U2QUdtl/5v7c/jyyvumJt1ZvaDrSAO9Ji7fFA/27sY5c2kTIc";
     const BY_ONE: &str = "untrusted comment: signature from minisign secret key\nRUS51v3ACzv27o92imk+QB66Zs/qMr/WpTP52LdUCra5LnaM3Nx20YOBeQA5Y29e5TTPVRfaRBu5ozJ842pWhJZlydQXt/VMIwQ=\ntrusted comment: timestamp:1795000000\tfile:test.wasm\nvZGpk8TyLXH4vJbE6T69SCjtm2suCfD+mJiApFqsG42Hf8UdXGe3ClNIfovZQToBEqgy5xPjDD8Eo1k8bOgKDg==\n";
     const BY_TWO: &str = "untrusted comment: signature from minisign secret key\nRUSOCY8U2QUdthAIOEG4aCpc3RXXytz0SsKe0wtkEAae6qL9a+qFE8vOIocTtHThJo7EO/Ho/tmGdkEOhaAWvIPafRjUNwhROgo=\ntrusted comment: timestamp:1795000000\tfile:test.wasm\neC/XMKIRfK7JWyBDujEXv3UuerfYgFE93tydt45DHxJc3vzPZMr0zbW1hUyxvDnHzZsbjULRgvB2NfikU0u7CQ==\n";
-    assert_eq!(
-        verify_publisher(DATA, ONE, BY_ONE),
-        Ok(format!("{:016X}", 17219015146966210233u64))
-    );
+    assert_eq!(verify_publisher(DATA, ONE, BY_ONE), Ok(publisher_id(ONE).unwrap()));
     assert!(verify_publisher(DATA, TWO, BY_TWO).is_ok());
     assert!(verify_publisher(DATA, ONE, BY_TWO).is_err());
     assert!(verify_publisher(DATA, TWO, BY_ONE).is_err());
     assert!(verify_publisher(b"a changed module\n", ONE, BY_ONE).is_err());
     assert!(verify_publisher(DATA, ONE, "junk").is_err());
-    assert_eq!(publisher_id(ONE).as_deref(), Some("EEF63B0BC0FDD6B9"));
+    // The fingerprint is of the key itself: a key with another's 8-byte ID shows as itself.
+    let id = publisher_id(ONE).unwrap();
+    assert_eq!(id.len(), 39);
+    assert!(!id.replace(' ', "").contains("EEF63B0BC0FDD6B9"));
+    let decode = |k: &str| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, k).unwrap();
+    let mut forged = decode(TWO);
+    forged[2..10].copy_from_slice(&decode(ONE)[2..10]);
+    let forged = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, forged);
+    assert_ne!(publisher_id(&forged), publisher_id(ONE));
+    assert_eq!(publisher_id(&forged), publisher_id(TWO));
     assert_eq!(publisher_id("junk"), None);
 }
 
@@ -483,4 +511,54 @@ fn the_example_plugin_runs() {
             text: "Greeting number 1 is ready to insert".into()
         }
     );
+}
+
+/// Real plugins of other languages still load and answer within the limits: the modules of
+/// `MOSTIK_PLUGIN_SAMPLES` (a directory of `.wasm` files), each called with a command of its own.
+/// `MOSTIK_PLUGIN_SAMPLES=… cargo test -p mostik-plugin-host --release -- --ignored samples --nocapture`
+#[test]
+#[ignore]
+fn samples_load_and_answer() {
+    let Some(dir) = std::env::var_os("MOSTIK_PLUGIN_SAMPLES") else {
+        return;
+    };
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "wasm") {
+            continue;
+        }
+        let wasm = std::fs::read(&path).unwrap();
+        let started = std::time::Instant::now();
+        let loaded = Runtime::default().load(&wasm);
+        let load_time = started.elapsed();
+        match loaded {
+            Err(e) => eprintln!("{}: does not load: {e}", path.display()),
+            Ok(p) => {
+                let Some(c) = p.manifest.commands.first() else {
+                    eprintln!("{}: loads in {load_time:?}, no command", path.display());
+                    continue;
+                };
+                let call = PluginCall::Command {
+                    name: c.name.clone(),
+                    args: "2+2".into(),
+                    chat: ChatView {
+                        id: "c".into(),
+                        title: "t".into(),
+                    },
+                };
+                let started = std::time::Instant::now();
+                let reply = p.call(&call, Box::new(NoHost));
+                eprintln!(
+                    "{}: loads in {load_time:?}, /{} in {:?}: {}",
+                    path.display(),
+                    c.name,
+                    started.elapsed(),
+                    match reply {
+                        Ok(r) => format!("{r:?}").chars().take(120).collect::<String>(),
+                        Err(e) => format!("ERROR {e}"),
+                    }
+                );
+            }
+        }
+    }
 }

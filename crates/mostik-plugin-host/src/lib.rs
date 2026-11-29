@@ -42,6 +42,16 @@ pub const CALL_DEADLINE: Duration = Duration::from_secs(3);
 pub const FUEL_SLICE: u64 = 20_000_000;
 const FIRST_SLICE: u64 = 1_000_000;
 const SLICE_TIME: Duration = Duration::from_millis(50);
+/// How much of a call's deadline its host calls may move in all: a host that waits longer (the
+/// network) ends the call.
+pub const MAX_HOST_WAIT: Duration = Duration::from_secs(20);
+/// What a module may declare: room for what Go, .NET and the rest build (Go's data segments run to
+/// tens of thousands), not for a module made to make its translation slow or large.
+const MAX_FUNCTIONS: u32 = 50_000;
+const MAX_GLOBALS: u32 = 10_000;
+const MAX_DATA_SEGMENTS: u32 = 100_000;
+const MAX_ELEMENT_SEGMENTS: u32 = 10_000;
+const MAX_TYPES: u32 = 10_000;
 /// The fuel a module's start function may use when an instance is made: it cannot be given in
 /// slices, and a runtime that starts itself (Go, .NET) needs a few million.
 pub const START_FUEL: u64 = 50_000_000;
@@ -132,6 +142,15 @@ impl Runtime {
         // Translated when loaded, not on a function's first call: a call's fuel and time are its
         // instructions', never a translation's (a slice of fuel could not even pay for a large one).
         config.compilation_mode(CompilationMode::Eager);
+        // Custom sections mean nothing to the host: not kept.
+        config.ignore_custom_sections(true);
+        // Copying and filling memory pay a unit of fuel per 8 bytes, not 64: the start function,
+        // which runs on one piece of fuel, cannot copy more than a few hundred megabytes.
+        config.fuel_cost(wasmi::CustomFuelCosts {
+            bytes_copied_per_fuel: 8,
+            fuel_per_bytes_translated: 7,
+            fuel_per_bytes_validated: 2,
+        });
         Self {
             engine: Engine::new(&config),
             fuel,
@@ -147,6 +166,7 @@ impl Runtime {
                 limits::MAX_MODULE_BYTES >> 20
             )));
         }
+        shape_ok(wasm).map_err(Error::Invalid)?;
         let module = Module::new(&self.engine, wasm).map_err(|e| Error::Invalid(e.to_string()))?;
         for import in module.imports() {
             let allowed = import.module() == abi::MODULE && [abi::HOST_CALL, abi::HOST_TAKE].contains(&import.name());
@@ -200,6 +220,57 @@ impl Runtime {
     }
 }
 
+/// Checks the sections of `wasm` before it is translated: no more functions, globals, segments
+/// and types than [`MAX_FUNCTIONS`] and the rest, at most one table and one memory, and every
+/// section within the module.
+fn shape_ok(wasm: &[u8]) -> Result<(), String> {
+    fn leb(b: &[u8], i: &mut usize) -> Result<u32, String> {
+        let (mut value, mut shift) = (0u64, 0);
+        loop {
+            let byte = *b.get(*i).ok_or("the module ends in a section header")?;
+            *i += 1;
+            value |= u64::from(byte & 0x7F) << shift;
+            if byte & 0x80 == 0 {
+                return u32::try_from(value).map_err(|_| "a section is too large".into());
+            }
+            shift += 7;
+            if shift > 28 {
+                return Err("a bad section header".into());
+            }
+        }
+    }
+    if wasm.len() < 8 || &wasm[..4] != b"\0asm" {
+        return Err("not a WebAssembly module".into());
+    }
+    let mut i = 8;
+    while i < wasm.len() {
+        let id = wasm[i];
+        i += 1;
+        let size = leb(wasm, &mut i)? as usize;
+        let end = i
+            .checked_add(size)
+            .filter(|&e| e <= wasm.len())
+            .ok_or("a section runs past the module")?;
+        let mut at = i;
+        let count = |at: &mut usize| leb(wasm, at);
+        let (what, max) = match id {
+            1 => ("types", MAX_TYPES),
+            3 => ("functions", MAX_FUNCTIONS),
+            4 => ("tables", 1),
+            5 => ("memories", 1),
+            6 => ("globals", MAX_GLOBALS),
+            9 => ("element segments", MAX_ELEMENT_SEGMENTS),
+            11 => ("data segments", MAX_DATA_SEGMENTS),
+            _ => ("", u32::MAX),
+        };
+        if max != u32::MAX && count(&mut at)? > max {
+            return Err(format!("the module has more than {max} {what}"));
+        }
+        i = end;
+    }
+    Ok(())
+}
+
 /// What a call's store holds: the limits, the host and the reply `host_take` copies next.
 struct State {
     limits: StoreLimits,
@@ -207,8 +278,10 @@ struct State {
     pending: Option<Vec<u8>>,
     host_calls: u32,
     /// When the call's own work must end: no host call is answered after it, and the time a host
-    /// call waits moves it.
+    /// call waits moves it, up to [`MAX_HOST_WAIT`] in all.
     deadline: Instant,
+    /// How much host calls have moved the deadline.
+    waited: Duration,
 }
 
 /// The fuel left to a call.
@@ -275,7 +348,9 @@ impl Plugin {
             .tables(1)
             .table_elements(100_000)
             .instances(1)
-            .trap_on_grow_failure(true)
+            // A growth past the limit answers -1, as WebAssembly says; trapping instead would also
+            // turn a growth that waits for the next slice of fuel into a failure.
+            .trap_on_grow_failure(false)
             .build();
         let mut store = Store::new(
             &self.engine,
@@ -285,6 +360,7 @@ impl Plugin {
                 pending: None,
                 host_calls: 0,
                 deadline: Instant::now() + self.deadline,
+                waited: Duration::ZERO,
             },
         );
         store.limiter(|s| &mut s.limits);
@@ -339,7 +415,9 @@ fn run_within<P: WasmParams, R: WasmResults>(
                     return Err(Error::OutOfFuel);
                 }
                 let took = now.duration_since(started).as_secs_f64().max(1e-4);
-                let next = (spent as f64 * SLICE_TIME.as_secs_f64() / took) as u64;
+                // At most twice the last: a plugin cannot earn a large slice with cheap
+                // instructions and then spend it on costly ones.
+                let next = ((spent as f64 * SLICE_TIME.as_secs_f64() / took) as u64).min(spent.saturating_mul(2));
                 given = next
                     .clamp(FIRST_SLICE, FUEL_SLICE)
                     .max(more.required_fuel())
@@ -380,7 +458,10 @@ fn host_call(mut caller: Caller<'_, State>, ptr: i32, len: i32) -> Result<i32, w
             reason: format!("bad host call: {e}"),
         },
     };
-    caller.data_mut().deadline += started.elapsed();
+    let state = caller.data_mut();
+    let more = started.elapsed().min(MAX_HOST_WAIT.saturating_sub(state.waited));
+    state.waited += more;
+    state.deadline += more;
     let mut out = serde_json::to_vec(&reply).map_err(|e| wasmi::Error::new(e.to_string()))?;
     if out.len() > MAX_MESSAGE_BYTES {
         out = serde_json::to_vec(&HostReply::Denied {
@@ -456,6 +537,12 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                 if let Some(problem) = mostik_plugin_api::text_problem(&text, true) {
                     return Err(format!("bad draft: {problem}"));
                 }
+                // No link markup at all, in code or not: a caption hides the address, a title in
+                // quotes hides a text, and Mostik's editor, its feed and other clients do not all
+                // read code blocks the same way. A draft writes addresses as they are.
+                if text.contains("](") {
+                    return Err("bad draft: a link written as [caption](address); write the address itself".into());
+                }
                 Ok(Effect::Draft { text })
             }
             Effect::Notice { text } => {
@@ -485,19 +572,24 @@ fn need(manifest: &Manifest, p: Permission) -> Result<(), String> {
     }
 }
 
-/// The ID of minisign key `publisher` as minisign prints it (16 hex digits), when it is one.
+/// The fingerprint of minisign key `publisher`, when it is one: the start of the SHA-256 of its
+/// Ed25519 key, 32 hex digits in groups of four. Not minisign's own key ID: those 8 bytes are any
+/// the key's maker chose, so another key could carry a publisher's ID.
 pub fn publisher_id(publisher: &str) -> Option<String> {
     use base64::Engine;
     let bin = base64::engine::general_purpose::STANDARD.decode(publisher).ok()?;
     (bin.len() == 42 && bin[..2] == *b"Ed").then(|| {
-        let mut id = [0u8; 8];
-        id.copy_from_slice(&bin[2..10]);
-        format!("{:016X}", u64::from_le_bytes(id))
+        let hash = Sha256::digest(&bin[10..42]);
+        let hex: Vec<String> = hash[..16]
+            .chunks(2)
+            .map(|p| format!("{:02X}{:02X}", p[0], p[1]))
+            .collect();
+        hex.join(" ")
     })
 }
 
 /// Checks that `signature` (the text of a `.minisig` file) signs `wasm` by minisign key
-/// `publisher`; returns the key's ID.
+/// `publisher`; returns the key's fingerprint ([`publisher_id`]).
 pub fn verify_publisher(wasm: &[u8], publisher: &str, signature: &str) -> Result<String, String> {
     let key = minisign_verify::PublicKey::from_base64(publisher).map_err(|e| format!("the publisher key: {e}"))?;
     let signature = minisign_verify::Signature::decode(signature).map_err(|e| format!("the signature: {e}"))?;
@@ -551,6 +643,7 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
     let domain = domain.trim_end_matches('.');
     let local = [
         "localhost",
+        "localdomain",
         "local",
         "internal",
         "lan",
@@ -570,10 +663,8 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
         unicode
     });
     if let Some(unicode) = &unicode_host {
-        if unicode
-            .split('.')
-            .any(|label| mostik_plugin_api::mixed_script_word(label).is_some())
-        {
+        // Each label as a whole: a hyphen does not part `yandex-со`.
+        if unicode.split('.').any(mostik_plugin_api::mixed_scripts) {
             return Err("a host name that mixes alphabets".into());
         }
         if mostik_plugin_api::first_hidden(unicode, false).is_some() {

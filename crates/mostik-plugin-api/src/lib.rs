@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 pub mod guest;
 mod text;
 
-pub use text::{cleaned, first_hidden, hidden, mixed_script_word, reserved_name, text_problem};
+pub use text::{
+    MAX_EMOJI_JOINERS, cleaned, first_hidden, hidden, mixed_script_word, mixed_scripts, reserved_name, text_problem,
+};
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
 /// a newer Mostik or a rebuild.
@@ -223,7 +225,7 @@ impl Manifest {
             }
         }
         text_ok("name", &self.name, MAX_NAME, false)?;
-        if reserved_name(&self.name) {
+        if reserved_name(&self.name) || reserved_name(&self.version) {
             return Err(format!(
                 "the name {:?} reads as Mostik's, Telemost's or the system's own",
                 self.name

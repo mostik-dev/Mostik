@@ -454,7 +454,10 @@ fn a_site_name_in_letters_that_read_as_latin_is_refused() {
     ] {
         assert!(checked_link(ok).is_ok(), "{ok}");
     }
-    assert!(checked_link("https://орех.com/").is_err());
+    // (`ϲοιν.com` is no case: the address maps the lunate `ϲ` to `σ`, and the window shows `σοιν`.)
+    for bad in ["https://орех.com/", "https://аррӏе.中国/", "https://ѕерх.com/"] {
+        assert!(checked_link(bad).is_err(), "{bad}");
+    }
 }
 
 /// The time a host call waits (a history read on a slow network) is not the plugin's: only its

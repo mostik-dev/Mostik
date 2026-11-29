@@ -190,6 +190,16 @@ pub fn mixed_scripts(s: &str) -> bool {
         .any(|sc| *seen.get_or_insert(sc) != sc)
 }
 
+/// Whether every letter of `a` and `b` is of one and the same of the scripts that look alike
+/// (`орех` and `рф` are; `аррӏе` and `中国` are not).
+pub fn one_script(a: &str, b: &str) -> bool {
+    let mut seen = None;
+    a.chars()
+        .chain(b.chars())
+        .filter(|c| c.is_alphabetic())
+        .all(|c| script(c).is_some_and(|s| *seen.get_or_insert(s) == s))
+}
+
 /// Whether `label` (a part of a site's name) is written wholly in letters of Cyrillic, Greek or
 /// Armenian drawn exactly as Latin ones: `аррӏе` reads as `apple`. Not mixed, so
 /// [`mixed_scripts`] passes it, yet shown in a window it passes for the Latin name. A Latin name
@@ -213,6 +223,8 @@ pub fn reads_as_latin(label: &str) -> bool {
                 | 'ԁ'
                 | 'ԛ'
                 | 'ԝ'
+                | 'ϲ'
+                | 'ϳ'
                 | 'ο'
                 | 'ν'
                 | 'ι'

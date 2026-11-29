@@ -4086,7 +4086,7 @@ fn outside_code(text: &str) -> String {
                 open,
                 close,
                 ..
-            } => format!("{open}x{close}"),
+            } => format!("\n{open}x{close}\n"),
             EditSpan::Marked { open, inner, close, .. } => format!("{open}{}{close}", outside_code(inner)),
             EditSpan::Plain(p) => (*p).to_owned(),
         })
@@ -4589,6 +4589,7 @@ mod tests {
             " Встреча",
             "итог\n  пункт",
             "a\n```\ncode\n```\n дальше",
+            "```\ncode\n``` дальше",
         ] {
             assert!(hidden_spacing(bad), "{bad:?}");
         }

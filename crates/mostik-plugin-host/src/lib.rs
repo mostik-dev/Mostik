@@ -831,10 +831,14 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
             return Err("a host name that mixes alphabets".into());
         }
         // Nor a part written wholly in letters that read as Latin ones (`аррӏе.com`): the window
-        // would show it as the name it imitates. Not under a top level of that script (`.рф`),
+        // would show it as the name it imitates. Not under a top level of the same script (`.рф`),
         // where a name is not taken for a Latin one.
-        let latin_top = unicode.rsplit('.').next().is_some_and(|top| top.is_ascii());
-        if latin_top && unicode.split('.').any(mostik_plugin_api::reads_as_latin) {
+        let top = unicode.rsplit('.').next().unwrap_or_default();
+        let own_top = |label: &str| !top.is_ascii() && mostik_plugin_api::one_script(label, top);
+        if unicode
+            .split('.')
+            .any(|label| mostik_plugin_api::reads_as_latin(label) && !own_top(label))
+        {
             return Err("a host name in letters that read as Latin ones".into());
         }
         if mostik_plugin_api::text_problem(unicode, false).is_some() {

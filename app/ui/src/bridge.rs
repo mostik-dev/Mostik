@@ -8,8 +8,8 @@ pub use mostik_ipc::plugins::{
     ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginSetting, PluginsState,
 };
 pub use mostik_ipc::{
-    Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, Dropped, FoundMessages, HistoryPage, OpenTarget,
-    PendingFile, Ring, Sent, Threads, UpdateStatus, UploadProgress, VoiceEnded,
+    Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
+    HistoryPage, OpenTarget, PendingFile, Ring, Sent, Threads, UpdateStatus, UploadProgress, VoiceEnded,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -92,6 +92,8 @@ pub const RING_EVENT: &str = "mostik://ring";
 pub const UPDATE_EVENT: &str = "mostik://update";
 /// How far the upload of a file of a sending has got: [`UploadProgress`].
 pub const UPLOAD_EVENT: &str = "mostik://upload";
+/// How far a [`save_file`] has got: [`DownloadProgress`].
+pub const DOWNLOAD_EVENT: &str = "mostik://download";
 
 pub async fn bootstrap() -> Result<Boot, String> {
     call::<cmd::Bootstrap>(()).await
@@ -227,6 +229,15 @@ pub async fn save_file(file_id: &str, name: &str) -> Result<String, String> {
         name: name.into(),
     };
     call::<cmd::SaveFile>(args).await
+}
+
+/// Shows attachment `file_id` named `name`, saved by [`save_file`], in the file manager.
+pub async fn show_saved_file(file_id: &str, name: &str) -> Result<(), String> {
+    let args = cmd::FileArgs {
+        file_id: file_id.into(),
+        name: name.into(),
+    };
+    call::<cmd::ShowSavedFile>(args).await
 }
 
 /// Attachment URL for `<img>`: the backend serves it over the `mostikfile` scheme.
@@ -605,6 +616,11 @@ pub async fn current_call() -> Result<Option<CallInfo>, String> {
     call::<cmd::CurrentCall>(()).await
 }
 
+/// Puts `url`, the link of the open call, in the clipboard, from the backend.
+pub async fn copy_call_link(url: &str) -> Result<(), String> {
+    call::<cmd::CopyCallLink>(cmd::UrlArgs { url: url.into() }).await
+}
+
 pub async fn recommended_chats() -> Result<Vec<mostik_core::Chat>, String> {
     call::<cmd::RecommendedChats>(()).await
 }
@@ -730,9 +746,12 @@ pub async fn run_plugin_action(id: &str, action: &str, thread: Option<Timestamp>
     call::<cmd::RunPluginAction>(args).await
 }
 
-/// A file the user has just picked, for a preview: the backend serves only picked files.
-pub fn local_file_url(path: &str) -> String {
-    file_url(&format!("local/{path}"), None)
+/// A file the user has just picked, for a preview: the backend serves only picked files. The
+/// address changes with the file's time and size, so a picture overwritten under the same name
+/// is not shown from the cache (#74).
+pub fn local_file_url(file: &PendingFile) -> String {
+    let url = file_url(&format!("local/{}", file.path), None);
+    format!("{url}?v={}-{}", file.modified.unwrap_or(0), file.size)
 }
 
 /// Image of a custom emoji: the backend serves it from its disk cache.

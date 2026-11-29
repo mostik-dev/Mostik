@@ -271,6 +271,8 @@ mod tests {
             (&EN, include_str!("../../../../.github/ISSUE_TEMPLATE/bug-en.yml")),
         ];
         for (lang, form) in forms {
+            // The checkout may have CRLF line ends (`core.autocrlf`).
+            let form = form.replace("\r\n", "\n");
             let (field, label) = (ENVIRONMENT_FIELD, lang.label);
             assert!(
                 form.contains(&format!("    id: {field}\n    attributes:\n      label: {label}\n")),

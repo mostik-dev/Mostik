@@ -575,7 +575,7 @@ pub(super) fn AddEmojiDialog() -> impl IntoView {
             <label class="field-label">{tr().emoji_upload_step}</label>
             <div class="add-emoji-upload">
                 <div class="add-emoji-preview">
-                    {move || file.get().map(|f| view! { <img src=bridge::local_file_url(&f.path) alt=""/> })}
+                    {move || file.get().map(|f| view! { <img src=bridge::local_file_url(&f) alt=""/> })}
                 </div>
                 <div>
                     <p class="muted">{tr().emoji_image_hint}</p>
@@ -729,7 +729,7 @@ fn ShortcutKeys(
         let Some(new) = keys::Shortcut::of(&e) else {
             return;
         };
-        // Undo and redo go by the letter of the layout, not by the key's place as `check` sees it.
+        // Undo and redo stay the message field's, also with modifiers `check` does not count (⌃⌘Z).
         if crate::compose::undo_shortcut(&e).is_some() {
             return refused.set(Some((action, keys::Refusal::System.text())));
         }

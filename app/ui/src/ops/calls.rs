@@ -101,20 +101,38 @@ pub fn call_request(c: Ctx, r: bridge::CallRequest) {
                 super::open_chat(c, id);
                 c.details.set(Some(DetailsTab::AddPeople));
             } else {
-                share_call_link(c, r.url, tr().call_link_copied_not_admin);
+                share_call_link(c, r.url, true);
             }
         }),
-        (bridge::CallAction::Invite, _, _) => share_call_link(c, r.url, tr().call_link_copied),
+        (bridge::CallAction::Invite, _, _) => share_call_link(c, r.url, false),
     }
 }
 
-/// Copies the link of the call, with `note` to say so, or shows the link where it cannot.
-pub fn share_call_link(c: Ctx, url: String, note: &'static str) {
+/// Copies the link of the call and says so, adding that only admins add people to the chat when
+/// the user is `not_admin`. The backend writes the clipboard: the click was in the call window,
+/// and the main window may not have the focus a page needs for it. Where it cannot, the link is
+/// shown in a dialog, to copy by hand (#76).
+fn share_call_link(c: Ctx, url: String, not_admin: bool) {
     spawn_local(async move {
-        let copied = wasm_bindgen_futures::JsFuture::from(window().navigator().clipboard().write_text(&url)).await;
-        match copied {
-            Ok(_) => c.notice.set(Some(note.into())),
-            Err(_) => report(c, format!("{} {url}", tr().call_link)),
+        let t = tr();
+        match bridge::copy_call_link(&url).await {
+            Ok(()) => {
+                let note = if not_admin {
+                    t.call_link_copied_not_admin
+                } else {
+                    t.call_link_copied
+                };
+                c.notice.set(Some(note.into()));
+            }
+            Err(e) => {
+                leptos::logging::warn!("copy_call_link: {e}");
+                let why = if not_admin {
+                    t.call_link_not_copied_not_admin
+                } else {
+                    t.call_link_not_copied
+                };
+                c.call_link.set(Some((url, why)));
+            }
         }
     });
 }

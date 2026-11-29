@@ -27,7 +27,9 @@
 /* "Copy link": a quiet link at the left end of the buttons' row, not a second button. */
 .modal.bug-report .modal-actions { align-items: center; }
 .modal.bug-report .bug-copy { margin: 0 auto 0 0; font-size: 13px; }
-.modal.bug-report .bug-link {
+/* The call link, when the clipboard did not take it, is selected whole on focus as well. */
+.modal.bug-report .bug-link,
+.modal.call-link .call-link-field {
   width: 100%;
   box-sizing: border-box;
   margin: 8px 0 0;
@@ -115,7 +117,8 @@
   position: fixed;
   left: 50%;
   bottom: 24px;
-  z-index: 20;
+  /* Over the image viewer: a failure there must show. */
+  z-index: 35;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
@@ -283,23 +286,157 @@
   color: #fff;
   flex: none;
 }
+/* Tiles by the kind of file (app/file_kind.rs): a PDF, a document and a spreadsheet differ at a glance. */
+.file-icon.fk-pdf { background: #e5484d; }
+.file-icon.fk-doc { background: #2f72d8; }
+.file-icon.fk-sheet { background: #1f9d55; }
+.file-icon.fk-slides { background: #e8762d; }
+.file-icon.fk-archive { background: #a87a2a; }
+.file-icon.fk-audio { background: #8e5bd6; }
+.file-icon.fk-video { background: #d6407a; }
+.file-icon.fk-image { background: #0f9aa8; }
+.file-icon.fk-code { background: #5b6bd8; }
+.file-icon.fk-text { background: #6b7785; }
 .file-meta { display: flex; flex-direction: column; min-width: 0; }
 .file-name { color: var(--text-strong); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-size { font-size: 12px; color: var(--text-muted); }
-.lightbox {
+/* Image viewer (app/viewer.rs), as in Slack: a blurred panel over the dimmed window, dark in both
+   themes. A click outside the picture and the controls closes it. */
+.viewer {
   position: fixed;
   inset: 0;
   z-index: 30;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  outline: none;
+}
+.viewer-panel {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(32, 32, 36, 0.94);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+  color: #fff;
+}
+.viewer-top, .viewer-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 16px;
+}
+.viewer-top { top: 0; }
+.viewer-bottom { bottom: 0; }
+.viewer-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.viewer-meta { display: flex; flex-direction: column; min-width: 0; }
+.viewer-name { font-size: 15px; font-weight: 700; }
+.viewer-minor { font-size: 13px; color: rgba(255, 255, 255, 0.75); }
+.viewer-name, .viewer-minor { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-face { width: 40px; height: 40px; flex: none; }
+.viewer-tools { display: flex; align-items: center; gap: 4px; }
+.viewer-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.9);
+}
+.viewer-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.viewer-btn:disabled { opacity: 0.4; cursor: default; }
+.viewer-zoom { width: 96px; margin: 0 4px; accent-color: #1d9bd1; cursor: pointer; }
+.viewer-stage { position: absolute; inset: 72px 16px; }
+.viewer-img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  border-radius: 8px;
+  transform-origin: center;
+  user-select: none;
+  cursor: zoom-in;
+}
+.viewer-img.grab { cursor: grab; }
+.viewer-img.grab:active { cursor: grabbing; }
+.viewer-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  margin-top: -22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(16, 16, 18, 0.92);
+  color: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.viewer-nav:hover { background: #000; }
+.viewer-nav.prev { left: 16px; }
+.viewer-nav.next { right: 16px; }
+/* Download cards (app/downloads.rs), as in Slack: at the bottom right, over the image viewer too. */
+.downloads {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 45;
+  width: min(400px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  background: rgba(0, 0, 0, 0.85);
-  cursor: zoom-out;
+  gap: 8px;
+  pointer-events: none;
 }
-.lightbox img { max-width: 92vw; max-height: 84vh; object-fit: contain; border-radius: 6px; }
-.lightbox-name { color: #fff; font-size: 14px; }
+/* Over the viewer the cards stand above its bottom bar, clear of its "Download". */
+.viewer ~ .downloads { bottom: 88px; right: 24px; }
+.dl-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 10px 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-popover);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  pointer-events: auto;
+}
+.dl-icon { position: relative; flex: none; }
+.dl-done {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  color: #1d1c1d;
+  box-shadow: 0 0 0 2px var(--bg-popover);
+}
+.dl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dl-name { color: var(--text-strong); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-kind, .dl-failed { font-size: 13px; color: var(--text-muted); }
+.dl-failed { color: #e5484d; }
+.dl-show { align-self: flex-start; margin-top: 2px; font-size: 14px; }
+.dl-bar { height: 6px; margin-top: 10px; overflow: hidden; border-radius: 3px; background: rgba(127, 127, 127, 0.25); }
+.dl-fill { height: 100%; border-radius: 3px; background: #1d9bd1; transition: width 0.15s linear; }
+.dl-fill.moving { width: 30%; animation: dl-moving 1.2s ease-in-out infinite; }
+@keyframes dl-moving {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+.dl-close { flex: none; }
 .toast.ok { background: var(--accent-green); }
 
 /* ── Avatar menu and preferences ────────────────────────────────── */

@@ -9,6 +9,7 @@ mod badge;
 mod call;
 #[cfg(target_os = "linux")]
 mod cdp;
+mod clipboard;
 mod downloads;
 mod instance;
 mod login;
@@ -421,6 +422,7 @@ fn main() {
             backend::calls::focus_call,
             backend::calls::leave_call,
             backend::calls::current_call,
+            backend::calls::copy_call_link,
             ring::ring_info,
             ring::answer_ring,
             backend::chats::recommended_chats,
@@ -428,6 +430,7 @@ fn main() {
             backend::files::open_yandex_id,
             backend::report::bug_report,
             backend::files::save_file,
+            backend::files::show_saved_file,
             backend::notify::test_notification,
             backend::notify::play_sound,
             backend::voice::play_voice,

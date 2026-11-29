@@ -263,6 +263,11 @@ pub fn info(app: &AppHandle) -> Option<CallInfo> {
     current(app).map(|(c, _)| c.info)
 }
 
+/// The link of the open call, if any.
+pub fn link(app: &AppHandle) -> Option<String> {
+    current(app).map(|(c, _)| c.url)
+}
+
 /// Removes leftovers of earlier runs (profiles of the call browser). Called at startup.
 pub fn cleanup(app: &AppHandle) {
     imp::cleanup(app);

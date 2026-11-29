@@ -360,7 +360,7 @@ pub fn upload_progress(c: Ctx, p: bridge::UploadProgress) {
 }
 
 /// Attaches `files` to the message being written in `chat`, or in its thread of `thread`; a file
-/// already there is not added again.
+/// already there is not added again (see [`add_files`]).
 pub fn attach_files(c: Ctx, chat: ChatId, thread: Option<Timestamp>, files: Vec<bridge::PendingFile>) {
     if files.is_empty() {
         return;
@@ -387,14 +387,19 @@ pub fn attach_files(c: Ctx, chat: ChatId, thread: Option<Timestamp>, files: Vec<
     if files.is_empty() {
         return;
     }
-    c.pending_files.update(|all| {
-        let list = all.entry((chat, thread)).or_default();
-        for f in files {
-            if !list.iter().any(|x| x.path == f.path) {
-                list.push(f);
-            }
+    c.pending_files
+        .update(|all| add_files(all.entry((chat, thread)).or_default(), files));
+}
+
+/// Adds `files` to the attached `list`: one already there keeps its place and takes the size and
+/// time it has now, so its card shows the file as it is (#74).
+fn add_files(list: &mut Vec<bridge::PendingFile>, files: Vec<bridge::PendingFile>) {
+    for f in files {
+        match list.iter_mut().find(|x| x.path == f.path) {
+            Some(there) => *there = f,
+            None => list.push(f),
         }
-    });
+    }
 }
 
 /// Takes the file at `path` off the message being written in `chat` (in the thread of `thread`);
@@ -651,4 +656,34 @@ pub async fn forward(c: Ctx, m: Message, to: ChatId, text: String) -> Result<(),
     };
     upsert(c, message, None);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, size: u64, modified: u64) -> bridge::PendingFile {
+        bridge::PendingFile {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap_or(path).into(),
+            size,
+            image: true,
+            modified: Some(modified),
+        }
+    }
+
+    /// A file attached again after it was overwritten keeps one card, which shows it as it is now.
+    #[test]
+    fn a_file_attached_again_takes_its_new_size() {
+        let mut list = vec![file("/tmp/a.png", 10, 1), file("/tmp/b.png", 20, 1)];
+        add_files(&mut list, vec![file("/tmp/a.png", 30, 2), file("/tmp/c.png", 40, 1)]);
+        assert_eq!(
+            list,
+            [
+                file("/tmp/a.png", 30, 2),
+                file("/tmp/b.png", 20, 1),
+                file("/tmp/c.png", 40, 1)
+            ]
+        );
+    }
 }

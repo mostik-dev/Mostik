@@ -3068,6 +3068,7 @@ version = "0.8.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "gtk",
  "image",
  "imagesize",
  "keyring",

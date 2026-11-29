@@ -4,7 +4,6 @@
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use mostik_core::markup::Me;
 use mostik_core::*;
 
@@ -15,8 +14,10 @@ use crate::{bridge, ops, time};
 use super::avatar::{Avatar, display_title, status_badge};
 use super::composer::InlineEditor;
 use super::feed::feed_names;
+use super::file_kind::FileIcon;
 use super::state::{Ctx, CtxMenu, CtxTarget, close_menus, ctx, selected_in_message, wants_native_menu};
 use super::text::render_text;
+use super::viewer::{Gallery, Shown};
 
 /// Avatars under a message with a thread, as in Slack.
 const MAX_THREAD_FACES: usize = 5;
@@ -46,6 +47,8 @@ pub(super) fn MessageRow(
     });
     let mine = author_id == me_id;
     let key = (chat_id.clone(), ts);
+    // Who sent the attachments and when: the image viewer's header.
+    let from = (author_id.clone(), ts);
     // Only what the line shows of the author: their presence changes as they write, and the
     // avatar would be built again and blink.
     let author = {
@@ -337,7 +340,7 @@ pub(super) fn MessageRow(
                     }}
                     {move || media.get().map(|m| view! { <MediaView media=m/> })}
                     {forwarded_blocks}
-                    {move || view! { <Attachments list=attachments.get()/> }}
+                    {move || view! { <Attachments list=attachments.get() from=from.clone()/> }}
                     {reactions_view}
                     {thread_view}
                 </div>
@@ -514,7 +517,7 @@ pub(super) fn ForwardedBlock(f: Forwarded) -> impl IntoView {
             </button>
             {text.map(|text| view! { <div class="msg-text">{text}</div> })}
             {f.media.clone().map(|m| view! { <MediaView media=m/> })}
-            <Attachments list=f.attachments.clone()/>
+            <Attachments list=f.attachments.clone() from=(f.author.clone(), f.ts)/>
             {footer}
         </div>
     }
@@ -685,26 +688,37 @@ pub(super) fn ReplyBar(target: ops::ReplyTarget) -> impl IntoView {
     }
 }
 
-/// Saves attachment `id` named `name` to "Downloads" and shows it in its folder, as a click on its
-/// card does; the toast says where it went.
-pub(super) fn save_attachment(c: Ctx, id: String, name: String) {
-    spawn_local(async move {
-        match bridge::save_file(&id, &name).await {
-            Ok(path) => c.notice.set(Some(format!("{}: {path}", tr().saved_to))),
-            Err(e) => ops::failed(c, tr().err_download, e),
-        }
-    });
-}
-
 pub(super) fn human_size(bytes: u64) -> String {
     tr().size(bytes)
 }
 
+/// The attachments of a message `from` its author at its time: pictures in a gallery (or as
+/// links), files as cards. A picture opens in the viewer, which pages through the message's pictures.
 #[component]
-fn Attachments(list: Vec<Attachment>) -> impl IntoView {
+fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoView {
     let c = ctx();
     (!list.is_empty()).then(|| {
         let inline = c.settings.with_untracked(|s| s.inline_media);
+        let pictures: std::sync::Arc<[Shown]> = list
+            .iter()
+            .filter(|a| a.kind == AttachmentKind::Image)
+            .map(|a| Shown {
+                file: a.clone(),
+                from: Some(from.clone()),
+            })
+            .collect();
+        // The `n`-th picture of the message in the viewer.
+        let open = move |n: usize| {
+            c.lightbox.set(Some(Gallery {
+                items: pictures.clone(),
+                index: n,
+            }))
+        };
+        let mut picture = 0;
+        let mut next_picture = move || {
+            picture += 1;
+            picture - 1
+        };
         let (images, files): (Vec<_>, Vec<_>) = list
             .into_iter()
             .partition(|a| a.kind == AttachmentKind::Image && inline);
@@ -712,6 +726,7 @@ fn Attachments(list: Vec<Attachment>) -> impl IntoView {
         view! {
             <div class="images">
                 {images.into_iter().map(|a| {
+                    let (n, open) = (next_picture(), open.clone());
                     // Original proportions, at most 360×240 (a single image) or 160×160 (a gallery).
                     let (max_w, max_h) = if single { (360.0, 240.0) } else { (160.0, 160.0) };
                     let (w, h) = if a.width > 0 && a.height > 0 {
@@ -736,10 +751,9 @@ fn Attachments(list: Vec<Attachment>) -> impl IntoView {
                             el.set_src(&full);
                         }
                     };
-                    let shown = a.clone();
                     view! {
                         <button class="image" style=format!("width:{w:.0}px;height:{h:.0}px") title=a.name.clone()
-                            on:click=move |_| c.lightbox.set(Some(shown.clone()))>
+                            on:click=move |_| open(n)>
                             <img node_ref=img src=src alt=a.name.clone() loading="lazy" on:load=check_preview/>
                         </button>
                     }
@@ -748,18 +762,18 @@ fn Attachments(list: Vec<Attachment>) -> impl IntoView {
             {files.into_iter().map(|a| {
                 if a.kind == AttachmentKind::Image {
                     // Images outside the feed: a link with the name, they open in the viewer.
-                    let shown = a.clone();
+                    let (n, open) = (next_picture(), open.clone());
                     return view! {
-                        <button class="image-link" on:click=move |_| c.lightbox.set(Some(shown.clone()))>
+                        <button class="image-link" on:click=move |_| open(n)>
                             {format!("🖼 {}", a.name)}
                         </button>
                     }.into_any();
                 }
-                let (id, name) = (a.file_id.clone(), a.name.clone());
-                let download = move |_| save_attachment(c, id.clone(), name.clone());
+                let file = a.clone();
+                let download = move |_| super::downloads::save(c, &file);
                 view! {
                     <button class="file-card" title=tr().download on:click=download>
-                        <span class="file-icon"><Icon icon=I::Files size=22/></span>
+                        <FileIcon name=a.name.clone()/>
                         <span class="file-meta">
                             <span class="file-name">{a.name.clone()}</span>
                             <span class="file-size">{human_size(a.size)}</span>
@@ -1069,7 +1083,7 @@ fn OutgoingRow(out: ops::Outgoing) -> impl IntoView {
             };
             view! {
                 <div class="file-card out-file" class:cancelled=f.cancelled>
-                    <span class="file-icon">{if f.file.image { "🖼" } else { "📄" }}</span>
+                    <FileIcon name=f.file.name.clone()/>
                     <span class="file-meta">
                         <span class="file-name">{mostik_core::plain_file_name(&f.file.name)}</span>
                         <span class="file-size">{if f.cancelled { tr().upload_cancelled.to_owned() } else { human_size(f.file.size) }}</span>

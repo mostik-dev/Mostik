@@ -1060,6 +1060,59 @@ pub(super) fn AboutDialog() -> impl IntoView {
     }
 }
 
+/// The call link to copy by hand, when the clipboard did not take it (#76), with `why` over it:
+/// in a field selected at once, and with "Copy link", which works here, where the user clicks.
+#[component]
+pub(super) fn CallLinkDialog(url: String, why: &'static str) -> impl IntoView {
+    let c = ctx();
+    // Whether "Copy link" put the link in the clipboard; `None` before it is pressed.
+    let copied = RwSignal::new(None::<bool>);
+    let close = move || c.call_link.set(None);
+    let field = NodeRef::<html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(el) = field.get() {
+            // Once the value is in: selected, ready for Ctrl+C.
+            set_timeout(
+                move || {
+                    let _ = el.focus();
+                    el.select();
+                },
+                Duration::ZERO,
+            );
+        }
+    });
+    let link = url.clone();
+    let copy = move |_| {
+        let write = window().navigator().clipboard().write_text(&link);
+        spawn_local(async move {
+            let done = wasm_bindgen_futures::JsFuture::from(write).await.is_ok();
+            copied.try_set(Some(done));
+        });
+    };
+    view! {
+        <Modal class="call-link" on_close=Callback::new(move |_| close())>
+            <header>
+                <h2>{tr().call_link}</h2>
+                <button class="icon-btn" title=tr().close on:click=move |_| close()>
+                    <Icon icon=I::X/>
+                </button>
+            </header>
+            <p>{why}</p>
+            <input class="call-link-field" readonly node_ref=field prop:value=url
+                on:focus=|e| { event_target::<web_sys::HtmlInputElement>(&e).select(); }/>
+            <div class="modal-actions">
+                <button class="btn primary" on:click=copy>
+                    {move || match copied.get() {
+                        None => tr().copy_link,
+                        Some(true) => tr().link_copied,
+                        Some(false) => tr().copy_failed,
+                    }}
+                </button>
+            </div>
+        </Modal>
+    }
+}
+
 /// "Report a bug": a warning that the report is public before the browser takes the user to
 /// GitHub, where the issue opens with the version and system filled in. The window closes once the
 /// browser is started; if it cannot be, the link is shown to copy. "Copy link" stays at hand: on

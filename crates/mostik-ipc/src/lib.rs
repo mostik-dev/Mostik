@@ -118,6 +118,9 @@ pub struct PendingFile {
     pub name: String,
     pub size: u64,
     pub image: bool,
+    /// When the file was last changed, in milliseconds since the Unix epoch; none for a pasted
+    /// one, which never changes. With `size` it tells a file overwritten under the same name.
+    pub modified: Option<u64>,
 }
 
 /// How far the upload of a file of a sending has gone (`mostik://upload`).
@@ -129,6 +132,15 @@ pub struct UploadProgress {
     pub path: String,
     pub sent: u64,
     pub total: u64,
+}
+
+/// How much of an attachment [`cmd::SaveFile`] has written so far (`mostik://download`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadProgress {
+    pub file_id: String,
+    /// The attachment's name: one file may be saved under several.
+    pub name: String,
+    pub got: u64,
 }
 
 /// What [`cmd::SendMessage`] sent: its messages, in order, and when a long text went only in part,
@@ -316,12 +328,13 @@ mod tests {
                     name: "a.png".into(),
                     size: 5,
                     image: true,
+                    modified: Some(1_700_000_000_000),
                 }],
                 x: 1.5,
                 y: 2.0,
             },
             json!({
-                "files": [{ "path": "/tmp/a.png", "name": "a.png", "size": 5, "image": true }],
+                "files": [{ "path": "/tmp/a.png", "name": "a.png", "size": 5, "image": true, "modified": 1_700_000_000_000u64 }],
                 "x": 1.5, "y": 2.0,
             }),
         );

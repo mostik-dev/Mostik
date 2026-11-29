@@ -657,17 +657,10 @@ pub fn undo_shortcut(e: &ev::KeyboardEvent) -> Option<bool> {
     }
 }
 
-/// The letter of an undo or redo key: `z` or `y`. By the layout, as text editors do: on QWERTZ
-/// (German, Czech) the Z is where QWERTY has Y. In a non-Latin layout (Russian Я) by the key's
-/// place, as the other shortcuts. A key that types something else (`;` on Dvorak) is neither.
+/// The letter of an undo or redo key: `z` or `y`. By the layout, as the other shortcuts
+/// ([`crate::keys::letter`]): on QWERTZ (German, Czech) the Z is where QWERTY has Y.
 fn undo_letter(key: &str, code: &str) -> Option<char> {
-    let mut chars = key.chars();
-    let letter = match (chars.next(), chars.next()) {
-        (Some(c), None) if c.is_ascii_alphabetic() => c.to_ascii_lowercase(),
-        (Some(c), None) if !c.is_alphabetic() => return None,
-        _ => code.strip_prefix("Key")?.chars().next()?.to_ascii_lowercase(),
-    };
-    matches!(letter, 'z' | 'y').then_some(letter)
+    crate::keys::letter(key, code).filter(|l| matches!(l, 'z' | 'y'))
 }
 
 #[cfg(test)]

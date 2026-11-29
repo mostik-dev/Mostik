@@ -101,6 +101,18 @@ until then Noto Sans is used.
 - "Find a conversation" above the sections, as in Slack: while it has text, the sidebar shows only
   the conversations whose name has it (people's names for direct chats), collapsed sections and
   the "Active only" filter aside. Enter opens the first one, Escape clears the field.
+- A picture opens in the image viewer, as in Slack: a blurred panel over the dimmed window, the sender's
+  avatar, name, time and the file name at the top left, × at the top right. Round arrows at the sides
+  (and ← →) page through the pictures of the message and stop at its first and last; rotation, zoom out,
+  a zoom slider and zoom in sit at the bottom left, "Download" at the bottom right. A click on the
+  picture zooms it in, a zoomed picture moves with the pointer, Ctrl and the wheel zoom, + − and 0 zoom
+  from the keyboard. A click outside the picture and Escape close it.
+- Downloads, as in Slack: "Download" puts a card at the bottom right (above the image viewer's bottom bar
+  when it is open) with a progress bar; once saved, a check on the file's tile, its kind ("PNG") and "Show in
+  folder". Nothing opens by itself; a file already downloading is not downloaded twice, and one saved before
+  and still there is not downloaded again.
+- Attachment tiles take the kind of file from its extension: a PDF, a document, a spreadsheet, slides,
+  an archive, audio, video, a picture, code and text each have their own icon and colour.
 - A mention of yourself is highlighted with a background and a bar on the left; "important" gets a green label
   (the counterpart of "Saved" in Slack).
 - Enter sends, Shift+Enter inserts a line break.

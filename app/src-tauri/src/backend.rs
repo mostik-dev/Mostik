@@ -229,11 +229,17 @@ fn pending_file(path: &std::path::Path) -> Option<PendingFile> {
     let image = mime_guess::from_path(path)
         .first()
         .is_some_and(|m| m.type_() == "image");
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
     Some(PendingFile {
         path: path.display().to_string(),
         name,
         size: meta.len(),
         image,
+        modified,
     })
 }
 

@@ -4163,7 +4163,11 @@ fn draft_links_problem(text: &str) -> Option<String> {
                 if plain.contains("://") {
                     return Some("an address the message would not show as a link".into());
                 }
-                plain.split_whitespace().find_map(bare_site_problem)
+                // Each run of what a site's name is made of (letters, digits, `.` and `-`): what
+                // stands around it (`Сайт:`, `,`, a port, the name before an `@`) is no part of it.
+                plain
+                    .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '-'))
+                    .find_map(bare_site_problem)
             }
             _ => None,
         })
@@ -4172,13 +4176,8 @@ fn draft_links_problem(text: &str) -> Option<String> {
 /// Why a word that reads as a site's name with no `http(s)://` (`аррӏе.com/login`) is not to go
 /// out: its name passes for another. Only a word with a letter outside ASCII and a Latin top level:
 /// Russian text with dots (`т.е.`) is no address.
-fn bare_site_problem(word: &str) -> Option<String> {
-    let host = word.trim_matches(|c: char| !c.is_alphanumeric());
-    let host = host.split(['/', '?', '#']).next().unwrap_or(host);
-    // An e-mail address: its site is what follows the `@`.
-    let host = host.rsplit_once('@').map_or(host, |(_, domain)| domain);
-    // Without a port: `аррӏе.com:443` is the same site.
-    let host = host.split_once(':').map_or(host, |(name, _)| name);
+fn bare_site_problem(name: &str) -> Option<String> {
+    let host = name.trim_matches(['.', '-']);
     let top = host.rsplit('.').next().unwrap_or_default();
     let latin_top = top.len() >= 2 && top.chars().all(|c| c.is_ascii_alphabetic());
     if !host.contains('.') || !latin_top || host.is_ascii() {
@@ -4748,8 +4747,15 @@ mod tests {
         ] {
             assert!(draft_links_problem(bad).is_some(), "{bad}");
         }
-        assert!(draft_links_problem("аррӏе.com:443/login").is_some());
-        assert!(draft_links_problem("Пишите: почта@аррӏе.com").is_some());
+        for bad in [
+            "аррӏе.com:443/login",
+            "Пишите: почта@аррӏе.com",
+            "Сайт:аррӏе.com",
+            "аррӏе.com,user@example.com",
+            "(аррӏе.com).",
+        ] {
+            assert!(draft_links_problem(bad).is_some(), "{bad}");
+        }
         for ok in [
             "и т.д., т.е. всё",
             "сайт.рф и пример.рф",

@@ -263,12 +263,22 @@ fn open_file(path: &Path, options: &mut std::fs::OpenOptions, follow: bool) -> s
         let no_follow = if follow { 0 } else { libc::O_NOFOLLOW };
         options.custom_flags(libc::O_NONBLOCK | no_follow);
     }
-    // A link is refused on every system before it is opened (Windows has no O_NOFOLLOW); on
-    // Unix O_NOFOLLOW also closes the moment between.
+    // A link is refused on every system: on Unix O_NOFOLLOW does it as the file opens; Windows
+    // opens a link as itself (FILE_FLAG_OPEN_REPARSE_POINT) and the open file is asked what it is,
+    // so no link put in place between a check and the opening is followed.
+    #[cfg(windows)]
+    if !follow {
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(options, FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     if !follow && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::other("a link where a file of the plugins should be"));
     }
-    options.open(path)
+    let file = options.open(path)?;
+    if !follow && file.metadata()?.file_type().is_symlink() {
+        return Err(std::io::Error::other("a link where a file of the plugins should be"));
+    }
+    Ok(file)
 }
 
 /// The bytes of the regular file at `path` (one of the plugins' own: a link is not followed), when
@@ -315,6 +325,17 @@ fn plugin_dir(base: &Path, id: &str) -> PathBuf {
     base.join(name)
 }
 
+/// The directory of plugin `id` under `base` (see [`plugin_dir`]) when it is a real directory, not a
+/// link someone put in its place, which would lead the plugin's files elsewhere.
+fn real_plugin_dir(base: &Path, id: &str) -> Result<PathBuf, String> {
+    let dir = plugin_dir(base, id);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() => Ok(dir),
+        Ok(_) => Err("the plugin's directory is not a directory".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Writes `bytes` to `path` through a temporary file of its own, so a crash leaves the old file or
 /// the new one and two writers never share a temporary file. The file is the user's alone (0600):
 /// the registry has the plugins' chat keys, a storage what they read.
@@ -352,9 +373,28 @@ struct RegistryFile {
 }
 
 fn save_registry(app: &AppHandle, inner: &Inner) -> Result<(), String> {
+    save_records(app, inner.plugins.iter().map(|e| e.record.clone()).collect())
+}
+
+/// The registry's records with `record` in place of plugin `id`'s (or after them, for a new one).
+fn records_with(inner: &Inner, id: &str, record: Record) -> Vec<Record> {
+    let mut records: Vec<Record> = inner
+        .plugins
+        .iter()
+        .filter(|e| e.record.id != id)
+        .map(|e| e.record.clone())
+        .collect();
+    records.push(record);
+    records
+}
+
+/// Writes `records` as the registry. A change that gives something is written before it is made
+/// in memory: if the write fails, nothing was given. (Turning off is done in memory first: it
+/// takes effect now, whatever the disk says.)
+fn save_records(app: &AppHandle, records: Vec<Record>) -> Result<(), String> {
     let file = RegistryFile {
         version: REGISTRY_VERSION,
-        plugins: inner.plugins.iter().map(|e| e.record.clone()).collect(),
+        plugins: records,
     };
     let json = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
     write_atomic(&dir(app)?.join(REGISTRY), &json)
@@ -389,7 +429,14 @@ async fn ensure_loaded(app: &AppHandle) {
     if lock(&plugins.inner).loaded {
         return;
     }
-    let Ok(dir) = dir(app) else { return };
+    // Without the directory the plugins are not known: named in Preferences, and asked again.
+    let dir = match dir(app) {
+        Ok(dir) => dir,
+        Err(e) => {
+            lock(&plugins.inner).problem = Some(format!("the plugins' directory: {e}"));
+            return;
+        }
+    };
     let runtime = plugins.runtime.clone();
     let safe_mode = plugins.safe_mode;
     let loaded = tauri::async_runtime::spawn_blocking(move || {
@@ -428,6 +475,7 @@ async fn ensure_loaded(app: &AppHandle) {
         inner.plugins = entries;
         inner.problem = problem;
         inner.loaded = true;
+        inner.last_install = inner.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
         // Records of the first builds have no chat key yet.
         let mut keyed = false;
         for e in inner.plugins.iter_mut().filter(|e| e.record.chat_key.is_empty()) {
@@ -481,7 +529,10 @@ fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record) -> Entry {
     if !mostik_plugin_api::id_ok(&record.id) {
         return problem(record, "a bad plugin id in the registry".into());
     }
-    let path = plugin_dir(dir, &record.id).join(MODULE);
+    let path = match real_plugin_dir(dir, &record.id) {
+        Ok(d) => d.join(MODULE),
+        Err(e) => return problem(record, format!("the module file: {e}")),
+    };
     let wasm = match read_bounded(&path, limits::MAX_MODULE_BYTES) {
         Ok(wasm) => wasm,
         Err(e) => return problem(record, format!("the module file: {e}")),
@@ -691,9 +742,14 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = match open_file(&path, &mut options, false) {
         Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => Ok(f),
-        // Not the log's file (a link, a pipe put in its place): it goes, and the log starts anew.
+        // Not the log's file (a link, a pipe, a directory put in its place): it goes, and the log
+        // starts anew.
         _ => {
-            let _ = std::fs::remove_file(&path);
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
             open_file(&path, &mut options, false)
         }
     };
@@ -716,13 +772,14 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
 /// The log `text` cut to its last [`AUDIT_KEEP`] lines, of one plugin at most
 /// [`AUDIT_KEEP_PER_PLUGIN`].
 fn trimmed_log(text: &str) -> String {
-    let mut per_plugin: BTreeMap<String, usize> = BTreeMap::new();
+    let mut per_plugin: BTreeMap<(String, bool), usize> = BTreeMap::new();
     let mut kept: Vec<&str> = text
         .lines()
         .rev()
         .filter(|line| {
-            let plugin = serde_json::from_str::<AuditEntry>(line).map_or_else(|_| String::new(), |e| e.plugin);
-            let n = per_plugin.entry(plugin).or_default();
+            let key = serde_json::from_str::<AuditEntry>(line)
+                .map_or_else(|_| (String::new(), false), |e| (e.plugin, weighty(&e.event)));
+            let n = per_plugin.entry(key).or_default();
             *n += 1;
             *n <= AUDIT_KEEP_PER_PLUGIN
         })
@@ -742,21 +799,42 @@ pub(super) fn end_session(state: &AppState) {
 
 /// At sign-out: the plugins' storage and the log go with the account's other data; the plugins
 /// themselves stay installed.
-pub(super) async fn forget_account(app: &AppHandle) -> bool {
+pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> bool {
     let Ok(dir) = dir(app) else { return false };
     let state = app.state::<AppState>();
+    // Only for session `generation` while it is the current one (checked under the locks): an old
+    // sign-out or connection must not take the data of an account that connected since.
+    let current = || generation.is_none_or(|g| state.session.is_current(g));
     // Whether every storage and the log are gone (or were not there): a file held open (Windows)
     // stays, and then the data are not to be taken for another account's.
     let mut gone = true;
     {
         let _files = lock(&state.plugins.files);
+        if !current() {
+            return false;
+        }
         gone &= removed(&dir.join(AUDIT));
         remove_temporary(&dir);
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            // Only real directories: one a link put in the plugins' place leads elsewhere.
-            for e in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
-                gone &= removed(&e.path().join(STORAGE));
-                remove_temporary(&e.path());
+        match std::fs::read_dir(&dir) {
+            Err(_) => gone = false,
+            Ok(entries) => {
+                for e in entries {
+                    let Ok(e) = e else {
+                        gone = false;
+                        continue;
+                    };
+                    match e.file_type() {
+                        Ok(t) if t.is_dir() => {
+                            gone &= removed(&e.path().join(STORAGE));
+                            remove_temporary(&e.path());
+                        }
+                        // A link where a plugin's directory should be leads elsewhere: the link
+                        // goes, not what it leads to.
+                        Ok(t) if t.is_symlink() => gone &= removed_link(&e.path()),
+                        Ok(_) => {}
+                        Err(_) => gone = false,
+                    }
+                }
             }
         }
     }
@@ -764,7 +842,7 @@ pub(super) async fn forget_account(app: &AppHandle) -> bool {
     // the registry is first read, and also when it has not been yet.
     let _loading = state.plugins.loading.lock().await;
     let mut inner = lock(&state.plugins.inner);
-    if inner.problem.is_some() {
+    if inner.problem.is_some() || !current() {
         return false;
     }
     if inner.loaded {
@@ -802,6 +880,11 @@ fn removed(path: &Path) -> bool {
     }
 }
 
+/// Removes the link at `path` itself (on Windows a link to a directory is one).
+fn removed_link(path: &Path) -> bool {
+    std::fs::remove_file(path).is_ok() || std::fs::remove_dir(path).is_ok() || missing(path)
+}
+
 /// Whether nothing is at `path`, not even a link.
 fn missing(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -827,7 +910,7 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
         .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
     if known.as_deref() != Some(owner.as_str()) {
         // The new owner is noted, and plugins run, only once the old one's data are gone.
-        if !forget_account(app).await {
+        if !forget_account(app, Some(generation)).await {
             return;
         }
         let _files = lock(&state.plugins.files);
@@ -1332,6 +1415,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             _ => new_chat_key(),
         },
     };
+    save_records(&app, records_with(&inner, &m.id, record.clone()))?;
     inner.plugins.retain(|e| e.record.id != m.id);
     inner.grants.remove(&m.id);
     inner.plugins.push(Entry {
@@ -1339,7 +1423,6 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         plugin: Some(plugin),
         problem: None,
     });
-    save_registry(&app, &inner)?;
     drop(inner);
     drop(files);
     audit(&app, &m.id, "install", None, "ok");
@@ -1609,12 +1692,16 @@ pub async fn set_plugin_enabled(
             "The plugins changed while the window was open: try again".into(),
         ));
     }
-    approve(&mut e.record, &plugin.manifest);
-    e.record.enabled = true;
-    e.record.install = install;
-    e.plugin = Some(plugin);
-    e.problem = None;
-    save_registry(&app, &inner)?;
+    let mut record = e.record.clone();
+    approve(&mut record, &plugin.manifest);
+    record.enabled = true;
+    record.install = install;
+    save_records(&app, records_with(&inner, &id, record.clone()))?;
+    if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
+        e.record = record;
+        e.plugin = Some(plugin);
+        e.problem = None;
+    }
     drop(inner);
     audit(&app, &id, "enable", None, "ok");
     Ok(changed(&app))
@@ -1649,11 +1736,14 @@ pub async fn set_plugin_setting(
             "The plugin's switch changes too often".into(),
         ));
     }
-    let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) else {
+    let Some(mut record) = inner.entry(&id).map(|e| e.record.clone()) else {
         return Err("no such plugin".into());
     };
-    let before = e.record.settings.insert(setting, on);
-    save_registry(&app, &inner)?;
+    let before = record.settings.insert(setting, on);
+    save_records(&app, records_with(&inner, &id, record.clone()))?;
+    if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
+        e.record = record;
+    }
     drop(inner);
     if before != Some(on) {
         audit(&app, &id, "setting", None, "ok");
@@ -1688,10 +1778,20 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
     }
     {
         let mut inner = lock(&state.plugins.inner);
+        let records: Vec<Record> = inner
+            .plugins
+            .iter()
+            .filter(|e| e.record.id != id)
+            .map(|e| e.record.clone())
+            .collect();
+        save_records(&app, records)?;
         inner.plugins.retain(|e| e.record.id != id);
         inner.grants.remove(&id);
-        save_registry(&app, &inner)?;
+        inner.runs.remove(&id);
+        inner.links.remove(&id);
+        inner.switches.remove(&id);
     }
+    lock(&state.plugins.runs).remove(&id);
     // The directory is the hash of the installed ID; a plugin of the first builds may still be in
     // one named by its ID, which goes too.
     let base = dir(&app)?;
@@ -1715,9 +1815,12 @@ pub async fn grant_plugin_chats(
     state: tauri::State<'_, AppState>,
     args: Args<cmd::GrantPluginChats>,
 ) -> Result<Out<cmd::GrantPluginChats>, String> {
-    let PluginGrantArgs { id, chats, hours } = args;
+    let PluginGrantArgs { id, mut chats, hours } = args;
     refuse_in_safe_mode(&app)?;
     ensure_loaded(&app).await;
+    // Each chat once, in the order asked.
+    let mut seen = std::collections::BTreeSet::new();
+    chats.retain(|c| seen.insert(c.0.clone()));
     if chats.is_empty() || chats.len() > MAX_GRANT_CHATS || !(1..=MAX_GRANT_HOURS).contains(&hours) {
         return Err(format!("1 to {MAX_GRANT_CHATS} chats for 1 to {MAX_GRANT_HOURS} hours"));
     }
@@ -1769,7 +1872,11 @@ pub async fn grant_plugin_chats(
             })
             .collect::<Result<_, String>>()?
     };
-    let list: Vec<String> = titled.iter().map(|(_, title)| format!("• {title}")).collect();
+    // Titles short: a group's members choose them, and a long one would push the rest down.
+    let list: Vec<String> = titled
+        .iter()
+        .map(|(_, title)| format!("• {}", short(title, 64)))
+        .collect();
     let title = t(&app, "Разрешить чтение чатов?".into(), "Allow reading chats?".into());
     let kept = if storage {
         t(
@@ -1783,11 +1890,11 @@ pub async fn grant_plugin_chats(
     let message = t(
         &app,
         format!(
-            "«{name}» сможет читать историю этих чатов {hours} ч или до выхода из аккаунта:\n{}\n\nПрочитанное попадает в плагин{kept}.",
+            "Прочитанное попадает в плагин{kept}.\n\n«{name}» сможет читать историю этих чатов {hours} ч или до выхода из аккаунта:\n{}",
             list.join("\n")
         ),
         format!(
-            "“{name}” will be able to read the history of these chats for {hours} h or until you sign out:\n{}\n\nWhat it reads goes into the plugin{kept}.",
+            "What it reads goes into the plugin{kept}.\n\n“{name}” will be able to read the history of these chats for {hours} h or until you sign out:\n{}",
             list.join("\n")
         ),
     );
@@ -1866,6 +1973,8 @@ pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPl
             e.record.install = n;
             e.plugin = None;
         }
+        let last = inner.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
+        inner.last_install = inner.last_install.max(last);
         inner.grants.clear();
         if inner.problem.is_none() {
             save_registry(&app, &inner)?;
@@ -1882,23 +1991,49 @@ pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPl
 #[tauri::command]
 pub async fn plugin_audit(app: AppHandle) -> Result<Out<cmd::PluginAudit>, String> {
     let path = dir(&app)?.join(AUDIT);
-    let text = {
-        let state = app.state::<AppState>();
-        let _files = lock(&state.plugins.files);
-        read_bounded(&path, MAX_AUDIT_BYTES).unwrap_or_default()
+    let state = app.state::<AppState>();
+    let _files = lock(&state.plugins.files);
+    // The log is of the account the plugins' data are of: shown only in its session (not on the
+    // login screen, nor to another account before its data replaced them).
+    if lock(&state.plugins.inner).account != Some(state.session.current()) {
+        return Ok(vec![]);
+    }
+    let text = match read_bounded(&path, MAX_AUDIT_BYTES) {
+        Ok(text) => text,
+        Err(_) if missing(&path) => vec![],
+        Err(e) => return Err(format!("the log does not read: {e}")),
     };
     Ok(shown_log(&String::from_utf8_lossy(&text)))
+}
+
+/// Whether a line of the log tells what a plugin was allowed or got (an install, a grant, a read,
+/// a link, its storage): such lines have a quota of their own, so the lines of its commands, offers
+/// and notices do not push them out.
+fn weighty(event: &str) -> bool {
+    matches!(
+        event,
+        "install"
+            | "enable"
+            | "disable"
+            | "disable_all"
+            | "remove"
+            | "grant"
+            | "revoke"
+            | "read"
+            | "open_link"
+            | "storage"
+    )
 }
 
 /// What the log shows: its last [`AUDIT_SHOWN`] lines, newest first, of one plugin at most
 /// [`AUDIT_SHOWN_PER_PLUGIN`], so a busy plugin does not push the others' lines out of sight.
 fn shown_log(text: &str) -> Vec<AuditEntry> {
-    let mut per_plugin: BTreeMap<String, usize> = BTreeMap::new();
+    let mut per_plugin: BTreeMap<(String, bool), usize> = BTreeMap::new();
     text.lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
         .filter(|e| {
-            let n = per_plugin.entry(e.plugin.clone()).or_default();
+            let n = per_plugin.entry((e.plugin.clone(), weighty(&e.event))).or_default();
             *n += 1;
             *n <= AUDIT_SHOWN_PER_PLUGIN
         })
@@ -2434,7 +2569,7 @@ fn save_storage(
     generation: u64,
     storage: &PluginStorage,
 ) -> Result<bool, String> {
-    let path = plugin_dir(&dir(app)?, id).join(STORAGE);
+    let path = real_plugin_dir(&dir(app)?, id)?.join(STORAGE);
     let bytes = storage.to_bytes();
     let state = app.state::<AppState>();
     let _files = lock(&state.plugins.files);
@@ -2450,7 +2585,10 @@ impl PluginHost {
     }
 
     fn storage_path(&self) -> Option<PathBuf> {
-        dir(&self.app).ok().map(|d| plugin_dir(&d, &self.id).join(STORAGE))
+        dir(&self.app)
+            .ok()
+            .and_then(|d| real_plugin_dir(&d, &self.id).ok())
+            .map(|d| d.join(STORAGE))
     }
 
     /// The storage, read once (under the lock its writers take) and within its quota.

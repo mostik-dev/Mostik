@@ -10,8 +10,9 @@ A plugin runs only when you call it:
 - `/name args` typed at the start of a message runs the plugin's command instead of sending the text;
 - an item the plugin adds to a message's menu runs it with that one message.
 
-A command of a plugin that is off is not sent as text either. To send a text that starts with `/`,
-start it with `//`: `//hello` goes as `/hello`.
+A command of a plugin that is off is not sent as text either, nor is any `/word` while the list of
+plugins does not read. To send a text that starts with `/`, start it with `//`: `//hello` goes as
+`/hello`.
 
 It answers with **effects**, and Mostik carries them out:
 
@@ -69,7 +70,9 @@ command or menu item may be there only while its switch is on. A switch gives no
   outcome, notices and writes to its storage included. Never the text of a message, nor anything
   a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
   that is not the service chat. The log keeps its last 1000 lines, at most 300 of one plugin, and
-  shows the last 200, at most 50 of one plugin.
+  shows the last 200, at most 50 of one plugin (its installs, grants, reads, links and storage
+  writes have a quota of their own, apart from its commands, offers and notices). It is shown only
+  while the account it is of is signed in.
 - **Chat IDs of its own.** A plugin sees a chat by an ID made for it (a keyed hash of Telemost's),
   so it never learns Telemost's IDs, which name the people of a direct chat, and two plugins cannot
   match their chats. The IDs stay while the plugin keeps its data and change at sign-out.

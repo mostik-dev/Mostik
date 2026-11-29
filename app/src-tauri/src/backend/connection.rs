@@ -173,7 +173,7 @@ pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result
             )
         )
     });
-    forget_local_data(&app).await;
+    forget_local_data(&app, generation).await;
     // A session left in the password store comes back at the next start: that one matters most.
     deleted.and(revoked)
 }
@@ -210,7 +210,7 @@ async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
 /// Removes what the signed-out account left on this computer: the diagnostic probes (they name
 /// its cookies and chats), the custom emoji cache, the list of where its attachments were saved,
 /// the plugins' storage and log, and the cookies and caches of the main window. The UI clears its own `localStorage` keys.
-async fn forget_local_data(app: &AppHandle) {
+async fn forget_local_data(app: &AppHandle, generation: u64) {
     if let Ok(dir) = app.path().app_data_dir()
         && let Ok(entries) = std::fs::read_dir(dir)
     {
@@ -224,7 +224,9 @@ async fn forget_local_data(app: &AppHandle) {
         }
     }
     service::forget_account(app).await;
-    super::plugins::forget_account(app).await;
+    // Only while the sign-out's session is the current one: an account that signed in meanwhile
+    // keeps its plugins' data.
+    super::plugins::forget_account(app, Some(generation)).await;
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::forget_site_data(&main, crate::webview::SiteData::CookiesAndCaches);
     }

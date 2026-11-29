@@ -441,6 +441,11 @@ fn MessageField(thread: bool) -> impl IntoView {
                 ops::load_plugins(c);
                 return ops::report(c, tr().plugins_not_known.to_owned());
             }
+            // The list of plugins did not read: no one knows which words are commands, so none
+            // goes as text.
+            ops::Slash::Command(_) if c.plugins.with_untracked(|p| p.problem.is_some()) => {
+                return ops::report(c, tr().plugins_unknown_commands.to_owned());
+            }
             ops::Slash::Command(name) => {
                 let owner = c.plugins.with_untracked(|p| {
                     p.command_plugin(name)

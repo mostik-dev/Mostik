@@ -250,9 +250,12 @@ the suggestions, and refused if called anyway.
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply; a draft up to 4000 characters, a notice
   up to 300 on one line, a link up to 2048.
 - A draft has no link markup at all, `](` anywhere, in code too: a caption hides where a link leads
-  and a title in quotes hides a text. Write the address itself. Nor bold, italic, struck or
-  underlined text that is only spaces or has a space at its edge (`** **`, `**word **`): its
-  markers are hidden, and such markup shows nothing.
+  and a title in quotes hides a text. Write the address itself. Markers are hidden in the field
+  and the feed, so markup is held to one way of writing what it shows: no bold, italic, struck or
+  underlined text that is only spaces or has a space at its edge (`** **`, `**word **`), no two
+  such pieces of one kind next to each other (`**a****b**`), no two bold or italic ones apart by
+  spaces only (`**a** **b**`: write `**a b**`), and a code block as ```` ``` ````, a line break,
+  the code, a line break, ```` ``` ```` at the start of a line.
 - A link to open is `http` or `https` with a named host outside the user's machine and network:
   no IP address in any notation, `localhost`, single-label name or suffix such as `.local`,
   `.internal`, `.lan`, no name of a service that leads back to an address it spells (`nip.io`,

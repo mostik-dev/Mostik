@@ -3699,18 +3699,54 @@ impl mostik_plugin_host::Host for PluginHost {
     }
 }
 
-/// Whether a draft has bold, italic, struck or underlined markup that shows nothing: around
-/// spaces and line breaks only, or with one at its edge. Its markers are hidden in the field and
-/// the feed, so where it is could carry bits unseen.
+/// Whether a draft has markup that shows the same as other markup or none: its markers are hidden
+/// in the field and the feed, so which of the ways is written could carry bits unseen. Bold,
+/// italic, struck or underlined text of spaces only or with a space at its edge; two such pieces of
+/// one kind next to each other (`**a****b**`), or bold or italic ones apart by spaces only
+/// (`**a** **b**`, shown as `**a b**`); a code block not written as "```", a line break, the code,
+/// a line break, "```" and a line break (or the end), at the start of a line.
 fn hidden_markup(text: &str) -> bool {
     use mostik_core::markup::{EditSpan, Mark};
-    mostik_core::markup::edit_spans(text).iter().any(|span| match span {
-        EditSpan::Marked { kind, inner, .. } => {
-            matches!(kind, Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline)
-                && (inner.trim().is_empty() || inner.trim() != *inner)
+    let styled = |k: &Mark| matches!(k, Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline);
+    let spans = mostik_core::markup::edit_spans(text);
+    let mut at = 0;
+    for (i, span) in spans.iter().enumerate() {
+        let (len, hides) = match span {
+            EditSpan::Plain(p) => {
+                // Spaces only between two bold or two italic pieces.
+                let between = matches!(
+                    (i.checked_sub(1).map(|j| &spans[j]), spans.get(i + 1)),
+                    (Some(EditSpan::Marked { kind: a, .. }), Some(EditSpan::Marked { kind: b, .. }))
+                        if a == b && matches!(a, Mark::Bold | Mark::Italic)
+                );
+                (p.len(), between && p.chars().all(|c| c == ' ' || c == '\t'))
+            }
+            EditSpan::Marked {
+                kind,
+                open,
+                inner,
+                close,
+            } => {
+                let len = open.len() + inner.len() + close.len();
+                let hides = if styled(kind) {
+                    let next_same = matches!(spans.get(i + 1), Some(EditSpan::Marked { kind: k, .. }) if k == kind);
+                    inner.trim().is_empty() || inner.trim() != *inner || next_same
+                } else if *kind == Mark::CodeBlock {
+                    let line_start = at == 0 || text[..at].ends_with('\n');
+                    let end = at + len == text.len();
+                    !line_start || *open != "```\n" || !(*close == "\n```\n" || (end && *close == "\n```"))
+                } else {
+                    false
+                };
+                (len, hides)
+            }
+        };
+        if hides {
+            return true;
         }
-        EditSpan::Plain(_) => false,
-    })
+        at += len;
+    }
+    false
 }
 
 /// The chat the user left or was removed from: no plugin reads it any more.
@@ -4171,7 +4207,31 @@ mod tests {
         }
         // Markers around a text with spaces at its edge: the edge spaces are where bits could hide.
         assert!(hidden_markup("x ** 2 and 2 ** y"));
-        for ok in ["**bold** text", "2**3", "__init__", "a ~~b~~ c", "`  `"] {
+        // Pieces that show as one, code blocks written another way.
+        for bad in [
+            "**П****р**",
+            "**one** **two**",
+            "__one__ __two__",
+            "~~a~~~~b~~",
+            "text ```\ncode\n```",
+            "```code```",
+            "```\ncode```",
+            "a\n```\ncode\n```b",
+        ] {
+            assert!(hidden_markup(bad), "{bad}");
+        }
+        for ok in [
+            "**bold** text",
+            "2**3",
+            "__init__",
+            "a ~~b~~ c",
+            "`  `",
+            "`git add` `git commit`",
+            "~~one~~ ~~two~~",
+            "**one** and **two**",
+            "Run:\n```\nmake\n```\nthen go",
+            "```\nmake\n```",
+        ] {
             assert!(!hidden_markup(ok), "{ok}");
         }
     }

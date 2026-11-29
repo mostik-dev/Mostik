@@ -171,14 +171,14 @@ impl Runtime {
             )));
         }
         shape_ok(wasm).map_err(Error::Invalid)?;
-        let module = Module::new(&self.engine, wasm).map_err(|e| Error::Invalid(e.to_string()))?;
+        let module = Module::new(&self.engine, wasm).map_err(|e| Error::Invalid(shown(&e.to_string())))?;
         for import in module.imports() {
             let allowed = import.module() == abi::MODULE && [abi::HOST_CALL, abi::HOST_TAKE].contains(&import.name());
             if !allowed {
                 return Err(Error::Invalid(format!(
                     "the module imports {}.{}: a plugin may import only {}.{} and {}.{}",
-                    import.module(),
-                    import.name(),
+                    shown(import.module()),
+                    shown(import.name()),
                     abi::MODULE,
                     abi::HOST_CALL,
                     abi::MODULE,
@@ -291,23 +291,24 @@ fn shape_ok(wasm: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The number of parameters of each function type of a type section.
-fn params_of_types(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) -> Result<Vec<u32>, String> {
-    /// Steps over one value type: a byte, or a reference type with its heap type (signed LEB128).
-    fn value_type(b: &[u8], at: &mut usize) -> Result<(), String> {
-        let code = *b.get(*at).ok_or("a type runs past its section")?;
-        *at += 1;
-        if code == 0x63 || code == 0x64 {
-            loop {
-                let byte = *b.get(*at).ok_or("a type runs past its section")?;
-                *at += 1;
-                if byte & 0x80 == 0 {
-                    break;
-                }
+/// Steps over one value type: a byte, or a reference type with its heap type (signed LEB128).
+fn value_type(b: &[u8], at: &mut usize) -> Result<(), String> {
+    let code = *b.get(*at).ok_or("a type runs past its section")?;
+    *at += 1;
+    if code == 0x63 || code == 0x64 {
+        loop {
+            let byte = *b.get(*at).ok_or("a type runs past its section")?;
+            *at += 1;
+            if byte & 0x80 == 0 {
+                break;
             }
         }
-        Ok(())
     }
+    Ok(())
+}
+
+/// The number of parameters of each function type of a type section.
+fn params_of_types(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) -> Result<Vec<u32>, String> {
     let mut at = 0;
     let n = leb(section, &mut at)?;
     let mut params = Vec::with_capacity(n.min(MAX_TYPES) as usize);
@@ -355,8 +356,8 @@ fn locals_ok(section: &[u8], params: &[u32], leb: fn(&[u8], &mut usize) -> Resul
         let mut locals = u64::from(params.get(f).copied().unwrap_or(0));
         for _ in 0..groups {
             locals += u64::from(leb(body, &mut i)?);
-            // The type of the group.
-            i += 1;
+            // The type of the group, of one byte or more.
+            value_type(body, &mut i)?;
             if locals > u64::from(MAX_LOCALS) {
                 return Err(format!("a function has more than {MAX_LOCALS} locals"));
             }
@@ -438,7 +439,8 @@ impl Plugin {
             .data(&store)
             .get(out..out.saturating_add(out_len))
             .ok_or_else(|| Error::Failed("the reply is outside the plugin's memory".into()))?;
-        serde_json::from_slice(bytes).map_err(|e| Error::Failed(format!("the reply does not parse: {e}")))
+        // Not serde's words: they quote the reply, which the plugin wrote.
+        serde_json::from_slice(bytes).map_err(|_| Error::Failed("the reply is not a reply of the contract".into()))
     }
 
     fn budget(&self) -> Budget {
@@ -611,6 +613,12 @@ fn memory_of(caller: &Caller<'_, State>) -> Result<Memory, wasmi::Error> {
     }
 }
 
+/// A name or message that comes from the module, to put in an error the user sees: on one line,
+/// nothing hidden, short, in quotes.
+fn shown(s: &str) -> String {
+    format!("{:?}", mostik_plugin_api::cleaned(s, false, 64))
+}
+
 /// What a failed call or start was: past the deadline it is the time, whatever trapped.
 fn failure(e: wasmi::Error, deadline: Instant) -> Error {
     if Instant::now() >= deadline {
@@ -618,7 +626,7 @@ fn failure(e: wasmi::Error, deadline: Instant) -> Error {
     } else if e.as_trap_code() == Some(wasmi::TrapCode::OutOfFuel) {
         Error::OutOfFuel
     } else {
-        Error::Failed(e.to_string())
+        Error::Failed(shown(&e.to_string()))
     }
 }
 
@@ -651,7 +659,7 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                 if text.trim().is_empty() || text.chars().count() > limits::MAX_DRAFT {
                     return Err("bad draft".into());
                 }
-                if let Some(problem) = mostik_plugin_api::text_problem(&text, true) {
+                if let Some(problem) = mostik_plugin_api::draft_problem(&text) {
                     return Err(format!("bad draft: {problem}"));
                 }
                 // No link markup at all, in code or not: a caption hides the address, a title in
@@ -779,8 +787,25 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
         "test",
         "invalid",
     ];
+    // Services whose names lead back to an address the name spells or to this machine. A name
+    // cannot be resolved before the user agrees (the lookup itself would carry it out), so names
+    // of other such services, and any name whose owner points it here, cannot all be told.
+    let loopback_dns = [
+        "nip.io",
+        "sslip.io",
+        "xip.io",
+        "localtest.me",
+        "lvh.me",
+        "vcap.me",
+        "lacolhost.com",
+        "fbi.com",
+        "localho.st",
+        "traefik.me",
+        "readme.localhost",
+    ];
+    let suffix_of = |s: &str| domain == s || domain.ends_with(&format!(".{s}"));
     let tld = domain.rsplit('.').next().unwrap_or_default();
-    if !domain.contains('.') || local.contains(&tld) {
+    if !domain.contains('.') || local.contains(&tld) || loopback_dns.iter().any(|s| suffix_of(s)) {
         return Err("a link to this machine or its network".into());
     }
     let unicode_host = match domain.split('.').any(|l| l.starts_with("xn--")) {

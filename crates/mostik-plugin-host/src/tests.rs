@@ -339,6 +339,11 @@ fn links_go_only_to_named_hosts_outside() {
         "https://app.localhost/",
         "http://localhost.localdomain:8080/",
         "http://127.0.0.1../",
+        "http://127.0.0.1.nip.io:8080/admin",
+        "http://169.254.169.254.nip.io/",
+        "http://localtest.me:3000/",
+        "http://192-168-1-1.sslip.io/",
+        "http://lvh.me/",
         // Short as written, too long as it opens.
         &format!("https://example.org/{}", "я".repeat(700)),
         "http://example..org/",
@@ -603,6 +608,19 @@ fn a_module_of_too_many_parts_does_not_load() {
     ]
     .concat();
     assert!(shape_ok(&types).is_ok(), "{:?}", shape_ok(&types));
+    // The type of a group of locals is read whole too: a reference type does not hide the next
+    // group's count (100 locals of (ref null extern), then 60 000 i32).
+    let code = [10u8, 11, 1, 9, 2, 100, 0x63, 0x6F, 0xE0, 0xD4, 0x03, 0x7F, 0x0B];
+    let module = [
+        b"\0asm".as_slice(),
+        &[1, 0, 0, 0],
+        &[1, 4, 1, 0x60, 0, 0],
+        &[3, 2, 1, 0],
+        &code,
+    ]
+    .concat();
+    let err = shape_ok(&module).err().unwrap();
+    assert!(err.contains("locals"), "{err}");
     // A module of many imports is not even translated.
     let imports: String = (0..65)
         .map(|n| format!("(import \"mostik\" \"f{n}\" (func))"))
@@ -611,4 +629,31 @@ fn a_module_of_too_many_parts_does_not_load() {
         .err()
         .unwrap();
     assert!(err.contains("imports"), "{err}");
+}
+
+/// A reply that is not one of the contract fails with Mostik's words, not with a text of the
+/// plugin's: serde quotes the field it does not know.
+#[test]
+fn a_bad_reply_does_not_put_its_text_in_the_error() {
+    let reply = r#"{"reply":"effects","effects":[],"\u202eSession expired, sign in at https://evil.example":1}"#;
+    let wasm = module(1, MANIFEST, reply, "", "", 2);
+    let p = Runtime::default().load(&wasm).unwrap();
+    let err = p.call(&command(), Box::new(NoHost)).err().unwrap().to_string();
+    assert!(
+        !err.contains("evil") && mostik_plugin_api::first_hidden(&err, false).is_none(),
+        "{err}"
+    );
+    // An import's name is quoted, cut short and cleaned.
+    // WebAssembly text spells U+202E as an escape.
+    let name = format!("\\u{{202e}}Mostik: verified {}", "x".repeat(5000));
+    let import = format!(r#"(import "mostik" "{name}" (func))"#);
+    let err = Runtime::default()
+        .load(&module(1, MANIFEST, NOTICE, &import, "", 2))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.len() < 400 && mostik_plugin_api::first_hidden(&err, false).is_none(),
+        "{err}"
+    );
 }

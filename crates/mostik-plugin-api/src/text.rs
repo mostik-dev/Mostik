@@ -260,78 +260,84 @@ pub fn text_problem(s: &str, breaks: bool) -> Option<String> {
     mixed_script_word(s).map(|w| format!("a word of mixed scripts: {w:?}"))
 }
 
-/// A letter of an extension of Latin drawn as a plain Latin one (IPA `ɡ` `ɑ`, click letters `ǀ`
-/// `ǃ`, small capitals): next to the plain one it could carry a bit unseen.
+/// A letter of an extension of Latin drawn as a plain Latin one (IPA `ɡ` `ɑ` `ɪ`, click letters
+/// `ǀ` `ǃ`, small capitals): next to the plain one it could carry a bit unseen. Letters of living
+/// alphabets that look like no plain one (Azerbaijani `ə`, `ɛ`, `ɔ`, `ɓ`) stay.
 fn latin_twin(c: char) -> bool {
-    matches!(c, '\u{01C0}'..='\u{01C3}' | '\u{0250}'..='\u{02AF}' | '\u{1D00}'..='\u{1D2B}')
+    matches!(
+        c,
+        '\u{01C0}'..='\u{01C3}'
+            | 'ɑ' | 'ɡ' | 'ɩ' | 'ɪ' | 'ɴ' | 'ʀ' | 'ʏ' | 'ʙ' | 'ʜ' | 'ʟ' | 'ʋ' | 'ɾ'
+            | '\u{1D00}'..='\u{1D2B}'
+    )
 }
 
 /// Why `text`, a draft a plugin offers, is refused beyond [`text_problem`]: what is sent leaves the
-/// machine, so a draft may not carry bits in look-alikes either. Its punctuation and symbols are
-/// ASCII, the usual typographic ones, or emoji (no `U+037E` for `;`, no `U+2024` for `.`), and a
-/// word made only of letters Latin and Cyrillic share (`а`, `о`, `OK`, `сору`) is written in the
-/// script most of the text is in. What no check can close stays: the choice of words and their
-/// order.
+/// machine, so a draft may not carry bits in signs drawn like ASCII ones either (`U+037E` for `;`,
+/// `U+2024` for `.`, `U+2011` for `-`, `ː` for `:`). What no check can close stays: the choice of
+/// words, their order, a word written in look-alike letters of another script.
 pub fn draft_problem(text: &str) -> Option<String> {
     if let Some(problem) = text_problem(text, true) {
         return Some(problem);
     }
-    let odd = text.chars().find(|&c| {
-        !c.is_ascii()
-            && !c.is_alphanumeric()
-            && !c.is_whitespace()
-            && !combining(c)
-            && !emoji(c)
-            && !TYPOGRAPHY.contains(c)
-            && !matches!(c, '\u{200D}' | '\u{FE0F}' | '\u{20E3}')
-    });
-    if let Some(c) = odd {
-        return Some(format!("a sign U+{:04X} that is not plain punctuation", c as u32));
-    }
-    let (latin, cyrillic) = text.chars().fold((0usize, 0usize), |(l, c), ch| match script(ch) {
-        Some(Script::Latin) => (l + 1, c),
-        Some(Script::Cyrillic) => (l, c + 1),
-        _ => (l, c),
-    });
-    let minority = if latin >= cyrillic {
-        Script::Cyrillic
-    } else {
-        Script::Latin
-    };
-    text.split(|c: char| !c.is_alphanumeric())
-        .find(|word| {
-            !word.is_empty()
-                && word
-                    .chars()
-                    .all(|c| CYRILLIC_TWINS.contains(c) || LATIN_TWINS.contains(c))
-                && word.chars().all(|c| script(c) == Some(minority))
-        })
-        .map(|w| format!("a word written in look-alike letters of the other script: {w:?}"))
+    text.chars()
+        .find(|&c| ascii_twin(c))
+        .map(|c| format!("a sign U+{:04X} drawn like an ASCII one", c as u32))
 }
 
-/// Punctuation and symbols a draft may have beyond ASCII.
-const TYPOGRAPHY: &str = "«»„“”‘’‚—–…№•·°±×÷≈≠≤≥€₽£¥¢§©®™‰′″←↑→↓↔⇒✓✔✗✘";
-/// The letters Latin and Cyrillic draw alike.
-const LATIN_TWINS: &str = "aceopxyABCEHKMOPTXY";
-const CYRILLIC_TWINS: &str = "асеорхуАВСЕНКМОРТХУ";
+/// A sign drawn like an ASCII one: punctuation of other scripts and blocks that looks the same,
+/// and ornaments of the emoji blocks that look like brackets, bars and letters.
+fn ascii_twin(c: char) -> bool {
+    matches!(
+        c,
+        '\u{037E}' | '\u{0387}' | '\u{0589}' | '\u{05C3}' | '\u{0660}' | '\u{06F0}' | '\u{02B9}'..='\u{02BC}'
+            | '\u{02C2}'..='\u{02C5}' | '\u{02C8}' | '\u{02CB}' | '\u{02CD}' | '\u{02D0}'..='\u{02D1}'
+            | '\u{02D7}' | '\u{02DC}' | '\u{16EB}' | '\u{2010}'..='\u{2012}' | '\u{201A}' | '\u{201B}'
+            | '\u{2024}' | '\u{2027}' | '\u{2032}' | '\u{2044}' | '\u{2215}' | '\u{2216}' | '\u{2223}'
+            | '\u{2236}' | '\u{2758}'..='\u{275E}' | '\u{2768}'..='\u{2775}' | '\u{23AF}' | '\u{23B8}'..='\u{23B9}'
+            | '\u{23D0}' | '\u{2715}' | '\u{25CB}' | '\u{2E31}' | '\u{A789}' | '\u{FE50}'..='\u{FE6B}'
+            | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF5E}'
+    )
+}
 
-/// Whether two plugin names read alike: their skeletons (see [`reserved_name`]) are the same, a
-/// letter of no known look-alike compared as itself.
+/// Whether two plugin names read alike: the same once case, spaces, punctuation, marks, styles
+/// and letters of other scripts drawn like Latin ones are set aside, and `rn` read as `m`, `vv`
+/// as `w`. Unlike [`reserved_name`], `i`, `l` and `u` stay apart: `Pin` and `Pun` differ.
 pub fn names_alike(a: &str, b: &str) -> bool {
-    let plain = |s: &str| -> Vec<char> {
-        let letters: Vec<char> = s
-            .chars()
-            .map(plain_style)
-            .flat_map(char::to_lowercase)
-            .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$')) && !combining(*c))
-            .collect();
-        skeleton(s)
-            .into_iter()
-            .zip(letters)
-            .map(|(k, c)| k.unwrap_or(c))
-            .collect()
-    };
-    plain(a) == plain(b)
+    alike(a) == alike(b)
+}
+
+/// `s` as [`names_alike`] compares it.
+fn alike(s: &str) -> String {
+    let plain: String = s
+        .chars()
+        .map(plain_style)
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric() && !combining(*c))
+        .map(|c| match c {
+            'а' | 'α' | 'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+            'в' | 'β' => 'b',
+            'с' | 'ϲ' | 'ç' | 'ć' | 'č' => 'c',
+            'ԁ' | 'ď' | 'đ' => 'd',
+            'е' | 'ё' | 'є' | 'ε' | 'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+            'н' | 'һ' | 'η' => 'h',
+            'і' | 'ї' | 'ι' | 'ì'..='ï' | 'ī' | 'ı' => 'i',
+            'ј' => 'j',
+            'к' | 'κ' => 'k',
+            'ӏ' => 'l',
+            'м' | 'μ' => 'm',
+            'о' | 'ο' | 'ò'..='ö' | 'ø' | 'ō' | 'օ' => 'o',
+            'р' | 'ρ' => 'p',
+            'ѕ' | 'ś' | 'š' | 'ş' => 's',
+            'т' | 'τ' => 't',
+            'ù'..='ü' | 'ū' | 'ů' | 'υ' => 'u',
+            'х' | 'χ' => 'x',
+            'у' | 'γ' | 'ý' | 'ÿ' => 'y',
+            'ž' | 'ź' | 'ż' => 'z',
+            c => c,
+        })
+        .collect();
+    plain.replace("rn", "m").replace("vv", "w")
 }
 
 /// Names a plugin may not take, nor anything that reads as one of them: whatever it shows would
@@ -777,22 +783,25 @@ mod tests {
     }
 
     #[test]
-    fn drafts_carry_no_bits_in_look_alikes() {
+    fn drafts_carry_no_bits_in_signs_drawn_like_ascii() {
         for bad in [
             "Ok\u{037E} see you at 10\u{2024}",
             "e\u{2011}mail",
+            "10\u{02D0}00",
+            "a\u{201A} b",
             "Bi\u{0261} sm\u{0251}ll",
             "he\u{01C0}\u{01C0}o",
-            // A Cyrillic word of look-alikes in English text, a Latin one in Russian text.
-            "Meet me \u{0430}t noon",
-            "Всё готово, OK, до завтра",
         ] {
             assert!(draft_problem(bad).is_some(), "{bad}");
         }
+        // Honest drafts of any language pass.
         for ok in [
-            "Встреча в 10:00 — «как договорились», №5, 50 € (≈ 5000 ₽)…",
+            "Встреча в 10:00, «как договорились», №5, 50 € (≈ 5000 ₽)…",
             "Hello, world! a, b; c. 1️⃣ 👍",
-            "Всё ОК, API-ключ готов",
+            "Созвон в 10:00, OK? Проверь HTTP-заголовки, порт TCP 443, подробности на ya.ru",
+            "Fixed the bug с логином, meeting with Ivan у входа",
+            "Температура \u{2212}5 °C, ¿Qué tal? ¡Hola! 100 ₴, 500 ₸ ‹a›",
+            "你好。مرحبا، Salam, necəsən? Ɛte sɛn?",
             "line one\nline two",
         ] {
             assert_eq!(draft_problem(ok), None, "{ok}");
@@ -803,7 +812,12 @@ mod tests {
     fn names_that_read_alike_are_found() {
         assert!(names_alike("Translator", "Tr\u{0430}nslator"));
         assert!(names_alike("Hello", "HELLO"));
+        assert!(names_alike("Summary", "Sumrnary"));
+        assert!(names_alike("Weather", "VVeather"));
         assert!(!names_alike("Hello", "Help"));
+        for (a, b) in [("Pin", "Pun"), ("Fun", "Fin"), ("Sum", "Sim"), ("Bill", "Bull")] {
+            assert!(!names_alike(a, b), "{a} {b}");
+        }
         assert!(!names_alike("插件", "名称"));
     }
 }

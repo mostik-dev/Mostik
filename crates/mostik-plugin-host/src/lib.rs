@@ -213,7 +213,8 @@ impl Runtime {
         // One instance for the version and the manifest: the start function runs once.
         let manifest = match plugin.run_call(&PluginCall::Manifest, Box::new(NoHost), true)? {
             PluginReply::Manifest { manifest } => manifest,
-            other => return Err(Error::Invalid(format!("no manifest: {other:?}"))),
+            // Not its words: a plugin could put any text in its answer.
+            _ => return Err(Error::Invalid("the module does not answer with a manifest".into())),
         };
         manifest.validate().map_err(Error::Invalid)?;
         plugin.manifest = manifest;

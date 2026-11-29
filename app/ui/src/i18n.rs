@@ -1117,7 +1117,7 @@ pub static RU: Tr = Tr {
     in_app_only_groups: "Управление каналами работает только в приложении",
     // Plugins
     p_plugins: "Плагины",
-    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Они действуют, только когда вы их вызываете: командой вида /команда в поле сообщения или пунктом в меню сообщения. Разрешения плагина вы подтверждаете в системном окне.",
+    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Включённый плагин действует, только когда вы с ним взаимодействуете.",
     plugins_safe_mode: "Мостик запущен в безопасном режиме, плагины выключены. Чтобы они работали, запустите Мостик без --safe-mode.",
     install_plugin: "Установить плагин…",
     disable_all_plugins: "Отключить все плагины",
@@ -1669,7 +1669,7 @@ pub static EN: Tr = Tr {
     in_app_only_groups: "Channel management works only in the desktop app",
     // Plugins
     p_plugins: "Plugins",
-    plugins_hint: "Plugins run in a sandbox, without access to files, the network or your Telemost session. They act only when you call them: with a /command in the message field or an item of a message's menu. You approve a plugin's permissions in a system window.",
+    plugins_hint: "Plugins run in a sandbox, without access to files, the network or your Telemost session. A plugin that is on acts only when you interact with it.",
     plugins_safe_mode: "Mostik runs in safe mode, plugins are off. To use them, start Mostik without --safe-mode.",
     install_plugin: "Install a plugin…",
     disable_all_plugins: "Turn off all plugins",

@@ -4466,10 +4466,14 @@ mod tests {
             .unwrap();
         assert!(other.try_lock().is_err());
         assert!(plugins_still_held(&dir));
-        // The file put back anew: a second Mostik could lock that one, so this one stops.
-        std::fs::remove_file(dir.join(LOCK)).unwrap();
-        std::fs::write(dir.join(LOCK), "").unwrap();
-        assert!(!plugins_still_held(&dir));
+        // The file put back anew: a second Mostik could lock that one, so this one stops (Unix:
+        // on Windows a second Mostik does not start).
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(dir.join(LOCK)).unwrap();
+            std::fs::write(dir.join(LOCK), "").unwrap();
+            assert!(!plugins_still_held(&dir));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -214,7 +214,13 @@ the suggestions, and refused if called anyway.
 
 ### The contract underneath
 
-If you build a plugin without the `guest` helpers (any language that targets WebAssembly), the
+If you build a plugin without the `guest` helpers, the module must be a freestanding WebAssembly
+module (no WASI, no JavaScript glue) of at most 8 MB. Tried and working as they are: Rust, C and
+C++ (clang, `--target=wasm32` without libc), Zig, AssemblyScript and TinyGo
+(`-target=wasm-unknown`). Standard Go (`GOOS=wasip1`) and C# (NativeAOT-LLVM for
+`wasm32-unknown-wasip1`) import WASI, which Mostik refuses; they work only after their WASI
+imports are rewritten into stubs inside the module at build time, and each call then starts
+their runtime anew (a few milliseconds and millions of instructions of the time limit). The
 module must:
 
 - import only `mostik.host_call(ptr: i32, len: i32) -> i32` and `mostik.host_take(ptr: i32)`;
@@ -222,8 +228,9 @@ module must:
   and `mostik_call(ptr: i32, len: i32) -> i64` (the reply's pointer in the high 32 bits, its
   length in the low ones).
 
-The contract version must match Mostik's: a plugin built for a newer contract asks for a newer
-Mostik, one built for an older contract needs a rebuild against the current `mostik-plugin-api`.
+The contract version must be one Mostik runs (`MIN_API_VERSION` to `API_VERSION`): a plugin built
+for a newer contract asks for a newer Mostik, one built for a contract older than Mostik still runs
+needs a rebuild against the current `mostik-plugin-api`.
 
 Calls, replies, host calls and their answers are JSON of at most 256 KB, defined in
 [`crates/mostik-plugin-api`](../crates/mostik-plugin-api/src/lib.rs). A host call writes its

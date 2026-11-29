@@ -1535,16 +1535,22 @@ pub async fn run_plugin_action(
     run(&app, &id, call, "action", &chat_id, thread).await
 }
 
+/// The title of `chat` as a plugin gets it: on one line, nothing hidden; "Notes" for the user's
+/// chat with themselves, which has no title of its own.
 async fn chat_title(state: &AppState, chat: &str) -> String {
-    match live(state).await {
-        Ok(live) => live
-            .shared
-            .lock()
-            .ok()
-            .and_then(|sh| sh.titles.get(chat).cloned())
-            .unwrap_or_default(),
-        Err(_) => String::new(),
+    let Ok(live) = live(state).await else {
+        return String::new();
+    };
+    let title = live
+        .shared
+        .lock()
+        .ok()
+        .and_then(|sh| sh.titles.get(chat).cloned())
+        .unwrap_or_default();
+    if title.is_empty() && chat == format!("{0}_{0}", live.me.0) {
+        return "Notes".into();
     }
+    mostik_plugin_api::cleaned(&title, false, 200)
 }
 
 /// A message as a plugin sees it: names for the people mentioned, links with their addresses,

@@ -33,10 +33,15 @@ pub use text::{cleaned, first_hidden, hidden, mixed_script_word, reserved_name, 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
 /// a newer Mostik or a rebuild.
 ///
-/// Raised by every change a released Mostik or plugin could not read: a new field of the manifest,
-/// a declaration, a call or a reply, a new call, effect or host call (the messages refuse unknown
-/// fields). Wording and checks that keep the messages as they are leave it.
+/// Raised by every change a released plugin could rely on: a new field of the manifest or of what
+/// a plugin sends, a new call, effect or host call. A field added to what a plugin reads needs no
+/// new version (plugins let unknown fields through), and neither do wording and checks that keep
+/// the messages as they are.
 pub const API_VERSION: u32 = 1;
+
+/// The oldest contract version Mostik still runs plugins of: a version between it and
+/// [`API_VERSION`] loads. Raised only when a change leaves older plugins unable to work.
+pub const MIN_API_VERSION: u32 = 1;
 
 /// The names of the WebAssembly imports and exports.
 pub mod abi {

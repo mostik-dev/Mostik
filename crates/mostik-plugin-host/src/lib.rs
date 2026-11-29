@@ -15,7 +15,9 @@
 mod storage;
 
 use mostik_plugin_api::limits::{self, MAX_MESSAGE_BYTES};
-use mostik_plugin_api::{API_VERSION, Effect, HostCall, HostReply, Manifest, Permission, PluginCall, PluginReply, abi};
+use mostik_plugin_api::{
+    API_VERSION, Effect, HostCall, HostReply, MIN_API_VERSION, Manifest, Permission, PluginCall, PluginReply, abi,
+};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -185,7 +187,7 @@ impl Runtime {
             sha256,
         };
         let version = plugin.api_version()?;
-        if version != API_VERSION {
+        if !(MIN_API_VERSION..=API_VERSION).contains(&version) {
             return Err(Error::Version(version));
         }
         let manifest = match plugin.call(&PluginCall::Manifest, Box::new(NoHost))? {

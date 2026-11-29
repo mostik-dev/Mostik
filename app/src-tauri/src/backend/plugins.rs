@@ -337,13 +337,29 @@ async fn ensure_loaded(app: &AppHandle) {
     }
 }
 
-/// The first builds kept a plugin in `plugins/<id>/`: moved to its hashed directory.
+/// The first builds kept a plugin in `plugins/<id>/`: moved to its hashed directory when its ID
+/// is still a valid one (another stays where it is until the plugin is removed).
 fn migrate_dir(base: &Path, id: &str) {
-    let old = base.join(id);
     let new = plugin_dir(base, id);
-    if mostik_plugin_api::id_ok(id) && old.is_dir() && !new.exists() {
+    if let Some(old) = legacy_dir(base, id)
+        && mostik_plugin_api::id_ok(id)
+        && !new.exists()
+    {
         let _ = std::fs::rename(old, new);
     }
+}
+
+/// The directory the first builds kept plugin `id` in, when there is one: by their rule for IDs
+/// (3 to 64 lowercase letters, digits, `.` and `-`, starting with a letter), which never names a
+/// path outside `base`.
+fn legacy_dir(base: &Path, id: &str) -> Option<PathBuf> {
+    let ok = (3..=limits::MAX_ID).contains(&id.len())
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
+    let dir = base.join(id);
+    (ok && dir.is_dir()).then_some(dir)
 }
 
 /// A record's module, loaded only when it is the approved one: the file's hash is checked before
@@ -988,6 +1004,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     };
     let base = dir(&app)?;
     let plugin_dir = plugin_dir(&base, &m.id);
+    // `files` before `inner`, as everywhere (a storage write holds `files` and checks `inner`).
+    let files = lock(&state.plugins.files);
     let mut inner = lock(&state.plugins.inner);
     // What the window showed is still what is installed (operations go one at a time; this is
     // what a sign-out meanwhile would change).
@@ -1001,7 +1019,6 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     private_dir(&plugin_dir)?;
     write_atomic(&plugin_dir.join(MODULE), &wasm)?;
     if !keep_data {
-        let _files = lock(&state.plugins.files);
         let _ = std::fs::remove_file(plugin_dir.join(STORAGE));
     }
     let record = Record {
@@ -1032,6 +1049,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     });
     save_registry(&app, &inner)?;
     drop(inner);
+    drop(files);
     audit(&app, &m.id, "install", None, "ok");
     Ok(changed(&app))
 }
@@ -1260,11 +1278,15 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
         inner.grants.remove(&id);
         save_registry(&app, &inner)?;
     }
-    // The directory is the hash of an installed ID, never a name the page sent.
-    if mostik_plugin_api::id_ok(&id) {
-        let base = dir(&app)?;
+    // The directory is the hash of the installed ID; a plugin of the first builds may still be in
+    // one named by its ID, which goes too.
+    let base = dir(&app)?;
+    {
         let _files = lock(&state.plugins.files);
-        let _ = std::fs::remove_dir_all(plugin_dir(&base, &id));
+        let _ = std::fs::remove_dir_all(plugin_dir(&base, &before.id));
+        if let Some(old) = legacy_dir(&base, &before.id) {
+            let _ = std::fs::remove_dir_all(old);
+        }
     }
     audit(&app, &id, "remove", None, "ok");
     Ok(changed(&app))
@@ -2282,6 +2304,18 @@ mod tests {
         );
         assert!(!fewer.record.enabled && fewer.problem.is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plugin_of_the_first_builds_keeps_a_directory_that_removal_finds() {
+        let base = std::env::temp_dir().join(format!("mostik-plugins-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("hello")).unwrap();
+        // No longer a valid ID: not moved, but found for removal.
+        migrate_dir(&base, "hello");
+        assert_eq!(legacy_dir(&base, "hello"), Some(base.join("hello")));
+        assert_eq!(legacy_dir(&base, "../x"), None);
+        assert_eq!(legacy_dir(&base, "Hello"), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

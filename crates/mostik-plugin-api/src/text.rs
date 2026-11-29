@@ -89,6 +89,10 @@ pub fn cleaned(s: &str, breaks: bool, max: usize) -> String {
                 run = 0;
                 return shown(&chars, i, breaks);
             }
+            if keycap(&chars, i) {
+                run = 0;
+                return true;
+            }
             run += 1;
             let base = i.checked_sub(run).map(|j| chars[j]);
             run <= MAX_MARKS && base.is_some_and(char::is_alphabetic) && shown(&chars, i, breaks)
@@ -167,6 +171,12 @@ fn combining(c: char) -> bool {
     !c.is_control() && c.width() == Some(0) && !hidden(c)
 }
 
+/// Whether `chars[i]` is the keycap mark of a keycap emoji: `1⃣` or `1️⃣`, on `0`-`9`, `#`, `*`.
+fn keycap(chars: &[char], i: usize) -> bool {
+    let digit = |j: usize| "0123456789#*".contains(chars[j]);
+    chars[i] == '\u{20E3}' && ((i >= 1 && digit(i - 1)) || (i >= 2 && chars[i - 1] == '\u{FE0F}' && digit(i - 2)))
+}
+
 /// The most combining marks one letter may carry: more stack over the lines around it.
 const MAX_MARKS: usize = 3;
 
@@ -207,11 +217,7 @@ fn twin_mark(s: &str) -> Option<char> {
         }
         run += 1;
         let base = i.checked_sub(run).map(|j| chars[j]);
-        let keycap = c == '\u{20E3}' && {
-            let digit = |j: usize| "0123456789#*".contains(chars[j]);
-            (i >= 1 && digit(i - 1)) || (i >= 2 && chars[i - 1] == '\u{FE0F}' && digit(i - 2))
-        };
-        if keycap {
+        if keycap(&chars, i) {
             run = 0;
             return None;
         }
@@ -639,6 +645,11 @@ mod tests {
             5
         );
         assert_eq!(cleaned("\u{0300}\u{0301}ab", true, 100), "ab");
+        // A keycap stays whole.
+        assert_eq!(
+            cleaned("1\u{FE0F}\u{20E3} #\u{20E3}", true, 100),
+            "1\u{FE0F}\u{20E3} #\u{20E3}"
+        );
         // A mark that is hidden goes whatever it sits on.
         assert_eq!(cleaned("a\u{034F}b", false, 100), "ab");
         assert_eq!(cleaned("Ἀ\u{0300}", true, 100).chars().count(), 2);

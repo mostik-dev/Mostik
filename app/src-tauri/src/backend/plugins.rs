@@ -397,6 +397,10 @@ fn save_records(app: &AppHandle, records: Vec<Record>) -> Result<(), String> {
         plugins: records,
     };
     let json = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+    // No larger than it is read back: one that did not read would stop every plugin.
+    if json.len() > MAX_REGISTRY_BYTES {
+        return Err("too many plugins: the list of them would grow too large".into());
+    }
     write_atomic(&dir(app)?.join(REGISTRY), &json)
 }
 
@@ -1387,10 +1391,21 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         ));
     }
     private_dir(&plugin_dir)?;
-    // The old data go before the new module comes: if they cannot go (a file held open on
-    // Windows), nothing is installed, rather than the new module getting them against the choice.
+    // An update goes in steps that can each be undone: the old data are moved aside (not removed)
+    // when they are not to stay, the new module is written beside the old one, the registry
+    // names it, and only then does it take the old one's place and the old data go. If a step
+    // fails, the plugin stays as it was, its data included. If the old data cannot be moved
+    // (a file held open on Windows), nothing is installed, rather than the new module getting
+    // them against the choice.
+    let storage = plugin_dir.join(STORAGE);
+    let aside = plugin_dir.join("storage.json.replaced.tmp");
+    let put_back = || {
+        if !keep_data {
+            let _ = std::fs::rename(&aside, &storage);
+        }
+    };
     if !keep_data {
-        match std::fs::remove_file(plugin_dir.join(STORAGE)) {
+        match std::fs::rename(&storage, &aside) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(t(
                     &app,
@@ -1401,7 +1416,11 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             _ => {}
         }
     }
-    write_atomic(&plugin_dir.join(MODULE), &wasm)?;
+    let staged = plugin_dir.join("plugin.wasm.new.tmp");
+    if let Err(e) = write_atomic(&staged, &wasm) {
+        put_back();
+        return Err(e);
+    }
     let record = Record {
         id: m.id.clone(),
         sha256: plugin.sha256.clone(),
@@ -1423,7 +1442,20 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             _ => new_chat_key(),
         },
     };
-    save_records(&app, records_with(&inner, &m.id, record.clone()))?;
+    if let Err(e) = save_records(&app, records_with(&inner, &m.id, record.clone())) {
+        let _ = std::fs::remove_file(&staged);
+        put_back();
+        return Err(e);
+    }
+    // The registry names the new module now: should this last step fail, the old file no longer
+    // matches it and the plugin stays off until it is installed again; its old data are kept.
+    if let Err(e) = std::fs::rename(&staged, plugin_dir.join(MODULE)) {
+        put_back();
+        return Err(e.to_string());
+    }
+    if !keep_data {
+        let _ = std::fs::remove_file(&aside);
+    }
     inner.plugins.retain(|e| e.record.id != m.id);
     inner.grants.remove(&m.id);
     inner.plugins.push(Entry {

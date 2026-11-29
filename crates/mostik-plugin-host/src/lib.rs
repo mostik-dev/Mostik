@@ -152,6 +152,8 @@ impl Runtime {
         config.compilation_mode(CompilationMode::Eager);
         // Custom sections mean nothing to the host: not kept.
         config.ignore_custom_sections(true);
+        // No stacks kept between calls: a plugin's engine holds no memory a call left.
+        config.set_max_cached_stacks(0);
         // Copying and filling memory pay a unit of fuel per 8 bytes, not 64: the start function,
         // which runs on one piece of fuel, cannot copy more than a few hundred megabytes.
         config.fuel_cost(wasmi::CustomFuelCosts {
@@ -171,6 +173,7 @@ impl Runtime {
             )));
         }
         shape_ok(wasm).map_err(Error::Invalid)?;
+        nesting_ok(wasm).map_err(Error::Invalid)?;
         let engine = Engine::new(&self.config);
         let module = Module::new(&engine, wasm).map_err(|e| Error::Invalid(shown(&e.to_string())))?;
         for import in module.imports() {
@@ -226,6 +229,41 @@ impl Runtime {
 /// Checks the sections of `wasm` before it is translated: no more functions, globals, segments
 /// and types than [`MAX_FUNCTIONS`] and the rest, at most one table and one memory, and every
 /// section within the module.
+/// The deepest blocks (`block`, `loop`, `if`, `try`) may nest in a function: translating takes
+/// memory for every level, kept by the engine for as long as the plugin is loaded.
+const MAX_NESTING: u32 = 10_000;
+
+/// Whether no function body of `wasm` nests blocks deeper than [`MAX_NESTING`]: a few megabytes
+/// of nested blocks would hold hundreds of megabytes while the plugin is on.
+fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
+    use wasmparser::{Operator, Parser, Payload};
+    let bad = |e: wasmparser::BinaryReaderError| format!("not a valid module: {}", shown(&e.to_string()));
+    for payload in Parser::new(0).parse_all(wasm) {
+        let Payload::CodeSectionEntry(body) = payload.map_err(bad)? else {
+            continue;
+        };
+        let mut ops = body.get_operators_reader().map_err(bad)?;
+        let mut depth = 0u32;
+        while !ops.eof() {
+            match ops.read().map_err(bad)? {
+                Operator::Block { .. }
+                | Operator::Loop { .. }
+                | Operator::If { .. }
+                | Operator::Try { .. }
+                | Operator::TryTable { .. } => {
+                    depth += 1;
+                    if depth > MAX_NESTING {
+                        return Err(format!("a function nests blocks deeper than {MAX_NESTING}"));
+                    }
+                }
+                Operator::End => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn shape_ok(wasm: &[u8]) -> Result<(), String> {
     /// An unsigned LEB128 number of `b` at `i`, within `b`.
     fn leb(b: &[u8], i: &mut usize) -> Result<u32, String> {
@@ -875,6 +913,14 @@ fn international_name(domain: &str) -> Result<Option<String>, String> {
 /// Addresses of IPs or this network may: the address is shown as it is.
 pub fn draft_link_problem(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw).ok()?;
+    // Its host as written is the host it goes to: no user name or password before an `@`
+    // (`https://telemost.yandex.ru@evil.example/`), no `\` or percent-encoding that the browser
+    // reads otherwise than the reader does.
+    let written = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    let written = written.split(['/', '?', '#']).next().unwrap_or(written);
+    if !url.username().is_empty() || url.password().is_some() || written.contains(['@', '\\', '%']) {
+        return Some("a link whose site is not the one it starts with".into());
+    }
     let Some(url::Host::Domain(domain)) = url.host() else {
         return None;
     };

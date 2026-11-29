@@ -5,7 +5,8 @@ install from a file in **Preferences → Plugins**.
 
 ## What a plugin can do
 
-A plugin runs only when you call it:
+A plugin acts only when you call it (Mostik runs its module on its own only to read its manifest,
+when you install it and at start, with nothing to ask for and no effect):
 
 - `/name args` typed at the start of a message runs the plugin's command instead of sending the text;
 - an item the plugin adds to a message's menu runs it with that one message.
@@ -34,6 +35,8 @@ command or menu item may be there only while its switch is on. A switch gives no
 
 - **Sandbox.** A plugin runs in a WebAssembly interpreter with no WASI: no files, network, clock,
   environment, session cookies or other chats. It can import only Mostik's two host functions.
+- **Module checked before it is translated.** Its sections are counted and its blocks may nest
+  10 000 deep at most, so a module of a few megabytes cannot hold hundreds while it is on.
 - **Fresh instance per call.** Nothing survives a call except the plugin's storage. Each call has
   3 seconds of its own work (fuel is given in slices and the clock checked between them, so a
   looping plugin stops on time whatever its instructions), 32 MB of memory and at most 64 host

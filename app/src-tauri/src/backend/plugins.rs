@@ -454,7 +454,9 @@ fn plugins_still_held(dir: &Path) -> bool {
 
 /// The plugins directory, made private to the user.
 fn dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join(DIR);
+    // Local, not roaming (Windows): what plugins kept and read does not travel with a roaming
+    // profile to the server and the user's other computers. The same directory elsewhere.
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join(DIR);
     private_dir(&dir)?;
     Ok(dir)
 }
@@ -3586,6 +3588,9 @@ async fn run(
         Ok(effects) => effects,
         Err(e) => {
             audit_in(app, generation, id, event, Some(&chat_id.0), "failed");
+            // Short, as a notice is: what a reason quotes is the plugin's (and it has no right
+            // to show notices, perhaps).
+            let e = mostik_plugin_api::cleaned(&e, false, limits::MAX_NOTICE);
             return Err(t(
                 app,
                 format!("плагин «{}»: {e}", manifest.name),

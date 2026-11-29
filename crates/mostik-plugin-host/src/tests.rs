@@ -637,6 +637,18 @@ fn samples_load_and_answer() {
     }
 }
 
+/// Blocks nested deeper than a translation should hold memory for do not load.
+#[test]
+fn deeply_nested_blocks_do_not_load() {
+    let deep = |n: usize| format!("{}{}", "(block ".repeat(n), ")".repeat(n));
+    assert!(
+        Runtime::default()
+            .load(&plugin(&deep(MAX_NESTING as usize + 1)))
+            .is_err()
+    );
+    assert!(Runtime::default().load(&plugin(&deep(100))).is_ok());
+}
+
 /// A module is counted before it is translated: too many exports or locals do not load.
 #[test]
 fn a_module_of_too_many_parts_does_not_load() {

@@ -25,6 +25,9 @@ base64 = "0.22"
 # on: plugin modules are untrusted. auto-dispatch: tail-call dispatch only where the build makes
 # it safe (optimized), a loop otherwise; tail calls in a debug build overflow the stack.
 wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+# The parser wasmi reads modules with (the same version): blocks are counted in function bodies
+# before wasmi translates them.
+wasmparser = { version = "=0.228.0", default-features = false }
 
 [dev-dependencies]
 # Test modules written as WebAssembly text.

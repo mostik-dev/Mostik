@@ -26,8 +26,9 @@ pub fn hidden(c: char) -> bool {
                 // line and paragraph separators, bidi embeddings and isolates, invisible operators.
                 | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200F}' | '\u{2028}'..='\u{202F}'
                 | '\u{205F}'..='\u{206F}' | '\u{3000}'
-                // Braille blank and Hangul fillers that render empty.
-                | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+                // Braille blank and Hangul fillers that render empty, the empty musical note head,
+                // the Khitan filler.
+                | '\u{2800}' | '\u{3164}' | '\u{FFA0}' | '\u{1D159}' | '\u{16FE4}'
                 // Variation selectors, byte order mark, interlinear annotation, noncharacters.
                 | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFF0}'..='\u{FFFB}' | '\u{FDD0}'..='\u{FDEF}'
                 | '\u{FFFE}'..='\u{FFFF}'
@@ -309,7 +310,8 @@ pub fn text_problem(s: &str, breaks: bool) -> Option<String> {
     if let Some(c) = s.chars().find(|&c| letter_twin(c)) {
         return Some(format!("a letter U+{:04X} that passes for a plain one", c as u32));
     }
-    mixed_script_word(s).map(|w| format!("a word of mixed scripts: {w:?}"))
+    // Its start only: the word is the plugin's, and the reason shows where a notice would.
+    mixed_script_word(s).map(|w| format!("a word of mixed scripts: {:?}", w.chars().take(32).collect::<String>()))
 }
 
 /// A letter of an extension of Latin or Cyrillic drawn as a plain one (IPA `ɡ` `ɑ` `ɪ`, click

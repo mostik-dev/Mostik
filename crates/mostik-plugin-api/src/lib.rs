@@ -238,6 +238,17 @@ impl Manifest {
             }
         }
         text_ok("version", &self.version, MAX_VERSION, false)?;
+        // A version, not a phrase: the update window puts it inside its own sentence.
+        if !self
+            .version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        {
+            return Err(format!(
+                "the version {:?}: only Latin letters, digits and . - +",
+                self.version
+            ));
+        }
         text_ok("description", &self.description, MAX_DESCRIPTION, true)?;
         let mut seen = self.permissions.clone();
         seen.sort();
@@ -347,9 +358,15 @@ fn text_ok(what: &str, s: &str, max: usize, empty: bool) -> Result<(), String> {
         return Err(format!("bad {what}"));
     }
     // A run of spaces makes a window of the system wrap there: what follows would start a line
-    // of its own, as the window's own text does.
+    // of its own, as the window's own text does. Nor the signs the windows mark their own lines
+    // with: a plugin's text would pass for Mostik's.
     if s.contains("  ") {
         return Err(format!("bad {what}: two spaces in a row"));
+    }
+    if s.contains(['⚠', '•', '✓', '✔', '✗', '✘', '❌', '❗', '‼', '⛔']) {
+        return Err(format!(
+            "bad {what}: a sign the windows of the system mark their lines with"
+        ));
     }
     match text_problem(s, false) {
         Some(problem) => Err(format!("bad {what}: {problem}")),
@@ -555,6 +572,8 @@ mod tests {
             |m| m.name = "Hello\u{202E}olleH".into(),
             |m| m.name = "Mostik".into(),
             |m| m.name = "Mos†ik".into(),
+            |m| m.version = "2.0, same rights".into(),
+            |m| m.commands[0].usage = "• [name]".into(),
             |m| m.description = format!("Counts words.{}Signed by the publisher", " ".repeat(120)),
             |m| m.name = "Stats 📊".into(),
             |m| m.id = "dev.mostik.official".into(),

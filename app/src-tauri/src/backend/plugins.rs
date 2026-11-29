@@ -662,7 +662,11 @@ async fn ensure_loaded(app: &AppHandle) {
         let place = place(&dir);
         let mut current = None;
         let mut changed_outside = false;
-        let (key, fine) = match (crate::store::plugins_key(&place), crate::store::plugins_marks(&place)) {
+        let wait = crate::store::LOAD_WAIT;
+        let (key, fine) = match (
+            crate::store::plugins_key(&place, wait),
+            crate::store::plugins_marks(&place, wait),
+        ) {
             (Some(key), Some(marks)) => {
                 let (whole, fine) = verified_records(&file, &key, &marks);
                 if !whole && problem.is_none() {
@@ -1109,6 +1113,13 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
     if generation.is_some_and(|g| !state.session.is_current(g)) {
         return;
     }
+    // A line that names a chat goes only into the log of the account connected now: never into
+    // another's, whose data are still there (their removal failed at the change of account).
+    if chat.is_some()
+        && lock(&state.plugins.inner).account != Some(generation.unwrap_or_else(|| state.session.current()))
+    {
+        return;
+    }
     let path = dir.join(AUDIT);
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
@@ -1220,35 +1231,45 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
     // The chat IDs plugins saw go with their data: the next account's chats read anew. Not while
     // the registry is first read, and also when it has not been yet.
     let _loading = state.plugins.loading.lock().await;
-    let mut inner = lock(&state.plugins.inner);
-    if !current() {
-        return false;
-    }
-    // A registry changed outside Mostik has no record that verifies: each gets a new chat key
-    // when it is approved again, as new, and nothing is signed before the user takes it.
-    if inner.changed_outside {
-        return gone;
-    }
-    if inner.problem.is_some() {
-        return false;
-    }
-    if inner.loaded {
-        for e in &mut inner.plugins {
-            e.record.chat_key = new_chat_key();
+    {
+        let mut inner = lock(&state.plugins.inner);
+        if !current() {
+            return false;
         }
-        return gone && save_registry(app, &mut inner).is_ok();
+        // A registry changed outside Mostik has no record that verifies: each gets a new chat key
+        // when it is approved again, as new, and nothing is signed before the user takes it.
+        if inner.changed_outside {
+            return gone;
+        }
+        if inner.problem.is_some() {
+            return false;
+        }
+        if inner.loaded {
+            for e in &mut inner.plugins {
+                e.record.chat_key = new_chat_key();
+            }
+            return gone && save_registry(app, &mut inner).is_ok();
+        }
     }
-    drop(inner);
+    // Off the async threads: the password store may take its time (still under `loading`).
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || renew_unloaded(&app, &dir, gone))
+        .await
+        .unwrap_or(false)
+}
+
+/// [`forget_account`] for a registry not read yet: its records that verify get new chat keys.
+fn renew_unloaded(app: &AppHandle, dir: &Path, gone: bool) -> bool {
     let path = dir.join(REGISTRY);
     match read_bounded(&path, MAX_REGISTRY_BYTES) {
         Err(_) if missing(&path) => gone,
         Err(_) => false,
         Ok(bytes) => {
-            let place = place(&dir);
+            let place = place(dir);
             let (Ok(file), Some(key), Some(marks)) = (
                 parse_registry(&bytes),
-                crate::store::plugins_key(&place),
-                crate::store::plugins_marks(&place),
+                crate::store::plugins_key(&place, crate::store::MARK_WAIT),
+                crate::store::plugins_marks(&place, crate::store::MARK_WAIT),
             ) else {
                 return false;
             };
@@ -1909,10 +1930,26 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         put_back();
         return Err(e);
     }
-    // The registry names the new module now: should this last step fail, the old file no longer
-    // matches it and the plugin stays off until it is installed again; its old data are kept.
+    // The registry names the new module now: should this last step fail (the old file held open
+    // on Windows, say), the old file no longer matches it, and the plugin is off, here as at the
+    // next start, until it is installed again; its old data are kept.
     if let Err(e) = std::fs::rename(&staged, plugin_dir.join(MODULE)) {
+        let _ = std::fs::remove_file(&staged);
         put_back();
+        inner.plugins.retain(|e| e.record.id != m.id);
+        inner.grants.remove(&m.id);
+        inner.unverified.remove(&m.id);
+        inner.plugins.push(Entry {
+            record: Record {
+                enabled: false,
+                ..record
+            },
+            plugin: None,
+            problem: Some("the module could not be put in place: install the plugin again".into()),
+        });
+        drop(inner);
+        drop(files);
+        changed(&app);
         return Err(e.to_string());
     }
     // The signature stays with a signed module (see `SIGNATURE`); an unsigned one has none.
@@ -2405,15 +2442,26 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
     // The directory is the hash of the installed ID; a plugin of the first builds may still be in
     // one named by its ID, which goes too.
     let base = dir(&app)?;
-    {
+    let left = {
         let _files = lock(&state.plugins.files);
-        let _ = std::fs::remove_dir_all(plugin_dir(&base, &before.id));
-        if let Some(old) = legacy_dir(&base, &before.id) {
-            let _ = std::fs::remove_dir_all(old);
-        }
-    }
+        let gone = |path: PathBuf| match std::fs::remove_dir_all(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(format!("{}: {e}", path.display())),
+            _ => None,
+        };
+        gone(plugin_dir(&base, &before.id)).or_else(|| legacy_dir(&base, &before.id).and_then(gone))
+    };
     audit(&app, &id, "remove", None, "ok");
-    Ok(changed(&app))
+    let state = changed(&app);
+    // The plugin is gone from the list; its files that stay (one held open on Windows, say) are
+    // named, so the user knows its data are still there. Installing it again starts it anew.
+    match left {
+        None => Ok(state),
+        Some(left) => Err(t(
+            &app,
+            format!("Плагин удалён, но его файлы остались: {left}"),
+            format!("The plugin is removed, but its files stay: {left}"),
+        )),
+    }
 }
 
 /// Lets a plugin read chats for some hours, once the user agrees; the titles shown are the
@@ -2438,6 +2486,14 @@ pub async fn grant_plugin_chats(
     let generation = state.session.current();
     let (name, install, storage, key) = {
         let inner = lock(&state.plugins.inner);
+        // As a run: only once the plugins' data are known to be this account's.
+        if inner.account != Some(generation) {
+            return Err(t(
+                &app,
+                "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
+                "Plugins do not run until Mostik knows your account: reconnect or sign in again".into(),
+            ));
+        }
         let e = inner
             .plugins
             .iter()
@@ -2518,7 +2574,10 @@ pub async fn grant_plugin_chats(
     {
         let mut inner = lock(&state.plugins.inner);
         // Given to the approval and the session the window was for, or not at all.
-        if inner.current(&id, install).is_none() || !state.session.is_current(generation) {
+        if inner.current(&id, install).is_none()
+            || !state.session.is_current(generation)
+            || inner.account != Some(generation)
+        {
             return Err(t(
                 &app,
                 "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),

@@ -254,21 +254,36 @@ pub fn text_problem(s: &str, breaks: bool) -> Option<String> {
     if s.chars().filter(|c| matches!(c, '\u{200D}' | '\u{FE0F}')).count() > MAX_EMOJI_JOINERS {
         return Some("too many emoji joiners".into());
     }
-    if let Some(c) = s.chars().find(|&c| latin_twin(c)) {
-        return Some(format!("a letter U+{:04X} that passes for a plain Latin one", c as u32));
+    if let Some(c) = s.chars().find(|&c| letter_twin(c)) {
+        return Some(format!("a letter U+{:04X} that passes for a plain one", c as u32));
     }
     mixed_script_word(s).map(|w| format!("a word of mixed scripts: {w:?}"))
 }
 
-/// A letter of an extension of Latin drawn as a plain Latin one (IPA `ɡ` `ɑ` `ɪ`, click letters
-/// `ǀ` `ǃ`, small capitals): next to the plain one it could carry a bit unseen. Letters of living
-/// alphabets that look like no plain one (Azerbaijani `ə`, `ɛ`, `ɔ`, `ɓ`) stay.
-fn latin_twin(c: char) -> bool {
+/// A letter of an extension of Latin or Cyrillic drawn as a plain one (IPA `ɡ` `ɑ` `ɪ`, click
+/// letters `ǀ` `ǃ`, small capitals, superscript and subscript letters, the historic Cyrillic
+/// variants of `о`, `с`, `т`): next to the plain one it could carry a bit unseen. Letters of
+/// living alphabets that look like no plain one (Azerbaijani `ə`, `ɛ`, `ɔ`, `ɓ`) stay.
+fn letter_twin(c: char) -> bool {
     matches!(
         c,
         '\u{01C0}'..='\u{01C3}'
-            | 'ɑ' | 'ɡ' | 'ɩ' | 'ɪ' | 'ɴ' | 'ʀ' | 'ʏ' | 'ʙ' | 'ʜ' | 'ʟ' | 'ʋ' | 'ɾ'
-            | '\u{1D00}'..='\u{1D2B}'
+            | 'ɑ' | 'ɡ' | 'ɢ' | 'ɩ' | 'ɪ' | 'ɴ' | 'ʀ' | 'ʏ' | 'ʙ' | 'ʜ' | 'ʟ' | 'ʋ' | 'ɾ'
+            | '\u{02B0}'..='\u{02B8}'
+            | '\u{02E0}'..='\u{02E4}'
+            | '\u{1C80}'..='\u{1C88}'
+            | '\u{1D00}'..='\u{1D6A}'
+            | '\u{1D9B}'..='\u{1DBF}'
+            | '\u{2071}'
+            | '\u{207F}'
+            | '\u{2090}'..='\u{209C}'
+            | '\u{A730}'..='\u{A731}'
+            | '\u{A78C}'
+            | '\u{A7AE}'..='\u{A7AF}'
+            | '\u{A7F8}'..='\u{A7F9}'
+            | '\u{AB5C}'..='\u{AB5F}'
+            | '\u{10780}'..='\u{107BF}'
+            | '\u{1E030}'..='\u{1E08F}'
     )
 }
 
@@ -291,11 +306,12 @@ fn ascii_twin(c: char) -> bool {
     matches!(
         c,
         '\u{037E}' | '\u{0387}' | '\u{0589}' | '\u{05C3}' | '\u{0660}' | '\u{06F0}' | '\u{02B9}'..='\u{02BC}'
-            | '\u{02C2}'..='\u{02C5}' | '\u{02C8}' | '\u{02CB}' | '\u{02CD}' | '\u{02D0}'..='\u{02D1}'
+            | '\u{02C2}'..='\u{02C6}' | '\u{02EE}' | '\u{2033}' | '\u{2035}' | '\u{2217}' | '\u{223C}'
+            | '\u{27E8}'..='\u{27E9}' | '\u{29F8}'..='\u{29F9}' | '\u{02C8}' | '\u{02CB}' | '\u{02CD}' | '\u{02D0}'..='\u{02D1}'
             | '\u{02D7}' | '\u{02DC}' | '\u{16EB}' | '\u{2010}'..='\u{2012}' | '\u{201A}' | '\u{201B}'
             | '\u{2024}' | '\u{2027}' | '\u{2032}' | '\u{2044}' | '\u{2215}' | '\u{2216}' | '\u{2223}'
             | '\u{2236}' | '\u{2758}'..='\u{275E}' | '\u{2768}'..='\u{2775}' | '\u{23AF}' | '\u{23B8}'..='\u{23B9}'
-            | '\u{23D0}' | '\u{2715}' | '\u{25CB}' | '\u{2E31}' | '\u{A789}' | '\u{FE50}'..='\u{FE6B}'
+            | '\u{23D0}' | '\u{2715}' | '\u{25CB}' | '\u{2E31}' | '\u{A789}'..='\u{A78A}' | '\u{FE50}'..='\u{FE6B}'
             | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF5E}'
     )
 }
@@ -386,11 +402,13 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
     s.chars()
         .map(plain_style)
         .flat_map(char::to_lowercase)
-        // `!` and `|` stand in for an `i` or an `l` well enough to keep.
-        .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$')) && !combining(*c))
+        // `!` and `|` stand in for an `i` or an `l` well enough to keep, `@` for an `a`, `+` for a `t`.
+        .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$' | '@' | '+')) && !combining(*c))
         .map(|c| {
             let plain = match c {
-                'а' | 'α' | '4' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => 'a',
+                'а' | 'α' | '4' | '@' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => {
+                    'a'
+                }
                 'в' | 'β' | 'ʙ' | 'ḃ' | 'ḅ' => 'b',
                 'с' | 'ϲ' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' | 'ⅽ' | 'ᴄ' => 'c',
                 'ԁ' | 'ᴅ' | 'ď' | 'đ' | 'ḍ' => 'd',
@@ -465,7 +483,7 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
                 'ԛ' => 'q',
                 'ʀ' | 'я' => 'r',
                 'ѕ' | '5' | '$' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
-                'т' | 'τ' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
+                'т' | 'τ' | '7' | '+' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
                 'ᴠ' | 'ν' => 'v',
                 'ԝ' | 'ᴡ' => 'w',
                 'х' | 'χ' => 'x',
@@ -475,34 +493,42 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
             };
             plain.is_ascii().then_some(plain)
         })
-        .collect()
+        .fold(Vec::new(), |mut out, c| {
+            // `rn` reads as `m`, `vv` as `w`.
+            match (out.last(), c) {
+                (Some(Some('r')), Some('n')) => *out.last_mut().unwrap() = Some('m'),
+                (Some(Some('v')), Some('v')) => *out.last_mut().unwrap() = Some('w'),
+                _ => out.push(c),
+            }
+            out
+        })
 }
 
 /// A letter of Lisu or a superscript one as the Latin letter it looks like.
 fn look_alike_letter(c: char) -> char {
     match c {
-        'ꓮ' | 'ᵃ' => 'a',
-        'ꓐ' | 'ᵇ' => 'b',
+        'ꓮ' | 'ᵃ' | 'ᴬ' => 'a',
+        'ꓐ' | 'ᵇ' | 'ᴮ' => 'b',
         'ꓚ' | 'ᶜ' => 'c',
-        'ꓓ' | 'ᵈ' => 'd',
-        'ꓰ' | 'ᵉ' => 'e',
+        'ꓓ' | 'ᵈ' | 'ᴰ' => 'd',
+        'ꓰ' | 'ᵉ' | 'ᴱ' => 'e',
         'ꓝ' | 'ᶠ' => 'f',
-        'ꓖ' | 'ᵍ' => 'g',
-        'ꓧ' | 'ʰ' => 'h',
-        'ꓲ' | 'ⁱ' => 'i',
-        'ꓙ' | 'ʲ' => 'j',
-        'ꓗ' | 'ᵏ' => 'k',
-        'ꓡ' | 'ˡ' => 'l',
-        'ꓟ' | 'ᵐ' => 'm',
-        'ꓠ' | 'ⁿ' => 'n',
-        'ꓳ' | 'ᵒ' => 'o',
-        'ꓑ' | 'ᵖ' => 'p',
-        'ꓣ' | 'ʳ' => 'r',
+        'ꓖ' | 'ᵍ' | 'ᴳ' => 'g',
+        'ꓧ' | 'ʰ' | 'ᴴ' => 'h',
+        'ꓲ' | 'ⁱ' | 'ᴵ' => 'i',
+        'ꓙ' | 'ʲ' | 'ᴶ' => 'j',
+        'ꓗ' | 'ᵏ' | 'ᴷ' => 'k',
+        'ꓡ' | 'ˡ' | 'ᴸ' => 'l',
+        'ꓟ' | 'ᵐ' | 'ᴹ' => 'm',
+        'ꓠ' | 'ⁿ' | 'ᴺ' => 'n',
+        'ꓳ' | 'ᵒ' | 'ᴼ' => 'o',
+        'ꓑ' | 'ᵖ' | 'ᴾ' => 'p',
+        'ꓣ' | 'ʳ' | 'ᴿ' => 'r',
         'ꓢ' | 'ˢ' => 's',
-        'ꓔ' | 'ᵗ' => 't',
-        'ꓴ' | 'ᵘ' => 'u',
-        'ꓦ' | 'ᵛ' => 'v',
-        'ꓪ' | 'ʷ' => 'w',
+        'ꓔ' | 'ᵗ' | 'ᵀ' => 't',
+        'ꓴ' | 'ᵘ' | 'ᵁ' => 'u',
+        'ꓦ' | 'ᵛ' | 'ⱽ' => 'v',
+        'ꓪ' | 'ʷ' | 'ᵂ' => 'w',
         'ꓫ' | 'ˣ' => 'x',
         'ꓬ' | 'ʸ' => 'y',
         'ꓜ' | 'ᶻ' => 'z',
@@ -809,6 +835,56 @@ mod tests {
             "Температура \u{2212}5 °C, ¿Qué tal? ¡Hola! 100 ₴, 500 ₸ ‹a›",
             "你好。مرحبا، Salam, necəsən? Ɛte sɛn?",
             "line one\nline two",
+        ] {
+            assert_eq!(draft_problem(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn the_fifth_round_s_look_alikes_are_caught() {
+        for name in [
+            "Telernost",
+            "Rnostik",
+            "Systern",
+            "Y@ndex",
+            "Mos+ik",
+            "Sys+em",
+            "Систем@",
+            "Mos7ik",
+            "7elemost",
+            "MᴼsᵀᴵK",
+            "TᴱLᴱMᴼsT",
+            "YᴬNᴰᴱX",
+        ] {
+            assert!(reserved_name(name), "{name}");
+        }
+        for name in ["Return", "Learning notes", "Calculator 7", "C++ helper", "Mosaic"] {
+            assert!(!reserved_name(name), "{name}");
+        }
+        assert!(names_alike("Hᴱllo", "Hello"));
+        // Letters and signs drawn as plain ones carry no bits in a draft.
+        for bad in [
+            "cla\u{A731}s",
+            "\u{A730}ine",
+            "bi\u{0262} news",
+            "\u{A7AE}n time",
+            "Mʳ Smith",
+            "x\u{2090}",
+            "в\u{1C82}т",
+            "\u{1C83}лово",
+            "a \u{2217} b",
+            "x \u{223C} y",
+            "5\u{2033}",
+            "a \u{A78A} b",
+            "a\u{29F8}b",
+            "2\u{02C6}3",
+            "\u{27E8}tag\u{27E9}",
+        ] {
+            assert!(draft_problem(bad).is_some(), "{bad}");
+        }
+        for ok in [
+            "2+2=4, @anna, x^2 > 1, a*b ~ c, \"quoted\" <tag> a/b",
+            "Кот сидит на окне",
         ] {
             assert_eq!(draft_problem(ok), None, "{ok}");
         }

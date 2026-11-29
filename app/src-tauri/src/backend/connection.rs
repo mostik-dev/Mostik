@@ -223,13 +223,14 @@ async fn forget_local_data(app: &AppHandle, generation: u64) {
             }
         }
     }
+    // The page's cookies and caches first: nothing below (the password store, say) holds them.
+    if let Some(main) = app.get_webview_window("main") {
+        crate::webview::forget_site_data(&main, crate::webview::SiteData::CookiesAndCaches);
+    }
     service::forget_account(app).await;
     // Only while the sign-out's session is the current one: an account that signed in meanwhile
     // keeps its plugins' data.
     super::plugins::forget_account(app, Some(generation)).await;
-    if let Some(main) = app.get_webview_window("main") {
-        crate::webview::forget_site_data(&main, crate::webview::SiteData::CookiesAndCaches);
-    }
 }
 
 fn err_json(e: impl ToString) -> Value {

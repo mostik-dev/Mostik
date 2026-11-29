@@ -41,6 +41,8 @@ pub const CALL_DEADLINE: Duration = Duration::from_secs(3);
 /// about [`SLICE_TIME`], so the clock is checked as often on a slow machine or a debug build.
 pub const FUEL_SLICE: u64 = 10_000_000;
 const FIRST_SLICE: u64 = 1_000_000;
+/// The smallest slice: on a slow machine or build a slice still takes about [`SLICE_TIME`].
+const MIN_SLICE: u64 = 100_000;
 const SLICE_TIME: Duration = Duration::from_millis(50);
 /// How much of a call's deadline its history reads may move in all: a read that waits longer
 /// ends the call.
@@ -526,11 +528,12 @@ fn run_within<P: WasmParams, R: WasmResults>(
                     return Err(Error::OutOfFuel);
                 }
                 let took = now.duration_since(started).as_secs_f64().max(1e-4);
-                // At most twice the last: a plugin cannot earn a large slice with cheap
-                // instructions and then spend it on costly ones.
-                let next = ((spent as f64 * SLICE_TIME.as_secs_f64() / took) as u64).min(spent.saturating_mul(2));
+                // About SLICE_TIME, or the time left if less. At most twice the last: a plugin
+                // cannot earn a large slice with cheap instructions and then spend it on costly ones.
+                let target = SLICE_TIME.min(deadline - now).as_secs_f64();
+                let next = ((spent as f64 * target / took) as u64).min(spent.saturating_mul(2));
                 given = next
-                    .clamp(FIRST_SLICE, FUEL_SLICE)
+                    .clamp(MIN_SLICE, FUEL_SLICE)
                     .max(more.required_fuel())
                     .min(budget.left);
                 store.set_fuel(given).map_err(|e| Error::Failed(e.to_string()))?;

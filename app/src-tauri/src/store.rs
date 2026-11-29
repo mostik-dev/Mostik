@@ -51,9 +51,10 @@ pub fn delete() -> Result<(), String> {
 /// directory cannot, without it, approve a plugin by editing the registry. Made on first use.
 /// `None` when the password store cannot be had. Each place has its own, so two data directories
 /// (a test copy beside the user's Mostik) do not sign each other's registries.
-pub fn plugins_key(place: &str) -> Option<String> {
+/// Waits at most `wait` (the password store may wait for the user to unlock it).
+pub fn plugins_key(place: &str, wait: std::time::Duration) -> Option<String> {
     let place = place.to_owned();
-    in_order(move || read_plugins_key(&place), None)?
+    in_order(move || read_plugins_key(&place), Some(wait))?
 }
 
 fn read_plugins_key(place: &str) -> Option<String> {
@@ -77,9 +78,10 @@ fn read_plugins_key(place: &str) -> Option<String> {
 /// Which signature of the plugins' registry at `place` Mostik wrote last: the one it committed,
 /// and one it is writing now (set before the file is written, so a crash between leaves either
 /// file one it knows). `None` when the password store cannot be had.
-pub fn plugins_marks(place: &str) -> Option<PluginsMarks> {
+/// Waits at most `wait`.
+pub fn plugins_marks(place: &str, wait: std::time::Duration) -> Option<PluginsMarks> {
     let place = place.to_owned();
-    in_order(move || read_plugins_marks(&place), None)?
+    in_order(move || read_plugins_marks(&place), Some(wait))?
 }
 
 fn read_plugins_marks(place: &str) -> Option<PluginsMarks> {
@@ -121,8 +123,10 @@ pub fn set_plugins_mark(place: &str, pending: bool, mark: Option<&str>) -> Resul
     .unwrap_or_else(|| Err("the system's password store did not answer".into()))
 }
 
-/// How long a write of [`set_plugins_mark`] is waited for.
-const MARK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a write of [`set_plugins_mark`] is waited for, and a read outside the first load.
+pub const MARK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long the first load of the plugins waits for the password store: long enough to unlock it.
+pub const LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Runs `job` on the one thread that reads and writes the plugins' entries of the password store,
 /// after every job asked before it: so the marks never go back, whatever a caller stopped waiting

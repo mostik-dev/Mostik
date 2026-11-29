@@ -99,8 +99,8 @@ command or menu item may be there only while its switch is on. A switch gives no
 Sign-out removes the plugins' storage and log; the plugins stay installed. A list of installed
 plugins that does not read (written by a newer Mostik, say) stays as it is: plugins are off and
 nothing can be installed until it reads again or is removed by hand. So does signing in with
-another account than the one they are of (after a session expired, say). Plugins do not run
-until Mostik knows which account it is connected as.
+another account than the one they are of (after a session expired, say). Plugins do not run, and
+no chat can be granted to them, until Mostik knows which account it is connected as.
 
 A plugin that is off is not loaded: Mostik only checks its module's hash at start, and loads it
 when you turn it on.

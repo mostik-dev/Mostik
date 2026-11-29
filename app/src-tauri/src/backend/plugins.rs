@@ -4394,7 +4394,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(plugins_held(&dir));
         // What another process would find: the lock is taken.
-        let other = std::fs::OpenOptions::new().read(true).write(true).open(dir.join(LOCK)).unwrap();
+        let other = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join(LOCK))
+            .unwrap();
         assert!(other.try_lock().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

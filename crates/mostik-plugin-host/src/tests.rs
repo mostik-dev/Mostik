@@ -469,7 +469,10 @@ fn a_site_name_in_letters_that_read_as_latin_is_refused() {
             "{bad}"
         );
     }
-    assert!(checked_link("https://ορος.ελ/").is_ok());
+    // A Greek name of twin letters under the Greek top level reads as Greek.
+    assert!(checked_link("https://ορο.ελ/").is_ok());
+    // The lunate sigma written in punycode does not parse at all.
+    assert!(checked_link("https://xn--uxaie7r.com/").is_err());
 }
 
 /// The time a host call waits (a history read on a slow network) is not the plugin's: only its

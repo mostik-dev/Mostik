@@ -1036,6 +1036,7 @@ mod tests {
         assert!(!one_script("аррӏе", "中国"));
         assert!(!one_script("аррӏе", "ελ"));
         assert!(!one_script("аррӏе", "१२३"));
+        assert!(!one_script("аррӏе", "مصر"));
     }
 
     #[test]

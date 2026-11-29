@@ -303,8 +303,13 @@ fn effects_are_checked() {
     for e in bad {
         assert!(checked_effects(&all, vec![e.clone()]).is_err(), "{e:?}");
     }
-    let ok = Effect::Draft {
+    // A tab inside a line takes the spaces before it: none (one at a line's end goes with it).
+    let tab = Effect::Draft {
         text: "line one\nline two\twith a tab".into(),
+    };
+    assert!(checked_effects(&all, vec![tab]).is_err());
+    let ok = Effect::Draft {
+        text: "line one\nline two".into(),
     };
     assert!(checked_effects(&all, vec![ok]).is_ok());
     // Emoji keep what they need; the ends of a draft's lines lose their spaces.

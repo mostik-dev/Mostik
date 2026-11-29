@@ -678,6 +678,11 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                 if text.contains("](") {
                     return Err("bad draft: a link written as [caption](address); write the address itself".into());
                 }
+                // A tab takes the spaces before it up to its stop: which of the ways is written
+                // shows the same, in code too.
+                if text.contains('\t') {
+                    return Err("bad draft: a tab; indent with spaces".into());
+                }
                 Ok(Effect::Draft { text })
             }
             Effect::Notice { text } => {
@@ -818,6 +823,23 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
     if !domain.contains('.') || local.contains(&tld) || loopback_dns.iter().any(|s| suffix_of(s)) {
         return Err("a link to this machine or its network".into());
     }
+    let unicode_host = international_name(domain)?;
+    let host = match url.port() {
+        Some(port) => format!("{domain}:{port}"),
+        None => domain.to_owned(),
+    };
+    Ok(Link {
+        url: url.as_str().to_owned(),
+        host,
+        unicode_host,
+        insecure: url.scheme() == "http",
+    })
+}
+
+/// The international form of `domain` (ASCII, as a URL holds it) when it has one, or why it is not
+/// to be shown: broken punycode, a label that mixes alphabets, hidden characters or marks, a label
+/// wholly in letters that read as Latin ones (`аррӏе.com`) under a top level of another script.
+fn international_name(domain: &str) -> Result<Option<String>, String> {
     let unicode_host = match domain.split('.').any(|l| l.starts_with("xn--")) {
         false => None,
         true => match idna::domain_to_unicode(domain) {
@@ -845,16 +867,18 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
             return Err("a host name with hidden characters or marks".into());
         }
     }
-    let host = match url.port() {
-        Some(port) => format!("{domain}:{port}"),
-        None => domain.to_owned(),
+    Ok(unicode_host)
+}
+
+/// Why a link written in a draft (a bare `http(s)://` address the message will show as a link)
+/// is not to go out: its site's name written to pass for another (see [`international_name`]).
+/// Addresses of IPs or this network may: the address is shown as it is.
+pub fn draft_link_problem(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    let Some(url::Host::Domain(domain)) = url.host() else {
+        return None;
     };
-    Ok(Link {
-        url: url.as_str().to_owned(),
-        host,
-        unicode_host,
-        insecure: url.scheme() == "http",
-    })
+    international_name(domain.strip_suffix('.').unwrap_or(domain)).err()
 }
 
 /// Whether a plugin may ask to open `url` (see [`checked_link`]).

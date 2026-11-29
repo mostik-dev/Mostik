@@ -346,6 +346,11 @@ fn text_ok(what: &str, s: &str, max: usize, empty: bool) -> Result<(), String> {
     if (!empty && s.trim().is_empty()) || s.chars().count() > max {
         return Err(format!("bad {what}"));
     }
+    // A run of spaces makes a window of the system wrap there: what follows would start a line
+    // of its own, as the window's own text does.
+    if s.contains("  ") {
+        return Err(format!("bad {what}: two spaces in a row"));
+    }
     match text_problem(s, false) {
         Some(problem) => Err(format!("bad {what}: {problem}")),
         None => Ok(()),
@@ -550,6 +555,7 @@ mod tests {
             |m| m.name = "Hello\u{202E}olleH".into(),
             |m| m.name = "Mostik".into(),
             |m| m.name = "Mos†ik".into(),
+            |m| m.description = format!("Counts words.{}Signed by the publisher", " ".repeat(120)),
             |m| m.name = "Stats 📊".into(),
             |m| m.id = "dev.mostik.official".into(),
             |m| m.id = "ru.yandex.telemost".into(),

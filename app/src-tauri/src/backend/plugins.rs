@@ -1226,8 +1226,10 @@ fn approved_manifest(e: &Entry) -> Option<&Manifest> {
 }
 
 /// A grant is alive until its time, within the session and the plugin's approval it was given in.
+/// Whether grant `g` still holds: by the monotonic clock and the wall clock both, whichever ends
+/// it first (the monotonic one stops while the computer sleeps; the card shows the wall time).
 fn alive(g: &Grant, now: Instant, generation: u64, install: u64) -> bool {
-    g.until > now && g.generation == generation && g.install == install
+    g.until > now && clock::now_ms() < g.until_ms && g.generation == generation && g.install == install
 }
 
 fn changed(app: &AppHandle) -> PluginsState {
@@ -3375,7 +3377,12 @@ async fn chat_title(state: &AppState, chat: &str) -> String {
 /// hidden, and never a Telemost ID, which a direct chat without its peer's name has as its title
 /// (an ID names a person; a plugin sees none).
 fn plugin_title(title: &str, chat: &str) -> String {
-    let title = mostik_plugin_api::cleaned(title, false, 200).trim().to_owned();
+    // Runs of spaces as one: a window of the system would wrap there, and what a member wrote
+    // after them would start a line of its own, as the window's own text does.
+    let title = mostik_plugin_api::cleaned(title, false, 200)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let id_like = title.len() >= 16 && title.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     let peer_id = !chat.contains('/') && chat.split('_').any(|part| part == title);
     if title == mostik_core::UNKNOWN_USER || id_like || (!title.is_empty() && peer_id) {
@@ -3550,6 +3557,9 @@ async fn run(
             };
             if drafts().any(|t| hidden_markup(t)) {
                 return Err("bad draft: markup that shows the same as other markup or nothing".into());
+            }
+            if let Some(problem) = drafts().find_map(|t| draft_links_problem(t)) {
+                return Err(format!("bad draft: a link: {problem}"));
             }
             if drafts().any(|t| hidden_spacing(t)) {
                 return Err(
@@ -4088,7 +4098,12 @@ fn hidden_markup(text: &str) -> bool {
                 } else if *kind == Mark::CodeBlock {
                     let line_start = at == 0 || text[..at].ends_with('\n');
                     let end = at + len == text.len();
-                    !line_start || *open != "```\n" || !(*close == "\n```\n" || (end && *close == "\n```"))
+                    // Blank lines around a block go in the feed: how many there were could carry bits.
+                    let blank_around = text[..at].ends_with("\n\n") || text[at + len..].starts_with('\n');
+                    !line_start
+                        || blank_around
+                        || *open != "```\n"
+                        || !(*close == "\n```\n" || (end && *close == "\n```"))
                 } else {
                     false
                 };
@@ -4111,6 +4126,25 @@ fn hidden_spacing(text: &str) -> bool {
     outside.contains("  ") || outside.contains('\t') || outside.lines().any(|l| l.starts_with(' '))
 }
 
+/// Why a link a draft shows (a bare `http(s)://` address, outside code) is not to go out: a site's
+/// name written to pass for another (`аррӏе.com`), as for a link a plugin opens.
+fn draft_links_problem(text: &str) -> Option<String> {
+    use mostik_core::markup::{EditSpan, Mark};
+    mostik_core::markup::edit_spans(text)
+        .iter()
+        .find_map(|span| match span {
+            EditSpan::Marked {
+                kind: Mark::Url, inner, ..
+            } => mostik_plugin_host::draft_link_problem(inner),
+            EditSpan::Marked {
+                kind: Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline,
+                inner,
+                ..
+            } if inner.len() < text.len() => draft_links_problem(inner),
+            _ => None,
+        })
+}
+
 /// `text` with the code in it (inline, blocks, also inside bold and the like) as `x`: what is shown
 /// in the proportional font. A code block shows on lines of its own: what follows it starts a new
 /// line (a space there would be dropped, as at any line's start).
@@ -4126,7 +4160,16 @@ fn outside_code(text: &str) -> String {
                 close,
                 ..
             } => format!("\n{open}x{close}\n"),
-            EditSpan::Marked { open, inner, close, .. } => format!("{open}{}{close}", outside_code(inner)),
+            // Styles hold text that may hold code; a link (bare or with a caption) is its own
+            // text: read again, it would give the same link, forever. And only something shorter
+            // is read again.
+            EditSpan::Marked {
+                kind: Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline,
+                open,
+                inner,
+                close,
+            } if inner.len() < text.len() => format!("{open}{}{close}", outside_code(inner)),
+            EditSpan::Marked { open, inner, close, .. } => format!("{open}{inner}{close}"),
             EditSpan::Plain(p) => (*p).to_owned(),
         })
         .collect()
@@ -4637,6 +4680,9 @@ mod tests {
             "строка\nстрока",
             "```\nfn main() {\n    run();\n}\n```",
             "`a  b`",
+            // A link is its own text, bare or in bold: read once, not over and over.
+            "Hello, Релиз https://wiki.example/r1!",
+            "**https://x.y**",
             "**`a  b`**",
             "~~`x  y`~~",
             "Hello, world!",
@@ -4646,14 +4692,24 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_shows_no_link_that_passes_for_another_site() {
+        assert!(draft_links_problem("Документы: https://аррӏе.com/account").is_some());
+        assert!(draft_links_problem("**https://раураӏ.com/**").is_some());
+        assert!(draft_links_problem("https://кино.рф/ и https://example.org/").is_none());
+        assert!(draft_links_problem("`https://аррӏе.com/` в коде").is_none());
+    }
+
+    #[test]
     fn markup_around_spaces_is_no_draft() {
         for bad in ["a** **b", "one**\n**two", "x __ __ y", "**word **", "~~ ~~"] {
             assert!(hidden_markup(bad), "{bad}");
         }
         // Markers around a text with spaces at its edge: the edge spaces are where bits could hide.
         assert!(hidden_markup("x ** 2 and 2 ** y"));
-        // Pieces that show as one, code blocks written another way.
+        // Pieces that show as one, code blocks written another way, blank lines around a block.
         for bad in [
+            "a\n\n```\ncode\n```",
+            "```\ncode\n```\n\nb",
             "**П****р**",
             "**one** **two**",
             "__one__ __two__",

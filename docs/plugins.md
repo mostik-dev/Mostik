@@ -70,12 +70,15 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Bound to your approval.** A run, a chat grant and what a run brings back (drafts, notices,
   links, storage writes) count only while the plugin keeps the approval they began under: turning
   it off and on, updating or removing it ends them.
-- **Chats only when granted.** Reading history needs a grant you give per chat, for 1 to 8 hours;
+- **Chats only when granted.** Reading history needs a grant you give per chat, for 1 to 8 hours
+  by the clock (time the computer sleeps counts);
   grants live in memory and end at sign-out, when Mostik exits, or when you leave the chat. Each
   grant gives at most 1000 messages; service chats cannot be granted.
 - **Nothing is sent by a plugin.** Drafts go into the field only when you insert them.
 - **Storage after success only.** What a run puts in its storage is written once the run has
-  answered and its answer passed the checks; a run that fails or is refused keeps nothing.
+  answered and its answer passed the checks; a run that fails or is refused keeps nothing. The
+  storage is not signed: what can write the data directory can change what a plugin finds there
+  (its drafts and notices are checked all the same).
 - **Limits.** 20 runs per minute per plugin, 3 links per minute, 30 changes of its switches per
   minute, 5 history reads per run; a read
   waits for Telemost at most 5 seconds, all reads of a run 15 seconds. A page that does not fit
@@ -252,9 +255,10 @@ the suggestions, and refused if called anyway.
   and on a Cyrillic one only the stress mark (`U+0301`), once: those letters are written without
   them. No word mixes Latin, Cyrillic, Greek,
   Armenian, Georgian, Cherokee, Coptic, fullwidth or mathematical letters. Names, titles, descriptions and notices are one line; a
-  draft may have line breaks, and loses the spaces at the ends of its lines. Outside code a draft
-  has no two spaces in a row, no tab and no space at the start of a line: they show next to
-  nothing (indent in a code block).
+  draft may have line breaks, and loses the spaces at the ends of its lines. A draft has no tab
+  (indent with spaces), and outside code no two spaces in a row and no space at the start of a
+  line: they show next to nothing (indent in a code block). No text of a manifest has two spaces
+  in a row. A link a draft shows has no site name written to pass for another (`аррӏе.com`).
 - At most 16 commands, 8 actions, 8 switches and 4 effects per reply, of them one link to open; a
   draft up to 4000 characters, a notice up to 300 on one line, a link up to 2048.
 - A draft has no link markup at all, `](` anywhere, in code too: a caption hides where a link leads
@@ -263,7 +267,8 @@ the suggestions, and refused if called anyway.
   underlined text that is only spaces or has a space at its edge (`** **`, `**word **`), no two
   such pieces of one kind next to each other (`**a****b**`), no two bold or italic ones apart by
   spaces only (`**a** **b**`: write `**a b**`), and a code block as ```` ``` ````, a line break,
-  the code, a line break, ```` ``` ```` at the start of a line.
+  the code, a line break, ```` ``` ```` at the start of a line, with no blank line just before or
+  after it (the feed drops them).
 - A link to open is `http` or `https` with a named host outside the user's machine and network:
   no IP address in any notation, `localhost`, single-label name or suffix such as `.local`,
   `.internal`, `.lan`, no name of a service that leads back to an address it spells (`nip.io`,

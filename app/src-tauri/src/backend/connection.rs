@@ -90,6 +90,12 @@ async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live)
     // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
     // expired session keeps them for the same account signing in again).
     super::plugins::note_account(app, &live.me.0, generation).await;
+    // Chats left while offline (on another device) end their grants.
+    let known: Option<std::collections::BTreeSet<String>> =
+        live.shared.lock().ok().map(|sh| sh.titles.keys().cloned().collect());
+    if let Some(known) = known {
+        super::plugins::keep_chats(app, |c| known.contains(c));
+    }
     let live = Arc::new(live);
     {
         let mut slot = state.live.lock().await;

@@ -91,6 +91,26 @@ const AUDIT_KEEP_PER_QUOTA: usize = 100;
 const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
+/// The events and outcomes of the log's lines (see [`audit`]).
+const AUDIT_EVENTS: [&str; 16] = [
+    "install",
+    "enable",
+    "disable",
+    "disable_all",
+    "remove",
+    "grant",
+    "revoke",
+    "accept_list",
+    "command",
+    "action",
+    "draft",
+    "setting",
+    "read",
+    "open_link",
+    "notice",
+    "storage",
+];
+const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
 
 /// What is installed and what the user approved for it.
@@ -275,7 +295,7 @@ fn private_dir(dir: &Path) -> Result<(), String> {
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir).map_err(|e| e.to_string())?;
     // A link in the directory's place would lead the plugins' files elsewhere.
-    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !link_like(&m)) {
         return Err(format!("{} is not a directory", dir.display()));
     }
     #[cfg(unix)]
@@ -284,6 +304,20 @@ fn private_dir(dir: &Path) -> Result<(), String> {
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     Ok(())
+}
+
+/// Whether `meta` is of what leads elsewhere: a link, or on Windows any reparse point (a junction,
+/// a mount point, whatever the file system redirects).
+fn link_like(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
 }
 
 /// Opens `path` without waiting for a writer, should it be a pipe, and, unless `follow`, without
@@ -303,11 +337,11 @@ fn open_file(path: &Path, options: &mut std::fs::OpenOptions, follow: bool) -> s
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         std::os::windows::fs::OpenOptionsExt::custom_flags(options, FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    if !follow && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+    if !follow && std::fs::symlink_metadata(path).is_ok_and(|m| link_like(&m)) {
         return Err(std::io::Error::other("a link where a file of the plugins should be"));
     }
     let file = options.open(path)?;
-    if !follow && file.metadata()?.file_type().is_symlink() {
+    if !follow && link_like(&file.metadata()?) {
         return Err(std::io::Error::other("a link where a file of the plugins should be"));
     }
     Ok(file)
@@ -362,7 +396,7 @@ fn plugin_dir(base: &Path, id: &str) -> PathBuf {
 fn real_plugin_dir(base: &Path, id: &str) -> Result<PathBuf, String> {
     let dir = plugin_dir(base, id);
     match std::fs::symlink_metadata(&dir) {
-        Ok(m) if m.is_dir() => Ok(dir),
+        Ok(m) if m.is_dir() && !link_like(&m) => Ok(dir),
         Ok(_) => Err("the plugin's directory is not a directory".into()),
         Err(e) => Err(e.to_string()),
     }
@@ -815,7 +849,10 @@ async fn ensure_loaded(app: &AppHandle) {
             e.record.chat_key = new_chat_key();
             keyed = true;
         }
-        if keyed && inner.problem.is_none() {
+        // Plugins turned off beside the registry (see `note_off`) are written into it now: the
+        // file beside it is not signed, and gone, it would turn them on again.
+        let noted = self::dir(app).is_ok_and(|d| !missing(&d.join(OFF)));
+        if (keyed || noted) && inner.problem.is_none() {
             let _ = save_registry(app, &mut inner);
         }
     }
@@ -1170,13 +1207,12 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
 /// The log `text` cut to its last [`AUDIT_KEEP`] lines, of one plugin at most
 /// [`AUDIT_KEEP_PER_QUOTA`] of each [`quota`].
 fn trimmed_log(text: &str) -> String {
-    let mut per_plugin: BTreeMap<(String, u8), usize> = BTreeMap::new();
+    let mut per_plugin: BTreeMap<(String, u8, Option<String>), usize> = BTreeMap::new();
     let mut kept: Vec<&str> = text
         .lines()
         .rev()
         .filter(|line| {
-            let key = serde_json::from_str::<AuditEntry>(line)
-                .map_or_else(|_| (String::new(), 2), |e| (e.plugin.clone(), quota(&e)));
+            let key = serde_json::from_str::<AuditEntry>(line).map_or_else(|_| (String::new(), 3, None), |e| quota(&e));
             let n = per_plugin.entry(key).or_default();
             *n += 1;
             *n <= AUDIT_KEEP_PER_QUOTA
@@ -1196,8 +1232,25 @@ pub(super) fn end_session(state: &AppState) {
 }
 
 /// At sign-out: the plugins' storage and the log go with the account's other data; the plugins
-/// themselves stay installed.
+/// themselves stay installed. Whether all of it went, the chat IDs plugins saw included. If not
+/// (a file held open, a registry gone or changed outside Mostik, no password store), the note of
+/// whose the data are goes too (in the same session only), so the next account to connect, the
+/// same one included, tries again before any plugin runs.
 pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> bool {
+    let done = forget_account_data(app, generation).await;
+    if !done {
+        let state = app.state::<AppState>();
+        let _files = lock(&state.plugins.files);
+        if generation.is_none_or(|g| state.session.is_current(g))
+            && let Ok(dir) = dir(app)
+        {
+            let _ = std::fs::remove_file(dir.join(OWNER));
+        }
+    }
+    done
+}
+
+async fn forget_account_data(app: &AppHandle, generation: Option<u64>) -> bool {
     let Ok(dir) = dir(app) else { return false };
     let state = app.state::<AppState>();
     // Only for session `generation` while it is the current one (checked under the locks): an old
@@ -1223,15 +1276,19 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
                         gone = false;
                         continue;
                     };
+                    // What leads elsewhere (a link, a junction) is never gone into.
+                    let leads_away = std::fs::symlink_metadata(e.path()).is_ok_and(|m| link_like(&m));
                     match e.file_type() {
-                        Ok(t) if t.is_dir() => {
+                        Ok(t) if t.is_dir() && !leads_away => {
                             gone &= removed(&e.path().join(STORAGE));
                             gone &= remove_temporary(&e.path(), false);
                         }
                         // A link where a plugin's directory should be leads elsewhere: the link
                         // goes, not what it leads to. Only such a name: the registry and the other
                         // files of the plugins stay as they are, links or not.
-                        Ok(t) if t.is_symlink() && plugin_dir_name(&e.file_name().to_string_lossy()) => {
+                        Ok(t)
+                            if (t.is_symlink() || leads_away) && plugin_dir_name(&e.file_name().to_string_lossy()) =>
+                        {
                             gone &= removed_link(&e.path());
                         }
                         Ok(_) => {}
@@ -1239,11 +1296,6 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
                     }
                 }
             }
-        }
-        // What stays is no one's: the next account to connect, the same one included, removes it
-        // again before plugins run.
-        if !gone {
-            let _ = std::fs::remove_file(dir.join(OWNER));
         }
     }
     // The chat IDs plugins saw go with their data: the next account's chats read anew. Not while
@@ -1254,10 +1306,10 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
         if !current() {
             return false;
         }
-        // A registry changed outside Mostik has no record that verifies: each gets a new chat key
-        // when it is approved again, as new, and nothing is signed before the user takes it.
+        // A registry changed outside Mostik is not renewed before the user takes it: what it was
+        // may come back, keys and all (see `accept_plugins_list`, which tries again).
         if inner.changed_outside {
-            return gone;
+            return false;
         }
         if inner.problem.is_some() {
             return false;
@@ -1279,11 +1331,16 @@ pub(super) async fn forget_account(app: &AppHandle, generation: Option<u64>) -> 
 /// [`forget_account`] for a registry not read yet: its records that verify get new chat keys.
 fn renew_unloaded(app: &AppHandle, dir: &Path, gone: bool) -> bool {
     let path = dir.join(REGISTRY);
+    let place = place(dir);
     match read_bounded(&path, MAX_REGISTRY_BYTES) {
-        Err(_) if missing(&path) => gone,
+        // No registry is none only where Mostik never wrote one: one it wrote may be put back,
+        // its chat keys with it.
+        Err(_) if missing(&path) => {
+            gone && crate::store::plugins_marks(&place, crate::store::MARK_WAIT)
+                .is_some_and(|m| m.committed.is_none() && m.pending.is_none())
+        }
         Err(_) => false,
         Ok(bytes) => {
-            let place = place(dir);
             let (Ok(file), Some(key), Some(marks)) = (
                 parse_registry(&bytes),
                 crate::store::plugins_key(&place, crate::store::MARK_WAIT),
@@ -1294,9 +1351,10 @@ fn renew_unloaded(app: &AppHandle, dir: &Path, gone: bool) -> bool {
             // Only records that verify get a new chat key and a new signature: one written by
             // something else loses its signature.
             let (whole, fine) = verified_records(&file, &key, &marks);
-            // Not the registry Mostik wrote last: left for the user to see when it is read.
+            // Not the registry Mostik wrote last: left for the user to see when it is read, and
+            // not renewed, so the data are not taken for the next account's.
             if !whole {
-                return gone;
+                return false;
             }
             let mut registry = Inner {
                 key: Some(key),
@@ -1305,14 +1363,23 @@ fn renew_unloaded(app: &AppHandle, dir: &Path, gone: bool) -> bool {
                 ..Inner::default()
             };
             let mut records = file.plugins;
+            let off = read_off(&dir.join(OFF));
             for (r, fine) in records.iter_mut().zip(fine) {
                 if fine {
                     r.chat_key = new_chat_key();
                 } else {
                     registry.unverified.insert(r.id.clone());
                 }
+                // What was turned off beside the registry is written into it (see `note_off`).
+                if noted_off(&off, r) {
+                    r.enabled = false;
+                }
             }
-            gone && save_records(app, &mut registry, records, None).is_ok()
+            let saved = save_records(app, &mut registry, records, None).is_ok();
+            if saved {
+                let _ = std::fs::remove_file(dir.join(OFF));
+            }
+            gone && saved
         }
     }
 }
@@ -1707,11 +1774,17 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         return Ok(snapshot(&app));
     };
     let picked = path.clone();
-    let read = tauri::async_runtime::spawn_blocking(move || {
-        let wasm = read_file(&picked, limits::MAX_MODULE_BYTES, true);
-        (wasm, read_signature(&picked))
-    })
+    // Not waited for long: a file that does not answer (a pipe on Windows, a share gone away)
+    // must not hold the window lock, and with it every change of the plugins.
+    let read = tokio::time::timeout(
+        Duration::from_secs(20),
+        tauri::async_runtime::spawn_blocking(move || {
+            let wasm = read_file(&picked, limits::MAX_MODULE_BYTES, true);
+            (wasm, read_signature(&picked))
+        }),
+    )
     .await
+    .map_err(|_| t(&app, "Файл не читается".into(), "The file does not read".into()))?
     .map_err(|e| e.to_string())?;
     let (wasm, signature) = read;
     let signature = signature.map_err(|e| {
@@ -1859,16 +1932,47 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
                 }
                 true
             } else {
-                // The safe answer comes first, where Enter and the default button are.
-                let erase = t(&app, "Обновить без данных".into(), "Update without its data".into());
-                let keep = t(&app, "Обновить с данными".into(), "Update with its data".into());
-                match choose(&app, title, text, erase, keep).await {
-                    Choice::First => false,
-                    Choice::Second => true,
-                    Choice::Cancel => {
-                        audit(&app, &m.id, "install", None, "cancelled");
-                        return Ok(snapshot(&app));
+                // Two windows, each with the answer that gives nothing first, where Enter and the
+                // default button are: whether to update at all, then, if the plugin has data,
+                // whether the new module gets them.
+                let ok = t(&app, "Обновить".into(), "Update".into());
+                let keep = t(&app, "Не обновлять".into(), "Do not update".into());
+                if !confirm(&app, title, text, keep, ok).await {
+                    audit(&app, &m.id, "install", None, "cancelled");
+                    return Ok(snapshot(&app));
+                }
+                let has_data = real_plugin_dir(&dir(&app)?, &m.id).is_ok_and(|d| !missing(&d.join(STORAGE)));
+                if has_data {
+                    let title = t(
+                        &app,
+                        "Оставить данные плагина?".into(),
+                        "Keep the plugin's data?".into(),
+                    );
+                    let message = t(
+                        &app,
+                        format!(
+                            "«{}» не подписан: Мостик не может проверить, что новый файл от того же автора. Если \
+                             оставить данные, новый модуль получит всё, что накопил прежний.",
+                            m.name
+                        ),
+                        format!(
+                            "“{}” is not signed: Mostik cannot tell the new file comes from the same author. If its \
+                             data stay, the new module gets everything the old one kept.",
+                            m.name
+                        ),
+                    );
+                    let erase = t(&app, "Удалить данные".into(), "Remove its data".into());
+                    let stay = t(&app, "Оставить данные".into(), "Keep its data".into());
+                    match choose(&app, title, message, erase, stay).await {
+                        Choice::First => false,
+                        Choice::Second => true,
+                        Choice::Cancel => {
+                            audit(&app, &m.id, "install", None, "cancelled");
+                            return Ok(snapshot(&app));
+                        }
                     }
+                } else {
+                    false
                 }
             }
         }
@@ -2714,6 +2818,11 @@ pub async fn accept_plugins_list(app: AppHandle) -> Result<Out<cmd::AcceptPlugin
         inner.problem = None;
     }
     audit(&app, "*", "accept_list", None, "ok");
+    // The account connected now could not be noted as the data's while the list was not taken:
+    // it is now, its keys renewed first, so plugins run without connecting again.
+    if let Ok(live) = live(&state).await {
+        note_account(&app, &live.me.0, state.session.current()).await;
+    }
     Ok(changed(&app))
 }
 
@@ -2770,29 +2879,42 @@ pub async fn plugin_audit(app: AppHandle) -> Result<Out<cmd::PluginAudit>, Strin
     Ok(shown_log(&String::from_utf8_lossy(&text)))
 }
 
-/// Which quota of the log a line counts against: 0 for what the user did (installs, turning on and
-/// off, grants), 1 for what a plugin got (a read, a link opened), 2 for the rest (its commands,
-/// offers, notices, storage, and everything it was refused). Each has a quota of its own per
-/// plugin, so a plugin that calls on and on, or asks for what it is refused, pushes out only its
-/// own lines of that kind, never the lines that say what it was allowed or got.
-fn quota(e: &AuditEntry) -> u8 {
-    match (e.event.as_str(), e.outcome.as_str()) {
-        ("install" | "enable" | "disable" | "disable_all" | "remove" | "grant" | "revoke" | "accept_list", _) => 0,
-        ("read" | "open_link", "ok") => 1,
-        _ => 2,
-    }
+/// Which quota of the log a line counts against, with its plugin: what the user did (installs,
+/// turning on and off, grants), each chat a plugin read, the links it opened, and the rest (its
+/// commands, offers, notices, storage, and everything it was refused). A plugin that calls on and
+/// on, asks for what it is refused, or reads one chat over and over pushes out only its own lines
+/// of that kind, never the lines that say what else it was allowed or got.
+fn quota(e: &AuditEntry) -> (String, u8, Option<String>) {
+    let (kind, chat) = match (e.event.as_str(), e.outcome.as_str()) {
+        ("install" | "enable" | "disable" | "disable_all" | "remove" | "grant" | "revoke" | "accept_list", _) => {
+            (0, None)
+        }
+        ("read", "ok") => (1, e.chat_id.as_ref().map(|c| c.0.clone())),
+        ("open_link", "ok") => (2, None),
+        _ => (3, None),
+    };
+    (e.plugin.clone(), kind, chat)
 }
 
 /// What the log shows: its last [`AUDIT_SHOWN`] lines, newest first, of one plugin at most
 /// [`AUDIT_SHOWN_PER_QUOTA`] of each [`quota`], so a busy plugin does not push the others' lines,
 /// nor its own of another kind, out of sight.
 fn shown_log(text: &str) -> Vec<AuditEntry> {
-    let mut per_plugin: BTreeMap<(String, u8), usize> = BTreeMap::new();
+    let mut per_plugin: BTreeMap<(String, u8, Option<String>), usize> = BTreeMap::new();
     text.lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
+        // Only lines Mostik writes: one put in the file by hand shows nothing it chose.
         .filter(|e| {
-            let n = per_plugin.entry((e.plugin.clone(), quota(e))).or_default();
+            (e.plugin == "*" || mostik_plugin_api::id_ok(&e.plugin))
+                && AUDIT_EVENTS.contains(&e.event.as_str())
+                && AUDIT_OUTCOMES.contains(&e.outcome.as_str())
+                && e.chat_id
+                    .as_ref()
+                    .is_none_or(|c| c.0.len() <= 200 && c.0.chars().all(|ch| ch.is_ascii_graphic()))
+        })
+        .filter(|e| {
+            let n = per_plugin.entry(quota(e)).or_default();
             *n += 1;
             *n <= AUDIT_SHOWN_PER_QUOTA
         })
@@ -3592,10 +3714,26 @@ fn hidden_markup(text: &str) -> bool {
 }
 
 /// The chat the user left or was removed from: no plugin reads it any more.
-pub(super) fn forget_chat(state: &AppState, chat: &str) {
-    let mut inner = lock(&state.plugins.inner);
-    for grants in inner.grants.values_mut() {
-        grants.retain(|g| g.chat != chat);
+pub(super) fn forget_chat(app: &AppHandle, chat: &str) {
+    keep_chats(app, |c| c != chat);
+}
+
+/// Ends the grants of chats that are not the user's any more (left on another device while this
+/// one was offline): only chats `known` keeps stay granted.
+pub(super) fn keep_chats(app: &AppHandle, known: impl Fn(&str) -> bool) {
+    let state = app.state::<AppState>();
+    let ended = {
+        let mut inner = lock(&state.plugins.inner);
+        let mut ended = false;
+        for grants in inner.grants.values_mut() {
+            let before = grants.len();
+            grants.retain(|g| known(&g.chat));
+            ended |= grants.len() != before;
+        }
+        ended
+    };
+    if ended {
+        changed(app);
     }
 }
 
@@ -4082,13 +4220,13 @@ mod tests {
         };
         let mut text = String::new();
         for n in 0..50 {
-            text += &(line("quiet", n, "read", "ok") + "\n");
+            text += &(line("org.example.quiet", n, "read", "ok") + "\n");
         }
         // The noisy one: a grant and a read, then reads it is refused, on and on.
-        text += &(line("noisy", 0, "grant", "ok") + "\n");
-        text += &(line("noisy", 1, "read", "ok") + "\n");
+        text += &(line("org.example.noisy", 0, "grant", "ok") + "\n");
+        text += &(line("org.example.noisy", 1, "read", "ok") + "\n");
         for n in 2..2000 {
-            text += &(line("noisy", n, "read", "denied") + "\n");
+            text += &(line("org.example.noisy", n, "read", "denied") + "\n");
         }
         let kept = trimmed_log(&text);
         let lines: Vec<&str> = kept.lines().collect();
@@ -4096,21 +4234,41 @@ mod tests {
             lines.iter().filter(|l| l.contains("denied")).count(),
             AUDIT_KEEP_PER_QUOTA
         );
-        assert_eq!(lines.iter().filter(|l| l.contains("quiet")).count(), 50);
+        assert_eq!(lines.iter().filter(|l| l.contains("org.example.quiet")).count(), 50);
         // What it was allowed and got stays, in sight too.
         assert!(lines.iter().any(|l| l.contains("grant")));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains(r#""atMs":1,"plugin":"noisy","event":"read","chatId":null,"outcome":"ok""#))
-        );
+        assert!(lines.iter().any(|l| {
+            l.contains(r#""atMs":1,"plugin":"org.example.noisy","event":"read","chatId":null,"outcome":"ok""#)
+        }));
         let shown = shown_log(&kept);
         assert!(
-            shown.iter().any(|e| e.event == "grant") && shown.iter().any(|e| e.plugin == "noisy" && e.outcome == "ok")
+            shown.iter().any(|e| e.event == "grant")
+                && shown
+                    .iter()
+                    .any(|e| e.plugin == "org.example.noisy" && e.outcome == "ok")
         );
         assert_eq!(
             shown.iter().filter(|e| e.outcome == "denied").count(),
             AUDIT_SHOWN_PER_QUOTA
+        );
+        // Reads of one chat over and over do not push out the read of another, nor a line put in
+        // by hand show.
+        let mut text = line("org.example.noisy", 0, "read", "ok").replace("null", r#""secret""#) + "\n";
+        for n in 1..200 {
+            text += &(line("org.example.noisy", n, "read", "ok").replace("null", r#""plain""#) + "\n");
+        }
+        text += &(line("not an id\u{202E}", 300, "read", "ok") + "\n");
+        text += &(line("org.example.noisy", 301, "made up", "ok") + "\n");
+        let shown = shown_log(&trimmed_log(&text));
+        assert!(
+            shown
+                .iter()
+                .any(|e| e.chat_id.as_ref().is_some_and(|c| c.0 == "secret"))
+        );
+        assert!(
+            shown
+                .iter()
+                .all(|e| e.plugin == "org.example.noisy" && e.event == "read")
         );
         // The newest of the noisy one are kept, in their order.
         assert!(lines.last().unwrap().contains("1999"));

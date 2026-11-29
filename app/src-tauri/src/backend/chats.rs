@@ -493,6 +493,7 @@ pub async fn update_chat(
 
 #[tauri::command]
 pub async fn leave_chat(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     args: Args<cmd::LeaveChat>,
 ) -> Result<Out<cmd::LeaveChat>, String> {
@@ -505,7 +506,7 @@ pub async fn leave_chat(
     if let Ok(mut sh) = live.shared.lock() {
         sh.forget_title(&chat_id);
     }
-    super::plugins::forget_chat(&state, &chat_id);
+    super::plugins::forget_chat(&app, &chat_id);
     Ok(())
 }
 

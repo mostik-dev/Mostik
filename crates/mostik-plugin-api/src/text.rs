@@ -317,7 +317,7 @@ fn ascii_twin(c: char) -> bool {
             | '\u{2024}' | '\u{2027}' | '\u{2032}' | '\u{2044}' | '\u{2215}' | '\u{2216}' | '\u{2223}'
             | '\u{2236}' | '\u{2758}'..='\u{275E}' | '\u{2768}'..='\u{2775}' | '\u{23AF}' | '\u{23B8}'..='\u{23B9}'
             | '\u{23D0}' | '\u{2715}' | '\u{25CB}' | '\u{2E31}' | '\u{A789}'..='\u{A78A}' | '\u{FE50}'..='\u{FE6B}'
-            | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF5E}'
+            | '\u{FF01}'..='\u{FF19}' | '\u{1D7CE}'..='\u{1D7FF}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF5E}'
     )
 }
 
@@ -338,9 +338,10 @@ pub fn name_problem(name: &str) -> Option<String> {
         })
 }
 
-/// Whether two plugin names read alike: the same once case, spaces, punctuation, marks, styles
-/// and letters of other scripts drawn like Latin ones are set aside, and `rn` read as `m`, `vv`
-/// as `w`. Unlike [`reserved_name`], `i`, `l` and `u` stay apart: `Pin` and `Pun` differ.
+/// Whether two plugin names read alike: the same once case, spaces, punctuation, marks, styles,
+/// ligatures and letters, digits and signs drawn like Latin letters are set aside (as
+/// [`reserved_name`] does: `HeIper`, `No7es`, `Ma!l`, `Nọtes`), and `rn` read as `m`, `vv` as
+/// `w`. Unlike there, `u` stays apart from `i` and `l`: `Pin` and `Pun` differ.
 pub fn names_alike(a: &str, b: &str) -> bool {
     alike(a) == alike(b)
 }
@@ -353,35 +354,8 @@ fn alike(s: &str) -> String {
         .map(plain_style)
         .map(symbol_letter)
         .flat_map(char::to_lowercase)
-        .filter(|c| c.is_alphanumeric() && !combining(*c))
-        .map(|c| match c {
-            'а' | 'α' | 'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-            'в' | 'β' => 'b',
-            'с' | 'ϲ' | 'ç' | 'ć' | 'č' => 'c',
-            'ԁ' | 'ď' | 'đ' => 'd',
-            'е' | 'ё' | 'є' | 'ε' | 'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
-            'н' | 'һ' | 'η' => 'h',
-            'і' | 'ї' | 'ι' | 'ì'..='ï' | 'ī' | 'ı' => 'i',
-            'ј' => 'j',
-            'к' | 'κ' => 'k',
-            'ӏ' => 'l',
-            'м' | 'μ' => 'm',
-            'о' | 'ο' | 'ò'..='ö' | 'ø' | 'ō' | 'օ' => 'o',
-            'р' | 'ρ' => 'p',
-            'ѕ' | 'ś' | 'š' | 'ş' => 's',
-            'т' | 'τ' => 't',
-            'ù'..='ü' | 'ū' | 'ů' | 'υ' => 'u',
-            'х' | 'χ' => 'x',
-            'у' | 'γ' | 'ý' | 'ÿ' => 'y',
-            'ž' | 'ź' | 'ż' => 'z',
-            // Digits drawn like letters.
-            '0' => 'o',
-            '1' => 'l',
-            '3' => 'e',
-            '4' => 'a',
-            '5' => 's',
-            c => c,
-        })
+        .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$' | '@' | '+')) && !combining(*c))
+        .map(plain_letter)
         .collect();
     plain.replace("rn", "m").replace("vv", "w")
 }
@@ -431,91 +405,10 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
         // `!` and `|` stand in for an `i` or an `l` well enough to keep, `@` for an `a`, `+` for a `t`.
         .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$' | '@' | '+')) && !combining(*c))
         .map(|c| {
-            let plain = match c {
-                'а' | 'α' | '4' | '@' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => {
-                    'a'
-                }
-                'в' | 'β' | 'ʙ' | 'ḃ' | 'ḅ' => 'b',
-                'с' | 'ϲ' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' | 'ⅽ' | 'ᴄ' => 'c',
-                'ԁ' | 'ᴅ' | 'ď' | 'đ' | 'ḍ' => 'd',
-                'е'
-                | '3'
-                | 'ё'
-                | 'є'
-                | 'ε'
-                | 'è'..='ë'
-                | 'ē'
-                | 'ĕ'
-                | 'ė'
-                | 'ę'
-                | 'ě'
-                | 'ℯ'
-                | 'ᴇ'
-                | 'ẹ'
-                | 'ẻ'
-                | 'ẽ'
-                | 'ế'..='ệ' => 'e',
-                'н' | 'һ' | 'η' | 'ĥ' | 'ħ' | 'ʜ' | 'ḥ' => 'h',
-                'і'
-                | 'ї'
-                | 'ӏ'
-                | 'ι'
-                | 'ı'
-                | '𝚤'
-                | 'ì'..='ï'
-                | 'ĩ'
-                | 'ī'
-                | 'ĭ'
-                | 'į'
-                | 'ɪ'
-                | 'ị'
-                | 'ỉ'
-                | '1'
-                | 'l'
-                | 'ĺ'
-                | 'ļ'
-                | 'ľ'
-                | 'ł'
-                | 'ʟ'
-                | 'ⅰ'
-                | 'ⅼ'
-                | 'ℹ'
-                | '!'
-                | '|'
-                | '¡'
-                | 'и'
-                | 'й'
-                | 'υ'
-                | 'u'
-                | 'ù'..='ü'
-                | 'ũ'
-                | 'ū'
-                | 'ŭ'
-                | 'ů'
-                | 'ű'
-                | 'ų'
-                | 'ս'
-                | 'ᴜ'
-                | 'ụ'
-                | 'ủ' => 'i',
-                'ј' | 'ᴊ' | '𝚥' => 'j',
-                'к' | 'қ' | 'κ' | 'ķ' | 'K' | 'ᴋ' | 'ḳ' => 'k',
-                'м' | 'μ' | 'ⅿ' | 'ℳ' | 'ᴍ' | 'ṃ' => 'm',
-                'ñ' | 'ń' | 'ņ' | 'ň' | 'ɴ' | 'ṇ' => 'n',
-                'о' | 'ө' | 'ο' | '0' | 'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'օ' | 'ℴ' | 'ᴏ' | 'ọ' | 'ỏ' | 'ố'..='ợ' => {
-                    'o'
-                }
-                'р' | 'ρ' | 'ᴘ' => 'p',
-                'ԛ' => 'q',
-                'ʀ' | 'я' => 'r',
-                'ѕ' | '5' | '$' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
-                'т' | 'τ' | '7' | '+' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
-                'ᴠ' | 'ν' => 'v',
-                'ԝ' | 'ᴡ' => 'w',
-                'х' | 'χ' => 'x',
-                'у' | 'ү' | 'ұ' | 'γ' | 'ý' | 'ÿ' | 'ŷ' | 'ʏ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
-                'ᴢ' | 'ź' | 'ż' | 'ž' => 'z',
-                c => c,
+            // `i`, `l` and `u` are one letter here: they differ by a stroke or a dot.
+            let plain = match plain_letter(c) {
+                'u' => 'i',
+                plain => plain,
             };
             plain.is_ascii().then_some(plain)
         })
@@ -528,6 +421,83 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
             }
             out
         })
+}
+
+/// A letter, digit or sign as the plain Latin letter it is drawn like (`а`, `α`, `4`, `@` as `a`;
+/// `1`, `l`, `!`, `ı` as `i`; `ụ`, `и` as `u`), lower case; any other as it is.
+fn plain_letter(c: char) -> char {
+    match c {
+        'а' | 'α' | '4' | '@' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => 'a',
+        'в' | 'β' | 'ʙ' | 'ḃ' | 'ḅ' => 'b',
+        'с' | 'ϲ' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' | 'ⅽ' | 'ᴄ' => 'c',
+        'ԁ' | 'ᴅ' | 'ď' | 'đ' | 'ḍ' => 'd',
+        'е'
+        | '3'
+        | 'ё'
+        | 'є'
+        | 'ε'
+        | 'è'..='ë'
+        | 'ē'
+        | 'ĕ'
+        | 'ė'
+        | 'ę'
+        | 'ě'
+        | 'ℯ'
+        | 'ᴇ'
+        | 'ẹ'
+        | 'ẻ'
+        | 'ẽ'
+        | 'ế'..='ệ' => 'e',
+        'н' | 'һ' | 'η' | 'ĥ' | 'ħ' | 'ʜ' | 'ḥ' => 'h',
+        'і'
+        | 'ї'
+        | 'ӏ'
+        | 'ι'
+        | 'ı'
+        | '𝚤'
+        | 'ì'..='ï'
+        | 'ĩ'
+        | 'ī'
+        | 'ĭ'
+        | 'į'
+        | 'ɪ'
+        | 'ị'
+        | 'ỉ'
+        | '1'
+        | 'l'
+        | 'ĺ'
+        | 'ļ'
+        | 'ľ'
+        | 'ł'
+        | 'ʟ'
+        | 'ⅰ'
+        | 'ⅼ'
+        | 'ℹ'
+        | '!'
+        | '|'
+        | '¡' => 'i',
+        'и' | 'й' | 'υ' | 'u' | 'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ս' | 'ᴜ' | 'ụ' | 'ủ' => {
+            'u'
+        }
+        'ј' | 'ᴊ' | '𝚥' => 'j',
+        'к' | 'қ' | 'κ' | 'ķ' | 'K' | 'ᴋ' | 'ḳ' => 'k',
+        'м' | 'μ' | 'ⅿ' | 'ℳ' | 'ᴍ' | 'ṃ' => 'm',
+        'ñ' | 'ń' | 'ņ' | 'ň' | 'ɴ' | 'ṇ' => 'n',
+        'о' | 'ө' | 'ο' | '0' | 'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'օ' | 'ℴ' | 'ᴏ' | 'ọ' | 'ỏ' | 'ố'..='ợ' => {
+            'o'
+        }
+        'р' | 'ρ' | 'ᴘ' => 'p',
+        'ԛ' => 'q',
+        'ʀ' | 'я' => 'r',
+        'ѕ' | '5' | '$' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
+        'т' | 'τ' | '7' | '+' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
+        'ᴠ' | 'ν' => 'v',
+        'ԝ' | 'ᴡ' => 'w',
+        'х' | 'χ' => 'x',
+        'у' | 'ү' | 'ұ' | 'γ' | 'ý' | 'ÿ' | 'ŷ' | 'ʏ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
+        'ᴢ' | 'ź' | 'ż' | 'ž' => 'z',
+        c => c,
+    }
 }
 
 /// A Latin ligature as the letters it joins (`ﬁ` as `fi`); any other character as it is.
@@ -971,6 +941,21 @@ mod tests {
         assert!(names_alike("Fa\u{FB06}", "Fast"));
         assert!(names_alike("O\u{FB03}ce", "Office"));
         assert!(names_alike("†ranslator", "Translator"));
+        for (a, b) in [
+            ("HeIper", "Helper"),
+            ("No7es", "Notes"),
+            ("No+es", "Notes"),
+            ("Ma!l", "Mail"),
+            ("N\u{1ECD}tes", "Notes"),
+            ("Опр\u{04E9}с", "Опрос"),
+            ("Свод\u{049B}а", "Сводка"),
+        ] {
+            assert!(names_alike(a, b), "{a} {b}");
+        }
+        // Digits drawn in another style carry bits in a draft.
+        for bad in ["в 1\u{1D7E2}:00", "#202\u{1D7E8}", "5\u{FF10}0"] {
+            assert!(draft_problem(bad).is_some(), "{bad}");
+        }
         // Such signs are no part of a name at all, nor are ligatures in any text.
         for name in ["Mos†ik", "Stats 📊", "A|B", "Price $"] {
             assert!(name_problem(name).is_some(), "{name}");

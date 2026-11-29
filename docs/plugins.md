@@ -83,11 +83,11 @@ command or menu item may be there only while its switch is on. A switch gives no
   outcome, notices and writes to its storage included. Never the text of a message, nor anything
   a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
   that is not the service chat. The log keeps its last 1000 lines and shows the last 200. Each
-  plugin has three quotas in it: what you did (installs, turning on and off, grants), what it got
-  (history read, links opened) and the rest (commands, offers, notices, storage writes, anything
-  refused). Of each, at most 100 lines are kept and 20 shown, so a plugin that calls on and on
-  pushes out only its own lines of that kind. It is shown only while the account it is of is
-  signed in.
+  plugin has quotas in it: what you did (installs, turning on and off, grants), each chat it read,
+  the links it opened, and the rest (commands, offers, notices, storage writes, anything refused).
+  Of each, at most 100 lines are kept and 20 shown, so a plugin that calls on and on, or reads one
+  chat over and over, pushes out only its own lines of that kind. It is shown only while the
+  account it is of is signed in.
 - **Chat IDs of its own.** A plugin sees a chat by an ID made for it (a keyed hash of Telemost's),
   so it never learns Telemost's IDs, which name the people of a direct chat. (Titles and the time of
   messages are the same for every plugin: two plugins that read the same chat can still tell so.) The IDs stay while the plugin keeps its data and change at sign-out.
@@ -123,7 +123,8 @@ when you turn it on.
   confirm. A signed plugin's `.wasm.minisig` must lie next to the file.
 - **Update:** install the new file. The window shows the versions (and warns of an older one) and
   the permissions the update adds. A module signed by the same publisher keeps the plugin's
-  data; for an unsigned plugin you choose whether the new module gets the old one's data.
+  data; for an unsigned plugin a second window asks whether the new module gets the old one's
+  data ("Remove its data" first).
 - **Turn on/off, remove:** on the plugin's card. Turning on asks for your approval again.
 - **Grant chats:** *Allow reading chats…* on the card of a plugin with `read_chats`.
 - **A plugin's switches:** its own section under *Plugins* in Preferences. Installing a new build

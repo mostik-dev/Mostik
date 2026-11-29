@@ -14,3 +14,6 @@ guest = []
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# Which characters are combining marks (zero width), for the checks of a plugin's texts. Already
+# in the tree; no_std, small.
+unicode-width = "0.2"

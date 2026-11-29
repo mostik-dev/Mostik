@@ -3127,6 +3127,7 @@ version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

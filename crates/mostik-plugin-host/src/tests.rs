@@ -587,4 +587,18 @@ fn a_module_of_too_many_parts_does_not_load() {
     .concat();
     let err = shape_ok(&module).err().unwrap();
     assert!(err.contains("locals"), "{err}");
+    // Parameters count as locals: 40 000 empty functions of a type of 60 parameters.
+    let params = "i32 ".repeat(60);
+    let funcs = "(func (type $t))".repeat(40_000);
+    let wat = format!("(module (type $t (func (param {params}))) {funcs})");
+    let err = shape_ok(&wat::parse_str(wat).unwrap()).err().unwrap();
+    assert!(err.contains("locals"), "{err}");
+    // A module of many imports is not even translated.
+    let imports: String = (0..65)
+        .map(|n| format!("(import \"mostik\" \"f{n}\" (func))"))
+        .collect();
+    let err = shape_ok(&wat::parse_str(format!("(module {imports})")).unwrap())
+        .err()
+        .unwrap();
+    assert!(err.contains("imports"), "{err}");
 }

@@ -53,6 +53,7 @@ const MAX_DATA_SEGMENTS: u32 = 100_000;
 const MAX_ELEMENT_SEGMENTS: u32 = 10_000;
 const MAX_TYPES: u32 = 10_000;
 const MAX_EXPORTS: u32 = 10_000;
+const MAX_IMPORTS: u32 = 64;
 const MAX_LOCALS: u32 = 50_000;
 const MAX_ALL_LOCALS: u32 = 2_000_000;
 /// The fuel a module's start function may use when an instance is made: it cannot be given in
@@ -209,11 +210,8 @@ impl Runtime {
             },
             sha256,
         };
-        let version = plugin.api_version()?;
-        if !(MIN_API_VERSION..=API_VERSION).contains(&version) {
-            return Err(Error::Version(version));
-        }
-        let manifest = match plugin.call(&PluginCall::Manifest, Box::new(NoHost))? {
+        // One instance for the version and the manifest: the start function runs once.
+        let manifest = match plugin.run_call(&PluginCall::Manifest, Box::new(NoHost), true)? {
             PluginReply::Manifest { manifest } => manifest,
             other => return Err(Error::Invalid(format!("no manifest: {other:?}"))),
         };
@@ -247,6 +245,8 @@ fn shape_ok(wasm: &[u8]) -> Result<(), String> {
         return Err("not a WebAssembly module".into());
     }
     let mut i = 8;
+    // The parameters of each type and of each function: they are locals too.
+    let (mut type_params, mut function_params): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
     while i < wasm.len() {
         let id = wasm[i];
         i += 1;
@@ -259,6 +259,8 @@ fn shape_ok(wasm: &[u8]) -> Result<(), String> {
         let mut at = 0;
         let (what, max) = match id {
             1 => ("types", MAX_TYPES),
+            // A plugin may import two functions; a few more get their names in the error.
+            2 => ("imports", MAX_IMPORTS),
             3 => ("functions", MAX_FUNCTIONS),
             4 => ("tables", 1),
             5 => ("memories", 1),
@@ -271,21 +273,57 @@ fn shape_ok(wasm: &[u8]) -> Result<(), String> {
         if max != u32::MAX && leb(section, &mut at)? > max {
             return Err(format!("the module has more than {max} {what}"));
         }
-        if id == 10 {
-            locals_ok(section, leb)?;
+        match id {
+            1 => type_params = params_of_types(section, leb)?,
+            3 => {
+                let mut at = 0;
+                let n = leb(section, &mut at)?;
+                for _ in 0..n {
+                    let t = leb(section, &mut at)? as usize;
+                    function_params.push(type_params.get(t).copied().unwrap_or(0));
+                }
+            }
+            10 => locals_ok(section, &function_params, leb)?,
+            _ => {}
         }
         i = end;
     }
     Ok(())
 }
 
-/// The code section's bodies declare at most [`MAX_LOCALS`] locals each and
-/// [`MAX_ALL_LOCALS`] in all: a few bytes declare thousands, which every call of a body zeroes.
-fn locals_ok(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) -> Result<(), String> {
+/// The number of parameters of each function type of a type section.
+fn params_of_types(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) -> Result<Vec<u32>, String> {
+    let mut at = 0;
+    let n = leb(section, &mut at)?;
+    let mut params = Vec::with_capacity(n.min(MAX_TYPES) as usize);
+    for _ in 0..n {
+        // 0x60, then the parameter types and the result types, a byte each.
+        if section.get(at) != Some(&0x60) {
+            return Err("a type that is not a function's".into());
+        }
+        at += 1;
+        let p = leb(section, &mut at)?;
+        at = at.checked_add(p as usize).ok_or("a bad type")?;
+        let r = leb(section, &mut at)?;
+        at = at.checked_add(r as usize).ok_or("a bad type")?;
+        if p > MAX_LOCALS || r > MAX_LOCALS {
+            return Err(format!(
+                "a function type has more than {MAX_LOCALS} parameters or results"
+            ));
+        }
+        params.push(p);
+    }
+    Ok(params)
+}
+
+/// The code section's bodies have at most [`MAX_LOCALS`] locals each, parameters included
+/// (`params`, by function), and [`MAX_ALL_LOCALS`] in all: a few bytes declare thousands, which
+/// every call of a body zeroes.
+fn locals_ok(section: &[u8], params: &[u32], leb: fn(&[u8], &mut usize) -> Result<u32, String>) -> Result<(), String> {
     let mut at = 0;
     let bodies = leb(section, &mut at)?;
     let mut all: u64 = 0;
-    for _ in 0..bodies {
+    for f in 0..bodies as usize {
         let size = leb(section, &mut at)? as usize;
         let end = at
             .checked_add(size)
@@ -294,7 +332,7 @@ fn locals_ok(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) 
         let body = &section[at..end];
         let mut i = 0;
         let groups = leb(body, &mut i)?;
-        let mut locals: u64 = 0;
+        let mut locals = u64::from(params.get(f).copied().unwrap_or(0));
         for _ in 0..groups {
             locals += u64::from(leb(body, &mut i)?);
             // The type of the group.
@@ -302,6 +340,9 @@ fn locals_ok(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, String>) 
             if locals > u64::from(MAX_LOCALS) {
                 return Err(format!("a function has more than {MAX_LOCALS} locals"));
             }
+        }
+        if locals > u64::from(MAX_LOCALS) {
+            return Err(format!("a function has more than {MAX_LOCALS} locals"));
         }
         all += locals;
         if all > u64::from(MAX_ALL_LOCALS) {
@@ -333,12 +374,27 @@ struct Budget {
 impl Plugin {
     /// Runs `call` in a fresh instance with `host` answering its host calls.
     pub fn call(&self, call: &PluginCall, host: Box<dyn Host + Send>) -> Result<PluginReply, Error> {
+        self.run_call(call, host, false)
+    }
+
+    /// [`Plugin::call`]; with `version`, the instance first tells its contract version, which must
+    /// be one this Mostik runs.
+    fn run_call(&self, call: &PluginCall, host: Box<dyn Host + Send>, version: bool) -> Result<PluginReply, Error> {
         let input = serde_json::to_vec(call).map_err(|e| Error::Failed(e.to_string()))?;
         if input.len() > MAX_MESSAGE_BYTES {
             return Err(Error::Failed("the call is too large".into()));
         }
         let mut budget = self.budget();
         let (mut store, instance) = self.instantiate(host, &mut budget)?;
+        if version {
+            let f = instance
+                .get_typed_func::<(), i32>(&store, abi::API_VERSION)
+                .map_err(|e| Error::Invalid(format!("{}: {e}", abi::API_VERSION)))?;
+            let v = run_within(&mut store, &f, (), &mut budget)? as u32;
+            if !(MIN_API_VERSION..=API_VERSION).contains(&v) {
+                return Err(Error::Version(v));
+            }
+        }
         let memory = instance
             .get_memory(&store, abi::MEMORY)
             .ok_or_else(|| Error::Invalid("no memory".into()))?;
@@ -367,15 +423,6 @@ impl Plugin {
 
     fn budget(&self) -> Budget {
         Budget { left: self.fuel }
-    }
-
-    fn api_version(&self) -> Result<u32, Error> {
-        let mut budget = self.budget();
-        let (mut store, instance) = self.instantiate(Box::new(NoHost), &mut budget)?;
-        let f = instance
-            .get_typed_func::<(), i32>(&store, abi::API_VERSION)
-            .map_err(|e| Error::Invalid(format!("{}: {e}", abi::API_VERSION)))?;
-        run_within(&mut store, &f, (), &mut budget).map(|v| v as u32)
     }
 
     fn instantiate(
@@ -724,8 +771,8 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
         if unicode.split('.').any(mostik_plugin_api::mixed_scripts) {
             return Err("a host name that mixes alphabets".into());
         }
-        if mostik_plugin_api::first_hidden(unicode, false).is_some() {
-            return Err("a host name with hidden characters".into());
+        if mostik_plugin_api::text_problem(unicode, false).is_some() {
+            return Err("a host name with hidden characters or marks".into());
         }
     }
     let host = match url.port() {

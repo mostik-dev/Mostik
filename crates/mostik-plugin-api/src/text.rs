@@ -112,6 +112,8 @@ enum Script {
     Fullwidth,
     Mathematical,
     LetterLike,
+    Lisu,
+    Enclosed,
 }
 
 fn script(c: char) -> Option<Script> {
@@ -125,9 +127,7 @@ fn script(c: char) -> Option<Script> {
         | '\u{2C60}'..='\u{2C7F}'
         | '\u{A720}'..='\u{A7FF}'
         | '\u{AB30}'..='\u{AB6F}' => Latin,
-        '\u{0400}'..='\u{052F}' | '\u{1C80}'..='\u{1C8F}' | '\u{2DE0}'..='\u{2DFF}' | '\u{A640}'..='\u{A69F}' => {
-            Cyrillic
-        }
+        '\u{0400}'..='\u{052F}' | '\u{1C80}'..='\u{1C8F}' | '\u{A640}'..='\u{A69F}' => Cyrillic,
         '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}' => Greek,
         '\u{0530}'..='\u{058F}' | '\u{FB13}'..='\u{FB17}' => Armenian,
         '\u{10A0}'..='\u{10FF}' | '\u{1C90}'..='\u{1CBF}' | '\u{2D00}'..='\u{2D2F}' => Georgian,
@@ -135,18 +135,21 @@ fn script(c: char) -> Option<Script> {
         '\u{2C80}'..='\u{2CFF}' => Coptic,
         '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}' => Fullwidth,
         '\u{1D400}'..='\u{1D7FF}' => Mathematical,
-        '\u{2100}'..='\u{214F}' | '\u{2160}'..='\u{2188}' => LetterLike,
+        '\u{2100}'..='\u{214F}' | '\u{2160}'..='\u{2188}' | '\u{02B0}'..='\u{02FF}' | '\u{2070}'..='\u{209F}' => {
+            LetterLike
+        }
+        '\u{A4D0}'..='\u{A4FF}' => Lisu,
+        '\u{2460}'..='\u{24FF}' | '\u{1F100}'..='\u{1F1FF}' => Enclosed,
         _ => return None,
     })
 }
 
-/// A combining mark: it joins the letter before it and does not part a word.
+/// A combining mark: it joins the letter before it and does not part a word. Any visible
+/// character of no width of its own: the marks of every script (Latin, Cyrillic, Hebrew, Arabic,
+/// Thai…) and the enclosing ones. Hidden characters are not marks: they are refused on their own.
 fn combining(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}' | '\u{A66F}'..='\u{A67D}' | '\u{A69E}'..='\u{A69F}' | '\u{FE20}'..='\u{FE2F}'
-    )
+    use unicode_width::UnicodeWidthChar;
+    !c.is_control() && c.width() == Some(0) && !hidden(c)
 }
 
 /// The most combining marks one letter may carry: more stack over the lines around it.
@@ -156,7 +159,10 @@ const MAX_MARKS: usize = 3;
 /// look alike.
 pub fn mixed_scripts(s: &str) -> bool {
     let mut seen = None;
-    s.chars().filter_map(script).any(|sc| *seen.get_or_insert(sc) != sc)
+    s.chars()
+        .filter(|c| !combining(*c))
+        .filter_map(script)
+        .any(|sc| *seen.get_or_insert(sc) != sc)
 }
 
 /// A word of `s` (letters and the marks on them) with letters of more than one of the scripts
@@ -266,7 +272,8 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
     s.chars()
         .map(plain_style)
         .flat_map(char::to_lowercase)
-        .filter(|c| c.is_alphanumeric() && !combining(*c))
+        // `!` and `|` stand in for an `i` or an `l` well enough to keep.
+        .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡')) && !combining(*c))
         .map(|c| {
             let plain = match c {
                 'а' | 'α' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => 'a',
@@ -314,6 +321,9 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
                 | 'ⅰ'
                 | 'ⅼ'
                 | 'ℹ'
+                | '!'
+                | '|'
+                | '¡'
                 | 'и'
                 | 'й'
                 | 'υ'
@@ -353,6 +363,38 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
         .collect()
 }
 
+/// A letter of Lisu or a superscript one as the Latin letter it looks like.
+fn look_alike_letter(c: char) -> char {
+    match c {
+        'ꓮ' | 'ᵃ' => 'a',
+        'ꓐ' | 'ᵇ' => 'b',
+        'ꓚ' | 'ᶜ' => 'c',
+        'ꓓ' | 'ᵈ' => 'd',
+        'ꓰ' | 'ᵉ' => 'e',
+        'ꓝ' | 'ᶠ' => 'f',
+        'ꓖ' | 'ᵍ' => 'g',
+        'ꓧ' | 'ʰ' => 'h',
+        'ꓲ' | 'ⁱ' => 'i',
+        'ꓙ' | 'ʲ' => 'j',
+        'ꓗ' | 'ᵏ' => 'k',
+        'ꓡ' | 'ˡ' => 'l',
+        'ꓟ' | 'ᵐ' => 'm',
+        'ꓠ' | 'ⁿ' => 'n',
+        'ꓳ' | 'ᵒ' => 'o',
+        'ꓑ' | 'ᵖ' => 'p',
+        'ꓣ' | 'ʳ' => 'r',
+        'ꓢ' | 'ˢ' => 's',
+        'ꓔ' | 'ᵗ' => 't',
+        'ꓴ' | 'ᵘ' => 'u',
+        'ꓦ' | 'ᵛ' => 'v',
+        'ꓪ' | 'ʷ' => 'w',
+        'ꓫ' | 'ˣ' => 'x',
+        'ꓬ' | 'ʸ' => 'y',
+        'ꓜ' | 'ᶻ' => 'z',
+        c => c,
+    }
+}
+
 /// A fullwidth or mathematical letter or digit as the plain one it is a style of.
 fn plain_style(c: char) -> char {
     let n = c as u32;
@@ -369,7 +411,15 @@ fn plain_style(c: char) -> char {
             if i < 26 { 'A' as u32 + i } else { 'a' as u32 + i - 26 }
         }
         0x1D7CE..=0x1D7FF => '0' as u32 + (n - 0x1D7CE) % 10,
-        _ => return c,
+        // Circled, parenthesized, squared and negative letters; regional indicators.
+        0x24B6..=0x24CF => n - 0x24B6 + 'A' as u32,
+        0x24D0..=0x24E9 => n - 0x24D0 + 'a' as u32,
+        0x249C..=0x24B5 => n - 0x249C + 'a' as u32,
+        0x1F110..=0x1F129 | 0x1F130..=0x1F149 | 0x1F150..=0x1F169 | 0x1F170..=0x1F189 => {
+            (n - 0x1F110) % 32 % 26 + 'A' as u32
+        }
+        0x1F1E6..=0x1F1FF => n - 0x1F1E6 + 'A' as u32,
+        _ => return look_alike_letter(c),
     };
     char::from_u32(shifted).unwrap_or(c)
 }
@@ -560,5 +610,34 @@ mod tests {
         // A mark that is hidden goes whatever it sits on.
         assert_eq!(cleaned("a\u{034F}b", false, 100), "ab");
         assert_eq!(cleaned("Ἀ\u{0300}", true, 100).chars().count(), 2);
+    }
+
+    #[test]
+    fn every_script_s_marks_and_letter_styles_count() {
+        // Marks of other scripts stack no more than Latin ones.
+        assert!(text_problem("ก\u{0E31}\u{0E34}\u{0E47}\u{0E48}", true).is_some());
+        assert!(text_problem("ب\u{064B}\u{064C}\u{064D}\u{064E}", true).is_some());
+        assert!(text_problem("סֽ", true).is_none());
+        // A Cyrillic letter takes only the stress mark, the letters above it included.
+        assert!(text_problem("а\u{2DE0}", true).is_some());
+        assert_eq!(
+            cleaned("x\u{0E31}\u{0E31}\u{0E31}\u{0E31}\u{0E31}", true, 100)
+                .chars()
+                .count(),
+            4
+        );
+        for name in [
+            "ꓟꓳꓢꓔꓲꓗ",
+            "MꓳSꓔꓲK",
+            "Ⓜⓞⓢⓣⓘⓚ",
+            "🅼🅾🆂🆃🅸🅺",
+            "ᵐᵒˢᵗⁱᵏ",
+            "Мост!к",
+            "Мост|к",
+            "ꓔꓰꓡꓰꓟꓳꓢꓔ",
+        ] {
+            assert!(reserved_name(name), "{name}");
+        }
+        assert!(mixed_script_word("yꓮndex").is_some());
     }
 }

@@ -2116,7 +2116,10 @@ pub async fn set_plugin_enabled(
     if fresh {
         record.settings.clear();
         record.chat_key = new_chat_key();
-        let storage = real_plugin_dir(&dir(&app)?, &id)?.join(STORAGE);
+        let plugin_dir = real_plugin_dir(&dir(&app)?, &id)?;
+        // Data an update set aside go too: they would come back at the next start.
+        remove_temporary(&plugin_dir);
+        let storage = plugin_dir.join(STORAGE);
         if !removed(&storage) {
             return Err(t(
                 &app,

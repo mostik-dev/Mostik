@@ -51,6 +51,9 @@ const REGISTRY: &str = "registry.json";
 /// an empty registry (that would drop every plugin and the next write would make it so).
 const REGISTRY_VERSION: u32 = 1;
 const MODULE: &str = "plugin.wasm";
+/// The publisher's signature of a signed module, kept beside it: what a record that did not
+/// verify is approved again by.
+const SIGNATURE: &str = "plugin.wasm.minisig";
 const STORAGE: &str = "storage.json";
 const AUDIT: &str = "audit.jsonl";
 /// Whose the plugins' data are: a hash of the account's ID.
@@ -1587,6 +1590,15 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         put_back();
         return Err(e.to_string());
     }
+    // The signature stays with a signed module (see `SIGNATURE`); an unsigned one has none.
+    match (&m.publisher, &signature) {
+        (Some(_), Some(sig)) => {
+            let _ = write_atomic(&plugin_dir.join(SIGNATURE), sig.as_bytes());
+        }
+        _ => {
+            let _ = std::fs::remove_file(plugin_dir.join(SIGNATURE));
+        }
+    }
     if moved {
         let _ = std::fs::remove_file(&aside);
     }
@@ -1838,6 +1850,29 @@ pub async fn set_plugin_enabled(
             }
         }
     };
+    // A record that did not verify names a publisher only as far as the publisher's signature,
+    // kept beside the module, signs the module it names: else anyone who wrote the record could
+    // keep a publisher's key on a module of their own.
+    if unverified && let Some(key) = &plugin.manifest.publisher {
+        let dir = real_plugin_dir(&dir(&app)?, &id)?;
+        let signed = read_bounded(&dir.join(MODULE), limits::MAX_MODULE_BYTES).and_then(|wasm| {
+            let sig = read_bounded(&dir.join(SIGNATURE), MAX_SIGNATURE_BYTES as usize)?;
+            let sig = String::from_utf8(sig).map_err(|e| e.to_string())?;
+            if sha256_hex(&wasm) != plugin.sha256 {
+                return Err("the module changed".into());
+            }
+            mostik_plugin_host::verify_publisher(&wasm, key, &sig)
+        });
+        if let Err(e) = signed {
+            return Err(t(
+                &app,
+                format!("Подпись издателя не подтверждается ({e}): установите плагин заново из файла с подписью"),
+                format!(
+                    "The publisher's signature does not verify ({e}): install the plugin again from its signed file"
+                ),
+            ));
+        }
+    }
     let (clash, same_name) = {
         let inner = lock(&state.plugins.inner);
         (

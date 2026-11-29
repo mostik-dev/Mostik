@@ -89,7 +89,7 @@ impl Session {
 async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live) -> bool {
     // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
     // expired session keeps them for the same account signing in again).
-    super::plugins::note_account(app, &live.me.0).await;
+    super::plugins::note_account(app, &live.me.0, generation).await;
     let live = Arc::new(live);
     {
         let mut slot = state.live.lock().await;

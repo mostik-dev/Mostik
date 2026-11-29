@@ -91,7 +91,7 @@ pub fn cleaned(s: &str, breaks: bool, max: usize) -> String {
             }
             run += 1;
             let base = i.checked_sub(run).map(|j| chars[j]);
-            run <= MAX_MARKS && base.is_some_and(char::is_alphabetic)
+            run <= MAX_MARKS && base.is_some_and(char::is_alphabetic) && shown(&chars, i, breaks)
         })
         .map(|i| chars[i])
         .take(max)
@@ -557,6 +557,8 @@ mod tests {
             5
         );
         assert_eq!(cleaned("\u{0300}\u{0301}ab", true, 100), "ab");
+        // A mark that is hidden goes whatever it sits on.
+        assert_eq!(cleaned("a\u{034F}b", false, 100), "ab");
         assert_eq!(cleaned("Ἀ\u{0300}", true, 100).chars().count(), 2);
     }
 }

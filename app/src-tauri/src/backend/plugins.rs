@@ -757,10 +757,18 @@ pub(super) async fn forget_account(app: &AppHandle) {
     }
 }
 
-/// Called when an account connects: if the plugins' storage, log and chat keys are of another
-/// account (or of one not known, from before this was kept), they go as at a sign-out, and this
-/// account is noted as theirs. The account is kept as a hash of its ID.
-pub(super) async fn note_account(app: &AppHandle, me: &str) {
+/// Called when an account connects in session `generation`: if the plugins' storage, log and chat
+/// keys are of another account (or of one not known, from before this was kept), they go as at a
+/// sign-out, and this account is noted as theirs. The account is kept as a hash of its ID. Nothing
+/// is done for a connection whose session has ended (an old one finishing after another account
+/// connected), nor for an account whose ID is not known (the stand-in `me`): either would remove
+/// the data of the account that is theirs.
+pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
+    let state = app.state::<AppState>();
+    let known_id = me.len() >= 16 && me.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    if !known_id || !state.session.is_current(generation) {
+        return;
+    }
     let Ok(dir) = dir(app) else { return };
     let owner = sha256_hex(format!("mostik plugins of {me}").as_bytes());
     let path = dir.join(OWNER);
@@ -771,9 +779,10 @@ pub(super) async fn note_account(app: &AppHandle, me: &str) {
         return;
     }
     forget_account(app).await;
-    let state = app.state::<AppState>();
     let _files = lock(&state.plugins.files);
-    let _ = write_atomic(&path, owner.as_bytes());
+    if state.session.is_current(generation) {
+        let _ = write_atomic(&path, owner.as_bytes());
+    }
 }
 
 /// Removes the temporary files a write cut short left in `dir`.

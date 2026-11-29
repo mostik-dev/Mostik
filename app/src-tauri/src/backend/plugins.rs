@@ -45,6 +45,8 @@ const MODULE: &str = "plugin.wasm";
 const STORAGE: &str = "storage.json";
 const AUDIT: &str = "audit.jsonl";
 
+/// How many plugin runs may go at once, of all plugins together.
+const MAX_RUNNING: usize = 2;
 /// How often one plugin may run, and open links.
 const RUNS_PER_MINUTE: usize = 20;
 const LINKS_PER_MINUTE: usize = 3;
@@ -54,6 +56,9 @@ const MESSAGES_PER_GRANT: u32 = 1000;
 /// The most chats and hours one grant may have.
 const MAX_GRANT_CHATS: usize = 10;
 const MAX_GRANT_HOURS: u8 = 8;
+/// How long one history read of a plugin may wait for Telemost, and all its waiting in one run.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const RUN_WAIT: Duration = Duration::from_secs(15);
 /// The longest arguments of a command.
 const MAX_ARGS: usize = 2000;
 /// How many lines of the log are kept.
@@ -117,8 +122,11 @@ pub struct State {
     /// Held while the plugins' storage or log is read and rewritten, and while sign-out removes
     /// them: no write lands half-way or after the removal.
     files: StdMutex<()>,
-    /// One run of a plugin at a time: a run reads its storage once and writes it back whole.
-    runs: StdMutex<BTreeMap<String, Arc<StdMutex<()>>>>,
+    /// One run of a plugin at a time: a run reads its storage once and writes it back whole. A
+    /// second run while one goes is refused, not queued: waiting runs would hold threads.
+    runs: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Runs of all plugins at once: each holds a thread and up to 32 MB.
+    slots: Arc<tokio::sync::Semaphore>,
     /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
     safe_mode: bool,
 }
@@ -132,6 +140,7 @@ impl Default for State {
             inner: Arc::default(),
             files: StdMutex::default(),
             runs: StdMutex::default(),
+            slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
             safe_mode,
         }
     }
@@ -491,8 +500,7 @@ fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
             "⚠ Прочитанное в чатах плагин может вставить в предложенный текст или ссылку: проверяйте, что \
              отправляете и открываете."
                 .into(),
-            "⚠ What it reads in chats it can put into a text it offers or a link: check what you send and open."
-                .into(),
+            "⚠ What it reads in chats it can put into a text it offers or a link: check what you send and open.".into(),
         ));
     }
     if m.has(Permission::ReadChats) && m.has(Permission::Storage) {
@@ -537,6 +545,23 @@ fn load_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
             app,
             "Плагин собран для старой версии Мостика: его нужно пересобрать".into(),
             "The plugin is built for an older version of Mostik and needs a rebuild".into(),
+        ),
+        e => e.to_string(),
+    }
+}
+
+/// Why a run failed, in the words of the interface when it was the time or the work.
+fn run_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
+    match e {
+        mostik_plugin_host::Error::TimedOut => t(
+            app,
+            "плагин работал слишком долго".into(),
+            "the plugin took too long".into(),
+        ),
+        mostik_plugin_host::Error::OutOfFuel => t(
+            app,
+            "плагин сделал слишком много работы".into(),
+            "the plugin did too much work".into(),
         ),
         e => e.to_string(),
     }
@@ -1112,7 +1137,22 @@ async fn run(
         (plugin, e.record.permissions.clone(), settings)
     };
     let generation = state.session.current();
-    let host = PluginHost {
+    let one_at_a_time = lock(&state.plugins.runs).entry(id.to_owned()).or_default().clone();
+    let Ok(run) = one_at_a_time.try_lock_owned() else {
+        return Err(t(
+            app,
+            "Плагин ещё выполняет прошлый вызов".into(),
+            "The plugin is still running the call before".into(),
+        ));
+    };
+    let Ok(slot) = state.plugins.slots.clone().try_acquire_owned() else {
+        return Err(t(
+            app,
+            "Другие плагины ещё работают: попробуйте через несколько секунд".into(),
+            "Other plugins are still running: try again in a few seconds".into(),
+        ));
+    };
+    let mut host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
         permissions,
@@ -1120,10 +1160,11 @@ async fn run(
         settings,
         storage: None,
         reads: 0,
+        deadline: Instant::now(),
     };
-    let one_at_a_time = lock(&state.plugins.runs).entry(id.to_owned()).or_default().clone();
     let reply = tauri::async_runtime::spawn_blocking(move || {
-        let _run = lock(&one_at_a_time);
+        let _held = (run, slot);
+        host.deadline = Instant::now() + RUN_WAIT;
         plugin.call(&call, Box::new(host))
     })
     .await
@@ -1147,7 +1188,7 @@ async fn run(
         // Shown as an error of the plugin: on one line, as a notice is.
         Ok(PluginReply::Error { message }) => Err(mostik_plugin_api::cleaned(&message, false, limits::MAX_NOTICE)),
         Ok(PluginReply::Manifest { .. }) => Err("not an answer to the call".into()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(run_error(app, e)),
     };
     let effects = match effects {
         Ok(effects) => effects,
@@ -1248,6 +1289,8 @@ struct PluginHost {
     /// The storage, read on the first use.
     storage: Option<PluginStorage>,
     reads: u32,
+    /// Until when the run may wait for history reads, all of them together.
+    deadline: Instant,
 }
 
 impl PluginHost {
@@ -1275,10 +1318,18 @@ impl PluginHost {
         if self.reads > READS_PER_RUN {
             return self.denied("too many reads in one run");
         }
+        let Some(wait) = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .map(|w| w.min(READ_TIMEOUT))
+        else {
+            return self.denied("out of time for reading");
+        };
         let limit = limit.clamp(1, limits::MAX_HISTORY);
         let state = self.app.state::<AppState>();
         // The grant is checked now, not when the run began: a revoked one stops the reading. What
-        // is read is taken from the grant's budget first, never more than is left.
+        // is read is taken from the grant's budget first, never more than is left; what does not
+        // reach the plugin goes back.
         let granted = {
             let mut inner = lock(&state.plugins.inner);
             let now = Instant::now();
@@ -1301,19 +1352,67 @@ impl PluginHost {
             audit(&self.app, &self.id, "read", Some(&chat), "denied");
             return self.denied("the grant's message budget is spent");
         }
-        let limit = take as u16;
         let app = self.app.clone();
+        let asked = chat.clone();
         let fetched = tauri::async_runtime::block_on(async move {
-            fetch_history(&app, &chat, before, limit).await.map(|m| (chat, m))
-        });
-        match fetched {
-            Ok((chat, messages)) => {
-                audit(&self.app, &self.id, "read", Some(&chat), "ok");
-                HostReply::Messages { messages }
+            match tokio::time::timeout(wait, fetch_history(&app, &asked, before, take as u16)).await {
+                Ok(result) => result,
+                Err(_) => Err("the history did not come in time".to_owned()),
             }
-            Err(e) => HostReply::Denied { reason: e },
+        });
+        let mut messages = match fetched {
+            Ok(messages) => messages,
+            Err(e) => {
+                self.give_back(&chat, take);
+                audit(&self.app, &self.id, "read", Some(&chat), "failed");
+                return HostReply::Denied { reason: e };
+            }
+        };
+        // What fits into one reply, newest first; the rest is not read.
+        while messages.len() > 1 && reply_size(&messages) > limits::MAX_MESSAGE_BYTES - 1024 {
+            messages.pop();
+        }
+        if reply_size(&messages) > limits::MAX_MESSAGE_BYTES - 1024 {
+            messages.clear();
+        }
+        // The grant may have ended while the page came: nothing of it goes to the plugin then.
+        let still = {
+            let inner = lock(&state.plugins.inner);
+            let now = Instant::now();
+            inner
+                .grants
+                .get(&self.id)
+                .is_some_and(|grants| grants.iter().any(|g| g.chat == chat && alive(g, now, self.generation)))
+        };
+        if !still {
+            audit(&self.app, &self.id, "read", Some(&chat), "denied");
+            return self.denied("the chat is not granted");
+        }
+        self.give_back(&chat, take.saturating_sub(messages.len() as u32));
+        audit(&self.app, &self.id, "read", Some(&chat), "ok");
+        HostReply::Messages { messages }
+    }
+
+    /// Returns `n` messages of the budget of the grant for `chat`, which the plugin did not get.
+    fn give_back(&self, chat: &str, n: u32) {
+        let state = self.app.state::<AppState>();
+        let mut inner = lock(&state.plugins.inner);
+        if let Some(g) = inner
+            .grants
+            .get_mut(&self.id)
+            .and_then(|grants| grants.iter_mut().find(|g| g.chat == chat))
+        {
+            g.read = g.read.saturating_sub(n);
         }
     }
+}
+
+/// The size of a reply with `messages`, as JSON.
+fn reply_size(messages: &[MessageView]) -> usize {
+    serde_json::to_vec(&HostReply::Messages {
+        messages: messages.to_vec(),
+    })
+    .map_or(usize::MAX, |v| v.len())
 }
 
 impl mostik_plugin_host::Host for PluginHost {
@@ -1369,7 +1468,11 @@ impl mostik_plugin_host::Host for PluginHost {
             }
             HostCall::Log { message } => {
                 if cfg!(debug_assertions) {
-                    eprintln!("plugin {}: {}", self.id, mostik_plugin_api::cleaned(&message, false, 500));
+                    eprintln!(
+                        "plugin {}: {}",
+                        self.id,
+                        mostik_plugin_api::cleaned(&message, false, 500)
+                    );
                 }
                 HostReply::Done
             }
@@ -1380,7 +1483,9 @@ impl mostik_plugin_host::Host for PluginHost {
     }
 }
 
-/// Up to `limit` top-level messages of `chat`, newest first, as plugins see them.
+/// Up to `limit` top-level messages of `chat`, newest first, as plugins see them. Asked once: a
+/// plugin's read is not repeated, nor a closed connection waited for, as the app's own pages are:
+/// it holds a thread.
 async fn fetch_history(
     app: &AppHandle,
     chat: &str,
@@ -1389,7 +1494,17 @@ async fn fetch_history(
 ) -> Result<Vec<MessageView>, String> {
     let state = app.state::<AppState>();
     let live = live(&state).await?;
-    let (live, body) = super::messages::history_page(&state, live, chat, u32::from(limit), before).await?;
+    let request = mostik_yandex::wire::HistoryRequest::page(chat, u32::from(limit), before);
+    // Telemost gets the app's own time to answer, so a late answer tells about the connection as
+    // it does for the app's pages; the plugin stops waiting sooner (see `read_history`).
+    let body = live
+        .xiva
+        .call("history", &request, super::messages::HISTORY_TIMEOUT_S)
+        .await
+        .map_err(|e| e.to_string())?;
+    if body.get("Chats").is_none() {
+        return Err("Telemost did not return the history".into());
+    }
     let data = convert::from_history(&body, Some(&live.me));
     let mut messages: Vec<Message> = data
         .messages

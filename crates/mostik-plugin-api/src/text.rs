@@ -134,16 +134,44 @@ mod tests {
     #[test]
     fn invisible_characters_are_hidden() {
         for c in [
-            '\n', '\u{0}', '\u{202E}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2066}', '\u{FEFF}', '\u{E0041}',
+            '\n',
+            '\u{0}',
+            '\u{202E}',
+            '\u{200B}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{2066}',
+            '\u{FEFF}',
+            '\u{E0041}',
             // What the external audit carried a secret in.
-            '\u{FE00}', '\u{FE0F}', '\u{E0100}', '\u{E01EF}', '\u{00AD}', '\u{3164}', '\u{115F}', '\u{1160}', '\u{2800}',
-            '\u{180E}', '\u{034F}', '\u{FFA0}',
+            '\u{FE00}',
+            '\u{FE0F}',
+            '\u{E0100}',
+            '\u{E01EF}',
+            '\u{00AD}',
+            '\u{3164}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{2800}',
+            '\u{180E}',
+            '\u{034F}',
+            '\u{FFA0}',
             // What forged the consent window: line and paragraph separators.
-            '\u{2028}', '\u{2029}',
+            '\u{2028}',
+            '\u{2029}',
             // Spaces that look like a space.
-            '\u{00A0}', '\u{2002}', '\u{2009}', '\u{202F}', '\u{205F}', '\u{3000}',
+            '\u{00A0}',
+            '\u{2002}',
+            '\u{2009}',
+            '\u{202F}',
+            '\u{205F}',
+            '\u{3000}',
             // Private use, noncharacters.
-            '\u{E000}', '\u{F8FF}', '\u{FDD0}', '\u{1FFFE}', '\u{10FFFD}',
+            '\u{E000}',
+            '\u{F8FF}',
+            '\u{FDD0}',
+            '\u{1FFFE}',
+            '\u{10FFFD}',
         ] {
             assert!(hidden(c), "{:04X}", c as u32);
         }
@@ -158,7 +186,14 @@ mod tests {
             assert_eq!(first_hidden(ok, true), None, "{ok}");
         }
         // Between letters, or one after another, they carry bits unseen.
-        for bad in ["a\u{200D}b", "a\u{FE0F}", "❤\u{FE0F}\u{FE0F}", "\u{200D}😀", "😀\u{200D}", "x\u{FE0E}"] {
+        for bad in [
+            "a\u{200D}b",
+            "a\u{FE0F}",
+            "❤\u{FE0F}\u{FE0F}",
+            "\u{200D}😀",
+            "😀\u{200D}",
+            "x\u{FE0E}",
+        ] {
             assert!(first_hidden(bad, true).is_some(), "{bad:?}");
         }
         assert_eq!(first_hidden("line\nbreak", false), Some('\n'));

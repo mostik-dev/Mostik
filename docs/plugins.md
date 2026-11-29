@@ -33,8 +33,10 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Sandbox.** A plugin runs in a WebAssembly interpreter with no WASI: no files, network, clock,
   environment, session cookies or other chats. It can import only Mostik's two host functions.
 - **Fresh instance per call.** Nothing survives a call except the plugin's storage. Each call has
-  a fuel limit (a looping plugin stops within a fraction of a second), 32 MB of memory and at
-  most 64 host calls.
+  3 seconds of its own work (fuel is given in slices and the clock checked between them, so a
+  looping plugin stops on time whatever its instructions), 32 MB of memory and at most 64 host
+  calls. Two plugin calls run at a time at most, and a plugin called again while it runs is
+  refused.
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you.
 - **Pinned module.** Mostik keeps the SHA-256 of the module you approved. A module changed on
@@ -43,7 +45,9 @@ command or menu item may be there only while its switch is on. A switch gives no
   grants live in memory and end at sign-out or when Mostik exits. Each grant gives at most 1000
   messages; service chats cannot be granted.
 - **Nothing is sent by a plugin.** Drafts go into the field only when you insert them.
-- **Limits.** 20 runs per minute per plugin, 3 links per minute, 5 history reads per run.
+- **Limits.** 20 runs per minute per plugin, 3 links per minute, 5 history reads per run; a read
+  waits for Telemost at most 5 seconds, all reads of a run 15 seconds. A page that does not fit
+  into one reply (256 KB) comes shorter.
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat, the
   outcome. Never the text of a message.
 - **Off switch.** "Turn off all plugins" in Preferences, or start Mostik with `--safe-mode` (or

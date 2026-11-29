@@ -26,7 +26,7 @@ fn module(version: i32, manifest: &str, reply: &str, imports: &str, body: &str, 
   (data (i32.const 16384) "{{\"call\":\"storage_keys\"}}")
   (func (export "mostik_api_version") (result i32) (i32.const {version}))
   (func (export "mostik_alloc") (param i32) (result i32) (i32.const 65536))
-  (func (export "mostik_call") (param $p i32) (param $l i32) (result i64)
+  (func (export "mostik_call") (param $p i32) (param $l i32) (result i64) (local $x i32) (local $n i32)
     (if (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 9))) (i32.const 109))
       (then (return (i64.or (i64.shl (i64.const 1024) (i64.const 32)) (i64.const {ml})))))
     {body}
@@ -301,16 +301,68 @@ fn effects_are_checked() {
     assert!(link_ok("http://example.org/a?b=c#d"));
 }
 
-/// How long a plugin that loops runs before its fuel ends: `cargo test --release -- --ignored`.
+/// A plugin that loops stops at the deadline, whatever the build: the clock is checked between
+/// slices of fuel sized to the machine.
 #[test]
-#[ignore]
-fn the_full_fuel_ends_soon() {
-    let p = Runtime::default().load(&plugin("(loop $l (br $l))")).unwrap();
+fn a_loop_stops_at_the_deadline() {
+    let deadline = std::time::Duration::from_millis(300);
+    let p = Runtime::with_limits(u64::MAX, deadline)
+        .load(&plugin("(loop $l (br $l))"))
+        .unwrap();
     let start = std::time::Instant::now();
-    assert_eq!(p.call(&command(), Box::new(NoHost)), Err(Error::OutOfFuel));
+    assert_eq!(p.call(&command(), Box::new(NoHost)), Err(Error::TimedOut));
     let took = start.elapsed();
-    eprintln!("{FUEL_PER_CALL} fuel took {took:?}");
-    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    assert!(took >= deadline && took < deadline * 3, "{took:?}");
+}
+
+/// Bulk memory instructions cost little fuel for their time: the deadline holds them too (the
+/// audit's `q2-copy` kept a thread 4 s on the fuel alone).
+#[test]
+fn bulk_copies_stop_at_the_deadline() {
+    let deadline = std::time::Duration::from_millis(300);
+    let body = "(drop (memory.grow (i32.const 400)))
+        (loop $l (memory.copy (i32.const 0) (i32.const 13000000) (i32.const 13000000)) (br $l))";
+    let p = Runtime::with_limits(u64::MAX, deadline).load(&plugin(body)).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(p.call(&command(), Box::new(NoHost)), Err(Error::TimedOut));
+    let took = start.elapsed();
+    assert!(took < deadline * 4, "{took:?}");
+}
+
+/// The time a host call waits (a history read on a slow network) is not the plugin's: only its
+/// own work counts against the deadline.
+#[test]
+fn waiting_for_the_host_does_not_count() {
+    struct Slow;
+    impl Host for Slow {
+        fn call(&mut self, _call: HostCall) -> HostReply {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            HostReply::Keys { keys: vec![] }
+        }
+    }
+    let deadline = std::time::Duration::from_millis(300);
+    let body = "(drop (call $host_call (i32.const 16384) (i32.const 23))) (call $host_take (i32.const 32768))";
+    let twice = format!("{body} {body}");
+    let p = Runtime::with_limits(FUEL_PER_CALL, deadline)
+        .load(&plugin(&twice))
+        .unwrap();
+    assert!(p.call(&command(), Box::new(Slow)).is_ok());
+}
+
+/// A block that costs more than a slice still runs, as Go's function bodies do: the slice grows
+/// to what the block needs.
+#[test]
+fn a_block_larger_than_a_slice_runs() {
+    let adds = "(local.set $x (i32.add (local.get $x) (i32.const 1)))".repeat(400_000);
+    let body = format!(
+        "(local.set $n (i32.const 0))
+        (loop $again (block $b (br_if $b (i32.const 1)) {adds})
+          (local.set $n (i32.add (local.get $n) (i32.const 1)))
+          (br_if $again (i32.lt_u (local.get $n) (i32.const 10))))"
+    );
+    let wasm = module(1, MANIFEST, NOTICE, "", &body, 2);
+    let p = Runtime::default().load(&wasm).unwrap();
+    assert!(p.call(&command(), Box::new(NoHost)).is_ok());
 }
 
 /// The example plugin built for WebAssembly loads and answers: after

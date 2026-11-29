@@ -16,14 +16,33 @@ mod storage;
 
 use mostik_plugin_api::limits::{self, MAX_MESSAGE_BYTES};
 use mostik_plugin_api::{API_VERSION, Effect, HostCall, HostReply, Manifest, Permission, PluginCall, PluginReply, abi};
+use std::time::{Duration, Instant};
+
 use sha2::{Digest, Sha256};
-use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
+use wasmi::{
+    Caller, CompilationMode, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
+    TypedFunc, TypedResumableCall, WasmParams, WasmResults,
+};
 
 pub use storage::PluginStorage;
 
-/// Fuel for one call: enough for real work on messages of the allowed size, and a plugin stuck in
-/// a loop stops within about a second.
-pub const FUEL_PER_CALL: u64 = 300_000_000;
+/// Fuel for one call in all. Fuel counts instructions, and a compiler's code shape changes the
+/// count a hundredfold (wasmi charges a block's fuel when it enters it, so Go pays for whole
+/// function bodies it skips): the limit that matters is [`CALL_DEADLINE`], this one only bounds
+/// the work of a fast machine.
+pub const FUEL_PER_CALL: u64 = 2_000_000_000;
+/// How long one call's own work may take: the time its host calls wait (for the network, say) is
+/// the host's to bound and does not count. The fuel is given in [`FUEL_SLICE`]s and the clock
+/// checked between them, so a call stops close to it whatever its instructions cost.
+pub const CALL_DEADLINE: Duration = Duration::from_secs(3);
+/// The most fuel given at a time, and the first slice of a call: the next ones are sized to take
+/// about [`SLICE_TIME`], so the clock is checked as often on a slow machine or a debug build.
+pub const FUEL_SLICE: u64 = 20_000_000;
+const FIRST_SLICE: u64 = 1_000_000;
+const SLICE_TIME: Duration = Duration::from_millis(50);
+/// The fuel a module's start function may use when an instance is made: it cannot be given in
+/// slices, and a runtime that starts itself (Go, .NET) needs a few million.
+pub const START_FUEL: u64 = 50_000_000;
 /// The most memory a plugin instance may have.
 pub const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 /// The most host calls one plugin call may make.
@@ -45,6 +64,8 @@ pub enum Error {
     Version(u32),
     /// The plugin used up its fuel: an endless loop or too much work.
     OutOfFuel,
+    /// The call took longer than [`CALL_DEADLINE`].
+    TimedOut,
     /// The plugin trapped, ran out of memory or answered something that is not a reply.
     Failed(String),
 }
@@ -61,7 +82,8 @@ impl std::fmt::Display for Error {
                 f,
                 "the plugin is built for an older Mostik and needs a rebuild (contract version {v}, this Mostik has {API_VERSION})"
             ),
-            Error::OutOfFuel => write!(f, "the plugin took too long"),
+            Error::OutOfFuel => write!(f, "the plugin did too much work"),
+            Error::TimedOut => write!(f, "the plugin took too long"),
             Error::Failed(e) => write!(f, "the plugin failed: {e}"),
         }
     }
@@ -74,6 +96,7 @@ impl std::error::Error for Error {}
 pub struct Runtime {
     engine: Engine,
     fuel: u64,
+    deadline: Duration,
 }
 
 impl Default for Runtime {
@@ -87,6 +110,7 @@ impl Default for Runtime {
 pub struct Plugin {
     engine: Engine,
     fuel: u64,
+    deadline: Duration,
     module: Module,
     pub manifest: Manifest,
     /// SHA-256 of the module, hex: what the user approved.
@@ -96,11 +120,20 @@ pub struct Plugin {
 impl Runtime {
     /// A runtime that gives each call `fuel` (tests use less than [`FUEL_PER_CALL`]).
     pub fn with_fuel(fuel: u64) -> Self {
+        Self::with_limits(fuel, CALL_DEADLINE)
+    }
+
+    /// A runtime that gives each call `fuel` and `deadline`.
+    pub fn with_limits(fuel: u64, deadline: Duration) -> Self {
         let mut config = Config::default();
         config.consume_fuel(true);
+        // Translated when loaded, not on a function's first call: a call's fuel and time are its
+        // instructions', never a translation's (a slice of fuel could not even pay for a large one).
+        config.compilation_mode(CompilationMode::Eager);
         Self {
             engine: Engine::new(&config),
             fuel,
+            deadline,
         }
     }
 
@@ -136,6 +169,7 @@ impl Runtime {
         let mut plugin = Plugin {
             engine: self.engine.clone(),
             fuel: self.fuel,
+            deadline: self.deadline,
             module,
             manifest: Manifest {
                 id: String::new(),
@@ -169,6 +203,14 @@ struct State {
     host: Box<dyn Host + Send>,
     pending: Option<Vec<u8>>,
     host_calls: u32,
+    /// When the call's own work must end: no host call is answered after it, and the time a host
+    /// call waits moves it.
+    deadline: Instant,
+}
+
+/// The fuel left to a call.
+struct Budget {
+    left: u64,
 }
 
 impl Plugin {
@@ -178,7 +220,8 @@ impl Plugin {
         if input.len() > MAX_MESSAGE_BYTES {
             return Err(Error::Failed("the call is too large".into()));
         }
-        let (mut store, instance) = self.instantiate(host)?;
+        let mut budget = self.budget();
+        let (mut store, instance) = self.instantiate(host, &mut budget)?;
         let memory = instance
             .get_memory(&store, abi::MEMORY)
             .ok_or_else(|| Error::Invalid("no memory".into()))?;
@@ -189,11 +232,11 @@ impl Plugin {
             .get_typed_func::<(i32, i32), i64>(&store, abi::CALL)
             .map_err(|e| Error::Invalid(format!("{}: {e}", abi::CALL)))?;
         let len = i32::try_from(input.len()).map_err(|_| Error::Failed("the call is too large".into()))?;
-        let ptr = alloc.call(&mut store, len).map_err(failure)?;
+        let ptr = run_within(&mut store, &alloc, len, &mut budget)?;
         memory
             .write(&mut store, ptr as u32 as usize, &input)
             .map_err(|e| Error::Failed(format!("writing the call: {e}")))?;
-        let packed = run.call(&mut store, (ptr, len)).map_err(failure)? as u64;
+        let packed = run_within(&mut store, &run, (ptr, len), &mut budget)? as u64;
         let (out, out_len) = ((packed >> 32) as usize, (packed & 0xFFFF_FFFF) as usize);
         if out_len > MAX_MESSAGE_BYTES {
             return Err(Error::Failed("the reply is too large".into()));
@@ -205,15 +248,24 @@ impl Plugin {
         serde_json::from_slice(bytes).map_err(|e| Error::Failed(format!("the reply does not parse: {e}")))
     }
 
+    fn budget(&self) -> Budget {
+        Budget { left: self.fuel }
+    }
+
     fn api_version(&self) -> Result<u32, Error> {
-        let (mut store, instance) = self.instantiate(Box::new(NoHost))?;
+        let mut budget = self.budget();
+        let (mut store, instance) = self.instantiate(Box::new(NoHost), &mut budget)?;
         let f = instance
             .get_typed_func::<(), i32>(&store, abi::API_VERSION)
             .map_err(|e| Error::Invalid(format!("{}: {e}", abi::API_VERSION)))?;
-        f.call(&mut store, ()).map(|v| v as u32).map_err(failure)
+        run_within(&mut store, &f, (), &mut budget).map(|v| v as u32)
     }
 
-    fn instantiate(&self, host: Box<dyn Host + Send>) -> Result<(Store<State>, wasmi::Instance), Error> {
+    fn instantiate(
+        &self,
+        host: Box<dyn Host + Send>,
+        budget: &mut Budget,
+    ) -> Result<(Store<State>, wasmi::Instance), Error> {
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY_BYTES)
             .memories(1)
@@ -229,19 +281,71 @@ impl Plugin {
                 host,
                 pending: None,
                 host_calls: 0,
+                deadline: Instant::now() + self.deadline,
             },
         );
         store.limiter(|s| &mut s.limits);
-        store.set_fuel(self.fuel).map_err(|e| Error::Failed(e.to_string()))?;
+        let given = START_FUEL.min(budget.left);
+        store.set_fuel(given).map_err(|e| Error::Failed(e.to_string()))?;
         let mut linker = Linker::<State>::new(&self.engine);
         linker
             .func_wrap(abi::MODULE, abi::HOST_CALL, host_call)
             .and_then(|l| l.func_wrap(abi::MODULE, abi::HOST_TAKE, host_take))
             .map_err(|e| Error::Failed(e.to_string()))?;
-        let instance = linker
-            .instantiate_and_start(&mut store, &self.module)
-            .map_err(failure)?;
+        let instance = linker.instantiate_and_start(&mut store, &self.module);
+        budget.left -= given - store.get_fuel().unwrap_or(0);
+        let deadline = store.data().deadline;
+        let instance = instance.map_err(|e| failure(e, deadline))?;
+        if Instant::now() >= deadline {
+            return Err(Error::TimedOut);
+        }
         Ok((store, instance))
+    }
+}
+
+/// Runs `f` with fuel given in slices out of `budget`, checking the clock between them. A slice
+/// is sized to take about [`SLICE_TIME`] on this machine and build, measured on the slices before.
+fn run_within<P: WasmParams, R: WasmResults>(
+    store: &mut Store<State>,
+    f: &TypedFunc<P, R>,
+    params: P,
+    budget: &mut Budget,
+) -> Result<R, Error> {
+    let mut given = FIRST_SLICE.min(budget.left);
+    store.set_fuel(given).map_err(|e| Error::Failed(e.to_string()))?;
+    let mut started = Instant::now();
+    let mut call = f.call_resumable(&mut *store, params);
+    loop {
+        let spent = given - store.get_fuel().unwrap_or(0);
+        budget.left -= spent;
+        // Host calls move the deadline by the time they waited.
+        let deadline = store.data().deadline;
+        match call.map_err(|e| failure(e, deadline))? {
+            TypedResumableCall::Finished(result) => return Ok(result),
+            TypedResumableCall::HostTrap(trap) => {
+                return Err(failure(wasmi::Error::new(trap.host_error().to_string()), deadline));
+            }
+            TypedResumableCall::OutOfFuel(more) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(Error::TimedOut);
+                }
+                // A block is paid for as it is entered, whole: a slice smaller than one could not
+                // go on at all.
+                if budget.left < more.required_fuel() {
+                    return Err(Error::OutOfFuel);
+                }
+                let took = now.duration_since(started).as_secs_f64().max(1e-4);
+                let next = (spent as f64 * SLICE_TIME.as_secs_f64() / took) as u64;
+                given = next
+                    .clamp(FIRST_SLICE, FUEL_SLICE)
+                    .max(more.required_fuel())
+                    .min(budget.left);
+                store.set_fuel(given).map_err(|e| Error::Failed(e.to_string()))?;
+                started = now;
+                call = more.resume(&mut *store);
+            }
+        }
     }
 }
 
@@ -251,6 +355,9 @@ fn host_call(mut caller: Caller<'_, State>, ptr: i32, len: i32) -> Result<i32, w
     state.host_calls += 1;
     if state.host_calls > MAX_HOST_CALLS {
         return Err(wasmi::Error::new("too many host calls"));
+    }
+    if Instant::now() >= state.deadline {
+        return Err(wasmi::Error::new("out of time"));
     }
     let len = len as u32 as usize;
     if len > MAX_MESSAGE_BYTES {
@@ -263,12 +370,14 @@ fn host_call(mut caller: Caller<'_, State>, ptr: i32, len: i32) -> Result<i32, w
         .get(start..start.saturating_add(len))
         .ok_or_else(|| wasmi::Error::new("host call outside memory"))?
         .to_vec();
+    let started = Instant::now();
     let reply = match serde_json::from_slice::<HostCall>(&request) {
         Ok(call) => caller.data_mut().host.call(call),
         Err(e) => HostReply::Denied {
             reason: format!("bad host call: {e}"),
         },
     };
+    caller.data_mut().deadline += started.elapsed();
     let mut out = serde_json::to_vec(&reply).map_err(|e| wasmi::Error::new(e.to_string()))?;
     if out.len() > MAX_MESSAGE_BYTES {
         out = serde_json::to_vec(&HostReply::Denied {
@@ -301,8 +410,11 @@ fn memory_of(caller: &Caller<'_, State>) -> Result<Memory, wasmi::Error> {
     }
 }
 
-fn failure(e: wasmi::Error) -> Error {
-    if e.as_trap_code() == Some(wasmi::TrapCode::OutOfFuel) {
+/// What a failed call or start was: past the deadline it is the time, whatever trapped.
+fn failure(e: wasmi::Error, deadline: Instant) -> Error {
+    if Instant::now() >= deadline {
+        Error::TimedOut
+    } else if e.as_trap_code() == Some(wasmi::TrapCode::OutOfFuel) {
         Error::OutOfFuel
     } else {
         Error::Failed(e.to_string())

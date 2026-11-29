@@ -1301,11 +1301,10 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
     };
     let Ok(mut file) = file else { return };
     // Past what is read back (its trimming failed: held open on Windows, say), nothing more is
-    // added: the log does not grow without end.
-    if file.metadata().is_ok_and(|m| m.len() > MAX_AUDIT_BYTES as u64) {
-        return;
+    // added, so the log does not grow without end; it is trimmed again below, this line with it.
+    if !file.metadata().is_ok_and(|m| m.len() > MAX_AUDIT_BYTES as u64) {
+        let _ = writeln!(file, "{line}");
     }
-    let _ = writeln!(file, "{line}");
     let long = file.metadata().is_ok_and(|m| m.len() > AUDIT_TRIM_BYTES);
     // Closed before it is replaced: Windows does not rename over a file open for writing.
     drop(file);

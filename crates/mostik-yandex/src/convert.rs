@@ -289,7 +289,8 @@ fn voice_of(voice: &Value) -> Option<Media> {
     let file_id = s(info, &["Id2"]).or_else(|| s(info, &["Id"]))?.to_owned();
     Some(Media::Voice(Voice {
         file_id,
-        duration_ms: n(voice, &["Duration"]).unwrap_or(0),
+        // Held to a day: Telemost sends minutes, a hand-made message may send anything.
+        duration_ms: n(voice, &["Duration"]).unwrap_or(0).min(MAX_VOICE_MS),
         waveform: s(voice, &["Waveform"]).map(waveform).unwrap_or_default(),
         text: s(voice, &["Text"]).unwrap_or_default().trim().to_owned(),
         recognized: voice.get("WasRecognized").and_then(Value::as_bool).unwrap_or(false),
@@ -313,6 +314,9 @@ fn unknown_kind(plain: &Value) -> bool {
         !o.keys().any(|k| KNOWN.contains(&k.as_str())) && o.keys().any(|k| !OF_ANY.contains(&k.as_str()))
     })
 }
+
+/// The longest voice message taken: a day.
+const MAX_VOICE_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The most loudness levels a voice message keeps: enough bars for ten minutes.
 const MAX_LEVELS: usize = 1200;

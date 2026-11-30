@@ -2,8 +2,8 @@
 //! its last reply (`ThreadState.LastSeqNo`), deleted replies included: a thread whose only reply
 //! was deleted still says "1 reply" in the feed. A small thread shown in the open chat, its replies
 //! not loaded, has them asked for, one thread at a time, and its count set to the replies there;
-//! with none left, "1 reply" goes. What a thread turned out to have is kept for the session, until
-//! a new reply: the parent coming back with Telemost's count (a reconnection, older pages) gets
+//! with none left, "1 reply" goes. What a thread turned out to have is kept until a new reply, a
+//! deleted one or a reconnection: the parent coming back with Telemost's count (older pages) gets
 //! it at once.
 
 use std::cell::{Cell, RefCell};
@@ -41,6 +41,10 @@ pub fn check_thread(c: Ctx, chat: ChatId, parent: Timestamp, t: &ThreadSummary) 
         return;
     }
     let thread = (chat, parent);
+    // Not a parent shown outside the feed (the pinned messages): the count found would go nowhere.
+    if feed_thread(c, &thread).is_none() {
+        return;
+    }
     if let Some((last, live)) = FOUND.with_borrow(|f| f.get(&thread).copied())
         && last == t.last_reply_ts
     {
@@ -73,7 +77,11 @@ async fn run(c: Ctx) {
             continue;
         }
         // The counts when asked, each list its own: one changed meanwhile (a reply came) is left.
-        let feed = feed_thread(c, &thread);
+        // A parent gone from the feed meanwhile is not asked for.
+        let Some(feed) = feed_thread(c, &thread) else {
+            GOING.with_borrow_mut(|g| g.remove(&thread));
+            continue;
+        };
         let followed = c.threads.with_untracked(|l| {
             l.iter()
                 .find(|t| t.parent.chat_id == thread.0 && t.parent.ts == thread.1)
@@ -87,14 +95,33 @@ async fn run(c: Ctx) {
             continue;
         }
         let live = page.messages.len() as u32;
-        if let Some((count, last)) = feed {
-            FOUND.with_borrow_mut(|f| f.insert(thread.clone(), (last, live)));
-            if live < count {
-                set_count(c, &thread, Some(count), followed, live);
+        // A reply that came or went meanwhile: the page may not have it. Asked again, if still small.
+        let now = feed_thread(c, &thread);
+        if now != Some(feed) {
+            if now.is_some_and(|(count, _)| (1..=SMALL).contains(&count))
+                && GOING.with_borrow_mut(|g| g.insert(thread.clone()))
+            {
+                QUEUE.with_borrow_mut(|q| q.push_back(thread));
             }
+            continue;
+        }
+        let (count, last) = feed;
+        FOUND.with_borrow_mut(|f| f.insert(thread.clone(), (last, live)));
+        if live < count {
+            set_count(c, &thread, Some(count), followed, live);
         }
     }
     RUNNING.set(false);
+}
+
+/// A reply of the thread of message `parent` was deleted: what was found there no longer holds.
+pub(super) fn forget(chat: &ChatId, parent: Timestamp) {
+    FOUND.with_borrow_mut(|f| f.remove(&(chat.clone(), parent)));
+}
+
+/// A new connection: replies may have gone while there was none.
+pub(super) fn forget_all() {
+    FOUND.with_borrow_mut(HashMap::clear);
 }
 
 /// The count and the time of the last reply of the thread as the feed shows it.

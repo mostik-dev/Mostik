@@ -94,6 +94,7 @@ fn recount(c: Ctx) {
 /// asked for before are asked again ([`load_latest`]).
 pub(super) fn forget_fresh() {
     FRESH.with_borrow_mut(|f| f.clear());
+    super::thread_check::forget_all();
     CONNECTION.set(CONNECTION.get() + 1);
 }
 
@@ -314,6 +315,7 @@ pub(super) async fn load_latest(c: Ctx, id: &ChatId) {
     loop {
         let read_on_open = c.settings.with_untracked(|s| s.mark_read_on_open);
         let had = feed_now(c, id);
+        let mark = reactions_mark();
         let page = bridge::history(&id.0, Page::Latest, None, None).await;
         let answer = LATEST_LOADS.with_borrow_mut(|l| match l.get_mut(id) {
             Some(load) if load.number == number => {
@@ -333,7 +335,7 @@ pub(super) async fn load_latest(c: Ctx, id: &ChatId) {
         });
         match answer {
             Answer::Counts => {
-                apply_latest(c, id, page, &had, read_on_open);
+                apply_latest(c, id, page, &had, mark, read_on_open);
                 return done.finish();
             }
             Answer::AskAgain(again) => number = again,
@@ -360,6 +362,43 @@ fn feed_now(c: Ctx, id: &ChatId) -> std::collections::HashMap<Timestamp, Message
     })
 }
 
+/// A message's reactions as a push set them.
+type Reactions = (ChatId, Timestamp, Vec<Reaction>);
+
+/// The number of the last reaction update, and the latest updates with their numbers.
+type Reacted = (u64, std::collections::VecDeque<(u64, Reactions)>);
+
+thread_local! {
+    /// Reaction updates as they came, numbered, loaded messages or not, for [`merge_page`]: a
+    /// message that came by push without reactions has those of the last one, even none, rather
+    /// than the page's.
+    static REACTED: std::cell::RefCell<Reacted> = Default::default();
+}
+
+/// How many reaction updates [`REACTED`] keeps: those during one page request.
+const REACTED_KEPT: usize = 200;
+
+/// A push set the reactions of message `ts` of chat `chat` to `reactions`.
+pub(super) fn note_reactions(chat: &ChatId, ts: Timestamp, reactions: &[Reaction]) {
+    REACTED.with_borrow_mut(|(n, list)| {
+        *n += 1;
+        if list.len() >= REACTED_KEPT {
+            list.pop_front();
+        }
+        list.push_back((*n, (chat.clone(), ts, reactions.to_vec())));
+    });
+}
+
+/// The number of the last reaction update: taken when a page is asked for.
+pub(super) fn reactions_mark() -> u64 {
+    REACTED.with_borrow(|(n, _)| *n)
+}
+
+/// The reactions pushes set after `mark`, the latest last.
+pub(super) fn reacted_since(mark: u64) -> Vec<Reactions> {
+    REACTED.with_borrow(|(_, list)| list.iter().filter(|(n, _)| *n > mark).map(|(_, r)| r.clone()).collect())
+}
+
 /// A history page of messages (of a feed, or of one thread) in place of those there now, `now`,
 /// given those there when it was asked for, `had`; `newest` is the time of its newest record,
 /// deleted ones included. Each message is the page's copy, but what changed in the one there while
@@ -367,21 +406,42 @@ fn feed_now(c: Ctx, id: &ChatId) -> std::collections::HashMap<Timestamp, Message
 /// stays, and so
 /// does a message that came by push meanwhile, as it came; one deleted meanwhile stays out; one
 /// that came meanwhile and is newer than the page stays, or it would be gone until the next
-/// reconnection.
+/// reconnection. `reacted` are the reactions pushes set meanwhile, the latest last.
 pub(super) fn merge_page(
     page: Vec<Message>,
     newest: Option<Timestamp>,
     now: Vec<Message>,
     had: &std::collections::HashMap<Timestamp, Message>,
     deleted: &std::collections::VecDeque<(ChatId, Timestamp)>,
+    reacted: &[Reactions],
 ) -> Vec<Message> {
     let gone = |m: &Message| deleted.contains(&(m.chat_id.clone(), m.ts));
     let newest = newest.or_else(|| page.iter().map(|m| m.ts).max());
     let mut out: Vec<Message> = page
         .into_iter()
         .filter(|m| !gone(m))
-        .map(|m| match (now.iter().find(|o| o.ts == m.ts), had.get(&m.ts)) {
-            (Some(known), None) => known.clone(),
+        .map(|mut m| match (now.iter().find(|o| o.ts == m.ts), had.get(&m.ts)) {
+            // Came by push meanwhile: as it came, with what a push may lack (an edit comes without
+            // reactions or a sequence number) taken from the page, as `upsert` does; reactions a
+            // push set since, even to none, from that push.
+            (Some(known), None) => {
+                let mut known = known.clone();
+                if known.reactions.is_empty() {
+                    known.reactions = reacted
+                        .iter()
+                        .rev()
+                        .find(|(chat, ts, _)| *chat == known.chat_id && *ts == known.ts)
+                        .map_or_else(|| std::mem::take(&mut m.reactions), |(_, _, r)| r.clone());
+                }
+                if known.seq_no == 0 {
+                    known.seq_no = m.seq_no;
+                }
+                if known.thread.is_none() {
+                    known.thread = m.thread.take();
+                }
+                known.keep_reads(&m);
+                known
+            }
             (Some(known), Some(before)) if before != known => {
                 let known = known.clone();
                 let mut m = keep_known(m, &now);
@@ -419,6 +479,7 @@ fn apply_latest(
     id: &ChatId,
     page: Result<bridge::HistoryPage, String>,
     had: &std::collections::HashMap<Timestamp, Message>,
+    mark: u64,
     read_on_open: bool,
 ) {
     match page {
@@ -438,8 +499,14 @@ fn apply_latest(
                     .messages
                     .extract_if(.., |m| &m.chat_id == id && m.thread_parent.is_none() && !m.is_ringing())
                     .collect();
-                s.messages
-                    .extend(merge_page(page.messages, page.newest, old, had, &deleted));
+                s.messages.extend(merge_page(
+                    page.messages,
+                    page.newest,
+                    old,
+                    had,
+                    &deleted,
+                    &reacted_since(mark),
+                ));
             });
             c.exhausted.update(|e| {
                 if full {
@@ -493,6 +560,14 @@ pub fn jump_to_message(c: Ctx, chat: ChatId, ts: Timestamp, thread_parent: Optio
     // A reply is reached through its thread's parent, in the feed.
     let target = thread_parent.unwrap_or(ts);
     let same = c.current.get_untracked() == chat;
+    // A date left open in another chat closes (a safeguard: a thread from "Threads" closes it
+    // too): the jump here would take its place, and its stretch would stay glued to the latest
+    // messages of its chat.
+    if c.detached
+        .with_untracked(|d| d.as_ref().is_some_and(|d| d.chat != chat))
+    {
+        super::dates::end_jump(c);
+    }
     let load = if same {
         if c.view.get_untracked().is_home_page() {
             c.view.set(crate::app::ViewMode::Home);
@@ -799,6 +874,16 @@ mod tests {
         }
     }
 
+    fn reacted_one() -> Vec<Reaction> {
+        vec![Reaction {
+            kind: 100102,
+            emoji: "👍".into(),
+            count: 1,
+            mine: true,
+            users: vec![],
+        }]
+    }
+
     /// The page replaces what was there, but what came or changed while it was on its way stays,
     /// and what was deleted meanwhile does not come back.
     #[test]
@@ -809,26 +894,58 @@ mod tests {
         let now = vec![m(10, "a"), m(20, "b edited"), m(30, "new"), m(5, "stray")];
         let page = vec![m(10, "a"), m(15, "gone"), m(20, "b")];
         let deleted: std::collections::VecDeque<_> = [(ChatId("c".into()), 15)].into();
-        let out = merge_page(page, Some(25), now, &had, &deleted);
+        let out = merge_page(page, Some(25), now, &had, &deleted, &[]);
         let got: Vec<(Timestamp, &str)> = out.iter().map(|m| (m.ts, m.text.as_str())).collect();
         assert_eq!(got, [(10, "a"), (20, "b edited"), (30, "new")]);
         // Pushed while the page was on its way, then edited: the pushed copy stays. A reaction
         // added meanwhile stays, while the page brings the text edited elsewhere before.
         let had: std::collections::HashMap<_, _> = [(20, m(20, "old"))].into();
         let mut reacted = m(20, "old");
-        reacted.reactions.push(Reaction {
-            kind: 100102,
-            emoji: "👍".into(),
-            count: 1,
-            mine: true,
-            users: vec![],
-        });
+        reacted.reactions = reacted_one();
         let now = vec![m(30, "new, edited"), reacted];
         let page = vec![m(20, "fresh"), m(30, "new")];
-        let out = merge_page(page, None, now, &had, &Default::default());
+        let out = merge_page(page, None, now, &had, &Default::default(), &[]);
         let got: Vec<(Timestamp, &str, usize)> =
             out.iter().map(|m| (m.ts, m.text.as_str(), m.reactions.len())).collect();
         assert_eq!(got, [(20, "fresh", 1), (30, "new, edited", 0)]);
+        // An edit pushed while the first page was on its way comes without reactions or a sequence
+        // number: the edited text stays, they come from the page.
+        let mut paged = m(30, "new");
+        paged.reactions = reacted_one();
+        paged.seq_no = 7;
+        let out = merge_page(
+            vec![paged.clone()],
+            None,
+            vec![m(30, "new, edited")],
+            &Default::default(),
+            &Default::default(),
+            &[],
+        );
+        let got: Vec<(&str, usize, u64)> = out
+            .iter()
+            .map(|m| (m.text.as_str(), m.reactions.len(), m.seq_no))
+            .collect();
+        assert_eq!(got, [("new, edited", 1, 7)]);
+        // Its last reaction taken off by a push meanwhile: none, not the page's.
+        let out = merge_page(
+            vec![paged],
+            None,
+            vec![m(30, "new, edited")],
+            &Default::default(),
+            &Default::default(),
+            &[(ChatId("c".into()), 30, vec![])],
+        );
+        assert!(out[0].reactions.is_empty());
+        // Set by a push before the message itself came: those, not the page's (none here).
+        let out = merge_page(
+            vec![m(30, "new")],
+            None,
+            vec![m(30, "new, edited")],
+            &Default::default(),
+            &Default::default(),
+            &[(ChatId("c".into()), 30, reacted_one())],
+        );
+        assert_eq!(out[0].reactions.len(), 1);
         // A deleted record newer than any message still bounds the page: an older stray stays out.
         let out = merge_page(
             vec![],
@@ -836,6 +953,7 @@ mod tests {
             vec![m(30, "older")],
             &Default::default(),
             &Default::default(),
+            &[],
         );
         assert!(out.is_empty());
     }

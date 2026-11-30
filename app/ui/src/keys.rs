@@ -340,11 +340,14 @@ impl Shortcut {
 
     /// Whether `e` is these keys by the key's place alone (see [`Shortcut::matches_place_parts`]).
     fn matches_place(&self, e: &KeyboardEvent) -> bool {
-        self.matches_place_parts(
-            &e.key(),
-            &e.code(),
-            [e.ctrl_key(), e.alt_key(), e.shift_key(), e.meta_key()],
-        )
+        // AltGr comes as Ctrl+Alt on Windows: the sign it types (`{` on AltGr+7 in German) is not
+        // a shortcut on that key's place.
+        !e.get_modifier_state("AltGraph")
+            && self.matches_place_parts(
+                &e.key(),
+                &e.code(),
+                [e.ctrl_key(), e.alt_key(), e.shift_key(), e.meta_key()],
+            )
     }
 
     /// Whether a key that types `key` in its place `code` is these keys by its place: a key with no

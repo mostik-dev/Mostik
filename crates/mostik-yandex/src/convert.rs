@@ -298,20 +298,25 @@ fn voice_of(voice: &Value) -> Option<Media> {
 }
 
 /// Whether a `Plain` is of a kind Mostik does not show yet: not a text, a picture, a file, a
-/// sticker or a voice message, but something of its own (a poll), also when it answers another
-/// message. A forward without a comment has nothing of its own beyond these keys and is not one.
+/// sticker or a voice message, but something of its own (a poll, an object), also when it answers
+/// another message. A forward without a comment has only the keys any message has (the desktop
+/// client adds its `CustomPayload`, a string) and is not one.
 fn unknown_kind(plain: &Value) -> bool {
     const KNOWN: [&str; 6] = ["Text", "Gallery", "Image", "MiscFile", "Sticker", "Voice"];
-    const OF_ANY: [&str; 6] = [
+    const OF_ANY: [&str; 9] = [
         "ChatId",
         "PayloadId",
         "Timestamp",
         "IsImportant",
         "MentionedUserIds",
         "ForwardedMessageStyles",
+        "ForwardedMessageRefs",
+        "CustomPayload",
+        "UrlPreviewDisabled",
     ];
     plain.as_object().is_some_and(|o| {
-        !o.keys().any(|k| KNOWN.contains(&k.as_str())) && o.keys().any(|k| !OF_ANY.contains(&k.as_str()))
+        !o.keys().any(|k| KNOWN.contains(&k.as_str()))
+            && o.iter().any(|(k, v)| v.is_object() && !OF_ANY.contains(&k.as_str()))
     })
 }
 
@@ -2479,16 +2484,23 @@ mod tests {
             assert_eq!(message.text, mostik_core::UNSUPPORTED_TEXT);
             assert!(!message.editable());
         }
-        // A forward without a comment is a forward, not a kind unknown.
-        let v = json!({"ClientMessage": {"Plain": {"ChatId": "c", "PayloadId": "p"}},
-            "ForwardedMessages": quoted,
-            "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 1, "From": {"Guid": "u"}}});
-        let Some(LiveEvent::Upsert { message, .. }) = from_push(&v, None) else {
-            panic!("not a message")
-        };
-        assert_eq!(message.text, "");
-        assert_eq!(message.media, None);
-        assert_eq!(message.forwarded.len(), 1);
+        // A forward without a comment is a forward, not a kind unknown: as Mostik sends it, and as
+        // the desktop client does, with its `CustomPayload` and no preview.
+        for plain in [
+            json!({"ChatId": "c", "PayloadId": "p"}),
+            json!({"ChatId": "c", "PayloadId": "p", "CustomPayload": "eyJ9", "UrlPreviewDisabled": true,
+                "ForwardedMessageRefs": [{"ChatId": "c", "Timestamp": 3}]}),
+        ] {
+            let v = json!({"ClientMessage": {"Plain": plain},
+                "ForwardedMessages": quoted.clone(),
+                "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 1, "From": {"Guid": "u"}}});
+            let Some(LiveEvent::Upsert { message, .. }) = from_push(&v, None) else {
+                panic!("not a message")
+            };
+            assert_eq!(message.text, "");
+            assert_eq!(message.media, None);
+            assert_eq!(message.forwarded.len(), 1);
+        }
     }
 
     /// "Without sound" from another client: the members get a notification with no sound; the

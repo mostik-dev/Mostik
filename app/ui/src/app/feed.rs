@@ -218,16 +218,35 @@ pub(super) fn MessageList() -> impl IntoView {
                 .with_untracked(|h| h.as_ref().is_some_and(|(ch, _)| *ch == id))
                 || c.place.with_untracked(|p| p.as_ref().is_some_and(|(ch, _)| *ch == id));
             let newest = messages.with_untracked(|list| list.last().map(|m| m.ts));
-            let place = PLACES
-                .with_borrow(|p| p.get(&id).copied())
+            let saved = PLACES.with_borrow(|p| p.get(&id).copied());
+            let place = saved
                 .filter(|_| !jumping && (!c.live || ops::history_loaded(&id)))
                 .filter(|&(ts, _, last)| {
                     newest == last && messages.with_untracked(|list| list.iter().any(|m| m.ts == ts))
                 })
                 .map(|(ts, offset, _)| (ts, offset));
+            // A place given up is not taken up again later.
+            // Not over a date: its list ends elsewhere, and the place comes back once it closes.
+            if saved.is_some() && place.is_none() && !stretch.get_untracked() {
+                PLACES.with_borrow_mut(|p| p.remove(&id));
+            }
             stick.set(place.is_none());
             keep.set_value(place);
             last_top.set_value(None);
+        }
+        id
+    });
+    // Messages that come while the chat is open have not come since the user left it: its place
+    // keeps the newest one seen here.
+    Effect::new(move |prev: Option<ChatId>| {
+        let id = c.current.get();
+        let newest = messages.with(|list| list.last().map(|m| m.ts));
+        if prev.as_ref() == Some(&id) && !stretch.get_untracked() {
+            PLACES.with_borrow_mut(|p| {
+                if let Some(place) = p.get_mut(&id) {
+                    place.2 = newest;
+                }
+            });
         }
         id
     });
@@ -237,6 +256,11 @@ pub(super) fn MessageList() -> impl IntoView {
         let Some(el) = list_ref.try_get_untracked().flatten() else {
             return;
         };
+        // A hidden list (the thread pane over the whole window) has no place: it gets one as it
+        // shows again (see the resize observer).
+        if el.client_height() == 0 {
+            return;
+        }
         let top = el.scroll_top();
         // A scroll whose event has not come yet (a wheel step just now) is the user's: the kept
         // message has moved by it in the view, and that is not to be undone. A step up lets go of
@@ -257,6 +281,12 @@ pub(super) fn MessageList() -> impl IntoView {
         // This scroll is not the user's: its event, or the next change before it, must not take
         // it for theirs.
         last_top.try_set_value(Some(el.scroll_top()));
+        // A list going by where it is, with no message kept yet (just opened, or after a jump that
+        // did not scroll it), keeps the one at the top now: an older page coming above would leave
+        // it at the top, to ask for the next one, down to the start of the chat.
+        if stick.try_get_untracked() == Some(false) && keep.try_get_value() == Some(None) {
+            keep.try_set_value(top_row(&el));
+        }
     };
     // A message the user has just sent takes the list to the bottom, wherever it was scrolled,
     // as in Slack: otherwise it would land below the view. Not a newer page of a stretch of
@@ -384,12 +414,29 @@ pub(super) fn MessageList() -> impl IntoView {
     // message already in view, as the latest one from a notification), and with no scroll event
     // nothing set it back, so new messages came in below the view. A list moved meanwhile goes by
     // where it is; a hidden one (the thread pane over the whole window) is left as it was.
+    // Only a message the list shows holds it: not a reply in a thread, nor the parent of the thread
+    // open (a draft of its reply), which the thread pane shows.
+    let holds_here = Memo::new(move |_| {
+        let id = c.current.get();
+        let open = c.thread.get();
+        c.highlight.with(|h| match h {
+            Some((chat, ts)) if *chat == id && open != Some(*ts) => {
+                messages.with(|list| list.iter().any(|m| m.ts == *ts))
+            }
+            _ => false,
+        })
+    });
     Effect::new(move |held: Option<(ChatId, bool)>| {
         let id = c.current.get();
-        let holds = c.highlight.with(|h| h.as_ref().is_some_and(|(chat, _)| *chat == id));
+        c.highlight.track();
+        let holds = holds_here.get();
         let was = held.as_ref().is_some_and(|(chat, held)| *chat == id && *held);
         if holds && !was {
-            before_jump.set_value(Some(stick.get_untracked()));
+            // A list not placed yet (built anew for the jump), or hidden, has not followed anything:
+            // it goes by where it is once the highlight goes.
+            let placed =
+                last_top.get_value().is_some() && list_ref.get_untracked().is_some_and(|el| el.client_height() > 0);
+            before_jump.set_value(placed.then(|| stick.get_untracked()));
             stick.set(false);
         } else if holds {
             stick.set(false);
@@ -399,7 +446,14 @@ pub(super) fn MessageList() -> impl IntoView {
                 let Some(el) = list_ref.try_get_untracked().flatten() else {
                     return;
                 };
-                if el.client_height() == 0 || stretch.try_get_untracked() != Some(false) {
+                if stretch.try_get_untracked() != Some(false) {
+                    return;
+                }
+                // Hidden, it goes to the bottom as it shows again.
+                if el.client_height() == 0 {
+                    if before == Some(true) {
+                        stick.try_set(true);
+                    }
                     return;
                 }
                 let below = el.scroll_height() - el.scroll_top() - el.client_height();
@@ -451,7 +505,8 @@ pub(super) fn MessageList() -> impl IntoView {
             let Some(el) = list_ref.try_get_untracked().flatten() else {
                 return;
             };
-            if c.current.get_untracked() != id {
+            // A hidden list (the thread pane over the whole window) has no height to fill.
+            if c.current.get_untracked() != id || el.client_height() == 0 {
                 return;
             }
             let short = el.scroll_height() <= el.client_height();
@@ -508,6 +563,8 @@ pub(super) fn MessageList() -> impl IntoView {
     // space comes off or goes to the top, as in Slack. Otherwise the messages move down by the
     // banner and the last ones go under the composer.
     let height = StoredValue::new(None::<i32>);
+    // The list has been hidden since its last height (see `restore`).
+    let hidden = StoredValue::new(false);
     // Where the resize observer has put the list: the scroll event of that is not the user's
     // either and must not make the list follow the bottom.
     let placed = StoredValue::new(None::<i32>);
@@ -531,16 +588,39 @@ pub(super) fn MessageList() -> impl IntoView {
                 return;
             };
             let now = list.client_height();
-            // A hidden list (a thread pane over the whole window) keeps its last height and
-            // place: it comes back as it was.
+            // A hidden list (a thread pane over the whole window) neither moves nor loads.
             if now == 0 {
+                hidden.try_set_value(true);
                 return;
             }
             let Some(before) = height.try_get_value() else { return };
             height.try_set_value(Some(now));
-            let Some(delta) = before.map(|before| before - now).filter(|d| *d != 0) else {
+            // Shown again, or for the first time: it goes where it would have gone meanwhile, and
+            // loads what it did not while hidden, as the effect that fills it would: older messages
+            // when short or at its top, newer ones of a stretch of history when short or at its
+            // bottom.
+            if hidden.try_update_value(std::mem::take) == Some(true) || before.is_none() {
+                // Nobody scrolled the hidden list: where the browser puts it now (cut to a shorter
+                // list) is not a scroll of the user's.
+                last_top.try_set_value(Some(list.scroll_top()));
+                restore();
+                if ops::history_loaded(&c.current.get_untracked()) {
+                    let short = list.scroll_height() <= list.client_height();
+                    let at_top = list.scroll_top() < NEAR_TOP && stick.try_get_untracked() == Some(false);
+                    if short || at_top {
+                        ops::load_older(c);
+                    }
+                    let at_bottom = list.scroll_height() - list.scroll_top() - list.client_height() < NEAR_TOP;
+                    if stretch.try_get_untracked() == Some(true) && (short || at_bottom) {
+                        ops::load_newer(c);
+                    }
+                }
                 return;
-            };
+            }
+            let delta = before.unwrap_or(now) - now;
+            if delta == 0 {
+                return;
+            }
             let top = list.scroll_top();
             // A taller list at the bottom has already been pulled up by the browser: it stays at
             // the bottom. Elsewhere the shift goes from where the list was before, which the

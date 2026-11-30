@@ -25,8 +25,9 @@ pub async fn start_call(app: AppHandle, args: Args<cmd::StartCall>) -> Result<Ou
 }
 
 /// See [`start_call`]. Joining a call that rings for the user answers it, but only once the call
-/// can open: with another call open it goes on ringing, and the refusal comes back, rather than
-/// stopping on every device for a call that never opens.
+/// can open: with another call open or no connection it goes on ringing, and the refusal comes
+/// back, rather than stopping on every device for a call that never opens. A call window that
+/// fails to start after that leaves the call answered.
 pub(crate) async fn open_call(
     app: &AppHandle,
     chat_id: String,
@@ -44,6 +45,9 @@ pub(crate) async fn open_call(
     let prepare = || async {
         let live = live(&state).await?;
         if let Some(url) = url {
+            // Free to open: the ringing stops now, not after the call window starts (seconds of
+            // the ringtone after "Accept").
+            crate::ring::accept(app, &url);
             return Ok((url, live.web.jar().clone()));
         }
         let v = rpc(
@@ -59,8 +63,8 @@ pub(crate) async fn open_call(
         Ok((convert::meeting_url(id), live.web.jar().clone()))
     };
     let opened = call::open_chat_call(app, info, prepare).await;
-    // The ringing stops as answered once the call is open (or was open already): a failure (no
-    // connection, another call) leaves it ringing, its dialog saying why.
+    // The ringing stops as answered once the call can open (above), or if it was open already: a
+    // failure (no connection, another call) leaves it ringing, its dialog saying why.
     if let (Ok(()), Some(url)) = (&opened, &ringing) {
         crate::ring::accept(app, url);
     }

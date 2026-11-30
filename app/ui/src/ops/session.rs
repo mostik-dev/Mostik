@@ -85,17 +85,23 @@ fn reopen_thread(c: Ctx, chat: ChatId, parent: Timestamp) {
         // A parent that could not be asked for (no connection) keeps the thread saved for the
         // next start.
         let mut failed = false;
+        let restored = Some((chat.clone(), parent));
         if in_feed {
             if still_here() {
+                super::threads::set_restored(restored);
                 super::threads::open_thread(c, parent);
             }
         } else if c.live {
             match super::chats::pinned_message(c, &chat, parent).await {
-                Ok(Some(m)) if still_here() => super::threads::open_followed_thread(c, m),
+                Ok(Some(m)) if still_here() => {
+                    super::threads::set_restored(restored);
+                    super::threads::open_followed_thread(c, m);
+                }
                 Ok(_) => {}
                 Err(_) => failed = still_here(),
             }
         }
+        super::threads::set_restored(None);
         crate::opened::set_restoring(false);
         // Not while signing out: the keys are being cleared.
         let (now, thread) = (c.current.get_untracked(), c.thread.get_untracked());
@@ -305,7 +311,7 @@ fn reconnected(c: Ctx, mut fresh: Snapshot) {
     let current = c.current.get_untracked();
     if !current.0.is_empty() {
         if let Some(parent) = c.thread.get_untracked() {
-            load_thread(c, current.clone(), parent);
+            load_thread(c, current.clone(), parent, false);
         }
         spawn_local(async move { load_latest(c, &current).await });
     }

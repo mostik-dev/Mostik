@@ -75,19 +75,32 @@ pub fn open_thread(c: Ctx, parent: Timestamp) {
 
 /// Loads the replies of the open thread of message `parent` in chat `id` and marks it read.
 pub(super) fn load_thread(c: Ctx, id: ChatId, parent: Timestamp) {
+    // The replies there when the page is asked for: what changed or came meanwhile stays.
+    let had: std::collections::HashMap<Timestamp, Message> = c.snap.with_untracked(|s| {
+        s.messages
+            .iter()
+            .filter(|m| m.chat_id == id && m.thread_parent == Some(parent))
+            .map(|m| (m.ts, m.clone()))
+            .collect()
+    });
     spawn_local(async move {
         match bridge::history(&id.0, Page::Latest, Some(parent), None).await {
             Ok(page) => {
-                let last = page.messages.iter().max_by_key(|m| m.ts).map(|m| (m.ts, m.seq_no));
-                // A thread that fits in one page gives the exact reply count, without the
-                // deleted replies Telemost's count still has.
-                let exact = (!page.more).then_some(page.messages.len() as u32);
+                let deleted = c.deleted.get_untracked();
+                let mut last = None;
                 let mut summary = None;
                 c.snap.update(|s| {
                     learn_users(s, page.users);
-                    s.messages
-                        .retain(|m| !(m.chat_id == id && m.thread_parent == Some(parent)));
-                    s.messages.extend(page.messages);
+                    let now: Vec<Message> = s
+                        .messages
+                        .extract_if(.., |m| m.chat_id == id && m.thread_parent == Some(parent))
+                        .collect();
+                    let replies = super::chats::merge_page(page.messages, page.newest, now, &had, &deleted);
+                    last = replies.iter().max_by_key(|m| m.ts).map(|m| (m.ts, m.seq_no));
+                    // A thread that fits in one page gives the exact reply count, without the
+                    // deleted replies Telemost's count still has; with those that came since.
+                    let exact = (!page.more).then_some(replies.len() as u32);
+                    s.messages.extend(replies);
                     let participants = s.thread_participants(&id, parent);
                     if let Some(p) = s.messages.iter_mut().find(|m| m.chat_id == id && m.ts == parent)
                         && let Some(t) = p.thread.as_mut()

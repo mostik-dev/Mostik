@@ -335,23 +335,25 @@ pub fn load_newer(c: Ctx) {
     c.loading_newer.set(true);
     spawn_local(async move {
         let page = bridge::history(&id.0, Page::After(to), None, None).await;
-        if TOKEN.get() != token {
+        if !going(token) {
             return;
         }
-        c.loading_newer.set(false);
         if stretch_of(c, &id) != Some(to) {
-            return;
+            return c.loading_newer.set(false);
         }
         let page = match page {
             Ok(page) => page,
             // No toast: asked again after a pause while the stretch is open, as older pages are.
+            // The spinner stays till then: without it the list would ask again in the next frame,
+            // and a chat that keeps failing (the user removed from it) would be asked in a loop.
             Err(e) => {
                 leptos::logging::warn!("newer page: {e}");
                 let fails = NEWER_FAILS.get() + 1;
                 NEWER_FAILS.set(fails);
                 set_timeout(
                     move || {
-                        if TOKEN.get() == token {
+                        if going(token) {
+                            c.loading_newer.set(false);
                             load_newer(c);
                         }
                     },
@@ -360,6 +362,7 @@ pub fn load_newer(c: Ctx) {
                 return;
             }
         };
+        c.loading_newer.set(false);
         NEWER_FAILS.set(0);
         let (start, _) = latest_part(c, &id);
         let meets = !page.more || page.newest.zip(start).is_some_and(|(newest, start)| newest >= start);

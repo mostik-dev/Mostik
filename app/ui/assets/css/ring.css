@@ -27,6 +27,7 @@
   text-overflow: ellipsis;
 }
 .ring-sub { color: var(--text-muted); font-size: 14px; }
+.ring-error { margin: 0 0 12px; color: #e5484d; font-size: 14px; }
 .ring-actions { display: flex; gap: 10px; }
 .ring-btn {
   flex: 1;

@@ -17,11 +17,16 @@ pub fn RingDialog(
     ring: RwSignal<Option<bridge::Ring>>,
 ) -> impl IntoView {
     let busy = RwSignal::new(false);
+    // Why "Accept" failed (another call is open): the call goes on ringing, to be declined or
+    // answered once that one is left.
+    let failed = RwSignal::new(None::<String>);
     let answer = move |accept: bool| {
         busy.set(true);
+        failed.set(None);
         spawn_local(async move {
             if let Err(e) = bridge::answer_ring(accept).await {
                 leptos::logging::warn!("answer_ring: {e}");
+                failed.try_set(Some(crate::ops::in_own_words(&e)));
                 busy.try_set(false);
             }
         });
@@ -41,6 +46,7 @@ pub fn RingDialog(
                     </div>
                 </div>
             })}
+            {move || failed.get().map(|why| view! { <p class="ring-error" role="alert">{why}</p> })}
             <div class="ring-actions">
                 <button class="ring-btn decline" disabled=move || busy.get() on:click=move |_| answer(false)>
                     <Icon icon=I::PhoneOff size=18/><span>{tr().ring_decline}</span>

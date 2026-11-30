@@ -60,6 +60,9 @@ pub fn in_own_words(why: &str) -> String {
     if why == mostik_ipc::cmd::DOWNLOADS_BUSY {
         return crate::i18n::tr().err_downloads_busy.to_owned();
     }
+    if why == mostik_ipc::cmd::CALL_BUSY {
+        return crate::i18n::tr().err_call_busy.to_owned();
+    }
     why.to_owned()
 }
 

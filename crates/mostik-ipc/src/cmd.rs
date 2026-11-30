@@ -268,6 +268,9 @@ pub const FILE_REFUSED: &str = "Telemost refused the file";
 /// (`message too big`). The UI shows it in its own words.
 pub const MESSAGE_TOO_LONG: &str = "the message is too long";
 
+/// A call refused to open while another call is open: the user is to leave that one first.
+pub const CALL_BUSY: &str = "another call is already open, leave it first";
+
 /// [`SaveFile`] refused: [`crate::SAVES_AT_ONCE`] downloads are going on. The UI says to wait,
 /// rather than show a failed download.
 pub const DOWNLOADS_BUSY: &str = "several files are downloading already";

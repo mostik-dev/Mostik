@@ -24,16 +24,16 @@ pub async fn start_call(app: AppHandle, args: Args<cmd::StartCall>) -> Result<Ou
     open_call(&app, chat_id, label, url).await
 }
 
-/// See [`start_call`]. Joining a call that rings for the user answers it.
+/// See [`start_call`]. Joining a call that rings for the user answers it, but only once the call
+/// can open: with another call open it goes on ringing, and the refusal comes back, rather than
+/// stopping on every device for a call that never opens.
 pub(crate) async fn open_call(
     app: &AppHandle,
     chat_id: String,
     label: String,
     url: Option<String>,
 ) -> Result<(), String> {
-    if let Some(url) = &url {
-        crate::ring::accept(app, url);
-    }
+    let ringing = url.clone();
     let state = app.state::<AppState>();
     let info = call::CallInfo {
         chat_id: Some(ChatId(chat_id.clone())),
@@ -58,7 +58,13 @@ pub(crate) async fn open_call(
             .ok_or("Telemost did not return the meeting link")?;
         Ok((convert::meeting_url(id), live.web.jar().clone()))
     };
-    call::open_chat_call(app, info, prepare).await
+    let opened = call::open_chat_call(app, info, prepare).await;
+    // The ringing stops as answered once the call is open (or was open already): a failure (no
+    // connection, another call) leaves it ringing, its dialog saying why.
+    if let (Ok(()), Some(url)) = (&opened, &ringing) {
+        crate::ring::accept(app, url);
+    }
+    opened
 }
 
 /// The call window comes to the front (where the desktop lets an app raise its windows:

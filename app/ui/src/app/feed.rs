@@ -202,6 +202,8 @@ pub(super) fn MessageList() -> impl IntoView {
     let restoring = StoredValue::new(false);
     // The last scroll position, to tell the user scrolling up from the list moving by itself.
     let last_top = StoredValue::new(None::<i32>);
+    // Whether the list followed its bottom when a jump to a message began; forgotten once it moves.
+    let before_jump = StoredValue::new(None::<bool>);
     // Another chat opens where the user left it in this session, as in Slack: at the message that
     // was at the top of the view, if the list still has it; else, or if they were at the bottom,
     // at the bottom.
@@ -377,11 +379,37 @@ pub(super) fn MessageList() -> impl IntoView {
         }
     });
     // A message highlighted in this chat holds the list where it is; one in another chat does not.
-    Effect::new(move |_| {
+    // Once the highlight goes, a list that followed its bottom before and has not moved since
+    // follows it again, down to what came meanwhile: the jump may not have scrolled it at all (the
+    // message already in view, as the latest one from a notification), and with no scroll event
+    // nothing set it back, so new messages came in below the view. A list moved meanwhile goes by
+    // where it is; a hidden one (the thread pane over the whole window) is left as it was.
+    Effect::new(move |held: Option<(ChatId, bool)>| {
         let id = c.current.get();
-        if c.highlight.with(|h| h.as_ref().is_some_and(|(chat, _)| *chat == id)) {
+        let holds = c.highlight.with(|h| h.as_ref().is_some_and(|(chat, _)| *chat == id));
+        let was = held.as_ref().is_some_and(|(chat, held)| *chat == id && *held);
+        if holds && !was {
+            before_jump.set_value(Some(stick.get_untracked()));
             stick.set(false);
+        } else if holds {
+            stick.set(false);
+        } else if was {
+            let before = before_jump.try_update_value(Option::take).flatten();
+            request_animation_frame(move || {
+                let Some(el) = list_ref.try_get_untracked().flatten() else {
+                    return;
+                };
+                if el.client_height() == 0 || stretch.try_get_untracked() != Some(false) {
+                    return;
+                }
+                let below = el.scroll_height() - el.scroll_top() - el.client_height();
+                if before.unwrap_or(below < 2) {
+                    stick.try_set(true);
+                    restore();
+                }
+            });
         }
+        (id, holds)
     });
     // Older pages are asked again after a failure only while the user is in the chat: leaving it
     // (for another chat, or for a view without the list) stops that. Opening a chat builds the list
@@ -571,6 +599,7 @@ pub(super) fn MessageList() -> impl IntoView {
         // older page comes. Right at the bottom it holds on, as when the last message goes away.
         // The bottom of a stretch of history is not where new messages come.
         let below = el.scroll_height() - top - el.client_height();
+        before_jump.set_value(None);
         if placed.get_value() != Some(top) {
             stick.set(!stretch.get_untracked() && (below < 2 || (!up && below < 120)));
         }

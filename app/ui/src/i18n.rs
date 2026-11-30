@@ -214,7 +214,9 @@ pub struct Tr {
     /// Weekdays as a calendar heads its columns, Monday first.
     pub weekdays_short: [&'static str; 7],
     /// The week in the calendar starts on Sunday.
-    pub week_from_sunday: bool,
+    pub p_week_start: &'static str,
+    pub p_monday: &'static str,
+    pub p_sunday: &'static str,
     /// The button that takes a date jumped to back to the latest messages.
     pub jump_to_recent: &'static str,
     pub edited: &'static str,
@@ -730,7 +732,9 @@ pub static RU: Tr = Tr {
         "Декабрь",
     ],
     weekdays_short: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
-    week_from_sunday: false,
+    p_week_start: "Первый день недели",
+    p_monday: "Понедельник",
+    p_sunday: "Воскресенье",
     jump_to_recent: "К последним сообщениям",
     edited: "(изменено)",
     important: "Важное",
@@ -1244,7 +1248,9 @@ pub static EN: Tr = Tr {
         "December",
     ],
     weekdays_short: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
-    week_from_sunday: true,
+    p_week_start: "First day of the week",
+    p_monday: "Monday",
+    p_sunday: "Sunday",
     jump_to_recent: "Jump to recent messages",
     edited: "(edited)",
     important: "Important",

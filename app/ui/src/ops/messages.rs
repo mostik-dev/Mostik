@@ -601,8 +601,9 @@ pub(super) fn set_pinned(c: Ctx, chat: &ChatId, ts: Option<Timestamp>) {
     });
 }
 
-/// Forwards a message to another chat with a comment.
+/// Forwards a message to another chat with a comment, its mentions by id as in any message.
 pub async fn forward(c: Ctx, m: Message, to: ChatId, text: String) -> Result<(), String> {
+    let text = with_mention_ids(c, &text);
     let me = c.snap.with_untracked(|s| s.me.clone());
     let author_name = c
         .snap

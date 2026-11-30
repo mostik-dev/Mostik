@@ -76,6 +76,15 @@ pub(super) fn MessageRow(
     };
     let can = move |right: Right| role.get().is_none_or(|r| r.can(right));
     let thread = Memo::new(move |_| msg.with(|m| m.thread.clone().filter(|t| !in_thread && t.reply_count > 0)));
+    // A small thread's count may hold deleted replies only: asked for once (see `thread_check`).
+    {
+        let chat = chat_id.clone();
+        Effect::new(move |_| {
+            if let Some(t) = thread.get() {
+                ops::check_thread(c, chat.clone(), ts, &t);
+            }
+        });
+    }
     let mentions_me = {
         let (me_id, me_name) = (me_id.clone(), me_name.clone());
         Memo::new(move |_| {

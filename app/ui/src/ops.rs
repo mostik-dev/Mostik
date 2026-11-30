@@ -10,6 +10,7 @@ mod people;
 mod session;
 mod sidebar;
 mod snapshot;
+mod thread_check;
 mod threads;
 
 use leptos::prelude::*;
@@ -35,6 +36,7 @@ pub use people::{expire_presence, message_user, open_profile, refresh_me, refres
 pub use session::{apply_boot, install_update, sign_out, subscribe};
 pub use sidebar::{change_folders, hide_chat, is_starred, keep_in_sidebar, set_notify_level, toggle_star};
 pub use snapshot::add_channel;
+pub use thread_check::check_thread;
 // Only the demo (`app::show_demo`) loads the followed threads from outside.
 #[cfg(feature = "demo")]
 pub use threads::load_threads;

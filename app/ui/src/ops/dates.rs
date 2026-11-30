@@ -111,8 +111,10 @@ fn place_for(c: Ctx, id: &ChatId, from: Option<Timestamp>, to: Option<Timestamp>
 /// Jumps the feed of chat `id` to the day starting at `from` (a local midnight), or to the very
 /// beginning of the chat with `None`.
 pub fn jump_to_date(c: Ctx, id: ChatId, from: Option<Timestamp>) {
-    if c.detached.with_untracked(|d| d.as_ref().is_some_and(|d| d.chat != id)) {
-        leave_stretch(c);
+    if c.detached.with_untracked(|d| d.as_ref().is_some_and(|d| d.chat != id))
+        && let Some(chat) = leave_stretch(c)
+    {
+        close_gone(c, &chat);
     }
     let token = begin(c);
     let place = |c: Ctx, to| c.place.set(Some((id.clone(), place_for(c, &id, from, to))));
@@ -122,7 +124,8 @@ pub fn jump_to_date(c: Ctx, id: ChatId, from: Option<Timestamp>) {
     if !c.live || (in_latest && history_loaded(&id)) {
         let left = leave_stretch(c);
         place(c, None);
-        if left {
+        if let Some(chat) = left {
+            close_gone(c, &chat);
             read_in_sight(c);
         }
         return;
@@ -220,22 +223,30 @@ fn open_at(c: Ctx, id: &ChatId, after: Timestamp, page: bridge::HistoryPage) -> 
                 e.insert(id.clone());
             });
         }
-        if left {
+        if left.is_some() {
+            close_gone(c, id);
             read_in_sight(c);
         }
         return None;
     }
-    match stretch_of(c, id) {
+    let replaced = match stretch_of(c, id) {
         // Another stretch in its place.
-        Some(_) => drop_before(c, id, start),
+        Some(_) => {
+            drop_before(c, id, start);
+            true
+        }
         None => {
             let whole = c.exhausted.with_untracked(|e| e.contains(id));
             LATEST.with_borrow_mut(|l| *l = Some((id.clone(), cursor(id), whole)));
+            false
         }
-    }
+    };
     // An older page on its way belongs to the latest part.
     stop_older(c, id);
     add_page(c, page.users, page.messages);
+    if replaced {
+        close_gone(c, id);
+    }
     set_cursor(id, oldest);
     c.exhausted.update(|e| {
         if earlier {
@@ -259,12 +270,33 @@ fn drop_before(c: Ctx, id: &ChatId, start: Option<Timestamp>) {
     });
 }
 
-/// Closes the stretch open, if any: the feed goes back to the latest messages as they were
-/// loaded. Returns whether there was one.
-fn leave_stretch(c: Ctx) -> bool {
-    let Some(Detached { chat, .. }) = c.detached.get_untracked() else {
-        return false;
+/// Once the feed of chat `id` has lost messages to a stretch closed or replaced: the thread of one
+/// no longer there, and its editor, close with it. The pane would stay empty with its reply
+/// field, sending to a thread out of sight. What was typed stays in the drafts.
+fn close_gone(c: Ctx, id: &ChatId) {
+    let there = |ts: Timestamp| {
+        c.snap.with_untracked(|s| {
+            s.messages
+                .iter()
+                .any(|m| &m.chat_id == id && m.ts == ts && m.thread_parent.is_none())
+        })
     };
+    if c.current.with_untracked(|cur| cur == id) && c.thread.get_untracked().is_some_and(|parent| !there(parent)) {
+        c.thread.set(None);
+    }
+    let edit_gone = c.editing.with_untracked(|e| {
+        e.as_ref()
+            .is_some_and(|m| &m.chat_id == id && m.thread_parent.is_none() && !there(m.ts))
+    });
+    if edit_gone {
+        c.editing.set(None);
+    }
+}
+
+/// Closes the stretch open, if any: the feed goes back to the latest messages as they were
+/// loaded. Returns its chat, which [`close_gone`] is for once the feed is complete.
+fn leave_stretch(c: Ctx) -> Option<ChatId> {
+    let Detached { chat, .. } = c.detached.get_untracked()?;
     cancel(c);
     let (start, whole) = latest_part(c, &chat);
     LATEST.with_borrow_mut(|l| *l = None);
@@ -279,18 +311,21 @@ fn leave_stretch(c: Ctx) -> bool {
         }
     });
     c.detached.set(None);
-    true
+    Some(chat)
 }
 
 /// Leaving the chat or jumping to a message: a jump on its way is dropped and the stretch, if
 /// any, closed.
 pub(super) fn end_jump(c: Ctx) {
     cancel(c);
-    leave_stretch(c);
+    if let Some(chat) = leave_stretch(c) {
+        close_gone(c, &chat);
+    }
 }
 
 /// The history of chat `id` has been replaced with its latest page: a stretch open in it is gone
-/// with nothing to put back. Returns whether there was one. Its newer pages stop, but a jump on its
+/// with nothing to put back, and so are a thread and an edit of its messages. Returns whether
+/// there was one. Its newer pages stop, but a jump on its
 /// way goes on from the new latest page: it may be the jump that asked for that page, after a
 /// reconnection.
 pub(super) fn forget_stretch(c: Ctx, id: &ChatId) -> bool {
@@ -300,6 +335,7 @@ pub(super) fn forget_stretch(c: Ctx, id: &ChatId) -> bool {
     stop_newer(c);
     LATEST.with_borrow_mut(|l| *l = None);
     c.detached.set(None);
+    close_gone(c, id);
     true
 }
 
@@ -309,6 +345,7 @@ pub fn jump_to_recent(c: Ctx) {
         return;
     };
     leave_stretch(c);
+    close_gone(c, &chat);
     c.place.set(Some((chat, ListPlace::Bottom)));
     read_in_sight(c);
 }

@@ -271,12 +271,20 @@ fn attachments(plain: &Value) -> Vec<Attachment> {
 /// sticker (`Sticker {Id, SetId}`).
 fn media(plain: &Value) -> Option<Media> {
     if let Some(sticker) = plain.get("Sticker") {
-        return Some(Media::Sticker(Sticker {
-            id: s(sticker, &["Id"])?.to_owned(),
-            set_id: s(sticker, &["SetId"]).unwrap_or_default().to_owned(),
-        }));
+        return Some(sticker_of(sticker).unwrap_or(Media::Unsupported));
     }
     let voice = plain.get("Voice")?;
+    Some(voice_of(voice).unwrap_or(Media::Unsupported))
+}
+
+fn sticker_of(sticker: &Value) -> Option<Media> {
+    Some(Media::Sticker(Sticker {
+        id: s(sticker, &["Id"])?.to_owned(),
+        set_id: s(sticker, &["SetId"]).unwrap_or_default().to_owned(),
+    }))
+}
+
+fn voice_of(voice: &Value) -> Option<Media> {
     let info = voice.get("FileInfo")?;
     let file_id = s(info, &["Id2"]).or_else(|| s(info, &["Id"]))?.to_owned();
     Some(Media::Voice(Voice {
@@ -286,6 +294,24 @@ fn media(plain: &Value) -> Option<Media> {
         text: s(voice, &["Text"]).unwrap_or_default().trim().to_owned(),
         recognized: voice.get("WasRecognized").and_then(Value::as_bool).unwrap_or(false),
     }))
+}
+
+/// Whether a `Plain` is of a kind Mostik does not show yet: not a text, a picture, a file, a
+/// sticker or a voice message, but something of its own (a poll), also when it answers another
+/// message. A forward without a comment has nothing of its own beyond these keys and is not one.
+fn unknown_kind(plain: &Value) -> bool {
+    const KNOWN: [&str; 6] = ["Text", "Gallery", "Image", "MiscFile", "Sticker", "Voice"];
+    const OF_ANY: [&str; 6] = [
+        "ChatId",
+        "PayloadId",
+        "Timestamp",
+        "IsImportant",
+        "MentionedUserIds",
+        "ForwardedMessageStyles",
+    ];
+    plain.as_object().is_some_and(|o| {
+        !o.keys().any(|k| KNOWN.contains(&k.as_str())) && o.keys().any(|k| !OF_ANY.contains(&k.as_str()))
+    })
 }
 
 /// The most loudness levels a voice message keeps: enough bars for ten minutes.
@@ -310,15 +336,12 @@ fn plain_text(plain: &Value) -> String {
     if plain.get("Gallery").is_some() || plain.get("Image").is_some() || plain.get("MiscFile").is_some() {
         return String::new();
     }
-    // Shown as a picture (see `media`).
-    if plain.get("Sticker").is_some() {
+    // Shown as a picture or a player with its text (see `media`); one that cannot be read, as a
+    // kind not supported.
+    if !matches!(media(plain), None | Some(Media::Unsupported)) {
         return String::new();
     }
-    // Shown as a player with its text (see `media`).
-    if plain.get("Voice").is_some() {
-        return String::new();
-    }
-    "Message (this type is not supported yet)".to_owned()
+    mostik_core::UNSUPPORTED_TEXT.to_owned()
 }
 
 fn user_from(v: &Value) -> Option<User> {
@@ -363,6 +386,13 @@ fn parse_server_message(sm: &Value, chat_hint: Option<&str>, me: Option<&UserId>
         None => (ChatId(chat.to_owned()), None),
     };
     let forwarded = forwarded(sm);
+    // A kind not known is kept from editing; a forward without a comment is not one, unless it
+    // has nothing at all (then it is not a forward either).
+    let media = media(plain).or_else(|| {
+        (unknown_kind(plain) || (forwarded.is_empty() && plain_text(plain) == mostik_core::UNSUPPORTED_TEXT))
+            .then_some(Media::Unsupported)
+    });
+    let unsupported = media == Some(Media::Unsupported);
     if (is_deletion(plain) && forwarded.is_empty()) || info.get("Deleted").and_then(Value::as_bool) == Some(true) {
         return Parsed::Deleted {
             chat_id,
@@ -383,7 +413,11 @@ fn parse_server_message(sm: &Value, chat_hint: Option<&str>, me: Option<&UserId>
         author: UserId(s(info, &["From", "Guid"]).unwrap_or_default().to_owned()),
         // A forward without a comment has no text of its own (not "this type is not supported");
         // a reply's text is its `Text`, or the caption of the pictures it carries.
-        text: if forwarded.is_empty() || plain.get("Text").is_some() || s(plain, &["Gallery", "Text"]).is_some() {
+        text: if forwarded.is_empty()
+            || unsupported
+            || plain.get("Text").is_some()
+            || s(plain, &["Gallery", "Text"]).is_some()
+        {
             plain_text(plain)
         } else {
             String::new()
@@ -398,7 +432,7 @@ fn parse_server_message(sm: &Value, chat_hint: Option<&str>, me: Option<&UserId>
         forwarded,
         call: None,
         system: None,
-        media: media(plain),
+        media,
         reads: reads(sm),
     }))
 }
@@ -2416,6 +2450,41 @@ mod tests {
                 set_id: "pack".into(),
             }))
         );
+    }
+
+    /// A voice message that cannot be read, or a kind not known (a poll), shows as not supported,
+    /// which also keeps it from being edited into text.
+    #[test]
+    fn unreadable_and_unknown_kinds_are_not_supported() {
+        let quoted = json!([{"Payload": {"ChatId": "c", "Text": {"MessageText": "q"}},
+            "ServerMessageInfo": {"Timestamp": 3, "From": {"Guid": "u"}}}]);
+        for (plain, answers) in [
+            (json!({"ChatId": "c", "Voice": {"Duration": 1000}}), false),
+            (json!({"ChatId": "c", "Poll": {"Title": "?"}}), false),
+            // A poll answering a message is still a poll.
+            (json!({"ChatId": "c", "Poll": {"Title": "?"}}), true),
+        ] {
+            let mut v = json!({"ClientMessage": {"Plain": plain},
+                "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 1, "From": {"Guid": "u"}}});
+            if answers {
+                v["ForwardedMessages"] = quoted.clone();
+            }
+            let Some(LiveEvent::Upsert { message, .. }) = from_push(&v, None) else {
+                panic!("not a message")
+            };
+            assert_eq!(message.text, mostik_core::UNSUPPORTED_TEXT);
+            assert!(!message.editable());
+        }
+        // A forward without a comment is a forward, not a kind unknown.
+        let v = json!({"ClientMessage": {"Plain": {"ChatId": "c", "PayloadId": "p"}},
+            "ForwardedMessages": quoted,
+            "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 1, "From": {"Guid": "u"}}});
+        let Some(LiveEvent::Upsert { message, .. }) = from_push(&v, None) else {
+            panic!("not a message")
+        };
+        assert_eq!(message.text, "");
+        assert_eq!(message.media, None);
+        assert_eq!(message.forwarded.len(), 1);
     }
 
     /// "Without sound" from another client: the members get a notification with no sound; the

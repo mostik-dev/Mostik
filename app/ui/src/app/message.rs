@@ -529,6 +529,8 @@ fn MediaView(media: Media) -> impl IntoView {
     match media {
         Media::Voice(v) => view! { <super::voice::VoiceCard voice=v/> }.into_any(),
         Media::Sticker(s) => view! { <StickerView sticker=s/> }.into_any(),
+        // Its text says so.
+        Media::Unsupported => ().into_any(),
     }
 }
 
@@ -552,6 +554,7 @@ fn media_line(media: &Media) -> String {
     match media {
         Media::Voice(v) => super::voice::voice_line(v),
         Media::Sticker(_) => tr().sticker.to_owned(),
+        Media::Unsupported => mostik_core::UNSUPPORTED_TEXT.to_owned(),
     }
 }
 

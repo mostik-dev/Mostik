@@ -349,18 +349,21 @@ pub fn App() -> impl IntoView {
         );
     });
 
-    // Errors are shown as a toast for 6 seconds.
-    Effect::new(move |_| {
-        if c.error.get().is_some() {
-            set_timeout(move || c.error.set(None), Duration::from_secs(6));
-        }
-    });
-
-    Effect::new(move |_| {
-        if c.notice.get().is_some() {
-            set_timeout(move || c.notice.set(None), Duration::from_secs(5));
-        }
-    });
+    // Errors are shown as a toast for 6 seconds, notices for 5, each counted from when it came: the
+    // timer of an earlier toast is cleared, or it would take a new one away early.
+    let toast_timer = move |toast: RwSignal<Option<String>>, shown: Duration| {
+        Effect::new(move |earlier: Option<Option<TimeoutHandle>>| {
+            if let Some(Some(timer)) = earlier {
+                timer.clear();
+            }
+            toast
+                .with(Option::is_some)
+                .then(|| set_timeout_with_handle(move || toast.set(None), shown).ok())
+                .flatten()
+        });
+    };
+    toast_timer(c.error, Duration::from_secs(6));
+    toast_timer(c.notice, Duration::from_secs(5));
 
     // Dragging the sidebar and thread borders.
     let drag_to = move |x: f64| {

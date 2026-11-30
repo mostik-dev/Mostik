@@ -73,6 +73,8 @@ pub struct Ctx {
     pub notice: RwSignal<Option<String>>,
     /// Download cards at the bottom right, oldest first (see `downloads.rs`).
     pub downloads: RwSignal<Vec<super::downloads::Download>>,
+    /// Changes as a message field comes or goes: the download cards stand above the fields.
+    pub fields: RwSignal<u32>,
     /// The image viewer, when open: the pictures it pages through and the one shown.
     pub lightbox: RwSignal<Option<super::viewer::Gallery>>,
     pub me_menu: RwSignal<bool>,

@@ -119,6 +119,7 @@ pub fn App() -> impl IntoView {
         error: RwSignal::new(None),
         notice: RwSignal::new(None),
         downloads: RwSignal::new(Vec::new()),
+        fields: RwSignal::new(0),
         lightbox: RwSignal::new(None),
         me_menu: RwSignal::new(false),
         org,

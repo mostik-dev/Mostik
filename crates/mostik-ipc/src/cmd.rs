@@ -187,6 +187,22 @@ pub struct FileArgs {
     pub name: String,
 }
 
+/// An attachment to save, and the number the UI gives this download: [`CancelDownload`] and the
+/// progress name it, so a download stopped and started again is never taken for the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveArgs {
+    pub file_id: String,
+    pub name: String,
+    pub download: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadArgs {
+    pub download: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UrlArgs {
@@ -251,6 +267,10 @@ pub const FILE_REFUSED: &str = "Telemost refused the file";
 /// How sending or editing a message fails when Telemost refuses its text as too big
 /// (`message too big`). The UI shows it in its own words.
 pub const MESSAGE_TOO_LONG: &str = "the message is too long";
+
+/// [`SaveFile`] refused: [`crate::SAVES_AT_ONCE`] downloads are going on. The UI says to wait,
+/// rather than show a failed download.
+pub const DOWNLOADS_BUSY: &str = "several files are downloading already";
 
 /// One file of a sending going on: [`CancelUpload`] stops its upload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,9 +610,12 @@ commands! {
     // Files.
     /// Downloads an attachment to "Downloads" and returns its path; how far it has got comes as
     /// `mostik://download`. A file saved before and still there is not downloaded again.
-    SaveFile = "save_file", FileArgs => String;
+    SaveFile = "save_file", SaveArgs => String;
     /// Shows an attachment [`SaveFile`] saved in the file manager.
     ShowSavedFile = "show_saved_file", FileArgs => ();
+    /// Stops a [`SaveFile`] by its download number, also one that has not begun yet; what it has
+    /// written is removed.
+    CancelDownload = "cancel_download", DownloadArgs => ();
     OpenYandexId = "open_yandex_id", () => ();
     OpenUrl = "open_url", UrlArgs => ();
     PickFiles = "pick_files", () => Vec<PendingFile>;

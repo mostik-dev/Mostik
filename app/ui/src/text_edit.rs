@@ -152,6 +152,8 @@ pub(crate) fn delete_shown(text: &str, start: u32, end: u32) -> Option<(String, 
     for (i, ch) in text.char_indices() {
         let gone = match spans.iter().find(|&&[open, _, _, end]| open <= i && i < end) {
             Some(&[_, inner, close, _]) if inner < close && from <= inner && close <= to => true,
+            // An empty span (a code block with nothing in it) goes when the range covers it.
+            Some(&[open, inner, close, end]) if inner == close && from <= open && end <= to => true,
             Some(&[_, inner, close, _]) if i < inner || i >= close => false,
             _ => from <= i && i < to,
         };
@@ -237,17 +239,55 @@ pub(crate) fn replace_shown(text: &str, start: u32, end: u32, data: &str) -> Opt
     if start == end {
         return insert_shown(text, start, data);
     }
-    // Text replaced in a caption or other formatted text stays in it: the browser puts it there.
-    let (from, to) = (utf16_to_byte(text, Some(start)), utf16_to_byte(text, Some(end)));
-    if marked_spans(text)
-        .iter()
-        .any(|&[_, inner, close, _]| from < close && inner < to)
-    {
+    let (mut from, to) = (utf16_to_byte(text, Some(start)), utf16_to_byte(text, Some(end)));
+    let spans = marked_spans(text);
+    // Text replaced inside one caption or other formatted text stays in it: the browser puts it
+    // there.
+    if spans.iter().any(|&[_, inner, close, _]| inner <= from && to <= close) {
         return None;
     }
-    let (rest, at) =
-        delete_shown(text, start, end).unwrap_or_else(|| (format!("{}{}", &text[..from], &text[to..]), start));
-    insert_shown(&rest, at, data)
+    // A range that starts on a span's closing marker (WebKit puts the caret before it at the end of
+    // the formatted text) starts after the span: the text replaced is not in it.
+    if let Some(&[_, _, _, past]) = spans
+        .iter()
+        .find(|&&[_, inner, close, past]| inner < close && close <= from && from < past)
+    {
+        from = past;
+        if from >= to {
+            return Some(splice(text, from, from, data));
+        }
+    }
+    // Within one span, with its own markers at an edge of the range (the caret just before the
+    // formatted word, or just after it): its visible text is replaced and the markers stay; with
+    // only a marker in the range, the text goes beside the span.
+    if let Some(&[open, inner, close, past]) = spans
+        .iter()
+        .find(|&&[open, inner, close, past]| inner < close && open <= from && to <= past)
+    {
+        let (a, b) = (from.max(inner), to.min(close));
+        if a < b {
+            return Some(splice(text, a, b, data));
+        }
+        let at = if from < inner { open } else { past };
+        return Some(splice(text, at, at, data));
+    }
+    // Over the markers of other spans the replacement is the field's own: the browser would take
+    // one marker of a pair and leave the other (`see [docs](url) now` with "see docs" typed over
+    // became `hi](url) now`). The markers go with what they mark, or stay whole, and the text goes
+    // in where the deleted text was. With no marker near, the browser does it.
+    let (rest, at) = delete_shown(text, utf16_len(&text[..from]), end)?;
+    Some(insert_shown(&rest, at, data).unwrap_or_else(|| {
+        let byte = utf16_to_byte(&rest, Some(at));
+        splice(&rest, byte, byte, data)
+    }))
+}
+
+/// `text` with bytes `a..b` replaced by `data`, and the caret after it in UTF-16 units.
+fn splice(text: &str, a: usize, b: usize, data: &str) -> (String, u32) {
+    (
+        format!("{}{data}{}", &text[..a], &text[b..]),
+        utf16_len(&text[..a]) + utf16_len(data),
+    )
 }
 
 /// What the link dialog edits: the link the selection is in, or the selected text to make a link of.
@@ -505,6 +545,63 @@ mod tests {
         assert_eq!(replace_shown("a **bc** d", 4, 6, "X"), None);
         // Away from markers the browser does it.
         assert_eq!(replace_shown("plain wrod here", 6, 10, "word"), None);
+        // Over a marker the field does it, the pair whole or gone: "see docs" selected, "hi" typed.
+        assert_eq!(
+            replace_shown("see [docs](https://x.ru) now", 0, 9, "hi"),
+            Some(("hi now".to_owned(), 2))
+        );
+        assert_eq!(replace_shown("a **bold** b", 0, 8, "hi"), Some(("hi b".to_owned(), 2)));
+        // Part of the caption with the text before it: the link keeps the rest of its caption.
+        assert_eq!(
+            replace_shown("see [docs](https://x.ru) now", 0, 7, "hi"),
+            Some(("hi[cs](https://x.ru) now".to_owned(), 2))
+        );
+        // A range with a span's own marker at its edge (the caret just before or after the
+        // formatted word): its visible text is replaced, the markers stay.
+        let link = "see [docs](https://x.ru) now";
+        assert_eq!(
+            replace_shown(link, 4, 7, "hi"),
+            Some(("see [hics](https://x.ru) now".to_owned(), 7))
+        );
+        assert_eq!(
+            replace_shown(link, 7, 24, "X"),
+            Some(("see [doX](https://x.ru) now".to_owned(), 8))
+        );
+        assert_eq!(
+            replace_shown(link, 24, 7, "X"),
+            Some(("see [doX](https://x.ru) now".to_owned(), 8))
+        );
+        assert_eq!(
+            replace_shown(link, 4, 9, "X"),
+            Some(("see [X](https://x.ru) now".to_owned(), 6))
+        );
+        assert_eq!(
+            replace_shown("a **bold** b", 2, 6, "X"),
+            Some(("a **Xld** b".to_owned(), 5))
+        );
+        assert_eq!(
+            replace_shown("[first](https://a.ru)[second](https://b.ru)", 21, 25, "X"),
+            Some(("[first](https://a.ru)[Xond](https://b.ru)".to_owned(), 23))
+        );
+        // A word right after bold text, its range from the bold's closing marker: outside it.
+        assert_eq!(
+            replace_shown("**b**wrod c", 3, 9, "word"),
+            Some(("**b**word c".to_owned(), 9))
+        );
+        assert_eq!(
+            replace_shown("a **bold**", 8, 10, "x"),
+            Some(("a **bold**x".to_owned(), 11))
+        );
+        // An empty code block covered by the range goes with it.
+        assert_eq!(replace_shown("a `````` b", 0, 10, "hi"), Some(("hi".to_owned(), 2)));
+        // Plain text that would read as a link once part of it is gone: the browser does it.
+        assert_eq!(replace_shown("[docs\nold](https://x.ru)", 5, 9, "\nnew"), None);
+        // From inside bold text past its end: the bold keeps what is left of it, and the text
+        // typed goes on from there, as it was started inside.
+        assert_eq!(
+            replace_shown("a **bold** b", 6, 11, "X"),
+            Some(("a **boX**b".to_owned(), 7))
+        );
         assert_eq!(replace_shown("a [bc](https://x.ru) d", 4, 4, "x"), None);
         assert_eq!(past_markers("a https://x.ru", 2, false), 2);
         assert_eq!(past_markers("a https://x.ru", 14, true), 14);

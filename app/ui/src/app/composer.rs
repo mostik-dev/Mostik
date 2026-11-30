@@ -240,6 +240,11 @@ pub(super) fn Composer(#[prop(optional)] thread: bool) -> impl IntoView {
 #[component]
 fn MessageField(thread: bool) -> impl IntoView {
     let c = ctx();
+    // The download cards measure the fields again once this one is on screen, and once it is gone.
+    Effect::new(move |_| c.fields.update(|n| *n = n.wrapping_add(1)));
+    on_cleanup(move || {
+        c.fields.try_update(|n| *n = n.wrapping_add(1));
+    });
     let (draft, set_draft) = signal(String::new());
     let sending = RwSignal::new(false);
     // The field a plugin command typed in it is running for: that field waits for it, not the

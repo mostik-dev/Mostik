@@ -32,6 +32,7 @@ permissions = [
   "allow-forget-file",
   "allow-send-files",
   "allow-cancel-upload",
+  "allow-cancel-download",
   "allow-play-voice",
   "allow-stop-voice",
   "allow-user-profile",

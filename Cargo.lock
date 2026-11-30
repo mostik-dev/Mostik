@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "mostik-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "mostik-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "emojis",
  "serde",
@@ -3113,7 +3113,7 @@ dependencies = [
 
 [[package]]
 name = "mostik-ipc"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "mostik-core",
  "mostik-plugin-api",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "mostik-plugin-api"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3139,7 +3139,7 @@ dependencies = [
 
 [[package]]
 name = "mostik-plugin-host"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "idna",
@@ -3156,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "mostik-ui"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "console_error_panic_hook",
  "emojis",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "mostik-yandex"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytes",
  "cookie",

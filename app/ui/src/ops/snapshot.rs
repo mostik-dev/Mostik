@@ -285,6 +285,7 @@ pub fn remove(c: Ctx, chat: &ChatId, ts: Timestamp, thread_parent: Option<Timest
         parent = parent.or_else(|| removed.as_ref().and_then(|m| m.thread_parent));
         match parent {
             Some(parent) => {
+                super::thread_check::forget(chat, parent);
                 let participants = s.thread_participants(chat, parent);
                 if let Some(p) = s.messages.iter_mut().find(|x| &x.chat_id == chat && x.ts == parent)
                     && let Some(t) = p.thread.as_mut()

@@ -33,7 +33,7 @@ pub const CALL_EVENT: &str = "mostik://call";
 pub const ACTION_EVENT: &str = "mostik://call-action";
 
 /// Refusal to open a second call while one is open.
-pub const BUSY: &str = "another call is already open, leave it first";
+pub const BUSY: &str = mostik_ipc::cmd::CALL_BUSY;
 
 /// Hosts of the Telemost meeting pages.
 const MEETING_HOSTS: [&str; 2] = ["telemost.360.yandex.ru", "telemost.yandex.ru"];

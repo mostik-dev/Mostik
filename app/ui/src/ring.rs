@@ -16,14 +16,25 @@ pub fn RingDialog(
     /// The ringing call; the caller's name and photo may arrive a moment later.
     ring: RwSignal<Option<bridge::Ring>>,
 ) -> impl IntoView {
+    let c = expect_context::<crate::app::Ctx>();
     let busy = RwSignal::new(false);
+    // Why "Accept" failed (another call is open): the call goes on ringing, to be declined or
+    // answered once that one is left.
+    let failed = RwSignal::new(None::<String>);
     let answer = move |accept: bool| {
         busy.set(true);
+        failed.set(None);
         spawn_local(async move {
             if let Err(e) = bridge::answer_ring(accept).await {
                 leptos::logging::warn!("answer_ring: {e}");
-                busy.try_set(false);
+                // The call window failed to start after the ringing stopped: the dialog is gone,
+                // the reason goes to a toast.
+                if failed.try_set(Some(crate::ops::in_own_words(&e))).is_some() && accept {
+                    crate::ops::failed(c, tr().err_call, e);
+                }
             }
+            // Another call may ring in this dialog by now: its buttons work.
+            busy.try_set(false);
         });
     };
     view! {
@@ -41,6 +52,7 @@ pub fn RingDialog(
                     </div>
                 </div>
             })}
+            {move || failed.get().map(|why| view! { <p class="ring-error" role="alert">{why}</p> })}
             <div class="ring-actions">
                 <button class="ring-btn decline" disabled=move || busy.get() on:click=move |_| answer(false)>
                     <Icon icon=I::PhoneOff size=18/><span>{tr().ring_decline}</span>

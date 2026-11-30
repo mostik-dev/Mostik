@@ -23,6 +23,13 @@ thread_local! {
     static LEFT: std::cell::RefCell<std::collections::HashMap<(ChatId, Timestamp), u64>> = Default::default();
     /// Loads of the followed-thread list started ([`load_threads`]).
     static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The thread opening again at start, not by the user: read only as its chat would be.
+    static RESTORED: std::cell::RefCell<Option<(ChatId, Timestamp)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The thread of message `parent` in chat `chat` opens again at start, or none any more.
+pub(super) fn set_restored(thread: Option<(ChatId, Timestamp)>) {
+    RESTORED.set(thread);
 }
 
 /// How many threads [`LEFT`] remembers; then it starts afresh.
@@ -70,24 +77,47 @@ pub fn open_thread(c: Ctx, parent: Timestamp) {
     if !c.live {
         return read_thread(c, id, parent);
     }
-    load_thread(c, id, parent);
+    let restored = RESTORED.with_borrow_mut(|r| r.take_if(|(chat, ts)| *chat == id && *ts == parent).is_some());
+    load_thread(c, id, parent, !restored);
 }
 
-/// Loads the replies of the open thread of message `parent` in chat `id` and marks it read.
-pub(super) fn load_thread(c: Ctx, id: ChatId, parent: Timestamp) {
+/// Loads the replies of the open thread of message `parent` in chat `id` and marks it read: at
+/// once if the user has opened it, else as the chat would be.
+pub(super) fn load_thread(c: Ctx, id: ChatId, parent: Timestamp, by_user: bool) {
+    // The replies there when the page is asked for: what changed or came meanwhile stays.
+    let had: std::collections::HashMap<Timestamp, Message> = c.snap.with_untracked(|s| {
+        s.messages
+            .iter()
+            .filter(|m| m.chat_id == id && m.thread_parent == Some(parent))
+            .map(|m| (m.ts, m.clone()))
+            .collect()
+    });
+    let mark = super::chats::reactions_mark();
     spawn_local(async move {
         match bridge::history(&id.0, Page::Latest, Some(parent), None).await {
             Ok(page) => {
-                let last = page.messages.iter().max_by_key(|m| m.ts).map(|m| (m.ts, m.seq_no));
-                // A thread that fits in one page gives the exact reply count, without the
-                // deleted replies Telemost's count still has.
-                let exact = (!page.more).then_some(page.messages.len() as u32);
+                let deleted = c.deleted.get_untracked();
+                let mut last = None;
                 let mut summary = None;
                 c.snap.update(|s| {
                     learn_users(s, page.users);
-                    s.messages
-                        .retain(|m| !(m.chat_id == id && m.thread_parent == Some(parent)));
-                    s.messages.extend(page.messages);
+                    let now: Vec<Message> = s
+                        .messages
+                        .extract_if(.., |m| m.chat_id == id && m.thread_parent == Some(parent))
+                        .collect();
+                    let replies = super::chats::merge_page(
+                        page.messages,
+                        page.newest,
+                        now,
+                        &had,
+                        &deleted,
+                        &super::chats::reacted_since(mark),
+                    );
+                    last = replies.iter().max_by_key(|m| m.ts).map(|m| (m.ts, m.seq_no));
+                    // A thread that fits in one page gives the exact reply count, without the
+                    // deleted replies Telemost's count still has; with those that came since.
+                    let exact = (!page.more).then_some(replies.len() as u32);
+                    s.messages.extend(replies);
                     let participants = s.thread_participants(&id, parent);
                     if let Some(p) = s.messages.iter_mut().find(|m| m.chat_id == id && m.ts == parent)
                         && let Some(t) = p.thread.as_mut()
@@ -101,7 +131,9 @@ pub(super) fn load_thread(c: Ctx, id: ChatId, parent: Timestamp) {
                         summary = Some(t.clone());
                     }
                 });
-                // The open thread is read, as in Slack.
+                // The open thread is read, as in Slack. One opened again at start or loaded again
+                // after a reconnection, as the chat: with the window in sight and the setting on,
+                // else when it comes into sight.
                 let mut unread = false;
                 c.threads.update(|list| {
                     if let Some(t) = list
@@ -117,7 +149,7 @@ pub(super) fn load_thread(c: Ctx, id: ChatId, parent: Timestamp) {
                         unread = t.unread > 0;
                     }
                 });
-                if unread {
+                if unread && (by_user || (c.settings.with_untracked(|s| s.mark_read_on_open) && in_sight())) {
                     read_thread(c, id, parent);
                 }
             }
@@ -302,13 +334,20 @@ pub fn open_followed_thread(c: Ctx, parent: Message) {
         }
     });
     c.editing.set(None);
+    // A date open in another chat closes, as leaving that chat from the sidebar closes it.
+    if c.detached
+        .with_untracked(|d| d.as_ref().is_some_and(|d| d.chat != parent.chat_id))
+    {
+        super::dates::end_jump(c);
+    }
     c.current.set(parent.chat_id.clone());
     open_thread(c, parent.ts);
-    if !c.live {
+    // The chat is current now: Home, DMs or Activity show it, so it needs its history too, unless
+    // it has it: the latest page again would drop the older pages loaded, and a date opened.
+    // Not marked read while the "Threads" page covers it.
+    if !c.live || super::chats::history_loaded(&parent.chat_id) {
         return;
     }
-    // The chat is current now: Home, DMs or Activity show it, so it needs its history too.
-    // Not marked read while the "Threads" page covers it.
     spawn_local(async move {
         load_latest(c, &parent.chat_id).await;
         c.snap.update(|s| {

@@ -273,6 +273,8 @@ pub struct AppState {
     known_files: StdMutex<files::KnownFiles>,
     /// How many attachments are being saved now.
     saving: AtomicUsize,
+    /// The saves going on, to stop them.
+    saves: StdMutex<files::Saves>,
     /// The uploads of the sendings going on.
     uploads: StdMutex<files::Uploads>,
     live: Mutex<Option<Arc<Live>>>,

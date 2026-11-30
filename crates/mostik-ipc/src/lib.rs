@@ -138,12 +138,15 @@ pub struct UploadProgress {
     pub total: u64,
 }
 
+/// How many attachments [`cmd::SaveFile`] saves at the same time; one more is refused until one of
+/// them ends.
+pub const SAVES_AT_ONCE: usize = 4;
+
 /// How much of an attachment [`cmd::SaveFile`] has written so far (`mostik://download`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadProgress {
-    pub file_id: String,
-    /// The attachment's name: one file may be saved under several.
-    pub name: String,
+    /// The number the UI gave the download ([`cmd::SaveArgs`]).
+    pub download: u64,
     pub got: u64,
 }
 

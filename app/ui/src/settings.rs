@@ -72,6 +72,8 @@ pub struct Settings {
     pub sound: String,
     pub inline_media: bool,
     pub clock24: bool,
+    /// The calendar's weeks begin on Sunday instead of Monday.
+    pub week_from_sunday: bool,
     pub mark_read_on_open: bool,
     /// Show who read the user's own messages; the read markers Mostik sends do not depend on it.
     pub show_read_receipts: bool,
@@ -152,6 +154,7 @@ impl Default for Settings {
             sound: "marimba".to_owned(),
             inline_media: true,
             clock24: true,
+            week_from_sunday: false,
             mark_read_on_open: true,
             show_read_receipts: true,
             enter_sends: true,

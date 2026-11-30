@@ -51,6 +51,7 @@
 .status-presets { display: flex; flex-direction: column; }
 .status-preset { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }
 .status-preset:hover { background: var(--bg-hover); }
+.preset-clear { color: var(--text-muted); }
 .preset-emoji { font-size: 18px; width: 22px; text-align: center; }
 
 /* Status in the rail, as in Slack: an emoji badge above the avatar, together one capsule. */

@@ -78,6 +78,8 @@ pub fn handle_event(c: Ctx, ev: LiveEvent) {
             users,
             ..
         } => {
+            // Noted even for a message not loaded: it may come by push before its page.
+            super::chats::note_reactions(&chat_id, ts, &reactions);
             let mut loaded = false;
             c.snap.update(|s| {
                 learn_users(s, users);

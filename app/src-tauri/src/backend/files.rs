@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mostik_core::{ChatId, Message, Timestamp, UserId};
-use mostik_ipc::cmd::{self, Args, FileArgs, Out, PathArgs, SendFilesArgs, UploadFileArgs, UrlArgs};
+use mostik_ipc::cmd::{
+    self, Args, DownloadArgs, FileArgs, Out, PathArgs, SaveArgs, SendFilesArgs, UploadFileArgs, UrlArgs,
+};
 use mostik_yandex::convert::{self, LiveEvent};
 use mostik_yandex::diag::id_pattern;
 use mostik_yandex::web::{DiskFile, WebClient, WebError, percent_decode};
@@ -33,8 +35,7 @@ const SERVED_FILE_LIMIT: u64 = 50 * 1024 * 1024;
 /// The largest attachment saved to "Downloads".
 const SAVED_FILE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
-/// How many attachments are saved at the same time; one more is refused until one of them ends.
-const SAVES_AT_ONCE: usize = 4;
+use mostik_ipc::SAVES_AT_ONCE;
 
 /// The attachments of the messages the UI got, by file id: their names and sizes as the messages
 /// give them. Only these are saved, under these names: a script in the window cannot have any
@@ -223,6 +224,51 @@ impl SavedFiles {
 pub(super) fn note_files<'a>(state: &AppState, me: &UserId, messages: impl IntoIterator<Item = &'a Message>) {
     if let Ok(mut known) = state.known_files.lock() {
         known.note(me, messages);
+    }
+}
+
+/// The saves going on that [`cancel_download`] can stop, by the number the UI gave each, and the
+/// numbers stopped before their save began (a cancel may come before the save it stops).
+#[derive(Default)]
+pub(super) struct Saves {
+    going: std::collections::HashMap<u64, tokio::sync::oneshot::Sender<()>>,
+    stopped_early: std::collections::VecDeque<u64>,
+}
+
+/// How many stops of saves not begun are kept: one whose save never comes is forgotten in time.
+const EARLY_STOPS_KEPT: usize = 64;
+
+impl Saves {
+    /// Save `download` begins: what tells it to stop, already told if it was stopped before.
+    fn start(&mut self, download: u64) -> tokio::sync::oneshot::Receiver<()> {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        if let Some(i) = self.stopped_early.iter().position(|&n| n == download) {
+            self.stopped_early.remove(i);
+            let _ = stop.send(());
+        } else {
+            self.going.insert(download, stop);
+        }
+        stopped
+    }
+
+    /// Save `download` has ended.
+    fn end(&mut self, download: u64) {
+        self.going.remove(&download);
+    }
+
+    /// Tells save `download` to stop; one that has not begun stops as it begins.
+    fn stop(&mut self, download: u64) {
+        match self.going.remove(&download) {
+            Some(stop) => {
+                let _ = stop.send(());
+            }
+            None => {
+                if self.stopped_early.len() >= EARLY_STOPS_KEPT {
+                    self.stopped_early.pop_front();
+                }
+                self.stopped_early.push_back(download);
+            }
+        }
     }
 }
 
@@ -423,13 +469,38 @@ pub async fn save_file(
     state: tauri::State<'_, AppState>,
     args: Args<cmd::SaveFile>,
 ) -> Result<Out<cmd::SaveFile>, String> {
-    let FileArgs { file_id, name } = args;
+    let SaveArgs {
+        file_id,
+        name,
+        download,
+    } = args;
+    // Before anything else waits: a cancel coming meanwhile finds the save.
+    let mut stopped = match state.saves.lock() {
+        Ok(mut saves) => saves.start(download),
+        Err(_) => return Err("could not save the file".into()),
+    };
+    let saved = save_file_as(&app, &state, file_id, name, download, &mut stopped).await;
+    if let Ok(mut saves) = state.saves.lock() {
+        saves.end(download);
+    }
+    saved
+}
+
+/// [`save_file`] of download `download`, which `stopped` stops.
+async fn save_file_as(
+    app: &AppHandle,
+    state: &AppState,
+    file_id: String,
+    name: String,
+    download: u64,
+    stopped: &mut tokio::sync::oneshot::Receiver<()>,
+) -> Result<String, String> {
     if !mostik_yandex::web::valid_file_id(&file_id) {
         return Err("bad file identifier".into());
     }
     // Read before the connection: a sign-out taking it away has renewed the session first.
     let generation = state.session.current();
-    let live = live(&state).await?;
+    let live = live(state).await?;
     let rule = state
         .known_files
         .lock()
@@ -439,28 +510,25 @@ pub async fn save_file(
     let before = rule
         .saved
         .filter(|p| p.is_file())
-        .or_else(|| SavedFiles::load(&app).find(&live.me, &file_id, &name));
+        .or_else(|| SavedFiles::load(app).find(&live.me, &file_id, &name));
     let path = match before {
         Some(path) => path,
         None => {
-            let _saving = Saving::start(&state.saving).ok_or_else(|| {
-                text(
-                    &app,
-                    "Уже скачивается несколько файлов, дождитесь их",
-                    "Several files are downloading already, wait for them to finish",
-                )
-                .to_owned()
-            })?;
+            let _saving = Saving::start(&state.saving).ok_or(cmd::DOWNLOADS_BUSY)?;
+            // Stopped while it waited: nothing is written.
+            if stopped.try_recv().is_ok() {
+                return Err(STOPPED.into());
+            }
             let dir = app.path().download_dir().map_err(|e| e.to_string())?;
             let (path, file) = crate::downloads::create_new(&dir, &crate::downloads::safe_name(&name))
                 .await
                 .map_err(|e| format!("could not save the file: {e}"))?;
-            download_to(&app, &live, (&file_id, &name), file, &path, rule.limit).await?;
+            download_to(app, &live, (&file_id, download), file, &path, rule.limit, stopped).await?;
             crate::downloads::mark_from_internet(&path);
             if let Ok(mut known) = state.known_files.lock() {
                 known.saved(&file_id, &name, path.clone());
             }
-            remember_saved(&app, &state, generation, &live.me, &file_id, &name, path.clone());
+            remember_saved(app, state, generation, &live.me, &file_id, &name, path.clone());
             path
         }
     };
@@ -534,27 +602,28 @@ impl<W: tokio::io::AsyncWrite + Unpin, F: FnMut(u64) + Unpin> tokio::io::AsyncWr
     }
 }
 
-/// Writes an attachment into `file`, just created at `path`, as it arrives, up to `limit` bytes,
-/// telling the UI how far it has got ([`DOWNLOAD_EVENT`]); a failed download leaves no file behind.
+/// What a save stopped by [`cancel_download`] fails with.
+const STOPPED: &str = "the download was cancelled";
+
+/// Writes attachment `file_id` into `file`, just created at `path`, as it arrives, up to `limit`
+/// bytes, telling the UI how far download `download` has got ([`DOWNLOAD_EVENT`]), until `stopped`
+/// says to stop ([`cancel_download`]); a failed or stopped download leaves no file behind.
 async fn download_to(
     app: &AppHandle,
     live: &Live,
-    (file_id, name): (&str, &str),
+    (file_id, download): (&str, u64),
     file: tokio::fs::File,
     path: &std::path::Path,
     limit: u64,
+    stopped: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), String> {
     let mut reported: Option<std::time::Instant> = None;
     let report = {
-        let (app, file_id, name) = (app.clone(), file_id.to_owned(), name.to_owned());
+        let app = app.clone();
         move |got: u64| {
             if reported.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
                 reported = Some(std::time::Instant::now());
-                let event = mostik_ipc::DownloadProgress {
-                    file_id: file_id.clone(),
-                    name: name.clone(),
-                    got,
-                };
+                let event = mostik_ipc::DownloadProgress { download, got };
                 let _ = app.emit(DOWNLOAD_EVENT, event);
             }
         }
@@ -564,13 +633,25 @@ async fn download_to(
         got: 0,
         report,
     };
-    let downloaded = live.web.download(file_id, &mut out, limit).await;
+    let downloaded = tokio::select! {
+        done = live.web.download(file_id, &mut out, limit) => done.map_err(|e| e.to_string()),
+        Ok(()) = stopped => Err(STOPPED.to_owned()),
+    };
     drop(out);
     if let Err(e) = downloaded {
         let _ = tokio::fs::remove_file(path).await;
-        return Err(e.to_string());
+        return Err(e);
     }
     Ok(())
+}
+
+/// × on the card of a download going on: it stops, and the part saved goes.
+#[tauri::command]
+pub fn cancel_download(state: tauri::State<'_, AppState>, args: Args<cmd::CancelDownload>) -> Out<cmd::CancelDownload> {
+    let DownloadArgs { download } = args;
+    if let Ok(mut saves) = state.saves.lock() {
+        saves.stop(download);
+    }
 }
 
 /// "Edit" in your own profile: the name and photo are edited in Yandex ID.
@@ -599,7 +680,12 @@ pub async fn open_url(
             chat_id: None,
             label: text(&app, "Встреча в Телемосте", "Telemost meeting").to_owned(),
         };
-        return call::open(&app, &url, info, live.web.jar()).await;
+        let opened = call::open(&app, &url, info, live.web.jar()).await;
+        // The meeting rings for the user: joining it by its link answers it.
+        if opened.is_ok() {
+            crate::ring::accept(&app, &url);
+        }
+        return opened;
     }
     open_external(&url)
 }
@@ -1776,6 +1862,30 @@ mod tests {
         assert!(!m.any());
         m.saw(501);
         assert!(m.any());
+    }
+
+    #[test]
+    fn a_save_stops_by_its_number_even_before_it_begins() {
+        let mut saves = Saves::default();
+        // Stopped while it runs.
+        let mut first = saves.start(1);
+        assert!(first.try_recv().is_err());
+        saves.stop(1);
+        assert_eq!(first.try_recv(), Ok(()));
+        // Stopped before it begins: it begins stopped.
+        saves.stop(2);
+        let mut second = saves.start(2);
+        assert_eq!(second.try_recv(), Ok(()));
+        // A stop of another number, or of one ended, leaves a save alone.
+        let mut third = saves.start(3);
+        saves.end(1);
+        saves.stop(1);
+        assert!(third.try_recv().is_err());
+        // Stops of saves that never come are forgotten in time.
+        for n in 100..100 + EARLY_STOPS_KEPT as u64 + 5 {
+            saves.stop(n);
+        }
+        assert_eq!(saves.stopped_early.len(), EARLY_STOPS_KEPT);
     }
 
     #[test]

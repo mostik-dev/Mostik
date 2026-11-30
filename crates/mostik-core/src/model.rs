@@ -370,6 +370,9 @@ pub struct Message {
 pub enum Media {
     Voice(Voice),
     Sticker(Sticker),
+    /// A kind Mostik does not show yet (a poll and the like), or a voice message or sticker that
+    /// cannot be read: its text is [`UNSUPPORTED_TEXT`], and it is kept from being edited.
+    Unsupported,
 }
 
 impl Media {
@@ -377,7 +380,7 @@ impl Media {
     pub fn voice(&self) -> Option<&Voice> {
         match self {
             Self::Voice(v) => Some(v),
-            Self::Sticker(_) => None,
+            Self::Sticker(_) | Self::Unsupported => None,
         }
     }
 }
@@ -454,9 +457,10 @@ impl Message {
 
     /// Whether the user can edit the message's text: not a file other than a picture, which
     /// Telemost keeps without text (its caption goes as a message of its own, and a text added
-    /// in an edit is dropped).
+    /// in an edit is dropped); not a voice message, a sticker or a kind Mostik does not show yet
+    /// (a poll and the like): an edit sends text only and would put it in their place.
     pub fn editable(&self) -> bool {
-        !self.is_note() && !self.attachments.iter().any(|a| a.kind == AttachmentKind::File)
+        !self.is_note() && self.media.is_none() && !self.attachments.iter().any(|a| a.kind == AttachmentKind::File)
     }
 
     /// The message this one replies to, with the quoted fragment if there is one.
@@ -467,6 +471,9 @@ impl Message {
         }
     }
 }
+
+/// The text of a message of a kind Mostik does not show yet (a poll, a contact and the like).
+pub const UNSUPPORTED_TEXT: &str = "Message (this type is not supported yet)";
 
 /// A call in the chat started or ended, like Slack's huddle messages. `url` is the meeting link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1385,6 +1392,25 @@ mod tests {
         assert!(msg("u1", 1).editable());
         assert!(with(AttachmentKind::Image).editable());
         assert!(!with(AttachmentKind::File).editable());
+    }
+
+    /// An edit sends text only: a voice message, a sticker or a kind Mostik does not show would
+    /// become that text on the server.
+    #[test]
+    fn voice_stickers_and_unknown_kinds_are_not_editable() {
+        let mut sticker = msg("u1", 1);
+        sticker.media = Some(Media::Sticker(Sticker {
+            id: "s".into(),
+            set_id: String::new(),
+        }));
+        assert!(!sticker.editable());
+        let mut unknown = msg("u1", 2);
+        unknown.media = Some(Media::Unsupported);
+        assert!(!unknown.editable());
+        // Its text alone, typed by someone, is a text like any other.
+        let mut typed = msg("u1", 3);
+        typed.text = UNSUPPORTED_TEXT.to_owned();
+        assert!(typed.editable());
     }
 
     #[test]

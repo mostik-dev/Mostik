@@ -25,6 +25,15 @@ pub fn apply_boot(c: Ctx, boot: Result<bridge::Boot, String>) {
             }
             super::events::apply_held_roles(&mut snapshot.chats);
             forget_gone_chats(c, &snapshot);
+            // The chat open when Mostik closed, with its thread, if the user is still in it; else
+            // the first one. Read before anything opens: opening saves what is open.
+            // Not one the user hid with "×": opening it would bring it back to the sidebar.
+            let open = crate::opened::load_open().filter(|o| {
+                snapshot
+                    .chats
+                    .iter()
+                    .any(|ch| ch.id == o.chat && !c.hidden.with_untracked(|h| crate::hidden::hides(h, ch)))
+            });
             let first = snapshot.sections.iter().flat_map(|s| s.chats.first()).next().cloned();
             c.snap.set(*snapshot);
             c.phase.set(Phase::Ready);
@@ -32,8 +41,19 @@ pub fn apply_boot(c: Ctx, boot: Result<bridge::Boot, String>) {
             refresh_presence(c);
             load_threads(c);
             super::plugins::load_plugins(c);
-            if let Some(id) = first {
-                open_chat(c, id);
+            match open {
+                Some(crate::opened::Open { chat, thread }) => {
+                    crate::opened::set_restoring(thread.is_some());
+                    open_chat(c, chat.clone());
+                    if let Some(parent) = thread {
+                        reopen_thread(c, chat, parent);
+                    }
+                }
+                None => {
+                    if let Some(id) = first {
+                        open_chat(c, id);
+                    }
+                }
             }
         }
         Ok(bridge::Boot::NeedLogin { reason }) => c.phase.set(Phase::Login {
@@ -41,6 +61,60 @@ pub fn apply_boot(c: Ctx, boot: Result<bridge::Boot, String>) {
         }),
         Err(e) => c.phase.set(Phase::Login { reason: Some(e) }),
     }
+}
+
+/// The thread open when Mostik closed opens again once the chat's history is in: from the feed,
+/// or, with a parent older than the latest page, as from the "Threads" page, the parent asked for
+/// alone. Not if the user has gone elsewhere meanwhile. What is open is saved again after it.
+fn reopen_thread(c: Ctx, chat: ChatId, parent: Timestamp) {
+    spawn_local(async move {
+        if c.live {
+            // Joins the load `open_chat` started.
+            load_latest(c, &chat).await;
+        }
+        let still_here = {
+            let chat = chat.clone();
+            move || {
+                c.current.with_untracked(|cur| cur == &chat)
+                    && c.thread.with_untracked(Option::is_none)
+                    && c.profile.with_untracked(Option::is_none)
+                    && c.editing.with_untracked(Option::is_none)
+                    && !c.view.get_untracked().is_home_page()
+                    && c.phase.with_untracked(|p| *p == Phase::Ready)
+            }
+        };
+        let in_feed = c.snap.with_untracked(|s| {
+            s.messages
+                .iter()
+                .any(|m| m.chat_id == chat && m.ts == parent && m.thread_parent.is_none())
+        });
+        // A parent that could not be asked for (no connection) keeps the thread saved for the
+        // next start.
+        let mut failed = false;
+        let restored = Some((chat.clone(), parent));
+        if in_feed {
+            if still_here() {
+                super::threads::set_restored(restored);
+                super::threads::open_thread(c, parent);
+            }
+        } else if c.live {
+            match super::chats::pinned_message(c, &chat, parent).await {
+                Ok(Some(m)) if still_here() => {
+                    super::threads::set_restored(restored);
+                    super::threads::open_followed_thread(c, m);
+                }
+                Ok(_) => {}
+                Err(_) => failed = still_here(),
+            }
+        }
+        super::threads::set_restored(None);
+        crate::opened::set_restoring(false);
+        // Not while signing out: the keys are being cleared.
+        let (now, thread) = (c.current.get_untracked(), c.thread.get_untracked());
+        if !failed && !now.0.is_empty() && c.phase.with_untracked(|p| *p == Phase::Ready) {
+            crate::opened::save_open(&crate::opened::Open { chat: now, thread });
+        }
+    });
 }
 
 /// Drops what the sidebar keeps in `localStorage` (hidden and kept chats, the custom order) about chats
@@ -282,7 +356,7 @@ fn reconnected(c: Ctx, mut fresh: Snapshot) {
     let current = c.current.get_untracked();
     if !current.0.is_empty() {
         if let Some(parent) = c.thread.get_untracked() {
-            load_thread(c, current.clone(), parent);
+            load_thread(c, current.clone(), parent, false);
         }
         spawn_local(async move { load_latest(c, &current).await });
     }

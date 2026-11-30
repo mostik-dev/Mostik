@@ -110,7 +110,75 @@ fn seconds_until_tomorrow_morning() -> u64 {
     seconds_until_midnight() + 9 * 3600
 }
 
-/// "Update your status", as in Slack: emoji, text, presets and when to clear it.
+/// When a status clears, as the status dialog offers it. Kept by name for "Recent": the list of
+/// choices may change, and "Today" is a time that moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ClearAfter {
+    Min30,
+    Hour1,
+    Hours4,
+    Today,
+    /// Also what a choice this Mostik does not know reads as.
+    #[serde(other)]
+    Never,
+}
+
+impl ClearAfter {
+    /// The choices in the order the dialog lists them.
+    const ALL: [Self; 5] = [Self::Never, Self::Min30, Self::Hour1, Self::Hours4, Self::Today];
+
+    /// In how many seconds the status clears from now; 0 never.
+    fn seconds(self) -> u64 {
+        match self {
+            Self::Never => 0,
+            Self::Min30 => 30 * 60,
+            Self::Hour1 => 60 * 60,
+            Self::Hours4 => 4 * 60 * 60,
+            Self::Today => seconds_until_midnight(),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Never => tr().clear_never,
+            Self::Min30 => tr().clear_30m,
+            Self::Hour1 => tr().clear_1h,
+            Self::Hours4 => tr().clear_4h,
+            Self::Today => tr().clear_today,
+        }
+    }
+}
+
+/// A status the user set, for "Recent" in [`StatusDialog`], as in Slack, with when it was to clear.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct RecentStatus {
+    emoji: String,
+    text: String,
+    clear: ClearAfter,
+}
+
+const RECENT_KEY: &str = "mostik.status.recent";
+/// How many statuses "Recent" keeps.
+const RECENT_KEPT: usize = 5;
+
+/// The statuses set before, the latest first; an empty one or more than [`RECENT_KEPT`] from a
+/// damaged store are left out.
+fn recent_statuses() -> Vec<RecentStatus> {
+    let mut list: Vec<RecentStatus> = crate::storage::load(RECENT_KEY).unwrap_or_default();
+    list.retain(|s| !s.emoji.trim().is_empty() || !s.text.trim().is_empty());
+    list.truncate(RECENT_KEPT);
+    list
+}
+
+/// `status` goes first in "Recent", once, and the oldest beyond [`RECENT_KEPT`] go.
+fn remember_status(list: &mut Vec<RecentStatus>, status: RecentStatus) {
+    list.retain(|s| (&s.emoji, &s.text) != (&status.emoji, &status.text));
+    list.insert(0, status);
+    list.truncate(RECENT_KEPT);
+}
+
+/// "Update your status", as in Slack: emoji, text, recent statuses, presets and when to clear it.
 #[component]
 pub(super) fn StatusDialog() -> impl IntoView {
     let c = ctx();
@@ -120,26 +188,45 @@ pub(super) fn StatusDialog() -> impl IntoView {
         .with_untracked(|s| s.user(&s.me).map(|u| u.availability).unwrap_or_default());
     let emoji = RwSignal::new(current.as_ref().map(|s| s.emoji.clone()).unwrap_or_default());
     let text = RwSignal::new(current.as_ref().map(|s| s.text.clone()).unwrap_or_default());
-    let clear = RwSignal::new(0u64);
+    let clear = RwSignal::new(ClearAfter::Never);
     let close = move || c.status_dialog.set(false);
-    let save = move || {
-        let (e, t) = (emoji.get_untracked(), text.get_untracked());
-        let status = (!e.trim().is_empty() || !t.trim().is_empty()).then(|| CustomStatus {
-            emoji: e.trim().to_owned(),
-            text: t.trim().to_owned(),
-            in_meeting: false,
-        });
-        let d = clear.get_untracked();
-        ops::set_status(c, availability, status, (d > 0).then_some(d));
-        close();
+    let recent = recent_statuses();
+    let save = {
+        let current = current.clone();
+        move || {
+            let (e, t) = (emoji.get_untracked(), text.get_untracked());
+            let status = (!e.trim().is_empty() || !t.trim().is_empty()).then(|| CustomStatus {
+                emoji: e.trim().to_owned(),
+                text: t.trim().to_owned(),
+                in_meeting: false,
+            });
+            let when = clear.get_untracked();
+            // Kept for "Recent" next time, with when it was to clear; not the "In a meeting" that
+            // Telemost puts on during a call, which it also takes off.
+            let meeting = current.as_ref().is_some_and(|m| {
+                m.in_meeting
+                    && status
+                        .as_ref()
+                        .is_some_and(|s| (&s.emoji, &s.text) == (&m.emoji, &m.text))
+            });
+            if let Some(s) = status.as_ref().filter(|_| !meeting) {
+                let mut list = recent_statuses();
+                remember_status(
+                    &mut list,
+                    RecentStatus {
+                        emoji: s.emoji.clone(),
+                        text: s.text.clone(),
+                        clear: when,
+                    },
+                );
+                crate::storage::save(RECENT_KEY, &list);
+            }
+            // A status taken off has nothing to clear.
+            let seconds = status.as_ref().map(|_| when.seconds()).filter(|&d| d > 0);
+            ops::set_status(c, availability, status, seconds);
+            close();
+        }
     };
-    let clear_options: [(u64, &'static str); 5] = [
-        (0, tr().clear_never),
-        (30 * 60, tr().clear_30m),
-        (60 * 60, tr().clear_1h),
-        (4 * 60 * 60, tr().clear_4h),
-        (seconds_until_midnight(), tr().clear_today),
-    ];
     let emoji_at: RwSignal<Option<(f64, f64)>> = RwSignal::new(None);
     view! {
         <Modal on_close=Callback::new(move |_| close())>
@@ -173,6 +260,25 @@ pub(super) fn StatusDialog() -> impl IntoView {
                         emoji.set(glyph);
                     })/>
             })}
+            {(!recent.is_empty()).then(|| view! {
+                <div class="field-label">{tr().status_recent}</div>
+                <div class="status-presets">
+                    {recent.into_iter().map(|r| {
+                        let RecentStatus { emoji: e, text: t, clear: when } = r;
+                        let (shown_e, shown_t) = (e.clone(), t.clone());
+                        view! {
+                            <button class="status-preset" on:click=move |_| {
+                                emoji.set(e.clone());
+                                text.set(t.clone());
+                                clear.set(when);
+                            }>
+                                <span class="preset-emoji">{shown_e}</span><span>{shown_t}</span>
+                                {(when != ClearAfter::Never).then(|| view! { <span class="preset-clear">{format!("· {}", when.label())}</span> })}
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+            })}
             <div class="field-label">{tr().for_your_org}</div>
             <div class="status-presets">
                 {tr().status_presets.into_iter().map(|(e, t)| view! {
@@ -182,8 +288,15 @@ pub(super) fn StatusDialog() -> impl IntoView {
                 }).collect_view()}
             </div>
             <label class="field-label">{tr().clear_after}</label>
-            <select class="pref-select" on:change=move |e| clear.set(event_target_value(&e).parse().unwrap_or(0))>
-                {clear_options.into_iter().map(|(secs, label)| view! { <option value=secs.to_string()>{label}</option> }).collect_view()}
+            // Set from "Recent" too: the property, not the attribute, which a choice of the user's
+            // would leave behind.
+            <select class="pref-select" on:change=move |e| {
+                let i: usize = event_target_value(&e).parse().unwrap_or(0);
+                clear.set(ClearAfter::ALL.get(i).copied().unwrap_or(ClearAfter::Never));
+            }>
+                {ClearAfter::ALL.into_iter().enumerate().map(|(i, when)| view! {
+                    <option value=i.to_string() prop:selected=move || clear.get() == when>{when.label()}</option>
+                }).collect_view()}
             </select>
             <div class="modal-actions">
                 <button class="btn" on:click=move |_| close()>{tr().cancel}</button>
@@ -304,5 +417,42 @@ pub(super) fn ProfilePane() -> impl IntoView {
                 })}
             </div>
         </aside>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(text: &str, clear: usize) -> RecentStatus {
+        RecentStatus {
+            emoji: "🗓".into(),
+            text: text.into(),
+            clear: ClearAfter::ALL[clear],
+        }
+    }
+
+    /// The latest goes first, a status set again moves up with its new clearing, and only the last
+    /// few stay.
+    #[test]
+    fn recent_statuses_keep_the_latest_few_once() {
+        let mut list = vec![];
+        for (i, t) in ["a", "b", "c", "d", "e", "f"].into_iter().enumerate() {
+            remember_status(&mut list, status(t, i % 5));
+        }
+        let texts: Vec<&str> = list.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["f", "e", "d", "c", "b"]);
+        remember_status(&mut list, status("c", 4));
+        let texts: Vec<&str> = list.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["c", "f", "e", "d", "b"]);
+        assert_eq!(list[0].clear, ClearAfter::Today);
+    }
+
+    /// A choice an older or newer Mostik wrote that this one does not know reads as "Never".
+    #[test]
+    fn an_unknown_clearing_is_never() {
+        let read: RecentStatus = serde_json::from_str(r#"{"emoji":"","text":"x","clear":"week"}"#).unwrap();
+        assert_eq!(read.clear, ClearAfter::Never);
+        assert_eq!(serde_json::to_string(&ClearAfter::Hours4).unwrap(), r#""hours4""#);
     }
 }

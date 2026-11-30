@@ -504,6 +504,7 @@ pub struct Tr {
     pub clear_status: &'static str,
     pub err_status: &'static str,
     pub for_your_org: &'static str,
+    pub status_recent: &'static str,
     pub status_presets: [(&'static str, &'static str); 5],
     pub p_sound: &'static str,
     pub attach: &'static str,
@@ -1015,6 +1016,7 @@ pub static RU: Tr = Tr {
     clear_status: "Очистить статус",
     err_status: "Не удалось изменить статус",
     for_your_org: "Предложения",
+    status_recent: "Недавние",
     status_presets: [
         ("🗓️", "На встрече"),
         ("🚌", "В дороге"),
@@ -1532,6 +1534,7 @@ pub static EN: Tr = Tr {
     clear_status: "Clear status",
     err_status: "Couldn't change the status",
     for_your_org: "For your organization",
+    status_recent: "Recent",
     status_presets: [
         ("🗓️", "In a meeting"),
         ("🚌", "Commuting"),

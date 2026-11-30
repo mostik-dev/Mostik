@@ -753,7 +753,7 @@ pub(super) fn PinsView() -> impl IntoView {
         view! {
             <div class="pin-card">
                 <MessageRow msg=m grouped=false detached=detached/>
-                <button class="link" on:click=move |_| { c.chat_tab.set(ChatTab::Messages); ops::view_pinned(c, id.clone(), ts); }>{tr().view_in_chat}</button>
+                <button class="link" on:click=move |_| { c.chat_tab.set(ChatTab::Messages); ops::jump_to_message(c, id.clone(), ts, None); }>{tr().view_in_chat}</button>
             </div>
         }
         .into_any()

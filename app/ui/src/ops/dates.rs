@@ -31,19 +31,36 @@ thread_local! {
 /// Drops the jump or newer page being asked for, with its spinner.
 fn cancel(c: Ctx) {
     TOKEN.set(TOKEN.get() + 1);
-    NEWER_FAILS.set(0);
     if c.jumping.with_untracked(Option::is_some) {
         c.jumping.set(None);
     }
+    stop_newer(c);
+}
+
+/// Newer pages of the stretch stop: their spinner goes, and failures count from none again.
+fn stop_newer(c: Ctx) {
+    NEWER_FAILS.set(0);
     if c.loading_newer.get_untracked() {
         c.loading_newer.set(false);
     }
 }
 
-/// Starts asking for a jump or a newer page; returns its token.
-fn begin(c: Ctx) -> u64 {
+/// Starts asking for a jump or a newer page; returns its token. A later jump, to a date or a
+/// message, and leaving the chat drop it.
+pub(super) fn begin(c: Ctx) -> u64 {
     cancel(c);
     TOKEN.get()
+}
+
+/// Drops the jump on its way, if any, even one still waiting for the latest page before its
+/// spinner shows: one to a message already shown has taken its place.
+pub(super) fn drop_jump(c: Ctx) {
+    cancel(c);
+}
+
+/// Whether the jump or newer page `token` is still being asked for.
+pub(super) fn going(token: u64) -> bool {
+    TOKEN.get() == token
 }
 
 /// Where the loaded latest part of chat `id` starts and whether it is the whole history.
@@ -66,6 +83,12 @@ fn stretch_of(c: Ctx, id: &ChatId) -> Option<Timestamp> {
 /// Whether chat `id` shows a stretch of its history instead of its latest messages.
 pub(super) fn detached(c: Ctx, id: &ChatId) -> bool {
     stretch_of(c, id).is_some()
+}
+
+/// Whether the stretch open in chat `id` hides its message `ts`: one of the latest messages,
+/// loaded below it.
+pub(super) fn hides(c: Ctx, id: &ChatId, ts: Timestamp) -> bool {
+    stretch_of(c, id).is_some_and(|to| ts > to)
 }
 
 /// Where the list of chat `id` goes for a jump to `from` (the very beginning with `None`), among
@@ -117,37 +140,69 @@ pub fn jump_to_date(c: Ctx, id: ChatId, from: Option<Timestamp>) {
     }
     // The page from that day on, behind the last record before it.
     let after = from.map_or(0, |from| from.saturating_sub(1));
-    c.jumping.set(Some(id.clone()));
     spawn_local(async move {
-        // The page joins the latest part only when that is loaded.
-        if !history_loaded(&id) {
-            load_latest(c, &id).await;
-            if TOKEN.get() != token {
-                return;
-            }
-            if !history_loaded(&id) {
-                return c.jumping.set(None);
-            }
-        }
-        let page = bridge::history(&id.0, Page::After(after), None, None).await;
-        if TOKEN.get() != token {
-            return;
-        }
-        c.jumping.set(None);
-        // The user has gone to another chat meanwhile.
-        if c.current.get_untracked() != id {
-            return;
-        }
-        match page {
-            Ok(page) => open_at(c, &id, after, from, page),
-            Err(e) => failed(c, tr().err_jump, e),
+        if let Some(page) = page_after(c, &id, after, token, tr().err_jump).await {
+            let to = open_at(c, &id, after, page);
+            c.place.set(Some((id.clone(), place_for(c, &id, from, to))));
         }
     });
 }
 
-/// Shows `page` of chat `id`, asked for after `after` for a jump to `from`: as part of the latest
-/// messages if it reaches them, otherwise as a stretch of its own.
-fn open_at(c: Ctx, id: &ChatId, after: Timestamp, from: Option<Timestamp>, page: bridge::HistoryPage) {
+/// Opens the history of chat `id` at its feed message `ts`, which the feed does not have, for the
+/// jump `token` ([`begin`]): with one page from the message on, as for a date, instead of every
+/// page back to it. Returns whether the message is there to be shown: not if it is gone, the
+/// page failed or the jump has been dropped.
+pub(super) async fn open_message(c: Ctx, id: &ChatId, ts: Timestamp, token: u64) -> bool {
+    let after = ts.saturating_sub(1);
+    let Some(page) = page_after(c, id, after, token, tr().err_jump_message).await else {
+        return false;
+    };
+    // A deleted message opens nothing.
+    if !page.messages.iter().any(|m| m.ts == ts && m.thread_parent.is_none()) {
+        return false;
+    }
+    open_at(c, id, after, page);
+    true
+}
+
+/// Asks for the page of chat `id` after `after` for the jump `token`, with a spinner over the
+/// feed. `None` when the jump has been dropped meanwhile, the user has gone to another chat or the
+/// page has failed (`err` in a toast then).
+async fn page_after(
+    c: Ctx,
+    id: &ChatId,
+    after: Timestamp,
+    token: u64,
+    err: &'static str,
+) -> Option<bridge::HistoryPage> {
+    c.jumping.set(Some(id.clone()));
+    // The page joins the latest part only when that is loaded.
+    if !history_loaded(id) {
+        load_latest(c, id).await;
+        if !going(token) {
+            return None;
+        }
+        if !history_loaded(id) {
+            c.jumping.set(None);
+            return None;
+        }
+    }
+    let page = bridge::history(&id.0, Page::After(after), None, None).await;
+    if !going(token) {
+        return None;
+    }
+    c.jumping.set(None);
+    // The user has gone to another chat meanwhile.
+    if c.current.get_untracked() != *id {
+        return None;
+    }
+    page.map_err(|e| failed(c, err, e)).ok()
+}
+
+/// Shows `page` of chat `id`, asked for after `after`: as part of the latest messages if it
+/// reaches them, otherwise as a stretch of its own. Returns the newest record of the stretch,
+/// `None` when the page has joined the latest messages.
+fn open_at(c: Ctx, id: &ChatId, after: Timestamp, page: bridge::HistoryPage) -> Option<Timestamp> {
     let (start, _) = latest_part(c, id);
     // The chat has records before the page: older pages go on from its oldest one.
     let earlier = page.oldest.is_some_and(|oldest| oldest <= after);
@@ -165,11 +220,10 @@ fn open_at(c: Ctx, id: &ChatId, after: Timestamp, from: Option<Timestamp>, page:
                 e.insert(id.clone());
             });
         }
-        c.place.set(Some((id.clone(), place_for(c, id, from, None))));
         if left {
             read_in_sight(c);
         }
-        return;
+        return None;
     }
     match stretch_of(c, id) {
         // Another stretch in its place.
@@ -192,7 +246,7 @@ fn open_at(c: Ctx, id: &ChatId, after: Timestamp, from: Option<Timestamp>, page:
     });
     let to = newest.unwrap_or(after);
     c.detached.set(Some(Detached { chat: id.clone(), to }));
-    c.place.set(Some((id.clone(), place_for(c, id, from, Some(to)))));
+    Some(to)
 }
 
 /// Removes the feed messages of chat `id` older than `start`, where its latest part begins: those
@@ -236,12 +290,14 @@ pub(super) fn end_jump(c: Ctx) {
 }
 
 /// The history of chat `id` has been replaced with its latest page: a stretch open in it is gone
-/// with nothing to put back. Returns whether there was one.
+/// with nothing to put back. Returns whether there was one. Its newer pages stop, but a jump on its
+/// way goes on from the new latest page: it may be the jump that asked for that page, after a
+/// reconnection.
 pub(super) fn forget_stretch(c: Ctx, id: &ChatId) -> bool {
     if !detached(c, id) {
         return false;
     }
-    cancel(c);
+    stop_newer(c);
     LATEST.with_borrow_mut(|l| *l = None);
     c.detached.set(None);
     true

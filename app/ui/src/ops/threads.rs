@@ -304,11 +304,12 @@ pub fn open_followed_thread(c: Ctx, parent: Message) {
     c.editing.set(None);
     c.current.set(parent.chat_id.clone());
     open_thread(c, parent.ts);
-    if !c.live {
+    // The chat is current now: Home, DMs or Activity show it, so it needs its history too, unless
+    // it has it: the latest page again would drop the older pages loaded, and a date opened.
+    // Not marked read while the "Threads" page covers it.
+    if !c.live || super::chats::history_loaded(&parent.chat_id) {
         return;
     }
-    // The chat is current now: Home, DMs or Activity show it, so it needs its history too.
-    // Not marked read while the "Threads" page covers it.
     spawn_local(async move {
         load_latest(c, &parent.chat_id).await;
         c.snap.update(|s| {

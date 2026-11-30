@@ -90,9 +90,11 @@ fn recount(c: Ctx) {
     });
 }
 
-/// Forgets which chats are up to date: pushes may have been missed while offline.
+/// Forgets which chats are up to date: pushes may have been missed while offline. Latest pages
+/// asked for before are asked again ([`load_latest`]).
 pub(super) fn forget_fresh() {
     FRESH.with_borrow_mut(|f| f.clear());
+    CONNECTION.set(CONNECTION.get() + 1);
 }
 
 thread_local! {
@@ -227,10 +229,128 @@ fn select_chat(c: Ctx, id: ChatId, record: bool) -> bool {
     c.live
 }
 
-/// The latest history page of the chat instead of whatever was loaded.
+/// A load of a chat's latest page on its way: its number, the connection it was asked over, and
+/// the end that everyone waiting for the page waits for.
+struct LatestLoad {
+    number: u64,
+    connection: u64,
+    done: std::rc::Rc<Done>,
+}
+
+/// The end of a load that several callers wait for.
+#[derive(Default)]
+struct Done {
+    over: std::cell::Cell<bool>,
+    wakers: std::cell::RefCell<Vec<std::task::Waker>>,
+}
+
+impl Done {
+    fn finish(&self) {
+        self.over.set(true);
+        for w in self.wakers.take() {
+            w.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            if self.over.get() {
+                std::task::Poll::Ready(())
+            } else {
+                self.wakers.borrow_mut().push(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+thread_local! {
+    /// The load of each chat's latest page on its way ([`load_latest`]).
+    static LATEST_LOADS: std::cell::RefCell<std::collections::HashMap<ChatId, LatestLoad>> = Default::default();
+    static LATEST_LOAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The connection: a reconnection makes loads asked before it stale.
+    static CONNECTION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The latest history page of the chat instead of whatever was loaded. One load per chat at a
+/// time: a call while one is on its way waits for it, so two answers never replace the history
+/// one after the other (the later would drop a date opened from the earlier). After a
+/// reconnection the page is asked for again, and those waiting wait for that one. Returns once the
+/// page is in, or has failed.
 pub(super) async fn load_latest(c: Ctx, id: &ChatId) {
-    let read_on_open = c.settings.with_untracked(|s| s.mark_read_on_open);
-    match bridge::history(&id.0, Page::Latest, None, None).await {
+    let connection = CONNECTION.get();
+    let joined = LATEST_LOADS.with_borrow_mut(|l| {
+        let load = l.get_mut(id)?;
+        if load.connection == connection {
+            return Some((load.done.clone(), None));
+        }
+        // Asked before the reconnection: asked again, for the same callers.
+        let number = LATEST_LOAD.get() + 1;
+        LATEST_LOAD.set(number);
+        (load.number, load.connection) = (number, connection);
+        Some((load.done.clone(), Some(number)))
+    });
+    let (done, mut number) = match joined {
+        Some((done, None)) => return done.wait().await,
+        Some((done, Some(number))) => (done, number),
+        None => {
+            let number = LATEST_LOAD.get() + 1;
+            LATEST_LOAD.set(number);
+            let done = std::rc::Rc::new(Done::default());
+            LATEST_LOADS.with_borrow_mut(|l| {
+                l.insert(
+                    id.clone(),
+                    LatestLoad {
+                        number,
+                        connection,
+                        done: done.clone(),
+                    },
+                )
+            });
+            (done, number)
+        }
+    };
+    loop {
+        let read_on_open = c.settings.with_untracked(|s| s.mark_read_on_open);
+        let page = bridge::history(&id.0, Page::Latest, None, None).await;
+        let answer = LATEST_LOADS.with_borrow_mut(|l| match l.get_mut(id) {
+            Some(load) if load.number == number => {
+                if load.connection == CONNECTION.get() {
+                    l.remove(id);
+                    return Answer::Counts;
+                }
+                // Asked before a reconnection, and not again since: pushes may have been missed
+                // meanwhile, so it is asked again, for the same callers.
+                let again = LATEST_LOAD.get() + 1;
+                LATEST_LOAD.set(again);
+                (load.number, load.connection) = (again, CONNECTION.get());
+                Answer::AskAgain(again)
+            }
+            // Asked again after a reconnection meanwhile: that answer counts.
+            _ => Answer::Dropped,
+        });
+        match answer {
+            Answer::Counts => {
+                apply_latest(c, id, page, read_on_open);
+                return done.finish();
+            }
+            Answer::AskAgain(again) => number = again,
+            Answer::Dropped => return done.wait().await,
+        }
+    }
+}
+
+/// What becomes of an answer to [`load_latest`].
+enum Answer {
+    Counts,
+    AskAgain(u64),
+    Dropped,
+}
+
+/// Puts the latest page of chat `id` in place of its loaded history.
+fn apply_latest(c: Ctx, id: &ChatId, page: Result<bridge::HistoryPage, String>, read_on_open: bool) {
+    match page {
         Ok(page) => {
             let full = !page.more;
             FRESH.with_borrow_mut(|f| f.insert(id.clone()));
@@ -294,38 +414,29 @@ pub fn navigate(c: Ctx, back: bool) {
     }
 }
 
-/// Opens the chat and scrolls to message `ts` (a thread reply opens in the thread panel), highlighting it.
-/// If the message is old, loads history page by page until it is found.
+/// Opens the chat and scrolls to message `ts` (a thread reply opens in the thread panel),
+/// highlighting it. A message the feed does not have opens with a page of history from it on, as
+/// a date jumped to does.
 pub fn jump_to_message(c: Ctx, chat: ChatId, ts: Timestamp, thread_parent: Option<Timestamp>) {
-    jump(c, chat, ts, thread_parent, Some(20));
-}
-
-/// "View in chat" on the pinned message: as [`jump_to_message`], with no limit to the pages loaded
-/// back to it, as the user asked to see that very message.
-pub fn view_pinned(c: Ctx, chat: ChatId, ts: Timestamp) {
-    jump(c, chat, ts, None, None);
-}
-
-/// [`jump_to_message`], loading at most `pages` older pages (`None`: no limit).
-fn jump(c: Ctx, chat: ChatId, ts: Timestamp, thread_parent: Option<Timestamp>, pages: Option<u32>) {
-    // The pages back to the message go on from the latest ones.
-    super::dates::end_jump(c);
+    // A reply is reached through its thread's parent, in the feed.
+    let target = thread_parent.unwrap_or(ts);
     let same = c.current.get_untracked() == chat;
     let load = if same {
         if c.view.get_untracked().is_home_page() {
             c.view.set(crate::app::ViewMode::Home);
         }
-        // The message is shown in the list: the "Files" tab gives way to it. ("Pinned" loads its
-        // message this way and stays.)
-        if c.chat_tab.get_untracked() == ChatTab::Files {
+        // The message is shown in the list: the "Files" and "Pinned" tabs give way to it.
+        if c.chat_tab.get_untracked() != ChatTab::Messages {
             c.chat_tab.set(ChatTab::Messages);
+        }
+        // One of the latest messages, below the date open: the date gives way to them.
+        if in_feed(c, &chat, target) && super::dates::hides(c, &chat, target) {
+            super::dates::end_jump(c);
         }
         false
     } else {
         select_chat(c, chat.clone(), true)
     };
-    let target = thread_parent.unwrap_or(ts);
-    let chat2 = chat.clone();
     let shown = chat.clone();
     let show = move || {
         if let Some(parent) = thread_parent {
@@ -333,65 +444,37 @@ fn jump(c: Ctx, chat: ChatId, ts: Timestamp, thread_parent: Option<Timestamp>, p
         }
         c.highlight.set(Some((shown.clone(), ts)));
     };
-    if !load && !c.live {
+    // A message already there needs no request: offline it would only fail.
+    if !load && (!c.live || in_feed(c, &chat, target)) {
+        super::dates::drop_jump(c);
         return show();
     }
+    // A later jump, to a date or a message, or leaving the chat drops this one.
+    let token = super::dates::begin(c);
     spawn_local(async move {
         // A chat opened anew shows its latest history, as from the sidebar.
         if load {
             load_latest(c, &chat).await;
+            if !super::dates::going(token) || c.current.get_untracked() != chat {
+                return;
+            }
+            if in_feed(c, &chat, target) {
+                return show();
+            }
         }
-        // The user may leave the chat while its history loads: then loading stops and nothing
-        // shows, or the thread would open in the chat they went to.
-        let here = move |c: Ctx| c.current.get_untracked() == chat2;
-        if load_back_to(c, &chat, target, pages, here).await.is_some() {
+        if super::dates::open_message(c, &chat, target, token).await {
             show();
         }
     });
 }
 
-/// Loads the latest page of chat `chat` if it is not loaded over this connection and the message
-/// is not there yet, then older pages until its message `ts` is there, the history ends, `pages`
-/// pages have come (no limit with `None`) or `go_on` turns false. `Some(found)` when it is done, `None` when `go_on` turned false
-/// or a page failed to load.
-pub(super) async fn load_back_to(
-    c: Ctx,
-    chat: &ChatId,
-    ts: Timestamp,
-    pages: Option<u32>,
-    go_on: impl Fn(Ctx) -> bool,
-) -> Option<bool> {
-    let has = |c: Ctx| {
-        c.snap
-            .with_untracked(|s| s.messages.iter().any(|m| &m.chat_id == chat && m.ts == ts))
-    };
-    // A message already there needs no request: offline it would only fail.
-    if c.live && !has(c) && !history_loaded(chat) {
-        load_latest(c, chat).await;
-        if !history_loaded(chat) {
-            return None;
-        }
-    }
-    let mut loaded = 0;
-    while c.live
-        && go_on(c)
-        && !has(c)
-        && pages.is_none_or(|p| loaded < p)
-        && !c.exhausted.with_untracked(|e| e.contains(chat))
-    {
-        let Some(before) = c.snap.with_untracked(|s| older_page_before(s, chat, cursor(chat))) else {
-            break;
-        };
-        match bridge::history(&chat.0, Page::Before(before), None, None).await {
-            Ok(page) => add_older_page(c, chat, before, page),
-            Err(e) => {
-                failed(c, tr().err_older, e);
-                return None;
-            }
-        }
-        loaded += 1;
-    }
-    go_on(c).then(|| has(c))
+/// Whether the feed of chat `chat` has its message `ts`.
+fn in_feed(c: Ctx, chat: &ChatId, ts: Timestamp) -> bool {
+    c.snap.with_untracked(|s| {
+        s.messages
+            .iter()
+            .any(|m| &m.chat_id == chat && m.ts == ts && m.thread_parent.is_none())
+    })
 }
 
 thread_local! {

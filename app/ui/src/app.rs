@@ -91,7 +91,7 @@ pub fn App() -> impl IntoView {
         snap,
         current: RwSignal::new(ChatId(String::new())),
         thread: RwSignal::new(None),
-        collapsed: RwSignal::new(HashSet::new()),
+        collapsed: RwSignal::new(crate::opened::load_collapsed()),
         sb_query: RwSignal::new(String::new()),
         about: RwSignal::new(false),
         bug_report: RwSignal::new(false),
@@ -227,6 +227,14 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| c.chat_order.with(order::save));
     Effect::new(move |_| c.hidden.with(hidden::save));
     Effect::new(move |_| c.kept.with(hidden::save_kept));
+    // What is open goes on at the next start: the chat and its thread, the sections collapsed.
+    Effect::new(move |_| c.collapsed.with(crate::opened::save_collapsed));
+    Effect::new(move |_| {
+        let (chat, thread) = (c.current.get(), c.thread.get());
+        if !chat.0.is_empty() && !crate::opened::restoring() {
+            crate::opened::save_open(&crate::opened::Open { chat, thread });
+        }
+    });
     // An edit opened in the thread pane ends when the pane closes or shows another thread: its
     // editor is gone, and an invisible edit would keep Esc from cancelling a reply. Its text stays
     // in the drafts, as when another editor opens.

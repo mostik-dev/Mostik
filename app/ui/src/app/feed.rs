@@ -157,6 +157,16 @@ pub(super) fn typers(c: Ctx, chat: &ChatId) -> Vec<String> {
     })
 }
 
+/// Where the user left a chat: the message at the top of the view, how far below the list's top
+/// it was, and the newest message then.
+type Place = (Timestamp, f64, Option<Timestamp>);
+
+thread_local! {
+    /// Where the user left each chat in this session ([`Place`]); a chat left at its bottom has
+    /// none.
+    static PLACES: std::cell::RefCell<std::collections::HashMap<ChatId, Place>> = Default::default();
+}
+
 #[component]
 pub(super) fn MessageList() -> impl IntoView {
     let c = ctx();
@@ -192,11 +202,29 @@ pub(super) fn MessageList() -> impl IntoView {
     let restoring = StoredValue::new(false);
     // The last scroll position, to tell the user scrolling up from the list moving by itself.
     let last_top = StoredValue::new(None::<i32>);
+    // Another chat opens where the user left it in this session, as in Slack: at the message that
+    // was at the top of the view, if the list still has it; else, or if they were at the bottom,
+    // at the bottom.
     Effect::new(move |prev: Option<ChatId>| {
         let id = c.current.get();
         if prev.as_ref() != Some(&id) {
-            stick.set(true);
-            keep.set_value(None);
+            // Not over a jump to a message or a date in it, nor with its history to load again
+            // (the place would go with the old pages), nor with messages that came since (they
+            // would be read below the view): then at the bottom.
+            let jumping = c
+                .highlight
+                .with_untracked(|h| h.as_ref().is_some_and(|(ch, _)| *ch == id))
+                || c.place.with_untracked(|p| p.as_ref().is_some_and(|(ch, _)| *ch == id));
+            let newest = messages.with_untracked(|list| list.last().map(|m| m.ts));
+            let place = PLACES
+                .with_borrow(|p| p.get(&id).copied())
+                .filter(|_| !jumping && (!c.live || ops::history_loaded(&id)))
+                .filter(|&(ts, _, last)| {
+                    newest == last && messages.with_untracked(|list| list.iter().any(|m| m.ts == ts))
+                })
+                .map(|(ts, offset, _)| (ts, offset));
+            stick.set(place.is_none());
+            keep.set_value(place);
             last_top.set_value(None);
         }
         id
@@ -555,6 +583,20 @@ pub(super) fn MessageList() -> impl IntoView {
             return;
         }
         keep.set_value(top_row(&el));
+        // Where the user is in this chat, for coming back to it; not in a stretch of history,
+        // which closes when they leave.
+        if !stretch.get_untracked() {
+            let id = c.current.get_untracked();
+            let newest = messages.with_untracked(|list| list.last().map(|m| m.ts));
+            let place = (!stick.get_untracked())
+                .then(|| keep.get_value())
+                .flatten()
+                .map(|(ts, offset)| (ts, offset, newest));
+            PLACES.with_borrow_mut(|p| match place {
+                Some(place) => p.insert(id, place),
+                None => p.remove(&id),
+            });
+        }
         // Older messages load as the user scrolls up near the top. Not when the list moves by itself:
         // another chat is shorter or it goes to the bottom. Newer ones of a stretch of history, as
         // the user scrolls down near its bottom.

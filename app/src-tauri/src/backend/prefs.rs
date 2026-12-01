@@ -67,7 +67,9 @@ pub fn set_preferences(
         let _ = crate::badge::restyle(&app);
     }
     if other_language {
-        super::plugins::speak(&app);
+        // Apart: this is the window's thread, and the plugins may be waiting for the password store.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || super::plugins::speak(&app));
     }
     if let Some(items) = app.try_state::<TrayItems>() {
         let _ = items.open.set_text(text(&app, "Открыть Мостик", "Open Mostik"));

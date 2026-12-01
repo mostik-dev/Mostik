@@ -567,7 +567,17 @@ pub struct RequestsLimitArgs {
 pub struct PluginGrantArgs {
     pub id: String,
     pub chats: Vec<ChatId>,
-    pub hours: u8,
+    /// None for without an end, until the user revokes it.
+    pub hours: Option<u8>,
+}
+
+/// Ends a plugin's access to `chats`, or to all of them when none is named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRevokeArgs {
+    pub id: String,
+    #[serde(default)]
+    pub chats: Vec<ChatId>,
 }
 
 /// A slash command typed in a chat or thread: `/name args`.
@@ -768,7 +778,7 @@ commands! {
     SetPluginSetting = "set_plugin_setting", PluginSettingArgs => crate::plugins::PluginsState;
     RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;
     GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
-    RevokePluginChats = "revoke_plugin_chats", PluginIdArgs => crate::plugins::PluginsState;
+    RevokePluginChats = "revoke_plugin_chats", PluginRevokeArgs => crate::plugins::PluginsState;
     SetPluginTools = "set_plugin_tools", PluginToolsArgs => crate::plugins::PluginsState;
     DisconnectAgents = "disconnect_agents", PluginIdArgs => crate::plugins::PluginsState;
     AllowAgents = "allow_agents", PluginIdArgs => crate::plugins::PluginsState;

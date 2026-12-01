@@ -16,7 +16,7 @@ use crate::{bridge, ops};
 
 use super::org::current_org;
 use super::plugin_page::PrefPluginPage;
-use super::plugins::{PrefPlugins, has_page};
+use super::plugins::{PrefPlugins, has_page, icon_of};
 use super::state::{Ctx, ctx};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -70,7 +70,7 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
             s.plugins
                 .iter()
                 .filter(|p| has_page(p))
-                .map(|p| (p.id.clone(), p.name.clone(), p.icon.clone()))
+                .map(|p| (p.id.clone(), p.name.clone(), icon_of(p)))
                 .collect::<Vec<_>>()
         })
     });
@@ -113,7 +113,7 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
                         view! {
                             // The plugin's own name, under "Plugins" and with its mark: not one of Mostik's sections.
                             <button class="plugin-tab" class:active=active title=name.clone() on:click=move |_| open_plugin.run(id.clone())>
-                                {super::plugins::plugin_icon(icon.as_deref(), 14)}<span>{name.clone()}</span>
+                                {super::plugins::plugin_icon(icon.as_ref(), 16)}<span>{name.clone()}</span>
                             </button>
                         }
                     }/>

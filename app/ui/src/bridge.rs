@@ -5,8 +5,8 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginTool, PluginsState, RequestsLimit, cleaned,
-    slug_ok,
+    ActionDecl, AuditEntry, ChatGrant, Permission, PluginEvent, PluginInfo, PluginTool, PluginsState, RequestsLimit,
+    cleaned, slug_ok,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -725,7 +725,7 @@ pub async fn remove_plugin(id: &str) -> Result<PluginsState, String> {
 }
 
 /// Lets plugin `id` read `chats` for `hours`, once the user agrees; returns the plugins.
-pub async fn grant_plugin_chats(id: &str, chats: Vec<ChatId>, hours: u8) -> Result<PluginsState, String> {
+pub async fn grant_plugin_chats(id: &str, chats: Vec<ChatId>, hours: Option<u8>) -> Result<PluginsState, String> {
     let args = cmd::PluginGrantArgs {
         id: id.into(),
         chats,
@@ -734,9 +734,10 @@ pub async fn grant_plugin_chats(id: &str, chats: Vec<ChatId>, hours: u8) -> Resu
     call::<cmd::GrantPluginChats>(args).await
 }
 
-/// Ends every chat grant of plugin `id`; returns the plugins.
-pub async fn revoke_plugin_chats(id: &str) -> Result<PluginsState, String> {
-    call::<cmd::RevokePluginChats>(cmd::PluginIdArgs { id: id.into() }).await
+/// Ends the grants of `chats` to plugin `id`, or all of its grants when none is named; returns the
+/// plugins.
+pub async fn revoke_plugin_chats(id: &str, chats: Vec<ChatId>) -> Result<PluginsState, String> {
+    call::<cmd::RevokePluginChats>(cmd::PluginRevokeArgs { id: id.into(), chats }).await
 }
 
 /// Ends the access of the AI agents let in to plugin `id`; returns the plugins.

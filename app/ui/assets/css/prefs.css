@@ -75,15 +75,26 @@
 .plugin-banner > p { margin: 0 0 8px; }
 .plugin-card { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; }
 .plugin-card.off .plugin-name { color: var(--text-muted); }
-.plugin-head { display: flex; align-items: center; gap: 12px; }
+.plugin-head { position: relative; display: flex; align-items: center; gap: 12px; }
 .plugin-face { flex: none; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; color: var(--text-muted); }
 /* A plugin's own picture: never larger than its place, in a frame that tells it from Mostik's signs. */
 .plugin-icon { flex: none; border-radius: 20%; outline: 1px solid var(--border-soft); outline-offset: -1px; object-fit: cover; }
+/* A picture that is only a shape: in the colour of the text, as the signs beside it. */
+.plugin-icon.plain { display: inline-block; border-radius: 0; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
+.prefs .plugin-icon.plain { outline: none; }
 .plugin-card.off .plugin-icon { opacity: 0.5; }
 .plugin-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .plugin-name { font-weight: 700; }
 .plugin-version { margin-left: 6px; font-size: 13px; color: var(--text-muted); }
 .pref-check.plugin-toggle { flex: none; margin-top: 0; }
+/* The sign beside a plugin's name and the box it opens, under the whole head. */
+.plugin-info { display: inline-flex; margin-left: 4px; padding: 3px; border-radius: 50%; vertical-align: -5px; color: var(--text-muted); }
+.plugin-info:hover, .plugin-info[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+.plugin-box { position: absolute; z-index: 5; top: calc(100% + 6px); left: 0; right: 0; max-height: 320px; padding: 12px 14px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-weight: 400; }
+.plugin-box:focus { outline: none; }
+.plugin-box .plugin-sub:first-child { margin-top: 0; }
+.plugin-box .plugin-lines + .plugin-meta { margin-top: 12px; }
+.plugin-line { margin: 8px 0 0; font-size: 13px; color: var(--text-muted); }
 .plugin-meta { margin-top: 2px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .plugin-desc { margin: 8px 0 0; overflow-wrap: anywhere; }
 .plugin-problem { margin: 8px 0 0; padding: 6px 10px; border-radius: 6px; background: rgba(232, 103, 138, 0.12); color: var(--badge); font-size: 13px; }
@@ -91,6 +102,14 @@
 .plugin-lines { margin: 4px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 .plugin-lines li + li { margin-top: 2px; }
 .plugin-until { margin-left: 8px; color: var(--text-muted); }
+/* The chats a plugin may read, by parts, and the parts of the picker. */
+.plugin-part { margin-top: 10px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
+.plugin-lines.granted { padding-left: 0; list-style: none; }
+.plugin-lines.granted li { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.plugin-chat { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.granted .plugin-until { flex: none; margin-left: 0; }
+.plugin-revoke { flex: none; width: 24px; height: 24px; }
+.plugin-part-chats { padding-left: 26px; }
 .plugin-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 10px; font-size: 13px; }
 .plugin-connect code { flex: 0 0 100%; order: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border-soft); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 .plugin-connect span { flex: 1; color: var(--text-muted); }
@@ -113,7 +132,7 @@
 .tool-required { font-size: 12px; color: var(--text-muted); }
 .tool-prompt { max-height: 300px; margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 6px; font: inherit; font-size: 12px; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; user-select: text; }
 .plugin-picker { margin-top: 10px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; }
-.plugin-chats { max-height: 220px; margin-top: 6px; overflow-y: auto; }
+.plugin-chats { max-height: 320px; margin-top: 6px; overflow-y: auto; }
 .plugin-chats .pref-check { margin-top: 6px; }
 .plugin-chats .pref-check span { overflow-wrap: anywhere; }
 .plugin-picker-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; font-size: 13px; }

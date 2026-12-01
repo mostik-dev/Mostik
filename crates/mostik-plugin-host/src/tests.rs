@@ -121,6 +121,68 @@ fn another_contract_version_is_refused() {
     assert!(older.to_string().contains("needs a rebuild"), "{older}");
 }
 
+/// A module whose manifest is `ru` when it is asked for in Russian and `en` otherwise.
+fn in_two_languages(ru: &str, en: &str) -> Vec<u8> {
+    let text = format!(
+        r#"(module
+  (memory (export "memory") 2)
+  (data (i32.const 1024) "{r}")
+  (data (i32.const 8192) "{e}")
+  (func (export "mostik_api_version") (result i32) (i32.const 2))
+  (func (export "mostik_alloc") (param i32) (result i32) (i32.const 65536))
+  (func (export "mostik_call") (param $p i32) (param $l i32) (result i64)
+    ;; {{"call":"manifest","lang":"r…
+    (if (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 27))) (i32.const 114))
+      (then (return (i64.or (i64.shl (i64.const 1024) (i64.const 32)) (i64.const {rl})))))
+    (i64.or (i64.shl (i64.const 8192) (i64.const 32)) (i64.const {el}))))"#,
+        r = wat_string(ru),
+        e = wat_string(en),
+        rl = ru.len(),
+        el = en.len(),
+    );
+    wat::parse_str(text).expect("test module")
+}
+
+#[test]
+fn a_plugin_speaks_the_language_of_the_interface() {
+    let ru = MANIFEST.replace("\"Test\"", "\"Проба\"").replace("Goes", "Идёт");
+    let mut p = Runtime::default()
+        .load(&in_two_languages(&ru, MANIFEST))
+        .expect("loads");
+    assert_eq!(p.manifest.name, "Test");
+    assert_eq!(p.manifest_in(Lang::Ru).name, "Проба");
+    p.speak(Lang::Ru);
+    assert_eq!(
+        (p.manifest.name.as_str(), p.manifest.commands[0].description.as_str()),
+        ("Проба", "Идёт")
+    );
+    p.speak(Lang::En);
+    assert_eq!(p.manifest.name, "Test");
+    // One that knows no languages is the same in both.
+    let mut one = Runtime::default().load(&plugin("")).expect("loads");
+    one.speak(Lang::Ru);
+    assert_eq!(one.manifest.name, "Test");
+}
+
+#[test]
+fn a_plugin_is_no_other_one_in_another_language() {
+    let rt = Runtime::default();
+    for (from, to) in [
+        ("\"notices\"", "\"notices\",\"read_chats\""),
+        ("org.example.test", "org.example.other"),
+        ("\"go\"", "\"stop\""),
+        // Nor one whose name there passes for Mostik's.
+        ("\"Test\"", "\"Мостик\""),
+    ] {
+        let ru = MANIFEST.replace(from, to);
+        assert_ne!(ru, MANIFEST);
+        assert!(
+            matches!(rt.load(&in_two_languages(&ru, MANIFEST)), Err(Error::Invalid(_))),
+            "{to}"
+        );
+    }
+}
+
 #[test]
 fn a_bad_manifest_is_refused() {
     let bad = MANIFEST.replace("org.example.test", "Not An Id");

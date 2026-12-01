@@ -834,12 +834,12 @@ fn OfferBar(offer: ops::Offer, insert: Callback<ops::Offer>) -> impl IntoView {
         s.plugins
             .iter()
             .find(|p| p.id == offer.plugin_id)
-            .and_then(|p| p.icon.clone())
+            .and_then(|p| Some((p.icon.clone()?, p.icon_plain)))
     });
     view! {
         <div class="plugin-offer">
             <div class="plugin-offer-head">
-                {super::plugins::plugin_icon(icon.as_deref(), 16)}
+                {super::plugins::plugin_icon(icon.as_ref(), 16)}
                 <span class="plugin-offer-from">{head}</span>
                 <span class="plugin-offer-size">{size}</span>
                 // Pressing them keeps the caret in the field.

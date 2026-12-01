@@ -34,6 +34,14 @@ command, menu item or tool may be there only while its switch is on. A switch gi
 
 A plugin may have a **picture**: a square PNG its author puts into the manifest. Mostik decodes it and
 draws it anew, and shows it only beside the plugin's name; a plugin without one has the puzzle piece.
+One that is only a black shape on nothing is drawn in the colour of the text, as Mostik's own signs are.
+
+A plugin may speak Mostik's languages: its name, description, commands, switches and the titles of its
+tools in the language of the interface, and its answers too. Another language changes nothing else of it
+(see [Languages](#languages)).
+
+The sign (i) beside a plugin's name shows what it may do, its commands and menu items, its ID, hash and
+publisher.
 
 ## AI agents
 
@@ -55,7 +63,7 @@ speaks no MCP and opens no connection.
 3. Allow the plugin to read the chats in question.
 4. At the agent's first call Mostik asks whether to let it in, in a window of the system that names the
    agent (by the name it gives itself), the programs that started it, and the chats whose texts go to
-   it. "Do not let in" comes first and is the default.
+   it (the first six, the rest counted). "Do not let in" comes first and is the default.
 
 What is let in is one connection, to one plugin under its approval, until the agent disconnects, you
 sign out, turn the plugin off or end the access on its page, and for 8 hours at most. After a refusal
@@ -113,11 +121,21 @@ Agents can connect on Linux and macOS; on Windows not yet.
   install: it is not the plugin that was signed.
 - **Bound to your approval.** A run, a chat grant and what a run brings back (drafts, notices,
   links, storage writes) count only while the plugin keeps the approval they began under: turning
-  it off and on, updating or removing it ends them.
-- **Chats only when granted.** Reading history needs a grant you give per chat, for 1 to 8 hours
-  by the clock (time the computer sleeps counts);
-  grants live in memory and end at sign-out, when Mostik exits, or when you leave the chat. Each
-  grant gives at most 1000 messages; service chats cannot be granted.
+  it off and on, updating or removing it ends them (but for a grant without an end, see below).
+- **Chats only when granted.** Reading history needs a grant you give per chat, up to 50 chats in one
+  window, which names every one, and 200 in all. You pick them by public, private and direct chats; a
+  part picked whole is the chats in it now, not those that come later. Service chats cannot be granted.
+  - *For 1 to 8 hours* by the clock (time the computer sleeps counts): kept in memory, it ends when Mostik
+    exits too, and gives at most 1000 messages of the chat.
+  - *Without an end*: kept in the signed list of plugins, with the account it is of, so it is there after a
+    restart. It gives at most 1000 messages of the chat in 8 hours, counted anew when Mostik starts, you sign
+    in again, or the plugin is turned on or updated. It ends when you revoke it, when all plugins are turned
+    off at once, and with an update that is not signed by the same publisher or no longer reads chats; one
+    that keeps it says for how many chats. A session that expires leaves it for the same account to sign in
+    again. Turned off, the plugin reads nothing; its card says how many chats it has again once it is on,
+    with a button to end that, and so does the window that turns it on.
+  - Both end at sign-out, when the plugin is removed, and when you leave the chat, as soon as Mostik is
+    connected and sees that you are not in it. Each chat has a button to end its grant.
 - **Nothing is sent by a plugin.** Drafts go into the field only when you insert them.
 - **Storage after success only.** What a run puts in its storage is written once the run has
   answered and its answer passed the checks; a run that fails or is refused keeps nothing. The
@@ -136,8 +154,8 @@ Agents can connect on Linux and macOS; on Windows not yet.
   says, longer each time. The same page or search asked again within a minute costs no request while
   nothing changed there. A request whose call was given up, or whose access was ended, while it waited
   is not made. What you do in the window is not limited.
-- **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat, the
-  outcome, notices and writes to its storage included. Never the text of a message, nor anything
+- **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat (access given to
+  more than five at once is one line), the outcome, notices and writes to its storage included. Never the text of a message, nor anything
   a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
   that is not the service chat. The log keeps its last 1000 lines (cut to them as it grows past
   512 KB) and shows the last 200. Each
@@ -218,6 +236,7 @@ use mostik_plugin_api::{ChatView, CommandDecl, Effect, Manifest, Permission};
 struct Hello;
 
 impl Plugin for Hello {
+    // The texts of the manifest may be in `guest::lang()` (see Languages).
     fn manifest() -> Manifest {
         Manifest {
             id: "org.example.hello".into(),
@@ -330,10 +349,24 @@ A prompt (`prompts: vec![PromptDecl { … }]`) is a text the user picks in the a
 gets as the user's words, `{name}` replaced with its parameters; Mostik fills it in, the plugin is not
 called. A tool and a prompt may depend on a switch with `when`.
 
+### Languages
+
+`guest::lang()` is the language of Mostik's interface (`Lang::Ru` or `Lang::En`) in every call. Mostik asks
+for the manifest in each of them. What the user reads may differ:
+`name`, `description`, the `description` and `usage` of commands, titles of menu items, switches, tools and
+prompts, the `description` of switches, of prompts and of their parameters. The rest is the same in each
+language, what agents are told of the tools and the `text` of prompts included, or the module does not
+load: the user approves them having read them in one. (Agents get the titles, and the descriptions of
+prompts and their parameters, in the language of the interface, as the plugin's page shows them.) Names in every language keep the rules below and
+differ from other plugins'. A plugin that knows one language answers the same in both. A language added
+later comes as `Lang::En` to a plugin that does not know it. Tests: `guest::in_lang(Lang::Ru, || …)`.
+
 ### Picture
 
 `icon: Some(guest::icon(include_bytes!("icon.png")))`: a square PNG, 32 to 256 pixels a side, at most
-16 KB, not animated. Mostik shows it at 14 to 32 pixels, so leave out small details.
+16 KB, not animated. Mostik shows it at 16 to 32 pixels, so leave out small details. A picture that is
+only black (no channel over 24) and at least a tenth of it clear is taken for a shape and drawn in the
+colour of the text.
 
 ### Rules the manifest must follow
 

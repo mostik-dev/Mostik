@@ -580,6 +580,13 @@ pub struct Tr {
     pub plugin_on: &'static str,
     pub remove_plugin: &'static str,
     pub plugin_can: &'static str,
+    pub plugin_facts: &'static str,
+    pub chats_public: &'static str,
+    pub chats_private: &'static str,
+    pub chats_direct: &'static str,
+    pub grant_no_end: &'static str,
+    pub grant_lasting: &'static str,
+    pub grant_lasting_hint: &'static str,
     pub plugin_unsigned: &'static str,
     pub plugins_unknown_commands: &'static str,
     pub plugins_changed_outside: &'static str,
@@ -619,7 +626,6 @@ pub struct Tr {
     pub prompts_title: &'static str,
     pub prompts_hint: &'static str,
     pub prompt_text: &'static str,
-    pub agents_title: &'static str,
     pub agents_connect: &'static str,
     pub agents_hint: &'static str,
     pub agents_json: &'static str,
@@ -1163,6 +1169,13 @@ pub static RU: Tr = Tr {
     plugin_on: "Включён",
     remove_plugin: "Удалить",
     plugin_can: "Плагин может:",
+    plugin_facts: "Что может плагин",
+    chats_public: "Публичные чаты",
+    chats_private: "Приватные чаты",
+    chats_direct: "Личные чаты",
+    grant_no_end: "без срока",
+    grant_lasting: "Без срока",
+    grant_lasting_hint: "Доступ останется и после перезапуска, пока вы его не отзовёте.",
     plugin_unsigned: "Не подписан: издатель не проверен",
     plugins_unknown_commands: "Список плагинов не читается, поэтому неизвестно, команда ли это. Чтобы отправить текст с / в начале, начните его с //",
     plugins_changed_outside: "Список установленных плагинов изменён не Мостиком: удалён, очищен или заменён. Плагины выключены, а команды вида /слово не отправляются текстом, пока вы не примете список как есть.",
@@ -1172,11 +1185,11 @@ pub static RU: Tr = Tr {
     plugin_actions: "В меню сообщения",
     plugin_chat_access: "Доступ к чатам",
     plugin_no_grants: "Сейчас плагин не может читать ни один чат.",
-    revoke_access: "Отозвать доступ",
+    revoke_access: "Отозвать весь доступ",
     grant_chats: "Разрешить чтение чатов…",
     grant_find_chat: "Найти чат",
     grant_no_chats: "Чаты не найдены",
-    grant_for: "На время:",
+    grant_for: "Срок:",
     grant_allow: "Разрешить",
     plugin_log: "Журнал",
     plugin_log_hint: "Что делали плагины и в чём им было отказано. Текст сообщений сюда не попадает.",
@@ -1202,7 +1215,6 @@ pub static RU: Tr = Tr {
     prompts_title: "Сценарии для ИИ-агентов",
     prompts_hint: "Готовые задания: вы выбираете их в самом агенте, и он получает текст как ваши слова.",
     prompt_text: "Текст задания",
-    agents_title: "Для ИИ-агентов (MCP)",
     agents_connect: "Как подключить агента",
     agents_hint: "Выполните команду для своего агента или добавьте JSON в его настройки MCP: если файл уже есть, допишите в mcpServers только запись mostik. При первом вызове Мостик спросит, пускать ли его. Агент получит тексты только тех чатов, которые вы разрешили плагину, и отправить ничего не сможет.",
     agents_json: "JSON: для Cursor (agent) в ~/.cursor/mcp.json, для других в их настройки MCP",
@@ -1746,6 +1758,13 @@ pub static EN: Tr = Tr {
     plugin_on: "On",
     remove_plugin: "Remove",
     plugin_can: "The plugin can:",
+    plugin_facts: "What the plugin can do",
+    chats_public: "Public chats",
+    chats_private: "Private chats",
+    chats_direct: "Direct chats",
+    grant_no_end: "without an end",
+    grant_lasting: "Without an end",
+    grant_lasting_hint: "The access stays after a restart too, until you revoke it.",
     plugin_unsigned: "Not signed: the publisher is not verified",
     plugins_unknown_commands: "The list of plugins does not read, so it is not known whether this is a command. To send a text that starts with /, start it with //",
     plugins_changed_outside: "The list of installed plugins was changed outside Mostik: removed, emptied or replaced. Plugins are off, and /word commands are not sent as text until you accept the list as it is.",
@@ -1755,7 +1774,7 @@ pub static EN: Tr = Tr {
     plugin_actions: "In the message menu",
     plugin_chat_access: "Chat access",
     plugin_no_grants: "The plugin cannot read any chat now.",
-    revoke_access: "Revoke access",
+    revoke_access: "Revoke all access",
     grant_chats: "Allow reading chats…",
     grant_find_chat: "Find a chat",
     grant_no_chats: "No chats found",
@@ -1785,7 +1804,6 @@ pub static EN: Tr = Tr {
     prompts_title: "Prompts for AI agents",
     prompts_hint: "Ready tasks: you pick them in the agent itself, and it gets their text as your words.",
     prompt_text: "The text",
-    agents_title: "For AI agents (MCP)",
     agents_connect: "How to connect an agent",
     agents_hint: "Run the command for your agent, or add the JSON to its MCP settings: to a file that is there already, only the mostik entry in mcpServers. At its first call Mostik asks whether to let it in. The agent gets the texts only of the chats you allowed the plugin, and can send nothing.",
     agents_json: "JSON: for Cursor (agent) in ~/.cursor/mcp.json, for others in their MCP settings",
@@ -2394,8 +2412,8 @@ impl Tr {
             Permission::Notices => ("показывать короткие уведомления", "show short notices"),
             Permission::Storage => ("хранить свои данные", "keep data of its own"),
             Permission::ReadChats => (
-                "читать историю чатов, которые вы разрешите, на время",
-                "read the history of chats you allow, for a while",
+                "читать историю чатов, которые вы разрешите, на срок или без срока",
+                "read the history of chats you allow, for a while or without an end",
             ),
             Permission::OpenLinks => (
                 "просить открыть ссылку (каждую вы подтверждаете)",
@@ -2476,6 +2494,37 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("истекает {when}"),
             Lang::En => format!("expires {when}"),
+        }
+    }
+
+    /// Ends a plugin's access to one chat.
+    pub fn revoke_one(&self, chat: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Отозвать доступ к чату «{chat}»"),
+            Lang::En => format!("Revoke access to “{chat}”"),
+        }
+    }
+
+    /// The chats a plugin that is off has again once it is on.
+    pub fn chats_once_on(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("Чаты без срока, доступ вернётся при включении: {n}."),
+            Lang::En => format!("Chats without an end, read again once it is on: {n}."),
+        }
+    }
+
+    /// The chats a plugin may read, for its card: `lasting` of them without an end, `timed` for a
+    /// while.
+    pub fn chats_summary(&self, lasting: usize, timed: usize) -> String {
+        match (self.lang, lasting, timed) {
+            (Lang::Ru, 0, 0) => "Чаты: доступ не дан.".to_owned(),
+            (Lang::En, 0, 0) => "Chats: no access given.".to_owned(),
+            (Lang::Ru, n, 0) => format!("Чаты без срока: {n}."),
+            (Lang::En, n, 0) => format!("Chats without an end: {n}."),
+            (Lang::Ru, 0, n) => format!("Чаты на срок: {n}."),
+            (Lang::En, 0, n) => format!("Chats for a while: {n}."),
+            (Lang::Ru, l, n) => format!("Чаты без срока: {l}, на срок: {n}."),
+            (Lang::En, l, n) => format!("Chats without an end: {l}, for a while: {n}."),
         }
     }
 
@@ -2827,11 +2876,17 @@ mod tests {
                 t.accept_plugins_list,
                 t.plugins_changed_commands,
                 t.plugin_no_grants,
+                t.plugin_facts,
+                t.chats_public,
+                t.chats_private,
+                t.chats_direct,
+                t.grant_no_end,
+                t.grant_lasting,
+                t.grant_lasting_hint,
                 t.plugin_log_hint,
                 t.plugins_not_known,
                 t.plugin_settings_hint,
                 t.plugin_settings_gone,
-                t.agents_title,
                 t.agents_connect,
                 t.agents_hint,
                 t.agents_json,

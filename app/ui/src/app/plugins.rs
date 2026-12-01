@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
 
-use crate::bridge::{self, AuditEntry, Permission, PluginInfo, PluginsState, RequestsLimit};
+use crate::bridge::{self, AuditEntry, ChatGrant, Permission, PluginInfo, PluginsState, RequestsLimit};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::{ops, time};
@@ -19,7 +19,7 @@ use super::avatar::place_title;
 use super::state::{Ctx, close_menus, ctx};
 
 /// The most chats one grant may have, and the hours it may last (the backend's limits).
-const MAX_GRANT_CHATS: usize = 10;
+const MAX_GRANT_CHATS: usize = 50;
 const GRANT_HOURS: [u8; 3] = [1, 4, 8];
 
 /// How long the SHA-256 of a plugin's module is shown: 128 bits, more than anyone could match
@@ -59,13 +59,30 @@ pub(super) fn act(
     });
 }
 
+/// A plugin's picture and whether it is only a shape, when it has one.
+pub(super) fn icon_of(p: &PluginInfo) -> Option<(String, bool)> {
+    p.icon.clone().map(|icon| (icon, p.icon_plain))
+}
+
 /// A plugin's picture, `size` pixels a side; Mostik's puzzle piece for a plugin that has none. The
-/// picture is always beside the plugin's name, never in place of a sign of Mostik's own.
-pub(super) fn plugin_icon(icon: Option<&str>, size: u32) -> AnyView {
+/// picture says nothing of who made the plugin: it is shown only beside the plugin's name. One that
+/// is only a shape is in the colour of the text, as the signs of the interface are.
+pub(super) fn plugin_icon(icon: Option<&(String, bool)>, size: u32) -> AnyView {
     // Only what the backend draws: a picture in the page itself, never an address.
-    match icon.filter(|i| i.starts_with("data:image/png;base64,")) {
-        Some(src) => view! {
-            <img class="plugin-icon" src=src.to_owned() width=size height=size alt="" draggable="false"/>
+    let drawn = icon.filter(|(src, _)| {
+        src.strip_prefix("data:image/png;base64,").is_some_and(|data| {
+            data.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        })
+    });
+    match drawn {
+        Some((src, true)) => {
+            let style =
+                format!("width:{size}px;height:{size}px;-webkit-mask-image:url(\"{src}\");mask-image:url(\"{src}\")");
+            view! { <span class="plugin-icon plain" style=style aria-hidden="true"></span> }.into_any()
+        }
+        Some((src, false)) => view! {
+            <img class="plugin-icon" src=src.clone() width=size height=size alt="" draggable="false"/>
         }
         .into_any(),
         None => view! { <Icon icon=I::Puzzle size=size/> }.into_any(),
@@ -190,8 +207,8 @@ fn PluginRequests(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl
     }
 }
 
-/// An installed plugin: what it is, what it may do, its commands and menu items, the switch, what it
-/// has for AI agents, its chat access while it may read chats, its own page and "Remove".
+/// An installed plugin: what it is and what it may do (see [`PluginFacts`]), the switch, in a line
+/// each what it has for AI agents and the chats it may read, its own page and "Remove".
 #[component]
 fn PluginCard(
     id: String,
@@ -205,12 +222,25 @@ fn PluginCard(
         Memo::new(move |_| c.plugins.with(|s| s.plugins.iter().find(|p| p.id == id).cloned()))
     };
     let enabled = move || info.with(|p| p.as_ref().is_some_and(|p| p.enabled));
-    let reads = Memo::new(move |_| {
+    let access = move || {
+        let now = c.now.get();
+        let ready = c.phase.get() == super::state::Phase::Ready;
         info.with(|p| {
-            p.as_ref()
-                .is_some_and(|p| p.enabled && p.permissions.contains(&Permission::ReadChats))
+            let p = p.as_ref()?;
+            if !p.enabled {
+                let n = p.grants.len();
+                return (ready && n > 0).then(|| tr().chats_once_on(n));
+            }
+            if !reads(p) {
+                return None;
+            }
+            let (mut lasting, mut timed) = (0, 0);
+            for g in p.grants.iter().filter(|g| ready && there(g, now)) {
+                *(if g.until_ms.is_some() { &mut timed } else { &mut lasting }) += 1;
+            }
+            Some(tr().chats_summary(lasting, timed))
         })
-    });
+    };
     let agents = move || {
         let now = c.now.get();
         info.with(|p| {
@@ -221,23 +251,28 @@ fn PluginCard(
         })
     };
     let paged = Memo::new(move |_| info.with(|p| p.as_ref().is_some_and(has_page)));
-    let (grants_id, page_id) = (id.clone(), id.clone());
+    let (page_id, off_id) = (id.clone(), id.clone());
     let remove = move |_| {
         let id = id.clone();
         act(c, busy, error, async move { bridge::remove_plugin(&id).await }, |_| {});
     };
     view! {
         <div class="plugin-card" class:off=move || !enabled()>
-            {move || info.get().map(|p| plugin_about(c, p, busy, error))}
-            {move || reads.get().then(|| view! { <PluginGrants id=grants_id.clone() info busy error/> })}
-            {move || agents().map(|summary| view! {
-                <div class="plugin-sub">{tr().agents_title}</div>
-                <p class="pref-hint flush">{summary}</p>
-            })}
+            {move || info.get().map(|p| plugin_about(c, p, info, busy, error))}
+            {move || agents().map(|summary| view! { <p class="plugin-line">{summary}</p> })}
+            {move || access().map(|summary| view! { <p class="plugin-line">{summary}</p> })}
             <div class="pref-actions">
                 {move || (paged.get() && !c.plugins.with(|s| s.safe_mode)).then(|| {
                     let id = page_id.clone();
                     view! { <button class="btn small" on:click=move |_| open.run(id.clone())>{tr().plugin_open_page}</button> }
+                })}
+                {move || (!enabled() && info.with(|p| p.as_ref().is_some_and(|p| !p.grants.is_empty()))).then(|| {
+                    let id = off_id.clone();
+                    let revoke = move |_| {
+                        let id = id.clone();
+                        act(c, busy, error, async move { bridge::revoke_plugin_chats(&id, vec![]).await }, |_| {});
+                    };
+                    view! { <button class="btn small" disabled=move || busy.get() on:click=revoke>{tr().revoke_access}</button> }
                 })}
                 <button class="btn small" disabled=move || busy.get() || c.plugins.with(|s| s.problem.is_some())
                     on:click=remove>{tr().remove_plugin}</button>
@@ -246,15 +281,32 @@ fn PluginCard(
     }
 }
 
-/// Whether a plugin has a page of its own in Preferences: it is on, and has switches or something
-/// for AI agents.
+/// Whether a plugin has a page of its own in Preferences: it is on, and has switches, something for
+/// AI agents, or chats to read.
 pub(super) fn has_page(p: &PluginInfo) -> bool {
-    p.enabled && (!p.settings.is_empty() || !p.tools.is_empty())
+    p.enabled && (!p.settings.is_empty() || !p.tools.is_empty() || reads(p))
 }
 
-/// The part of a plugin's card that its info alone makes: name, version, ID, hash, description, a
-/// problem, the switch, permissions, commands and menu items.
-fn plugin_about(c: Ctx, p: PluginInfo, busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl IntoView {
+/// Whether plugin `p` is on and may read the chats the user lets it.
+fn reads(p: &PluginInfo) -> bool {
+    p.enabled && p.permissions.contains(&Permission::ReadChats)
+}
+
+/// Whether grant `g` still holds: one past its time is gone (the backend no longer counts it),
+/// shown or not.
+fn there(g: &ChatGrant, now: f64) -> bool {
+    g.until_ms.is_none_or(|until| until as f64 > now)
+}
+
+/// The part of a plugin's card that its info alone makes: name, version, what it may do (behind the
+/// sign beside them), description, a problem and the switch.
+fn plugin_about(
+    c: Ctx,
+    p: PluginInfo,
+    info: Memo<Option<PluginInfo>>,
+    busy: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
     let on = p.enabled;
     let id = p.id.clone();
     let toggle = move |e: ev::Event| {
@@ -269,37 +321,109 @@ fn plugin_about(c: Ctx, p: PluginInfo, busy: RwSignal<bool>, error: RwSignal<Opt
             |_| {},
         );
     };
-    let sha: String = p.sha256.chars().take(SHA_SHOWN).collect();
-    let commands = (!p.commands.is_empty()).then(|| {
-        view! {
-            <div class="plugin-sub">{tr().plugin_commands}</div>
-            <ul class="plugin-lines">
-                {p.commands.iter().map(|cmd| view! {
-                    <li>{command_line(&cmd.name, &cmd.usage, &cmd.description)}</li>
-                }).collect_view()}
-            </ul>
-        }
-    });
-    let actions = (!p.message_actions.is_empty()).then(|| {
-        view! {
-            <div class="plugin-sub">{tr().plugin_actions}</div>
-            <ul class="plugin-lines">
-                {p.message_actions.iter().map(|a| view! { <li>{a.title.clone()}</li> }).collect_view()}
-            </ul>
-        }
-    });
     view! {
         <div class="plugin-head">
-            <span class="plugin-face">{plugin_icon(p.icon.as_deref(), 32)}</span>
+            <span class="plugin-face">{plugin_icon(icon_of(&p).as_ref(), 32)}</span>
             <div class="plugin-title">
                 <span class="plugin-name">{p.name.clone()}</span>
                 <span class="plugin-version">{p.version.clone()}</span>
+                <PluginFacts info/>
             </div>
             <label class="pref-check plugin-toggle">
                 <input type="checkbox" prop:checked=on disabled=move || busy.get() on:change=toggle/>
                 <span>{tr().plugin_on}</span>
             </label>
         </div>
+        {(!p.description.is_empty()).then(|| view! { <p class="plugin-desc">{p.description.clone()}</p> })}
+        {p.problem.clone().map(|why| view! { <p class="plugin-problem">{why}</p> })}
+    }
+}
+
+/// The sign beside a plugin's name: what the plugin may do, its commands and menu items, and what
+/// it is (its ID, hash and publisher), in a box the sign opens and closes.
+#[component]
+pub(super) fn PluginFacts(info: Memo<Option<PluginInfo>>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let whole = NodeRef::<leptos::html::Span>::new();
+    let button = NodeRef::<leptos::html::Button>::new();
+    super::scoped_window_listener(ev::mousedown, move |e| {
+        if !open.get_untracked() {
+            return;
+        }
+        let target = e
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Node>(t).ok());
+        if !whole.get_untracked().is_some_and(|w| w.contains(target.as_ref())) {
+            open.set(false);
+        }
+    });
+    // Esc closes the box, not Preferences, and the focus goes back to the sign.
+    let on_key = move |e: ev::KeyboardEvent| {
+        if e.key() == "Escape" && open.get_untracked() {
+            e.prevent_default();
+            e.stop_propagation();
+            open.set(false);
+            if let Some(b) = button.get_untracked() {
+                let _ = b.focus();
+            }
+        }
+    };
+    // The box closes as the focus goes elsewhere, so Esc is never Preferences' while it is open.
+    let on_focus_out = move |e: ev::FocusEvent| {
+        let to = e
+            .related_target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Node>(t).ok());
+        let outside = to.is_some() && !whole.get_untracked().is_some_and(|w| w.contains(to.as_ref()));
+        if outside {
+            open.set(false);
+        }
+    };
+    // The focus goes into the box: a click on the sign does not give it one everywhere.
+    let shown = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(b) = shown.get() {
+            let _ = b.focus();
+        }
+    });
+    let facts = move || info.get().map(plugin_facts);
+    view! {
+        <span class="plugin-facts" node_ref=whole on:keydown=on_key on:focusout=on_focus_out>
+            <button class="plugin-info" node_ref=button aria-label=tr().plugin_facts title=tr().plugin_facts
+                aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|v| *v = !*v)>
+                <Icon icon=I::Info size=16/>
+            </button>
+            <Show when=move || open.get()>
+                <div class="plugin-box" node_ref=shown role="group" aria-label=tr().plugin_facts tabindex="-1">{facts}</div>
+            </Show>
+        </span>
+    }
+}
+
+fn plugin_facts(p: PluginInfo) -> impl IntoView {
+    let sha: String = p.sha256.chars().take(SHA_SHOWN).collect();
+    let part = |title: &'static str, lines: Vec<String>| {
+        (!lines.is_empty()).then(|| {
+            view! {
+                <div class="plugin-sub">{title}</div>
+                <ul class="plugin-lines">{lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
+            }
+        })
+    };
+    let can = p
+        .permissions
+        .iter()
+        .map(|&perm| tr().permission(perm).to_owned())
+        .collect();
+    let commands = p
+        .commands
+        .iter()
+        .map(|cmd| command_line(&cmd.name, &cmd.usage, &cmd.description))
+        .collect();
+    let actions = p.message_actions.iter().map(|a| a.title.clone()).collect();
+    view! {
+        {part(tr().plugin_can, can)}
+        {part(tr().plugin_commands, commands)}
+        {part(tr().plugin_actions, actions)}
         // A record that did not verify comes with its ID only (see the backend's `snapshot`): no
         // hash, and nothing to say of its signature; its problem says why.
         {if sha.is_empty() {
@@ -313,21 +437,40 @@ fn plugin_about(c: Ctx, p: PluginInfo, busy: RwSignal<bool>, error: RwSignal<Opt
             }
             .into_any()
         }}
-        {(!p.description.is_empty()).then(|| view! { <p class="plugin-desc">{p.description.clone()}</p> })}
-        {p.problem.clone().map(|why| view! { <p class="plugin-problem">{why}</p> })}
-        {(!p.permissions.is_empty()).then(|| view! {
-            <div class="plugin-sub">{tr().plugin_can}</div>
-            <ul class="plugin-lines">
-                {p.permissions.iter().map(|&perm| view! { <li>{tr().permission(perm)}</li> }).collect_view()}
-            </ul>
-        })}
-        {commands}
-        {actions}
     }
 }
 
-/// The chats a plugin may read now and until when, "Revoke access", and "Allow reading chats…"
-/// with its picker.
+/// The parts the chats are in, to pick from and to show.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Public,
+    Private,
+    Direct,
+}
+
+impl Part {
+    const ALL: [Part; 3] = [Part::Public, Part::Private, Part::Direct];
+
+    /// Where `chat` is; a channel, of which it is not known who may read it, is not a public one.
+    fn of(kind: &ChatKind) -> Self {
+        match kind {
+            ChatKind::Group { public: true } => Part::Public,
+            ChatKind::Group { public: false } | ChatKind::Broadcast => Part::Private,
+            ChatKind::Direct { .. } | ChatKind::Notes => Part::Direct,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Part::Public => tr().chats_public,
+            Part::Private => tr().chats_private,
+            Part::Direct => tr().chats_direct,
+        }
+    }
+}
+
+/// The chats a plugin may read now and until when, by parts, each with a button to end it; ending
+/// all of them, and "Allow reading chats…" with its picker.
 #[component]
 pub(super) fn PluginGrants(
     id: String,
@@ -338,66 +481,100 @@ pub(super) fn PluginGrants(
     let c = ctx();
     let picking = RwSignal::new(false);
     let grants = Memo::new(move |_| info.with(|p| p.as_ref().map(|p| p.grants.clone()).unwrap_or_default()));
-    let revoke = {
-        let id = id.clone();
-        move |_| {
-            let id = id.clone();
-            act(
-                c,
-                busy,
-                error,
-                async move { bridge::revoke_plugin_chats(&id).await },
-                |_| {},
-            );
+    let id = StoredValue::new(id);
+    let revoke = move |chats: Vec<ChatId>| {
+        let id = id.get_value();
+        act(
+            c,
+            busy,
+            error,
+            async move { bridge::revoke_plugin_chats(&id, chats).await },
+            |_| {},
+        );
+    };
+    let row = move |g: ChatGrant| {
+        let until = match g.until_ms {
+            Some(until) => tr().grant_expires(&time::ahead(until.saturating_mul(1000))),
+            None => tr().grant_no_end.to_owned(),
+        };
+        let (label, chat) = (tr().revoke_one(&g.title), g.chat_id.clone());
+        view! {
+            <li>
+                <span class="plugin-chat">{g.title}</span>
+                <span class="plugin-until">{until}</span>
+                <button class="icon-btn plugin-revoke" title=label.clone() aria-label=label disabled=move || busy.get()
+                    on:click=move |_| revoke(vec![chat.clone()])>
+                    <Icon icon=I::X size=14/>
+                </button>
+            </li>
         }
     };
     let list = move || {
-        // A grant past its time is gone (the backend no longer counts it), shown or not; so is
-        // every grant once the session ends.
-        if c.phase.get() != super::state::Phase::Ready {
-            return view! { <p class="pref-hint flush">{tr().plugin_no_grants}</p> }.into_any();
-        }
         let now = c.now.get();
-        let list: Vec<_> = grants.get().into_iter().filter(|g| g.until_ms as f64 > now).collect();
-        if list.is_empty() {
+        // Every grant is gone once the session ends.
+        let ready = c.phase.get() == super::state::Phase::Ready;
+        let all: Vec<_> = grants.get().into_iter().filter(|g| ready && there(g, now)).collect();
+        if all.is_empty() {
             return view! { <p class="pref-hint flush">{tr().plugin_no_grants}</p> }.into_any();
         }
-        view! {
-            <ul class="plugin-lines">
-                {list.into_iter().map(|g| view! {
-                    <li>
-                        <span>{g.title}</span>
-                        <span class="plugin-until">{tr().grant_expires(&time::ahead(g.until_ms.saturating_mul(1000)))}</span>
-                    </li>
-                }).collect_view()}
-            </ul>
-        }
-        .into_any()
+        let part_of = |g: &ChatGrant| {
+            let known = c.snap.with(|s| {
+                s.chats
+                    .iter()
+                    .find(|ch| ch.id == g.chat_id)
+                    .map(|ch| Part::of(&ch.kind))
+            });
+            // A chat that is not in the list: a group's ID has a slash.
+            known.unwrap_or(if g.chat_id.0.contains('/') {
+                Part::Private
+            } else {
+                Part::Direct
+            })
+        };
+        let mut parted: Vec<(Part, ChatGrant)> = all.into_iter().map(|g| (part_of(&g), g)).collect();
+        parted.sort_by_cached_key(|(part, g)| (*part, g.title.to_lowercase()));
+        Part::ALL
+            .into_iter()
+            .filter_map(|part| {
+                let here: Vec<ChatGrant> = parted
+                    .iter()
+                    .filter(|(p, _)| *p == part)
+                    .map(|(_, g)| g.clone())
+                    .collect();
+                (!here.is_empty()).then(|| {
+                    view! {
+                        <div class="plugin-part">{format!("{} · {}", part.title(), here.len())}</div>
+                        <ul class="plugin-lines granted">{here.into_iter().map(row).collect_view()}</ul>
+                    }
+                })
+            })
+            .collect_view()
+            .into_any()
     };
     view! {
         <div class="plugin-sub">{tr().plugin_chat_access}</div>
         {list}
         <div class="pref-actions">
-            {move || (!grants.with(Vec::is_empty)).then(|| {
-                let revoke = revoke.clone();
-                view! { <button class="btn small" disabled=move || busy.get() on:click=revoke>{tr().revoke_access}</button> }
-            })}
             <button class="btn small" disabled=move || busy.get() on:click=move |_| picking.update(|v| *v = !*v)>
                 {tr().grant_chats}
             </button>
+            {move || (!grants.with(Vec::is_empty)).then(|| view! {
+                <button class="btn small" disabled=move || busy.get() on:click=move |_| revoke(vec![])>{tr().revoke_access}</button>
+            })}
         </div>
         <Show when=move || picking.get()>
-            <GrantPicker id=id.clone() busy error open=picking/>
+            <GrantPicker id=id.get_value() info busy error open=picking/>
         </Show>
     }
 }
 
-/// Picks up to [`MAX_GRANT_CHATS`] chats of the snapshot and how long the plugin may read them;
-/// "Allow" asks the backend, which asks the user (and refuses a service chat). It closes once the
-/// plugin has them.
+/// Picks up to [`MAX_GRANT_CHATS`] chats of the snapshot, by parts, each of which may be picked
+/// whole, and how long the plugin may read them; "Allow" asks the backend, which asks the user (and
+/// refuses a service chat). It closes once the plugin has them.
 #[component]
 fn GrantPicker(
     id: String,
+    info: Memo<Option<PluginInfo>>,
     busy: RwSignal<bool>,
     error: RwSignal<Option<String>>,
     open: RwSignal<bool>,
@@ -405,7 +582,8 @@ fn GrantPicker(
     let c = ctx();
     let query = RwSignal::new(String::new());
     let chosen: RwSignal<Vec<ChatId>> = RwSignal::new(vec![]);
-    let hours = RwSignal::new(GRANT_HOURS[0]);
+    // None: without an end.
+    let hours: RwSignal<Option<u8>> = RwSignal::new(Some(GRANT_HOURS[0]));
     let chats = Memo::new(move |_| {
         let q = query.with(|q| q.trim().to_lowercase());
         // Not the chats of a session that has ended (Preferences open over the sign-in screen).
@@ -413,15 +591,18 @@ fn GrantPicker(
             return vec![];
         }
         c.snap.with(|s| {
-            let mut list: Vec<(ChatId, String)> = s
+            let mut list: Vec<(Part, ChatId, String)> = s
                 .chats
                 .iter()
                 // A group's title is its members' to set: without bidi controls or stacks of marks
                 // that would cover the other lines.
-                .map(|ch| (ch.id.clone(), bridge::cleaned(&place_title(s, ch), false, 80)))
-                .filter(|(_, title)| q.is_empty() || title.to_lowercase().contains(&q))
+                .map(|ch| {
+                    let title = bridge::cleaned(&place_title(s, ch), false, 80);
+                    (Part::of(&ch.kind), ch.id.clone(), title)
+                })
+                .filter(|(.., title)| q.is_empty() || title.to_lowercase().contains(&q))
                 .collect();
-            list.sort_by_cached_key(|(_, title)| title.to_lowercase());
+            list.sort_by_cached_key(|(part, _, title)| (*part, title.to_lowercase()));
             list
         })
     });
@@ -443,7 +624,7 @@ fn GrantPicker(
                 .and_then(|p| p.grants.iter().find(|g| &g.chat_id == chat))
                 .map(|g| g.until_ms)
         };
-        let before: Vec<Option<u64>> = c
+        let before: Vec<Option<Option<u64>>> = c
             .plugins
             .with_untracked(|s| picked.iter().map(|ch| until_of(s, &id, ch)).collect());
         act(
@@ -452,20 +633,39 @@ fn GrantPicker(
             error,
             async move { bridge::grant_plugin_chats(&ask_id, ask_chats, h).await },
             move |state| {
-                let granted = picked
+                // Not all of them need be: a chat left meanwhile is not given.
+                let changed = picked
                     .iter()
                     .zip(&before)
-                    .all(|(chat, was)| until_of(state, &id, chat).is_some_and(|until| was.is_none_or(|w| until != w)));
-                if granted {
+                    .any(|(chat, was)| until_of(state, &id, chat).is_some_and(|until| *was != Some(until)));
+                // Those that had access without an end already have it still.
+                let there = |chat: &ChatId| c.snap.with_untracked(|s| s.chats.iter().any(|ch| &ch.id == chat));
+                let has = |chat: &ChatId| until_of(state, &id, chat) == Some(None);
+                let lasting =
+                    h.is_none() && picked.iter().any(has) && picked.iter().all(|chat| has(chat) || !there(chat));
+                if changed || lasting {
                     open.try_set(false);
                 }
             },
         );
     };
-    let row = move |(chat, title): (ChatId, String)| {
+    let row = move |(_, chat, title): (Part, ChatId, String)| {
         let on = {
             let chat = chat.clone();
             move || chosen.with(|v| v.contains(&chat))
+        };
+        let has = {
+            let chat = chat.clone();
+            move || {
+                let now = c.now.get();
+                info.with(|p| {
+                    let g = p.as_ref()?.grants.iter().find(|g| g.chat_id == chat && there(g, now))?;
+                    Some(match g.until_ms {
+                        Some(until) => tr().grant_expires(&time::ahead(until.saturating_mul(1000))),
+                        None => tr().grant_no_end.to_owned(),
+                    })
+                })
+            }
         };
         let toggle = {
             let chat = chat.clone();
@@ -486,8 +686,48 @@ fn GrantPicker(
         view! {
             <label class="pref-check">
                 <input type="checkbox" prop:checked=on disabled=disabled on:change=toggle/>
-                <span>{title}</span>
+                <span>{title}{move || has().map(|until| view! { <small class="plugin-until">{until}</small> })}</span>
             </label>
+        }
+    };
+    let part = move |part: Part| {
+        let here = Memo::new(move |_| {
+            chats.with(|l| {
+                let all = l.iter().filter(|(p, ..)| *p == part);
+                all.map(|(_, chat, _)| chat.clone()).collect::<Vec<_>>()
+            })
+        });
+        let picked =
+            Memo::new(move |_| chosen.with(|v| here.with(|h| h.iter().filter(|chat| v.contains(chat)).count())));
+        let all_on = move || picked.get() > 0 && picked.get() == here.with(Vec::len);
+        let some_on = move || picked.get() > 0 && !all_on();
+        // The part whole, as far as one window may give.
+        let toggle = move |e: ev::Event| {
+            let on = event_target_checked(&e);
+            let here = here.get_untracked();
+            chosen.update(|v| {
+                let missing: Vec<ChatId> = here.iter().filter(|chat| !v.contains(chat)).cloned().collect();
+                let room = MAX_GRANT_CHATS.saturating_sub(v.len());
+                // Those picked already stay; with no room for more, it clears the part.
+                if on && room > 0 {
+                    v.extend(missing.into_iter().take(room));
+                } else {
+                    v.retain(|chat| !here.contains(chat));
+                }
+            });
+            // What it shows follows what is picked: not all of a long part may be.
+            event_target::<web_sys::HtmlInputElement>(&e).set_checked(all_on());
+        };
+        view! {
+            <Show when=move || here.with(|h| !h.is_empty())>
+                <label class="pref-check plugin-part">
+                    <input type="checkbox" prop:checked=all_on prop:indeterminate=some_on on:change=toggle/>
+                    <span>{move || format!("{} · {}", part.title(), here.with(Vec::len))}</span>
+                </label>
+                <div class="plugin-part-chats">
+                    {move || chats.get().into_iter().filter(|(p, ..)| *p == part).map(row).collect_view()}
+                </div>
+            </Show>
         }
     };
     view! {
@@ -495,28 +735,22 @@ fn GrantPicker(
             <input class="text-input" placeholder=tr().grant_find_chat prop:value=move || query.get()
                 on:input=move |e| query.set(event_target_value(&e))/>
             <div class="plugin-chats">
-                {move || {
-                    let list = chats.get();
-                    if list.is_empty() {
-                        view! { <p class="pref-hint flush">{tr().grant_no_chats}</p> }.into_any()
-                    } else {
-                        list.into_iter().map(row).collect_view().into_any()
-                    }
-                }}
+                {Part::ALL.into_iter().map(part).collect_view()}
+                {move || chats.with(Vec::is_empty).then(|| view! { <p class="pref-hint flush">{tr().grant_no_chats}</p> })}
             </div>
             <div class="plugin-picker-foot">
                 <span>{move || tr().grant_selected(chosen.with(Vec::len), MAX_GRANT_CHATS)}</span>
                 <span>{tr().grant_for}</span>
                 <select class="pref-select" on:change=move |e| {
-                    if let Ok(h) = event_target_value(&e).parse::<u8>() {
-                        hours.set(h);
-                    }
+                    hours.set(event_target_value(&e).parse::<u8>().ok().filter(|h| GRANT_HOURS.contains(h)));
                 }>
                     {GRANT_HOURS.into_iter().map(|h| view! {
-                        <option value=h.to_string() selected=move || hours.get() == h>{tr().hours(h)}</option>
+                        <option value=h.to_string() selected=move || hours.get() == Some(h)>{tr().hours(h)}</option>
                     }).collect_view()}
+                    <option value="none" selected=move || hours.get().is_none()>{tr().grant_lasting}</option>
                 </select>
             </div>
+            {move || hours.get().is_none().then(|| view! { <p class="pref-hint flush">{tr().grant_lasting_hint}</p> })}
             <div class="pref-actions">
                 <button class="btn small" on:click=move |_| open.set(false)>{tr().cancel}</button>
                 <button class="btn primary small" disabled=move || busy.get() || chosen.with(Vec::is_empty) on:click=allow>
@@ -629,7 +863,7 @@ pub(super) fn plugin_menu_items(c: Ctx, msg: &Message, in_pane: bool) -> Option<
     if msg.system.is_some() || msg.call.is_some() {
         return None;
     }
-    type Group = (String, String, Option<String>, Vec<bridge::ActionDecl>);
+    type Group = (String, String, Option<(String, bool)>, Vec<bridge::ActionDecl>);
     let groups: Vec<Group> = c.plugins.with_untracked(|s| {
         if s.safe_mode {
             return vec![];
@@ -645,7 +879,7 @@ pub(super) fn plugin_menu_items(c: Ctx, msg: &Message, in_pane: bool) -> Option<
                     .filter(|a| p.switched_on(a.when.as_deref()))
                     .cloned()
                     .collect();
-                (p.id.clone(), p.name.clone(), p.icon.clone(), actions)
+                (p.id.clone(), p.name.clone(), icon_of(p), actions)
             })
             .filter(|(.., actions)| !actions.is_empty())
             .collect()
@@ -666,7 +900,7 @@ pub(super) fn plugin_menu_items(c: Ctx, msg: &Message, in_pane: bool) -> Option<
                             close_menus(c);
                             ops::run_action(c, id.clone(), a.id.clone(), thread, msg.clone());
                         }>
-                            {plugin_icon(icon.as_deref(), 16)}<span>{a.title.clone()}</span>
+                            {plugin_icon(icon.as_ref(), 16)}<span>{a.title.clone()}</span>
                         </button>
                     }
                 })

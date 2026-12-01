@@ -10,7 +10,7 @@ use crate::bridge::{self, Permission, PluginInfo, PluginTool};
 use crate::i18n::tr;
 use crate::time;
 
-use super::plugins::{PluginGrants, act, has_page, plugin_icon};
+use super::plugins::{PluginFacts, PluginGrants, act, has_page, icon_of, plugin_icon};
 use super::state::{Ctx, ctx};
 
 /// A command line to start `program` with, for the user to run: each part in quotes when a shell
@@ -72,7 +72,7 @@ fn connect_lines(program: &[String]) -> [(Way, String); 3] {
 struct Shape {
     name: String,
     version: String,
-    icon: Option<String>,
+    icon: Option<(String, bool)>,
     switches: Vec<(String, String, String)>,
     tools: Vec<PluginTool>,
     reads: bool,
@@ -83,7 +83,7 @@ impl Shape {
         Shape {
             name: p.name.clone(),
             version: p.version.clone(),
-            icon: p.icon.clone(),
+            icon: icon_of(p),
             switches: p
                 .settings
                 .iter()
@@ -171,10 +171,11 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
     let prompts = (!prompts.is_empty()).then(|| tool_list(page, tr().prompts_title, tr().prompts_hint, prompts));
     view! {
         <div class="plugin-head">
-            <span class="plugin-face">{plugin_icon(shape.icon.as_deref(), 32)}</span>
+            <span class="plugin-face">{plugin_icon(shape.icon.as_ref(), 32)}</span>
             <div class="plugin-title">
                 <span class="plugin-name">{shape.name}</span>
                 <span class="plugin-version">{shape.version}</span>
+                <PluginFacts info=page.info/>
             </div>
         </div>
         {move || page.error.get().map(|e| view! { <p class="pref-error">{e}</p> })}

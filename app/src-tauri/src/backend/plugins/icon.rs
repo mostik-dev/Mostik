@@ -14,6 +14,7 @@ const MAX_ALLOC: u64 = 4 * 1024 * 1024;
 pub(super) struct Drawn {
     of: Option<[u8; 32]>,
     shown: Option<String>,
+    plain: bool,
 }
 
 impl Drawn {
@@ -22,17 +23,40 @@ impl Drawn {
         let of = icon.map(|i| Sha256::digest(i.as_bytes()).into());
         if self.of != of {
             self.of = of;
-            self.shown = icon.and_then(drawn);
+            let drawn = icon.and_then(drawn);
+            self.plain = drawn.as_ref().is_some_and(|d| d.1);
+            self.shown = drawn.map(|d| d.0);
         }
     }
 
     pub(super) fn shown(&self) -> Option<String> {
         self.shown.clone()
     }
+
+    pub(super) fn plain(&self) -> bool {
+        self.plain
+    }
 }
 
-/// The `data:` address of `icon` drawn anew; none when it does not decode.
-fn drawn(icon: &str) -> Option<String> {
+/// The darkest a pixel of a shape may not be and how much of it must be seen through, in parts of
+/// 255 and in percent: black on nothing, as the signs of the interface are drawn.
+const PLAIN_DARK: u8 = 24;
+const PLAIN_CLEAR: usize = 10;
+
+/// Whether `picture` is only a shape: all that is seen of it is black, on nothing.
+fn plain(picture: &image::RgbaImage) -> bool {
+    let seen = |p: &image::Rgba<u8>| p[3] > 8;
+    let clear = picture.pixels().filter(|p| !seen(p)).count();
+    let all = (picture.width() * picture.height()) as usize;
+    let mut shape = picture.pixels().filter(|p| seen(p)).peekable();
+    shape.peek().is_some()
+        && clear * 100 >= all * PLAIN_CLEAR
+        && shape.all(|p| p.0[..3].iter().all(|c| *c <= PLAIN_DARK))
+}
+
+/// The `data:` address of `icon` drawn anew, and whether it is only a shape; none when it does not
+/// decode.
+fn drawn(icon: &str) -> Option<(String, bool)> {
     let png = mostik_plugin_api::icon_png(icon).filter(|_| mostik_plugin_api::icon_problem(icon).is_none())?;
     let side = mostik_plugin_api::limits::MAX_ICON_SIDE;
     let mut limits = image::Limits::default();
@@ -42,13 +66,14 @@ fn drawn(icon: &str) -> Option<String> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
     reader.limits(limits);
     let picture = reader.decode().ok()?;
+    let plain = plain(&picture.to_rgba8());
     let picture = picture.resize_exact(SIDE, SIDE, image::imageops::FilterType::Lanczos3);
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(picture.to_rgba8())
         .write_to(&mut out, image::ImageFormat::Png)
         .ok()?;
     let base64 = base64::engine::general_purpose::STANDARD.encode(out.into_inner());
-    Some(format!("data:image/png;base64,{base64}"))
+    Some((format!("data:image/png;base64,{base64}"), plain))
 }
 
 #[cfg(test)]
@@ -66,12 +91,27 @@ mod tests {
     #[test]
     fn a_picture_is_drawn_anew_in_one_size() {
         let given = picture(48);
-        let shown = drawn(&given).unwrap();
+        let (shown, _) = drawn(&given).unwrap();
         let base64 = shown.strip_prefix("data:image/png;base64,").unwrap();
         let bytes = base64::engine::general_purpose::STANDARD.decode(base64).unwrap();
         let read = image::load_from_memory(&bytes).unwrap();
         assert_eq!((read.width(), read.height()), (SIDE, SIDE));
         assert_ne!(base64, given);
+    }
+
+    #[test]
+    fn a_black_shape_on_nothing_is_drawn_as_the_text_is() {
+        let made = |of: fn(u32, u32) -> [u8; 4]| image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba(of(x, y)));
+        assert!(plain(&made(|x, _| [0, 0, 0, if x < 32 { 255 } else { 0 }])));
+        // A soft edge too, and what colour the clear part has does not matter.
+        assert!(plain(&made(|x, _| if x < 32 {
+            [10, 10, 10, (x * 8) as u8]
+        } else {
+            [255, 0, 0, 0]
+        })));
+        assert!(!plain(&made(|_, _| [0, 0, 0, 0])));
+        assert!(!plain(&made(|_, _| [0, 0, 0, 255])));
+        assert!(!plain(&made(|x, _| [200, 0, 0, if x < 32 { 255 } else { 0 }])));
     }
 
     #[test]

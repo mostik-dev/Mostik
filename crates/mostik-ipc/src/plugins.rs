@@ -154,6 +154,9 @@ pub struct PluginInfo {
     /// Its picture as a `data:` address of a PNG Mostik drew.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The picture is only a shape: drawn in the colour of the text.
+    #[serde(default)]
+    pub icon_plain: bool,
 }
 
 /// A tool or a prompt a plugin has for AI agents.
@@ -229,13 +232,14 @@ pub struct PluginSetting {
     pub on: bool,
 }
 
-/// A chat a plugin may read until `until_ms` (ms since the epoch), or until the session ends.
+/// A chat a plugin may read until `until_ms` (ms since the epoch) or until the session ends, or
+/// without an end until the user revokes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatGrant {
     pub chat_id: ChatId,
     pub title: String,
-    pub until_ms: u64,
+    pub until_ms: Option<u64>,
 }
 
 /// A line of the plugins' log: what a plugin did or was refused, never any text of a message.

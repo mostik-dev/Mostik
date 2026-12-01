@@ -116,7 +116,12 @@ async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live)
     // until it is done (see `plugins::account_known`, which tries again).
     {
         let app = app.clone();
-        tauri::async_runtime::spawn(async move { super::plugins::note_account(&app, &me, generation).await });
+        tauri::async_runtime::spawn(async move {
+            super::plugins::note_account(&app, &me, generation).await;
+            // Also when the account was known already: a chat left meanwhile on another device ends
+            // the lasting grants of it.
+            super::plugins::restore_grants(&app).await;
+        });
     }
     start_heartbeat(app);
     service::start(app.clone(), live);
@@ -166,6 +171,7 @@ pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result
     // From here on nothing of the old session is saved again or reconnected.
     let generation = state.session.renew();
     let live = end_session(&app, &state).await;
+    super::plugins::end_lasting(&app);
     let jar = live.as_ref().map(|l| l.web.jar().clone()).or_else(store::load);
     drop(live);
     let revoked = match jar {

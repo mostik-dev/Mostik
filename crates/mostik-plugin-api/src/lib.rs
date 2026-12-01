@@ -452,9 +452,9 @@ impl Manifest {
     }
 
     /// Whether `other`, the manifest in another language, is this one but for what the user reads:
-    /// the same plugin with the same rights, commands, switches and tools. What agents are told of
-    /// the tools, and the text of prompts, are the same in each language: the user approves them
-    /// having read them in one.
+    /// the same plugin with the same rights, commands, switches and tools. The descriptions of tools
+    /// and of their parameters, and the text of prompts, are the same in each language: agents work
+    /// by them, and the user approves them having read them in one.
     pub fn same_but_texts(&self, other: &Manifest) -> bool {
         let mut plain = other.clone();
         plain.name.clone_from(&self.name);

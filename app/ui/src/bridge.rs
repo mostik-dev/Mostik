@@ -5,7 +5,8 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginsState, cleaned, slug_ok,
+    ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginTool, PluginsState, RequestsLimit, cleaned,
+    slug_ok,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -736,6 +737,31 @@ pub async fn grant_plugin_chats(id: &str, chats: Vec<ChatId>, hours: u8) -> Resu
 /// Ends every chat grant of plugin `id`; returns the plugins.
 pub async fn revoke_plugin_chats(id: &str) -> Result<PluginsState, String> {
     call::<cmd::RevokePluginChats>(cmd::PluginIdArgs { id: id.into() }).await
+}
+
+/// Ends the access of the AI agents let in to plugin `id`; returns the plugins.
+pub async fn disconnect_agents(id: &str) -> Result<PluginsState, String> {
+    call::<cmd::DisconnectAgents>(cmd::PluginIdArgs { id: id.into() }).await
+}
+
+/// Lets agents ask for access to plugin `id` again after a refusal; returns the plugins.
+pub async fn allow_agents(id: &str) -> Result<PluginsState, String> {
+    call::<cmd::AllowAgents>(cmd::PluginIdArgs { id: id.into() }).await
+}
+
+/// Turns the tools and prompts `keys` of plugin `id` on or off; returns the plugins.
+pub async fn set_plugin_tools(id: &str, keys: Vec<String>, on: bool) -> Result<PluginsState, String> {
+    let args = cmd::PluginToolsArgs {
+        id: id.into(),
+        keys,
+        on,
+    };
+    call::<cmd::SetPluginTools>(args).await
+}
+
+/// How many requests to Telemost all plugins together may make; returns the plugins.
+pub async fn set_requests_limit(limit: RequestsLimit) -> Result<PluginsState, String> {
+    call::<cmd::SetRequestsLimit>(cmd::RequestsLimitArgs { limit }).await
 }
 
 /// Turns every plugin off and ends their grants; returns the plugins.

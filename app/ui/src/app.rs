@@ -14,6 +14,7 @@ mod files;
 mod menus;
 mod message;
 mod org;
+mod plugin_page;
 mod plugins;
 mod preferences;
 mod profile;

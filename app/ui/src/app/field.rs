@@ -250,14 +250,11 @@ mod tests {
             message_actions: vec![],
             settings: vec![],
             enabled,
-            grants: vec![],
-            problem: None,
+            ..PluginInfo::default()
         };
         let mut state = PluginsState {
-            problem: None,
-            changed_outside: false,
-            safe_mode: false,
             plugins: vec![plugin("one", true, &["echo", "time"]), plugin("two", false, &["ech"])],
+            ..PluginsState::default()
         };
         let names = |state: &PluginsState, q: &str| -> Vec<(String, String)> {
             command_suggestions(state, q, 8)

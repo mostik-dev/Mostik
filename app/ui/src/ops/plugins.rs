@@ -220,14 +220,11 @@ mod tests {
             message_actions: vec![],
             enabled,
             grants: vec![],
-            problem: None,
-            settings: vec![],
+            ..Default::default()
         };
         let state = |plugins| bridge::PluginsState {
-            safe_mode: false,
-            problem: None,
-            changed_outside: false,
             plugins,
+            ..Default::default()
         };
         let mut list = vec![at("dev", None, "one")];
         keep_current(&mut list, &state(vec![info(1, true)]));

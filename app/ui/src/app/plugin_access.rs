@@ -1,77 +1,46 @@
-//! "Chat access" on a plugin's page: the chats it has rights in, by the sections of the sidebar, what it
-//! may do in each and until when, the picker that gives more, and what goes before its messages. The page
-//! decides nothing: the backend asks the user in windows of the system before anything is given.
+//! "Chat access" on a plugin's page: the chats by the sections of the sidebar, each with two buttons that
+//! stay pressed, what the plugin may read and where it may write. A press takes away at once, or picks what
+//! is given: all of it in one window of the system. The page decides nothing: the backend asks the user
+//! before anything is given.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
 use mostik_core::*;
 
-use crate::bridge::{self, ChatGrant, ChatRight, Permission, PluginInfo, SectionGrant, SectionRef};
+use crate::bridge::{self, AccessAsk, ChatRight, Permission, PluginGive, PluginInfo, SectionRef};
 use crate::folders;
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
+use crate::modal::Modal;
 use crate::time;
 
 use super::avatar::{Mark, kind_icon};
 use super::org::{current_org, in_current_org};
+pub(super) use super::plugin_picks::there;
+use super::plugin_picks::{Cell, Held, MAX_CHATS, Part, Picks, Press, Sections, Side, Stand};
 use super::plugins::act;
 use super::sidebar::section_icon;
 use super::state::{Ctx, Phase, ctx};
 
-/// The most chats one window may give, and the hours it may be for (the backend's limits).
-const MAX_GRANT_CHATS: usize = 50;
+/// The hours a right may be for (the backend's limits).
 const HOURS: [u8; 3] = [1, 4, 8];
 /// The longest of what may go before messages (the backend's limit).
 const MAX_PREFIX: usize = 32;
+/// So few chats are all shown at first.
+const FEW: usize = 15;
 
-/// Whether what was given until then still holds: one past its time is gone (the backend no longer
-/// counts it), shown or not.
-pub(super) fn there(until_ms: Option<u64>, now: f64) -> bool {
-    until_ms.is_none_or(|until| until as f64 > now)
-}
-
-/// What the rows of the list are of.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Of {
-    Section(SectionRef),
-    Chat(ChatId),
-}
-
-/// A right as a row shows it, and whether it comes by the chat's section.
-#[derive(Clone, PartialEq, Eq)]
-struct Cell {
-    right: ChatRight,
-    until_ms: Option<u64>,
-    by_section: bool,
-}
-
+/// A chat of the list.
 #[derive(Clone, PartialEq)]
-struct Row {
-    of: Of,
+struct Line {
+    id: ChatId,
     title: String,
     mark: Option<Mark>,
-    read: Option<Cell>,
-    write: Option<Cell>,
-    /// Of a section: how many chats came to it that the user did not decide about, and how many have
-    /// its rights.
-    pending: usize,
-    chats: usize,
 }
 
-/// A section of the sidebar, with the rows in it.
-#[derive(Clone, PartialEq)]
-struct Group {
-    id: String,
-    title: String,
-    emoji: Option<String>,
-    /// The section itself, when the plugin has rights in it as such.
-    own: Option<Row>,
-    rows: Vec<Row>,
-}
-
-/// A section of the sidebar as the picker and the list show it.
+/// A section of the sidebar as the list shows it.
 #[derive(Clone, PartialEq)]
 struct Place {
     id: String,
@@ -79,7 +48,7 @@ struct Place {
     emoji: Option<String>,
     /// One the user made: a plugin may have rights in it as such.
     section: Option<SectionRef>,
-    chats: Vec<(ChatId, String, Mark)>,
+    chats: Vec<Line>,
 }
 
 /// The sections of the sidebar of the current organization with all their chats, and the chats that are
@@ -96,10 +65,13 @@ fn places(c: Ctx) -> Vec<Place> {
         let mut seen = BTreeSet::new();
         let mut chat = |id: &ChatId| {
             let ch = s.chat(id).filter(|_| seen.insert(id.clone()))?;
-            // A group's title is its members' to set: without bidi controls or stacks of marks that
-            // would cover the other lines.
-            let title = bridge::cleaned(&display(s, ch), false, 80);
-            Some((id.clone(), title, Mark::of(ch)))
+            Some(Line {
+                id: id.clone(),
+                // A group's title is its members' to set: without bidi controls or stacks of marks that
+                // would cover the other lines.
+                title: bridge::cleaned(&super::avatar::display_title(s, ch), false, 80),
+                mark: Some(Mark::of(ch)),
+            })
         };
         let mut out: Vec<Place> = c.sections.with(|list| {
             list.iter()
@@ -146,147 +118,103 @@ fn org_of_folders(s: &Snapshot, custom: &folders::Folders, org: &str) -> String 
         .map_or_else(|| org.to_owned(), |f| f.org.clone())
 }
 
-fn display(s: &Snapshot, ch: &Chat) -> String {
-    super::avatar::display_title(s, ch)
-}
-
-/// The rights of `grants` in chat `id`: reading and writing, those of the chat itself before those of its
-/// section.
-fn cells(grants: &[ChatGrant], id: &ChatId) -> (Option<Cell>, Option<Cell>) {
-    let cell = |writes: bool| {
-        grants
-            .iter()
-            .filter(|g| &g.chat_id == id && g.right.writes() == writes)
-            .min_by_key(|g| (g.section.is_some(), g.right == ChatRight::Send))
-            .map(|g| Cell {
-                right: g.right,
-                until_ms: g.until_ms,
-                by_section: g.section.is_some(),
-            })
-    };
-    (cell(false), cell(true))
-}
-
-fn section_cells(sections: &[SectionGrant], of: &SectionRef) -> (Option<Cell>, Option<Cell>) {
-    let cell = |writes: bool| {
-        let s = sections
-            .iter()
-            .find(|s| &s.section == of && s.right.writes() == writes)?;
-        Some(Cell {
-            right: s.right,
-            until_ms: s.until_ms,
-            by_section: false,
-        })
-    };
-    (cell(false), cell(true))
-}
-
-/// The chats and sections `info` has rights in now, by the sections of the sidebar.
-fn groups(c: Ctx, info: &PluginInfo, now: f64) -> Vec<Group> {
-    let grants: Vec<ChatGrant> = info.grants.iter().filter(|g| there(g.until_ms, now)).cloned().collect();
-    let sections: Vec<SectionGrant> = info
-        .sections
-        .iter()
-        .filter(|s| there(s.until_ms, now))
-        .cloned()
-        .collect();
-    let mut left: BTreeSet<ChatId> = grants.iter().map(|g| g.chat_id.clone()).collect();
-    let mut sections_left: BTreeSet<SectionRef> = sections.iter().map(|s| s.section.clone()).collect();
-    let row = |id: &ChatId, title: String, mark: Option<Mark>| {
-        let (read, write) = cells(&grants, id);
-        Row {
-            of: Of::Chat(id.clone()),
-            title,
-            mark,
-            read,
-            write,
-            pending: 0,
-            chats: 0,
-        }
-    };
-    let own = |of: &SectionRef, title: String| {
-        let (read, write) = section_cells(&sections, of);
-        let pending: BTreeSet<&ChatId> = sections
-            .iter()
-            .filter(|s| &s.section == of)
-            .flat_map(|s| &s.pending)
-            .collect();
-        let chats: BTreeSet<&ChatId> = grants
-            .iter()
-            .filter(|g| g.section.as_ref() == Some(of))
-            .map(|g| &g.chat_id)
-            .collect();
-        Row {
-            of: Of::Section(of.clone()),
-            title,
-            mark: None,
-            read,
-            write,
-            pending: pending.len(),
-            chats: chats.len(),
-        }
-    };
-    let mut out: Vec<Group> = places(c)
-        .into_iter()
-        .map(|p| {
-            let rows: Vec<Row> = p
-                .chats
-                .into_iter()
-                .filter(|(id, ..)| left.remove(id))
-                .map(|(id, title, mark)| row(&id, title, Some(mark)))
-                .collect();
-            let of = p.section.filter(|s| sections_left.remove(s));
-            Group {
-                own: of.map(|s| own(&s, p.title.clone())),
-                id: p.id,
-                title: p.title,
-                emoji: p.emoji,
-                rows,
-            }
-        })
-        .collect();
-    // Of another organization, or not in the list the page has.
-    for s in &sections {
-        if sections_left.remove(&s.section) {
-            out.push(Group {
-                id: format!("{}/{}", s.section.org, s.section.folder),
-                title: s.title.clone(),
-                emoji: None,
-                own: Some(own(&s.section, s.title.clone())),
-                rows: vec![],
-            });
-        }
+/// [`places`], and what the plugin has beyond them: chats and sections the page does not know, of another
+/// organization or gone.
+fn all_places(c: Ctx, info: &PluginInfo, held: &Held) -> Vec<Place> {
+    let mut out = places(c);
+    if c.phase.get() != Phase::Ready {
+        return out;
     }
-    let titles: BTreeMap<&ChatId, &str> = grants.iter().map(|g| (&g.chat_id, g.title.as_str())).collect();
-    let rows: Vec<Row> = left
-        .iter()
-        .map(|id| row(id, titles.get(id).copied().unwrap_or_default().to_owned(), None))
+    let known: BTreeSet<SectionRef> = out.iter().filter_map(|p| p.section.clone()).collect();
+    let mut more: BTreeMap<SectionRef, Place> = BTreeMap::new();
+    for s in info.sections.iter().filter(|s| !known.contains(&s.section)) {
+        more.entry(s.section.clone()).or_insert_with(|| Place {
+            id: format!("{}/{}", s.section.org, s.section.folder),
+            title: bridge::cleaned(&s.title, false, 80),
+            emoji: None,
+            section: Some(s.section.clone()),
+            chats: vec![],
+        });
+    }
+    let shown: BTreeSet<ChatId> = out.iter().flat_map(|p| &p.chats).map(|l| l.id.clone()).collect();
+    let titles: BTreeMap<&ChatId, &str> = info.grants.iter().map(|g| (&g.chat_id, g.title.as_str())).collect();
+    let rest: Vec<Line> = held
+        .chats()
+        .filter(|id| !shown.contains(id))
+        .map(|id| Line {
+            id: id.clone(),
+            title: bridge::cleaned(titles.get(id).copied().unwrap_or_default(), false, 80),
+            mark: None,
+        })
         .collect();
-    if !rows.is_empty() {
-        out.push(Group {
+    out.extend(more.into_values());
+    if !rest.is_empty() {
+        out.push(Place {
             id: "unknown".into(),
             title: tr().access_rest.into(),
             emoji: None,
-            own: None,
-            rows,
+            section: None,
+            chats: rest,
         });
     }
-    out.retain(|g| g.own.is_some() || !g.rows.is_empty());
     out
 }
 
-/// What a cell's list of choices gives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    Nothing,
-    Give(ChatRight, Option<u8>),
+/// The chats of the sections the user made, of those Telemost keeps.
+fn sections(c: Ctx) -> Sections {
+    c.snap.with(|s| {
+        let of = |f: &ChatFolder| SectionRef {
+            org: f.org.clone(),
+            folder: f.id.clone(),
+        };
+        s.folders.iter().map(|f| (of(f), f.chats.clone())).collect()
+    })
 }
 
-/// The value of a choice in a list: `none`, `read:4`, `ask:forever`.
-fn choice(value: &str) -> Option<Choice> {
-    if value == "none" {
-        return Some(Choice::Nothing);
+/// The chats the list shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    /// Those the plugin has access to, or that are picked for it.
+    Given,
+    Public,
+    Private,
+    Direct,
+}
+
+impl Filter {
+    const ALL: [Filter; 5] = [
+        Filter::All,
+        Filter::Given,
+        Filter::Public,
+        Filter::Private,
+        Filter::Direct,
+    ];
+
+    /// A channel, of which it is not known who may read it, is not a public one.
+    fn has(self, kind: Option<&ChatKind>, given: bool) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Given => given,
+            Filter::Public => matches!(kind, Some(ChatKind::Group { public: true })),
+            Filter::Private => matches!(kind, Some(ChatKind::Group { public: false } | ChatKind::Broadcast)),
+            Filter::Direct => matches!(kind, Some(ChatKind::Direct { .. } | ChatKind::Notes)),
+        }
     }
+
+    fn title(self) -> &'static str {
+        match self {
+            Filter::All => tr().chats_all,
+            Filter::Given => tr().chats_given,
+            Filter::Public => tr().chats_public,
+            Filter::Private => tr().chats_private,
+            Filter::Direct => tr().chats_direct,
+        }
+    }
+}
+
+/// The value of a choice in a button's list: `read:4`, `ask:forever`.
+fn choice(value: &str) -> Option<(ChatRight, Option<u8>)> {
     let (right, term) = value.split_once(':')?;
     let right = match right {
         "read" => ChatRight::Read,
@@ -295,8 +223,8 @@ fn choice(value: &str) -> Option<Choice> {
         _ => return None,
     };
     match term {
-        "forever" => Some(Choice::Give(right, None)),
-        h => Some(Choice::Give(right, Some(h.parse().ok().filter(|h| HOURS.contains(h))?))),
+        "forever" => Some((right, None)),
+        h => Some((right, Some(h.parse().ok().filter(|h| HOURS.contains(h))?))),
     }
 }
 
@@ -309,17 +237,48 @@ fn value(right: ChatRight, hours: Option<u8>) -> String {
     hours.map_or_else(|| format!("{right}:forever"), |h| format!("{right}:{h}"))
 }
 
-/// What a cell's right is, in words.
+/// What a right is, in words.
 fn cell_text(cell: &Cell) -> String {
     let term = match cell.until_ms {
         Some(until) => tr().access_until(&time::ahead(until.saturating_mul(1000))),
         None => tr().access_forever_short.to_owned(),
     };
-    match cell.right {
+    let text = match cell.right {
         ChatRight::Read => term,
         ChatRight::Ask => tr().access_ask_short(&term),
         ChatRight::Send => tr().access_send_short(&term),
+    };
+    match cell.by_section {
+        true => tr().access_by_section(&text),
+        false => text,
     }
+}
+
+/// What a chat or a section has that is not as most are: for a while, or written in without asking.
+fn unusual(read: Option<&Cell>, write: Option<&Cell>) -> String {
+    let until = |cell: &Cell| {
+        cell.until_ms
+            .map(|until| tr().access_until(&time::ahead(until.saturating_mul(1000))))
+    };
+    let read = read.and_then(until).map(|t| format!("{} {t}", tr().access_reading));
+    let write = write.and_then(|cell| {
+        let parts: Vec<String> = [
+            (cell.right == ChatRight::Send).then(|| tr().access_send.to_lowercase()),
+            until(cell),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| format!("{} {}", tr().access_writing, parts.join(", ")))
+    });
+    read.into_iter().chain(write).collect::<Vec<_>>().join(" · ")
+}
+
+/// What the buttons of a row are of.
+#[derive(Clone, PartialEq)]
+enum Of {
+    Chat(ChatId),
+    Place(String),
 }
 
 /// What the parts of the list work with.
@@ -330,127 +289,323 @@ struct Access {
     info: Memo<Option<PluginInfo>>,
     busy: RwSignal<bool>,
     error: RwSignal<Option<String>>,
+    held: Memo<Held>,
+    sections: Memo<Sections>,
+    /// All there are, and those shown, with the chats shown in each.
+    all: Memo<Vec<Place>>,
+    shown: Memo<Vec<Place>>,
+    filtered: Signal<bool>,
+    picks: RwSignal<Picks>,
+    full: RwSignal<bool>,
+    open: RwSignal<BTreeSet<String>>,
+    /// While the list is filtered all is open but these.
+    shut: RwSignal<BTreeSet<String>>,
+    query: RwSignal<String>,
+    filter: RwSignal<Filter>,
+    /// The request of an agent the list is for: only what it asks is given, in chats, and nothing is taken
+    /// away.
+    ask: StoredValue<Option<AccessAsk>>,
 }
 
 impl Access {
-    fn give(self, of: Of, right: ChatRight, hours: Option<u8>) {
-        let id = self.id.get_value();
-        let (chats, sections) = match of {
-            Of::Chat(chat) => (vec![chat], vec![]),
-            Of::Section(section) => (vec![], vec![section]),
+    fn may(self, side: Side) -> bool {
+        let p = match side {
+            Side::Read => Permission::ReadChats,
+            Side::Write => Permission::SendMessages,
         };
+        let asked = self.ask.with_value(|a| {
+            a.as_ref().is_none_or(|a| match side {
+                Side::Read => a.read,
+                Side::Write => a.write,
+            })
+        });
+        asked
+            && self
+                .info
+                .with(|i| i.as_ref().is_some_and(|i| i.permissions.contains(&p)))
+    }
+
+    fn asked(self) -> bool {
+        self.ask.with_value(Option::is_some)
+    }
+
+    /// What a box gives first.
+    fn first(self) -> Side {
+        if self.may(Side::Read) { Side::Read } else { Side::Write }
+    }
+
+    /// What the buttons of a section are about: the section as such when all of it is shown.
+    fn part(self, id: &str) -> Part {
+        let whole = !self.filtered.get() && !self.asked();
+        let place = self.shown.with(|l| l.iter().find(|p| p.id == id).cloned());
+        let Some(place) = place else { return Part::default() };
+        // Those shown here: one shown elsewhere (starred) keeps what it has by itself.
+        Part {
+            own: place.section.filter(|_| whole),
+            chats: place.chats.into_iter().map(|l| l.id).collect(),
+        }
+    }
+
+    fn stand(self, of: &Of, side: Side) -> Stand {
+        let part = match of {
+            Of::Place(id) => Some(self.part(id)),
+            Of::Chat(_) => None,
+        };
+        self.picks.with(|p| {
+            self.held.with(|held| {
+                self.sections.with(|sections| match (of, &part) {
+                    (Of::Chat(id), _) => p.chat_stand(held, sections, id, side),
+                    (_, Some(part)) => p.part_stand(held, sections, part, side),
+                    _ => Stand::Off,
+                })
+            })
+        })
+    }
+
+    /// Whether the box is checked, `None` for in part.
+    fn checked(self, of: &Of) -> Option<bool> {
+        let part = match of {
+            Of::Place(id) => self.part(id),
+            Of::Chat(_) => Part::default(),
+        };
+        self.picks.with(|p| {
+            self.held.with(|held| {
+                self.sections.with(|sections| match of {
+                    Of::Chat(id) => Some(p.chat_checked(held, sections, id)),
+                    Of::Place(_) => p.part_checked(held, sections, &part),
+                })
+            })
+        })
+    }
+
+    /// A press of a button, or of the box when no side is said.
+    fn press(self, of: &Of, side: Option<Side>) {
+        // A window is open, or what was pressed before is on its way.
+        if self.busy.get_untracked() {
+            return;
+        }
+        let first = untrack(|| self.first());
+        let part = match of {
+            Of::Place(id) => untrack(|| self.part(id)),
+            Of::Chat(_) => Part::default(),
+        };
+        let (held, sections) = (self.held.get_untracked(), self.sections.get_untracked());
+        let mut picks = self.picks.get_untracked();
+        let what = match (of, side) {
+            (Of::Chat(id), Some(side)) => picks.press_chat(&held, &sections, id, side),
+            (Of::Chat(id), None) => picks.check_chat(&held, &sections, id, first),
+            (Of::Place(_), Some(side)) => picks.press_part(&held, &sections, &part, side),
+            (Of::Place(_), None) => picks.check_part(&held, &sections, &part, first),
+        };
+        // Nothing is taken away where an agent asks for more.
+        if self.asked() && matches!(what, Press::Take(_)) {
+            return;
+        }
+        self.full.set(what == Press::Full);
+        self.picks.set(picks);
+        if let Press::Take(take) = what {
+            let id = self.id.get_value();
+            // All of it goes when nothing is named.
+            if take.chats.is_empty() && take.sections.is_empty() {
+                return;
+            }
+            act(
+                self.c,
+                self.busy,
+                self.error,
+                async move { bridge::revoke_plugin_chats(&id, take.chats, take.sections, take.writes).await },
+                |_| {},
+            );
+        }
+    }
+
+    fn give(self, gives: Vec<PluginGive>, hours: Option<u8>) {
+        let id = self.id.get_value();
+        let ask = self.ask.with_value(|a| a.as_ref().map(|a| a.number));
         act(
             self.c,
             self.busy,
             self.error,
-            async move { bridge::grant_plugin_chats(&id, chats, sections, vec![right], hours).await },
+            async move { bridge::grant_plugin_chats(&id, gives, hours, ask).await },
             |_| {},
         );
     }
 
-    /// Takes away `of`, or everything: reading or writing alone where `writes` says.
-    fn revoke(self, of: Option<Of>, writes: Option<bool>) {
+    fn revoke_all(self) {
         let id = self.id.get_value();
-        let (chats, sections) = match of {
-            Some(Of::Chat(chat)) => (vec![chat], vec![]),
-            Some(Of::Section(section)) => (vec![], vec![section]),
-            None => (vec![], vec![]),
-        };
         act(
             self.c,
             self.busy,
             self.error,
-            async move { bridge::revoke_plugin_chats(&id, chats, sections, writes).await },
+            async move { bridge::revoke_plugin_chats(&id, vec![], vec![], None).await },
             |_| {},
         );
     }
 
-    fn may(self, p: Permission) -> bool {
-        self.info
-            .with(|i| i.as_ref().is_some_and(|i| i.permissions.contains(&p)))
+    /// The right of one side that is given there now; of a section the user made, its own.
+    fn cell(self, of: &Of, side: Side) -> Option<Cell> {
+        match of {
+            Of::Chat(id) => self.held.with(|h| h.chat(id, side).cloned()),
+            Of::Place(id) => {
+                let section = self.part(id).own?;
+                self.held.with(|h| h.section(&section, side).cloned())
+            }
+        }
     }
 }
 
-/// A right of a row as a list to choose from: what it is now, nothing, or anew for a while or forever.
-fn cell_view(a: Access, of: Of, name: &str, cell: Option<Cell>, writes: bool) -> impl IntoView + use<> {
-    let label = if writes {
-        tr().access_write_of(name)
-    } else {
-        tr().access_read_of(name)
-    };
-    let on_change = move |e: ev::Event| {
-        let select = event_target::<web_sys::HtmlSelectElement>(&e);
-        let chosen = choice(&select.value());
-        // It shows what is, and what is chosen once it is given.
-        select.set_value("now");
-        match chosen {
-            Some(Choice::Nothing) => a.revoke(Some(of.clone()), Some(writes)),
-            Some(Choice::Give(right, hours)) => a.give(of.clone(), right, hours),
-            None => {}
-        }
-    };
-    let terms = |right: ChatRight| {
-        let hours = HOURS.map(|h| view! { <option value=value(right, Some(h))>{tr().hours(h)}</option> });
-        view! {
-            {hours.into_iter().collect_view()}
-            <option value=value(right, None)>{tr().access_forever}</option>
-        }
-    };
-    let now = match &cell {
-        Some(cell) if cell.by_section => tr().access_by_section.to_owned(),
-        Some(cell) => cell_text(cell),
-        None => tr().access_none.to_owned(),
-    };
-    let full = format!("{label}: {now}");
-    let unasked = cell.as_ref().is_some_and(|c| c.right == ChatRight::Send);
-    let choices = if writes {
-        view! {
-            <optgroup label=tr().access_ask>{terms(ChatRight::Ask)}</optgroup>
-            <optgroup label=tr().access_send>{terms(ChatRight::Send)}</optgroup>
-        }
-        .into_any()
-    } else {
-        terms(ChatRight::Read).into_any()
-    };
-    view! {
-        <select class="access-cell" class:given=cell.is_some() class:unasked=unasked aria-label=label.clone() title=full
-            disabled=move || a.busy.get() on:change=on_change>
-            <option value="now" selected>{now}</option>
-            {cell.is_some().then(|| view! { <option value="none">{tr().access_take}</option> })}
-            {choices}
-        </select>
+fn icon_of_place(id: &str, emoji: Option<String>) -> AnyView {
+    match (emoji, section_icon(id)) {
+        (Some(e), _) => view! { <span class="access-icon">{e}</span> }.into_any(),
+        (None, Some(icon)) => view! { <span class="access-icon"><Icon icon=icon size=14/></span> }.into_any(),
+        (None, None) => ().into_any(),
     }
 }
 
-fn row_view(a: Access, row: Row, nested: bool) -> impl IntoView {
-    let (reads, writes) = (a.may(Permission::ReadChats), a.may(Permission::SendMessages));
-    let icon = row.mark.as_ref().map(|m| kind_icon(m, 14));
-    let label = tr().revoke_one(&row.title);
-    let of = row.of.clone();
-    let count = match &row.of {
-        Of::Section(_) => Some(tr().access_section_chats(row.chats)),
-        Of::Chat(_) => None,
-    };
-    let section = count.is_some();
-    let (read_of, write_of) = (row.of.clone(), row.of.clone());
+/// The box of a row.
+fn check(a: Access, of: Of, label: String) -> impl IntoView {
+    let (on, part, pressed) = (of.clone(), of.clone(), of);
+    let checked = move || a.checked(&on) == Some(true);
     view! {
-        <div class="access-row" class:nested=nested class:section=section>
-            <span class="access-name">
-                {icon.map(|i| view! { <span class="access-icon">{i}</span> })}
-                <span class="access-title">{row.title.clone()}</span>
-                {count.map(|n| view! { <small>{n}</small> })}
+        <input type="checkbox" aria-label=label prop:checked=checked.clone()
+            prop:indeterminate=move || a.checked(&part).is_none()
+            on:change=move |e| {
+                a.press(&pressed, None);
+                // It shows what is: what may not be picked is not checked.
+                event_target::<web_sys::HtmlInputElement>(&e).set_checked(untrack(&checked));
+            }/>
+    }
+}
+
+/// The button of one right: pressed for what is given, with a sign of its own for what is picked; with a
+/// list of how long and how, for what is given.
+fn right_button(a: Access, of: Of, side: Side, name: String) -> impl IntoView {
+    let stand = {
+        let of = of.clone();
+        Memo::new(move |_| a.stand(&of, side))
+    };
+    let cell = {
+        let of = of.clone();
+        Memo::new(move |_| a.cell(&of, side))
+    };
+    let (text, label) = match side {
+        Side::Read => (tr().access_reads, tr().access_read_of(&name)),
+        Side::Write => (tr().access_writes, tr().access_write_of(&name)),
+    };
+    let hint = move || match (stand.get(), cell.get()) {
+        (Stand::On, Some(cell)) if a.asked() => cell_text(&cell),
+        (Stand::On, Some(cell)) => tr().access_on_hint(&cell_text(&cell)),
+        (Stand::On, None) => tr().access_on_all_hint.to_owned(),
+        (Stand::Picked, _) => tr().access_picked_hint.to_owned(),
+        (Stand::Some, _) => tr().access_some_hint.to_owned(),
+        (Stand::Off, _) => tr().access_off_hint.to_owned(),
+    };
+    let pressed = move || match stand.get() {
+        Stand::Off => "false",
+        Stand::Some => "mixed",
+        Stand::Picked | Stand::On => "true",
+    };
+    let sign = move || match stand.get() {
+        Stand::On => Some(I::Check),
+        Stand::Picked => Some(I::Plus),
+        Stand::Off | Stand::Some => None,
+    };
+    let (press_of, give_of) = (of.clone(), of);
+    let full_label = label.clone();
+    let more = move || {
+        let cell = cell.get().filter(|_| stand.get() == Stand::On && !a.asked())?;
+        let of = give_of.clone();
+        let label = tr().access_terms_of(&label);
+        let on_change = move |e: ev::Event| {
+            let select = event_target::<web_sys::HtmlSelectElement>(&e);
+            let chosen = choice(&select.value());
+            // It shows what is, and what is chosen once it is given.
+            select.set_value("now");
+            let Some((right, hours)) = chosen else { return };
+            let mut give = PluginGive {
+                rights: vec![right],
+                ..PluginGive::default()
+            };
+            match &of {
+                Of::Chat(id) => give.chats.push(id.clone()),
+                Of::Place(id) => give.sections.extend(untrack(|| a.part(id)).own),
+            }
+            if !give.chats.is_empty() || !give.sections.is_empty() {
+                a.give(vec![give], hours);
+            }
+        };
+        let terms = |right: ChatRight| {
+            let hours = HOURS.map(|h| view! { <option value=value(right, Some(h))>{tr().hours(h)}</option> });
+            view! {
+                {hours.into_iter().collect_view()}
+                <option value=value(right, None)>{tr().access_forever}</option>
+            }
+        };
+        let choices = match side {
+            Side::Read => terms(ChatRight::Read).into_any(),
+            Side::Write => view! {
+                <optgroup label=tr().access_ask>{terms(ChatRight::Ask)}</optgroup>
+                <optgroup label=tr().access_send>{terms(ChatRight::Send)}</optgroup>
+            }
+            .into_any(),
+        };
+        Some(view! {
+            <span class="right-more">
+                <Icon icon=I::ChevronDown size=12/>
+                <select aria-label=label.clone() title=label on:change=on_change>
+                    <option value="now" selected>{cell_text(&cell)}</option>
+                    {choices}
+                </select>
             </span>
-            {reads.then(|| cell_view(a, read_of, &row.title, row.read, false))}
-            {writes.then(|| cell_view(a, write_of, &row.title, row.write, true))}
-            <button class="icon-btn plugin-revoke" title=label.clone() aria-label=label disabled=move || a.busy.get()
-                on:click=move |_| a.revoke(Some(of.clone()), None)>
-                <Icon icon=I::X size=14/>
+        })
+    };
+    view! {
+        <span class="right" class:on=move || stand.get() == Stand::On class:picked=move || stand.get() == Stand::Picked
+            class:some=move || stand.get() == Stand::Some
+            class:unasked=move || cell.get().is_some_and(|c| c.right == ChatRight::Send)>
+            <button type="button" class="right-press" aria-label=full_label aria-pressed=pressed title=hint
+                on:click=move |_| a.press(&press_of, Some(side))>
+                {move || sign().map(|icon| view! { <Icon icon=icon size=12/> })}
+                {text}
             </button>
+            {more}
+        </span>
+    }
+}
+
+fn rights(a: Access, of: Of, name: &str) -> impl IntoView + use<> {
+    Side::BOTH
+        .into_iter()
+        .filter(|side| untrack(|| a.may(*side)))
+        .map(|side| right_button(a, of.clone(), side, name.to_owned()))
+        .collect_view()
+}
+
+/// What of a row is not as most are.
+fn note(a: Access, of: Of) -> impl IntoView {
+    move || {
+        let (read, write) = (a.cell(&of, Side::Read), a.cell(&of, Side::Write));
+        let text = unusual(read.as_ref(), write.as_ref());
+        (!text.is_empty()).then(|| view! { <small class="access-note">{text}</small> })
+    }
+}
+
+fn chat_row(a: Access, line: Line) -> impl IntoView {
+    let of = Of::Chat(line.id.clone());
+    let icon = line.mark.as_ref().map(|m| kind_icon(m, 14));
+    view! {
+        <div class="access-row">
+            <label class="access-name">
+                {check(a, of.clone(), line.title.clone())}
+                {icon.map(|i| view! { <span class="access-icon">{i}</span> })}
+                <span class="access-title">{line.title.clone()}{note(a, of.clone())}</span>
+            </label>
+            {rights(a, of, &line.title)}
         </div>
     }
 }
 
-/// The chats that came to a section from another device, for the user to decide about.
+/// The chats that came to a section since it was given, for the user to decide about.
 fn pending_view(a: Access, section: SectionRef, n: usize) -> impl IntoView {
     let answer = move |allow: bool| {
         let section = section.clone();
@@ -474,34 +629,316 @@ fn pending_view(a: Access, section: SectionRef, n: usize) -> impl IntoView {
     }
 }
 
-fn group_view(a: Access, group: Group) -> impl IntoView {
-    let icon = match (&group.emoji, section_icon(&group.id)) {
-        (Some(e), _) => view! { <span class="access-icon">{e.clone()}</span> }.into_any(),
-        (None, Some(icon)) => view! { <span class="access-icon"><Icon icon=icon size=14/></span> }.into_any(),
-        (None, None) => ().into_any(),
+#[component]
+fn PlaceView(a: Access, id: String) -> impl IntoView {
+    let place = {
+        let id = id.clone();
+        Memo::new(move |_| a.shown.with(|l| l.iter().find(|p| p.id == id).cloned()))
     };
-    let head = match group.own {
-        Some(own) => {
-            let pending = match (&own.of, own.pending) {
-                (Of::Section(section), n @ 1..) => Some(pending_view(a, section.clone(), n)),
-                _ => None,
-            };
-            view! {
-                <div class="access-group-own">{icon}{row_view(a, own, false)}</div>
-                {pending}
+    let open = {
+        let id = id.clone();
+        Memo::new(move |_| match a.filtered.get() {
+            true => !a.shut.with(|s| s.contains(&id)),
+            false => a.open.with(|s| s.contains(&id)),
+        })
+    };
+    let fold = move |_| {
+        let set = match a.filtered.get_untracked() {
+            true => a.shut,
+            false => a.open,
+        };
+        set.update(|s| {
+            if !s.remove(&id) {
+                s.insert(id.clone());
             }
-            .into_any()
+        });
+    };
+    let count = move || {
+        place.with(|p| {
+            let chats = p.as_ref().map_or(&[][..], |p| &p.chats);
+            let given = a.held.with(|h| chats.iter().filter(|l| h.any(&l.id)).count());
+            let section = p.as_ref().and_then(|p| p.section.as_ref());
+            let whole = section.is_some_and(|section| {
+                a.held
+                    .with(|h| Side::BOTH.iter().any(|s| h.section(section, *s).is_some()))
+            });
+            let count = match given {
+                0 => chats.len().to_string(),
+                n => tr().access_count(n, chats.len()),
+            };
+            match whole {
+                true => format!("{count} · {}", tr().access_whole),
+                false => count,
+            }
+        })
+    };
+    let pending = move || {
+        // What an agent asks for is what is decided about there.
+        if a.asked() {
+            return None;
         }
-        None => view! { <div class="access-group">{icon}<span>{group.title}</span></div> }.into_any(),
+        let section = place.with(|p| p.as_ref().and_then(|p| p.section.clone()))?;
+        let now = a.c.now.get();
+        let n = a.info.with(|i| {
+            let of = i.as_ref()?.sections.iter();
+            let of = of.filter(|s| s.section == section && there(s.until_ms, now));
+            Some(of.flat_map(|s| &s.pending).collect::<BTreeSet<_>>().len())
+        });
+        n.filter(|n| *n > 0).map(|n| pending_view(a, section, n))
+    };
+    // What is pressed keeps the focus: only another name makes it anew.
+    let face = Memo::new(move |_| place.with(|p| p.as_ref().map(|p| (p.id.clone(), p.title.clone(), p.emoji.clone()))));
+    let head = move || {
+        let (id, title, emoji) = face.get()?;
+        let of = Of::Place(id.clone());
+        Some(view! {
+            {check(a, of.clone(), title.clone())}
+            <button type="button" class="access-fold" aria-expanded=move || open.get().to_string() on:click=fold.clone()>
+                <span class="access-chevron" class:open=move || open.get()><Icon icon=I::ChevronRight size=14/></span>
+                {icon_of_place(&id, emoji)}
+                <span class="access-title">{title.clone()}</span>
+                <small>{count}</small>
+                {note(a, of.clone())}
+            </button>
+            {rights(a, of, &title)}
+        })
+    };
+    let chats = move || match open.get() {
+        true => place.with(|p| p.as_ref().map(|p| p.chats.clone()).unwrap_or_default()),
+        false => vec![],
     };
     view! {
-        {head}
-        {group.rows.into_iter().map(|r| row_view(a, r, true)).collect_view()}
+        <div class="access-row head">{head}</div>
+        {pending}
+        <div class="access-chats">
+            <For each=chats key=|l| (l.id.clone(), l.title.clone()) children=move |l| chat_row(a, l)/>
+        </div>
     }
 }
 
-/// The chats and sections a plugin has rights in, by the sections of the sidebar, each right with a list
-/// to change it; "Add chats and sections…" with its picker; and what goes before its messages.
+/// What is picked, how long it is for and how it is written: in one window all of it.
+#[component]
+fn Bar(a: Access) -> impl IntoView {
+    let write = RwSignal::new(ChatRight::Ask);
+    // None: forever, as a button that stays pressed. What an agent asks for is for a while.
+    let hours: RwSignal<Option<u8>> = RwSignal::new(a.asked().then_some(HOURS[0]));
+    let writes = Memo::new(move |_| a.picks.with(Picks::writes));
+    let give = move |_| {
+        let gives = a.picks.with_untracked(|p| p.gives(write.get_untracked()));
+        a.full.set(false);
+        a.give(gives, hours.get_untracked());
+    };
+    let cancel = move |_| {
+        a.full.set(false);
+        a.picks.set(Picks::default());
+    };
+    let picked = move || {
+        let (chats, sections) = a.picks.with(Picks::count);
+        tr().access_picked(chats, sections)
+    };
+    view! {
+        <div class="access-bar" role="group" aria-label=tr().access_give>
+            <span class="access-count" aria-live="polite">{picked}</span>
+            <label class="access-choice">
+                <span>{tr().grant_for}</span>
+                <select class="pref-select" on:change=move |e| {
+                    hours.set(event_target_value(&e).parse::<u8>().ok().filter(|h| HOURS.contains(h)));
+                }>
+                    <option value="forever" selected=move || hours.get().is_none()>{tr().access_forever}</option>
+                    {HOURS.into_iter().map(|h| view! {
+                        <option value=h.to_string() selected=move || hours.get() == Some(h)>{tr().hours(h)}</option>
+                    }).collect_view()}
+                </select>
+            </label>
+            <Show when=move || writes.get() && !a.asked()>
+                <label class="access-choice">
+                    <span>{tr().access_sending}</span>
+                    <select class="pref-select" on:change=move |e| write.set(match event_target_value(&e).as_str() {
+                        "send" => ChatRight::Send,
+                        _ => ChatRight::Ask,
+                    })>
+                        <option value="ask" selected=move || write.get() == ChatRight::Ask>{tr().access_ask}</option>
+                        <option value="send" selected=move || write.get() == ChatRight::Send>{tr().access_send}</option>
+                    </select>
+                </label>
+            </Show>
+            <span class="access-bar-actions">
+                // A request has its own answer for that.
+                {(!a.asked()).then(|| view! { <button class="btn small" on:click=cancel>{tr().cancel}</button> })}
+                <button class="btn primary small" disabled=move || a.busy.get() on:click=give>{tr().access_give}</button>
+            </span>
+            {move || (writes.get() && write.get() == ChatRight::Send).then(|| view! { <p class="access-warn">{tr().access_send_hint}</p> })}
+            {move || a.full.get().then(|| view! { <p class="access-warn">{tr().access_full(MAX_CHATS)}</p> })}
+            {move || a.error.get().map(|e| view! { <p class="access-warn">{e}</p> })}
+        </div>
+    }
+}
+
+/// What the list works with, for plugin `id`; `ask` when it answers an agent's request, whose words it is
+/// searched for at first.
+fn access(
+    id: String,
+    info: Memo<Option<PluginInfo>>,
+    busy: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+    ask: Option<AccessAsk>,
+) -> Access {
+    let c = ctx();
+    let held = Memo::new(move |_| {
+        // Every grant is gone once the session ends.
+        if c.phase.get() != Phase::Ready {
+            return Held::default();
+        }
+        let now = c.now.get();
+        info.with(|p| {
+            p.as_ref()
+                .map(|p| Held::of(&p.grants, &p.sections, now))
+                .unwrap_or_default()
+        })
+    });
+    let sections = Memo::new(move |_| sections(c));
+    let all =
+        Memo::new(move |_| held.with(|h| info.with(|p| p.as_ref().map(|p| all_places(c, p, h)).unwrap_or_default())));
+    let picks = RwSignal::new(Picks::default());
+    let first = ask.as_ref().map(|a| a.looking_for.clone()).unwrap_or_default();
+    let query = RwSignal::new(first.clone());
+    let filter = RwSignal::new(Filter::All);
+    let filtered = Signal::derive(move || filter.get() != Filter::All || query.with(|q| !q.trim().is_empty()));
+    let shown = Memo::new(move |_| {
+        let q = query.with(|q| q.trim().to_lowercase());
+        let filter = filter.get();
+        let mut list = all.get();
+        if !filtered.get() {
+            list.retain(|p| !p.chats.is_empty() || p.section.is_some());
+            return list;
+        }
+        // The agent's words are looked for one by one, until the user looks for something else.
+        let words = query.with(|q| (!first.is_empty() && *q == first).then(|| words(q)));
+        let fits = |title: &str| {
+            let title = title.to_lowercase();
+            match &words {
+                Some(words) => words.iter().any(|w| title.contains(w)),
+                None => title.contains(&q),
+            }
+        };
+        // What is picked is there too, whatever the filter of those given.
+        let given = |id: &ChatId| {
+            filter != Filter::Given
+                || held.with(|h| sections.with(|s| picks.with(|p| h.any(id) || p.chat_checked(h, s, id))))
+        };
+        for p in &mut list {
+            p.chats
+                .retain(|l| filter.has(l.mark.as_ref().map(|m| &m.kind), given(&l.id)) && fits(&l.title));
+        }
+        list.retain(|p| !p.chats.is_empty());
+        list
+    });
+    let a = Access {
+        c,
+        id: StoredValue::new(id),
+        info,
+        busy,
+        error,
+        held,
+        sections,
+        all,
+        shown,
+        filtered,
+        picks,
+        full: RwSignal::new(false),
+        open: RwSignal::new(BTreeSet::new()),
+        shut: RwSignal::new(BTreeSet::new()),
+        query,
+        filter,
+        ask: StoredValue::new(ask),
+    };
+    // Given, left or ended meanwhile: not picked any more.
+    Effect::new(move |_| {
+        let (held, sections) = (held.get(), sections.get());
+        let known: BTreeSet<ChatId> = a
+            .all
+            .with(|l| l.iter().flat_map(|p| &p.chats).map(|l| l.id.clone()).collect());
+        let left = picks.get_untracked().pruned(&held, &sections, |id| known.contains(id));
+        if picks.with_untracked(|p| *p != left) {
+            picks.set(left);
+        }
+    });
+    // Those it has something in are open at first, or all where there are few chats.
+    let begun = StoredValue::new(false);
+    Effect::new(move |_| {
+        let list = all.get();
+        if begun.get_value() || list.is_empty() {
+            return;
+        }
+        begun.set_value(true);
+        let few = list.iter().map(|p| p.chats.len()).sum::<usize>() <= FEW;
+        let has = |p: &Place| held.with_untracked(|h| p.chats.iter().any(|l| h.any(&l.id)));
+        let open = list.iter().filter(|p| few || has(p)).map(|p| p.id.clone());
+        a.open.set(open.collect());
+    });
+    a
+}
+
+/// The words an agent looks for, as they are looked for in titles: without the ends of the long ones, which
+/// differ by their form, and those of one or two letters.
+fn words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|w| {
+            let n = w.chars().count();
+            let keep = match n {
+                0..=2 => return None,
+                3..=4 => n,
+                5 => 4,
+                _ => n - 2,
+            };
+            Some(w.chars().take(keep).collect())
+        })
+        .collect()
+}
+
+/// The search, the filters and the list.
+#[component]
+fn List(a: Access) -> impl IntoView {
+    let ids = move || a.shown.with(|l| l.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
+    let chip = move |f: Filter| {
+        let text = move || match f {
+            Filter::Given => a.held.with(|h| match h.chats().count() {
+                0 => f.title().to_owned(),
+                n => format!("{} · {n}", f.title()),
+            }),
+            _ => f.title().to_owned(),
+        };
+        view! {
+            <button class="btn small" aria-pressed=move || (a.filter.get() == f).to_string() on:click=move |_| a.filter.set(f)>
+                {text}
+            </button>
+        }
+    };
+    let nothing = move || {
+        a.shown.with(Vec::is_empty).then(|| {
+            let query = a.query.with(|q| !q.trim().is_empty());
+            let text = match (a.asked(), query) {
+                (true, true) => tr().ask_none,
+                (false, false) if a.filter.get() == Filter::Given => tr().plugin_no_grants,
+                _ => tr().grant_no_chats,
+            };
+            view! { <p class="pref-hint flush">{text}</p> }
+        })
+    };
+    view! {
+        <input class="text-input access-find" placeholder=tr().grant_find_chat aria-label=tr().grant_find_chat
+            prop:value=move || a.query.get() on:input=move |e| a.query.set(event_target_value(&e))/>
+        <div class="access-kinds" role="group">{Filter::ALL.map(chip).into_iter().collect_view()}</div>
+        <div class="access-list">
+            <For each=ids key=|id| id.clone() children=move |id| view! { <PlaceView a=a id=id/> }/>
+            {nothing}
+        </div>
+    }
+}
+
+/// The chats by the sections of the sidebar, each with what the plugin may do there; and what goes before
+/// its messages.
 #[component]
 pub(super) fn PluginAccess(
     id: String,
@@ -509,352 +946,89 @@ pub(super) fn PluginAccess(
     busy: RwSignal<bool>,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
-    let c = ctx();
-    let a = Access {
-        c,
-        id: StoredValue::new(id),
-        info,
-        busy,
-        error,
-    };
-    let picking = RwSignal::new(false);
-    let shown = Memo::new(move |_| {
-        // Every grant is gone once the session ends.
-        if c.phase.get() != Phase::Ready {
-            return vec![];
-        }
-        let now = c.now.get();
-        info.with(|p| p.as_ref().map(|p| groups(c, p, now)).unwrap_or_default())
-    });
-    let list = move || {
-        let all = shown.get();
-        if all.is_empty() {
-            return view! { <p class="pref-hint flush">{tr().plugin_no_grants}</p> }.into_any();
-        }
-        let (reads, writes) = (a.may(Permission::ReadChats), a.may(Permission::SendMessages));
-        view! {
-            <div class="access-list" class:both=reads && writes>
-                <div class="access-head">
-                    <span></span>
-                    {reads.then(|| view! { <span>{tr().access_reads}</span> })}
-                    {writes.then(|| view! { <span>{tr().access_writes}</span> })}
-                    <span></span>
-                </div>
-                {all.into_iter().map(|g| group_view(a, g)).collect_view()}
-            </div>
-        }
-        .into_any()
-    };
-    let writes = Memo::new(move |_| a.may(Permission::SendMessages));
+    let a = access(id, info, busy, error, None);
+    let writes = Memo::new(move |_| a.may(Side::Write));
     view! {
         <h3 class="pref-h">{tr().plugin_chat_access}</h3>
-        {move || writes.get().then(|| view! { <p class="pref-hint flush">{tr().access_hint}</p> })}
-        {list}
-        <div class="pref-actions">
-            <button class="btn small" disabled=move || busy.get() on:click=move |_| picking.update(|v| *v = !*v)>
-                {tr().grant_chats}
-            </button>
-            {move || (!shown.with(Vec::is_empty)).then(|| view! {
-                <button class="btn small" disabled=move || busy.get() on:click=move |_| a.revoke(None, None)>{tr().revoke_access}</button>
+        <p class="pref-hint flush">{tr().access_hint}</p>
+        <div class="access" class:busy=move || busy.get()>
+            <List a=a/>
+            {move || (!a.held.with(Held::is_empty)).then(|| view! {
+                <div class="pref-actions">
+                    <button class="btn small" disabled=move || busy.get() on:click=move |_| a.revoke_all()>{tr().revoke_access}</button>
+                </div>
             })}
+            <Show when=move || !a.picks.with(Picks::is_empty)>
+                <Bar a=a/>
+            </Show>
         </div>
-        <Show when=move || picking.get()>
-            <Picker a=a open=picking/>
-        </Show>
         {move || writes.get().then(|| view! { <Prefix a=a/> })}
     }
 }
 
-/// Which chats the picker shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    All,
-    Public,
-    Private,
-    Direct,
+/// How long the buttons of a request do nothing after it shows: a click or a key was on its way to
+/// something else.
+const STILL: Duration = Duration::from_millis(900);
+
+/// The request of an agent that waits first, when one does and no message waits.
+pub(super) fn asked_first(c: Ctx) -> Option<AccessAsk> {
+    if c.phase.get() != Phase::Ready {
+        return None;
+    }
+    c.plugins
+        .with(|s| s.asks.first().filter(|_| s.outgoing.is_empty()).cloned())
 }
 
-impl Kind {
-    const ALL: [Kind; 4] = [Kind::All, Kind::Public, Kind::Private, Kind::Direct];
-
-    /// A channel, of which it is not known who may read it, is not a public one.
-    fn has(self, kind: &ChatKind) -> bool {
-        match self {
-            Kind::All => true,
-            Kind::Public => matches!(kind, ChatKind::Group { public: true }),
-            Kind::Private => matches!(kind, ChatKind::Group { public: false } | ChatKind::Broadcast),
-            Kind::Direct => matches!(kind, ChatKind::Direct { .. } | ChatKind::Notes),
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Kind::All => tr().chats_all,
-            Kind::Public => tr().chats_public,
-            Kind::Private => tr().chats_private,
-            Kind::Direct => tr().chats_direct,
-        }
-    }
-}
-
-/// Picks chats by the sections of the sidebar, a section whole, or one the user made as such, with what
-/// the plugin may do there and for how long; "Allow" asks the backend, which asks the user. It closes once
-/// the plugin has them.
+/// An agent asks for access: what it looks for and why, in its words, and the list to pick from.
 #[component]
-fn Picker(a: Access, open: RwSignal<bool>) -> impl IntoView {
-    let c = a.c;
-    let query = RwSignal::new(String::new());
-    let kind = RwSignal::new(Kind::All);
-    let chats: RwSignal<Vec<ChatId>> = RwSignal::new(vec![]);
-    let sections: RwSignal<Vec<SectionRef>> = RwSignal::new(vec![]);
-    let reads = RwSignal::new(a.may(Permission::ReadChats));
-    let writes: RwSignal<Option<ChatRight>> = RwSignal::new(None);
-    // None: forever.
-    let hours: RwSignal<Option<u8>> = RwSignal::new(Some(HOURS[0]));
-    let all = Memo::new(move |_| {
-        let q = query.with(|q| q.trim().to_lowercase());
-        let kind = kind.get();
-        let mut list = places(c);
-        for p in &mut list {
-            p.chats
-                .retain(|(_, title, mark)| kind.has(&mark.kind) && (q.is_empty() || title.to_lowercase().contains(&q)));
-        }
-        list.retain(|p| !p.chats.is_empty() || (p.section.is_some() && q.is_empty() && kind == Kind::All));
-        list
-    });
-    let full = move || chats.with(|v| v.len() >= MAX_GRANT_CHATS);
-    let rights = move || -> Vec<ChatRight> {
-        let read = reads.get().then_some(ChatRight::Read);
-        read.into_iter().chain(writes.get()).collect()
+pub(super) fn AskDialog(ask: AccessAsk) -> impl IntoView {
+    let c = ctx();
+    let (busy, error) = (RwSignal::new(false), RwSignal::new(None));
+    let id = ask.plugin_id.clone();
+    let info = {
+        let id = id.clone();
+        Memo::new(move |_| c.plugins.with(|s| s.plugins.iter().find(|p| p.id == id).cloned()))
     };
-    let nothing =
-        move || (chats.with(Vec::is_empty) && sections.with(Vec::is_empty)) || (!reads.get() && writes.get().is_none());
-    let allow = move |_| {
-        if nothing() {
-            return;
-        }
-        let (id, h) = (a.id.get_value(), hours.get_untracked());
-        let (picked, picked_sections) = (chats.get_untracked(), sections.get_untracked());
-        let wanted = untrack(rights);
-        let before = a.info.get_untracked();
-        let given = (picked.clone(), picked_sections.clone(), wanted.clone());
-        let plugin = id.clone();
+    let number = ask.number;
+    let a = access(id, info, busy, error, Some(ask.clone()));
+    let ready = RwSignal::new(false);
+    if let Ok(timer) = set_timeout_with_handle(
+        move || {
+            ready.try_set(true);
+        },
+        STILL,
+    ) {
+        on_cleanup(move || timer.clear());
+    }
+    let refuse = move |_| {
         act(
             c,
-            a.busy,
-            a.error,
-            async move { bridge::grant_plugin_chats(&id, picked, picked_sections, wanted, h).await },
-            move |state| {
-                let now = state.plugins.iter().find(|p| p.id == plugin);
-                let changed =
-                    now.map(|p| (&p.grants, &p.sections)) != before.as_ref().map(|p| (&p.grants, &p.sections));
-                // What it had forever already it has still.
-                let has = now.is_some_and(|p| has_all(p, &given));
-                if changed || (h.is_none() && has) {
-                    open.try_set(false);
-                }
-            },
-        );
+            busy,
+            error,
+            async move { bridge::refuse_access(number).await },
+            |_| {},
+        )
     };
-    let chat_row = move |section: Option<SectionRef>, (chat, title, mark): (ChatId, String, Mark)| {
-        let by_section = move || section.as_ref().is_some_and(|s| sections.with(|v| v.contains(s)));
-        let picked = {
-            let chat = chat.clone();
-            move || chats.with(|v| v.contains(&chat))
-        };
-        let (on, off) = {
-            let (by, picked, by_too, picked_too) =
-                (by_section.clone(), picked.clone(), by_section.clone(), picked.clone());
-            (move || by() || picked(), move || by_too() || (!picked_too() && full()))
-        };
-        let has = {
-            let chat = chat.clone();
-            move || {
-                let now = c.now.get();
-                a.info.with(|p| {
-                    let grants: Vec<ChatGrant> = p
-                        .as_ref()?
-                        .grants
-                        .iter()
-                        .filter(|g| there(g.until_ms, now))
-                        .cloned()
-                        .collect();
-                    let (read, write) = cells(&grants, &chat);
-                    let parts = [
-                        read.map(|_| tr().access_reads.to_lowercase()),
-                        write.map(|_| tr().access_writes.to_lowercase()),
-                    ];
-                    let text = parts.into_iter().flatten().collect::<Vec<_>>().join(", ");
-                    (!text.is_empty()).then_some(text)
-                })
-            }
-        };
-        let toggle = move |e: ev::Event| {
-            let checked = event_target_checked(&e);
-            chats.update(|v| {
-                v.retain(|x| x != &chat);
-                if checked && v.len() < MAX_GRANT_CHATS {
-                    v.push(chat.clone());
-                }
-            });
-        };
-        view! {
-            <label class="pref-check">
-                <input type="checkbox" prop:checked=on disabled=off on:change=toggle/>
-                <span class="access-icon">{kind_icon(&mark, 14)}</span>
-                <span>{title}{move || has().map(|t| view! { <small class="plugin-until">{t}</small> })}</span>
-            </label>
-        }
-    };
-    let place = move |p: Place| {
-        let here: Vec<ChatId> = p.chats.iter().map(|(id, ..)| id.clone()).collect();
-        let total = here.len();
-        let of = p.section.clone();
-        let whole = {
-            let of = of.clone();
-            move || of.as_ref().is_some_and(|s| sections.with(|v| v.contains(s)))
-        };
-        let count = {
-            let here = here.clone();
-            move || chats.with(|v| here.iter().filter(|id| v.contains(id)).count())
-        };
-        let all_on = {
-            let (whole, count) = (whole.clone(), count.clone());
-            move || whole() || (total > 0 && count() == total)
-        };
-        let some_on = {
-            let (count, all_on) = (count.clone(), all_on.clone());
-            move || count() > 0 && !all_on()
-        };
-        // A section the user made is taken as such; of another the chats in it now, as far as one window
-        // may give.
-        let toggle = {
-            let all_on = all_on.clone();
-            move |e: ev::Event| {
-                let on = event_target_checked(&e);
-                let mut room_left = true;
-                if let Some(of) = &of {
-                    sections.update(|v| {
-                        v.retain(|s| s != of);
-                        if on {
-                            v.push(of.clone());
-                        }
-                    });
-                    chats.update(|v| v.retain(|id| !here.contains(id)));
-                } else {
-                    chats.update(|v| {
-                        let missing: Vec<ChatId> = here.iter().filter(|id| !v.contains(id)).cloned().collect();
-                        let room = MAX_GRANT_CHATS.saturating_sub(v.len());
-                        room_left = room > 0;
-                        if on && room_left {
-                            v.extend(missing.into_iter().take(room));
-                        } else {
-                            v.retain(|id| !here.contains(id));
-                        }
-                    });
-                }
-                // What it shows follows what is picked: not all of a long section may be.
-                event_target::<web_sys::HtmlInputElement>(&e).set_checked(untrack(&all_on));
-            }
-        };
-        let icon = match (&p.emoji, section_icon(&p.id)) {
-            (Some(e), _) => view! { <span class="access-icon">{e.clone()}</span> }.into_any(),
-            (None, Some(icon)) => view! { <span class="access-icon"><Icon icon=icon size=14/></span> }.into_any(),
-            (None, None) => ().into_any(),
-        };
-        let own = p.section.is_some();
-        let section = p.section.clone();
-        view! {
-            <label class="pref-check plugin-part">
-                <input type="checkbox" prop:checked=all_on prop:indeterminate=some_on on:change=toggle/>
-                {icon}
-                <span>
-                    {format!("{} · {total}", p.title)}
-                    {own.then(|| view! { <small class="plugin-until">{tr().access_with_new}</small> })}
-                </span>
-            </label>
-            <div class="plugin-part-chats">
-                {p.chats.into_iter().map(|chat| chat_row(section.clone(), chat)).collect_view()}
-            </div>
-        }
-    };
-    let may_read = a.may(Permission::ReadChats);
-    let may_write = a.may(Permission::SendMessages);
+    let still = move || !ready.get();
     view! {
-        <div class="plugin-picker">
-            <input class="text-input" placeholder=tr().grant_find_chat prop:value=move || query.get()
-                on:input=move |e| query.set(event_target_value(&e))/>
-            <div class="access-kinds" role="group">
-                {Kind::ALL.into_iter().map(|k| view! {
-                    <button class="btn small" aria-pressed=move || (kind.get() == k).to_string() on:click=move |_| kind.set(k)>
-                        {k.title()}
-                    </button>
-                }).collect_view()}
+        <Modal class="outgoing-modal ask-modal" backdrop_class="ring-backdrop" alert=tr().ask_title>
+            <header><h2>{tr().ask_title}</h2></header>
+            <p class="outgoing-from">{tr().ask_from(&ask.client, &ask.plugin, ask.write)}</p>
+            <p class="muted">{tr().ask_why}</p>
+            <blockquote class="quote">{ask.why.clone()}</blockquote>
+            <p class="muted">{tr().ask_hint}</p>
+            <div class="access ask-access" inert=still>
+                <List a=a/>
             </div>
-            <div class="plugin-chats">
-                {move || all.get().into_iter().map(place).collect_view()}
-                {move || all.with(Vec::is_empty).then(|| view! { <p class="pref-hint flush">{tr().grant_no_chats}</p> })}
+            <Show when=move || !a.picks.with(Picks::is_empty)>
+                <Bar a=a/>
+            </Show>
+            {move || error.get().filter(|_| a.picks.with(Picks::is_empty)).map(|e| view! { <p class="access-warn">{e}</p> })}
+            <div class="modal-actions" on:keydown=|e: ev::KeyboardEvent| if e.key() == "Enter" { e.prevent_default() }>
+                <button class="btn" disabled=move || still() || busy.get() on:click=refuse>{tr().ask_refuse}</button>
             </div>
-            <div class="plugin-picker-foot">
-                <span class="access-count">{move || tr().grant_selected(chats.with(Vec::len), MAX_GRANT_CHATS, sections.with(Vec::len))}</span>
-                {may_read.then(|| view! {
-                    <label class="pref-check">
-                        <input type="checkbox" prop:checked=move || reads.get() on:change=move |e| reads.set(event_target_checked(&e))/>
-                        <span>{tr().access_reads}</span>
-                    </label>
-                })}
-                {may_write.then(|| view! {
-                    <label class="access-choice">
-                        <span>{tr().access_writes_colon}</span>
-                        <select class="pref-select" on:change=move |e| writes.set(match event_target_value(&e).as_str() {
-                            "ask" => Some(ChatRight::Ask),
-                            "send" => Some(ChatRight::Send),
-                            _ => None,
-                        })>
-                            <option value="none" selected=move || writes.get().is_none()>{tr().access_none}</option>
-                            <option value="ask" selected=move || writes.get() == Some(ChatRight::Ask)>{tr().access_ask}</option>
-                            <option value="send" selected=move || writes.get() == Some(ChatRight::Send)>{tr().access_send}</option>
-                        </select>
-                    </label>
-                })}
-                <label class="access-choice">
-                    <span>{tr().grant_for}</span>
-                    <select class="pref-select" on:change=move |e| {
-                        hours.set(event_target_value(&e).parse::<u8>().ok().filter(|h| HOURS.contains(h)));
-                    }>
-                        {HOURS.into_iter().map(|h| view! {
-                            <option value=h.to_string() selected=move || hours.get() == Some(h)>{tr().hours(h)}</option>
-                        }).collect_view()}
-                        <option value="forever" selected=move || hours.get().is_none()>{tr().access_forever}</option>
-                    </select>
-                </label>
-            </div>
-            {move || hours.get().is_none().then(|| view! { <p class="pref-hint flush">{tr().grant_lasting_hint}</p> })}
-            {move || (writes.get() == Some(ChatRight::Send)).then(|| view! { <p class="pref-hint flush">{tr().access_send_hint}</p> })}
-            <div class="pref-actions">
-                <button class="btn small" on:click=move |_| open.set(false)>{tr().cancel}</button>
-                <button class="btn primary small" disabled=move || a.busy.get() || nothing() on:click=allow>
-                    {tr().grant_allow}
-                </button>
-            </div>
-        </div>
+        </Modal>
     }
-}
-
-/// Whether plugin `p` has forever all that was `given`: chats, sections and rights.
-fn has_all(p: &PluginInfo, given: &(Vec<ChatId>, Vec<SectionRef>, Vec<ChatRight>)) -> bool {
-    let (chats, sections, rights) = given;
-    rights.iter().all(|right| {
-        chats.iter().all(|chat| {
-            p.grants
-                .iter()
-                .any(|g| &g.chat_id == chat && g.right == *right && g.section.is_none() && g.until_ms.is_none())
-        }) && sections.iter().all(|section| {
-            p.sections
-                .iter()
-                .any(|s| &s.section == section && s.right == *right && s.until_ms.is_none())
-        })
-    })
 }
 
 /// What goes before each message the plugin sends, and how many it sent.
@@ -904,46 +1078,34 @@ fn Prefix(a: Access) -> impl IntoView {
 mod tests {
     use super::*;
 
-    fn grant(chat: &str, right: ChatRight, section: bool) -> ChatGrant {
-        ChatGrant {
-            chat_id: ChatId(chat.into()),
-            title: chat.into(),
-            until_ms: None,
-            right,
-            section: section.then(|| SectionRef {
-                org: "1".into(),
-                folder: "f".into(),
-            }),
-        }
-    }
-
     #[test]
     fn choices_read_back() {
         for right in [ChatRight::Read, ChatRight::Ask, ChatRight::Send] {
             for hours in [None, Some(1), Some(4), Some(8)] {
-                assert_eq!(choice(&value(right, hours)), Some(Choice::Give(right, hours)));
+                assert_eq!(choice(&value(right, hours)), Some((right, hours)));
             }
         }
-        assert_eq!(choice("none"), Some(Choice::Nothing));
-        for bad in ["now", "", "read", "read:2", "write:1", "ask:x"] {
+        for bad in ["now", "none", "", "read", "read:2", "write:1", "ask:x"] {
             assert_eq!(choice(bad), None, "{bad}");
         }
     }
 
     #[test]
-    fn a_chat_s_own_right_shows_before_its_section_s() {
-        let id = ChatId("a".into());
-        let grants = [
-            grant("a", ChatRight::Send, true),
-            grant("a", ChatRight::Ask, true),
-            grant("a", ChatRight::Read, true),
-        ];
-        let (read, write) = cells(&grants, &id);
-        assert!(read.is_some_and(|c| c.by_section));
-        assert_eq!(write.map(|c| c.right), Some(ChatRight::Ask));
-        let grants = [grant("a", ChatRight::Ask, true), grant("a", ChatRight::Send, false)];
-        let (read, write) = cells(&grants, &id);
-        assert!(read.is_none());
-        assert!(write.is_some_and(|c| c.right == ChatRight::Send && !c.by_section));
+    fn an_agent_s_words_fit_their_other_forms() {
+        assert_eq!(words("Платежи, возвраты; PAY-12 по QA"), ["плате", "возвра", "pay"]);
+        assert!(words(" -, ").is_empty());
+        let title = "команда платежей";
+        assert!(words("платежи").iter().all(|w| title.contains(w.as_str())));
+    }
+
+    #[test]
+    fn the_filters_tell_chats_apart() {
+        let public = ChatKind::Group { public: true };
+        let private = ChatKind::Group { public: false };
+        assert!(Filter::Public.has(Some(&public), false) && !Filter::Public.has(Some(&private), false));
+        assert!(Filter::Private.has(Some(&private), false) && Filter::Private.has(Some(&ChatKind::Broadcast), false));
+        assert!(Filter::Direct.has(Some(&ChatKind::Notes), false) && !Filter::Direct.has(None, true));
+        assert!(Filter::Given.has(None, true) && !Filter::Given.has(Some(&public), false));
+        assert!(Filter::All.has(None, false));
     }
 }

@@ -18,6 +18,7 @@ mod org;
 mod outgoing;
 mod plugin_access;
 mod plugin_page;
+mod plugin_picks;
 mod plugins;
 mod preferences;
 mod profile;
@@ -590,6 +591,10 @@ pub fn App() -> impl IntoView {
         {
             let waits = Memo::new(move |_| outgoing::first(c));
             move || waits.get().map(|m| view! { <outgoing::OutgoingDialog message=m/> })
+        }
+        {
+            let asks = Memo::new(move |_| plugin_access::asked_first(c));
+            move || asks.get().map(|ask| view! { <plugin_access::AskDialog ask=ask/> })
         }
         <Show when=move || c.ring.with(Option::is_some)>
             <crate::ring::RingDialog ring=c.ring/>

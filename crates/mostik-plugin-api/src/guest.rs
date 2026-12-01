@@ -24,8 +24,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use crate::{
-    Await, ChatView, Clock, Effect, Heard, HostCall, HostReply, Lang, Manifest, MemberView, MessageView, PluginCall,
-    PluginReply, ToolArgs,
+    AccessRequest, Await, ChatView, Clock, Effect, Heard, HostCall, HostReply, Lang, Manifest, MemberView, MessageView,
+    PluginCall, PluginReply, ToolArgs,
 };
 
 /// What a plugin implements. The defaults answer that the plugin has no such command, action or
@@ -76,6 +76,8 @@ pub enum Answer {
     },
     /// See [`PluginReply::Await`].
     Await(Await),
+    /// See [`PluginReply::Access`].
+    Access(AccessRequest),
 }
 
 thread_local! {
@@ -130,6 +132,7 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
                 Ok(Answer::Text(text)) => PluginReply::Tool { text },
                 Ok(Answer::Message { chat, thread, text }) => PluginReply::Message { chat, thread, text },
                 Ok(Answer::Await(wait)) => PluginReply::Await { wait },
+                Ok(Answer::Access(request)) => PluginReply::Access { request },
                 Err(message) => PluginReply::Error { message },
             };
         }

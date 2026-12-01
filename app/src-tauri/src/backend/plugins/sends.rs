@@ -347,21 +347,8 @@ fn stops(app: &AppHandle, m: &Message) -> Option<&'static str> {
 
 fn stops_by(app: &AppHandle, inner: &super::Inner, m: &Message) -> Option<&'static str> {
     let state = app.state::<AppState>();
-    if !state.session.is_current(m.generation) {
-        return Some("the session ended");
-    }
-    if inner.current(&m.id, m.install).is_none() {
-        return Some("the plugin was turned off, removed or changed");
-    }
-    if !inner.call_goes_on(&m.id, m.install, &m.agent) {
-        return Some("the agent gave up on the call, or the tool was turned off");
-    }
-    if !state
-        .plugins
-        .agents
-        .allowed(m.agent.number, &m.id, m.install, m.generation)
-    {
-        return Some("the agent is not let in any more");
+    if let Some(why) = super::stopped_by(&state, inner, &m.id, m.install, m.generation, Some(&m.agent)) {
+        return Some(why);
     }
     if inner.account != Some(m.generation) {
         return Some("the account is not known");

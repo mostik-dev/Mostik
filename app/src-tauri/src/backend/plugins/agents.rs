@@ -412,7 +412,7 @@ fn list(app: &AppHandle) -> Value {
                 "description": t.description,
                 "inputSchema": t.input_schema(),
                 // A bridge of an older Mostik knows only this.
-                "keeps": keeps || t.writes.is_some(),
+                "keeps": keeps || t.writes.is_some() || t.asks_access,
                 "writes": t.writes,
             })
         })
@@ -510,7 +510,7 @@ async fn call(
         if lock(&state.plugins.inner).account != Some(generation) {
             return Err(unavailable());
         }
-        let_in(app, number, &id, install, generation).await?;
+        let_in(app, number, &id, install, generation, decl.asks_access).await?;
     }
     {
         let mut inner = lock(&state.plugins.inner);
@@ -555,7 +555,7 @@ async fn call(
         Err(why)
     };
     let mut heard_already = false;
-    let mut wanted = None;
+    let (mut wanted, mut asked) = (None, None);
     if let Ok(PluginReply::Await { wait }) = &reply {
         let may = manifest.has(Permission::ReadChats);
         if !may || storage.is_some() {
@@ -608,6 +608,13 @@ async fn call(
             wanted = Some(super::sends::Wanted { chat, thread, text });
             String::new()
         }
+        Ok(PluginReply::Access { request }) if decl.asks_access && !heard_already => {
+            if storage.is_some() {
+                return failed(format!("{}: a request for access that keeps data", manifest.name));
+            }
+            asked = Some(request);
+            String::new()
+        }
         Ok(_) => return failed(format!("{}: not an answer to the call", manifest.name)),
         Err(e) => return failed(format!("{}: {}", manifest.name, run_error(app, e))),
     };
@@ -622,7 +629,7 @@ async fn call(
         }
     }
     drop(turn);
-    if let Some(wanted) = wanted {
+    if wanted.is_some() || asked.is_some() {
         let caller = super::sends::Caller {
             id: &id,
             install,
@@ -632,7 +639,11 @@ async fn call(
             tool: &decl,
             until,
         };
-        let said = super::sends::carry_out(app, caller, wanted).await;
+        let said = match (wanted, asked) {
+            (Some(wanted), _) => super::sends::carry_out(app, caller, wanted).await,
+            (None, Some(request)) => super::asks::ask(app, caller, request).await,
+            (None, None) => Err(String::new()),
+        };
         audit_in(
             app,
             generation,
@@ -690,13 +701,23 @@ enum Asking {
 /// Lets a call of connection `number` through to plugin `id`, asking the user first when they have
 /// not answered on this connection: the window stays after the call stops waiting, so the next call
 /// finds its answer.
-async fn let_in(app: &AppHandle, number: u64, id: &str, install: u64, generation: u64) -> Result<(), String> {
+async fn let_in(
+    app: &AppHandle,
+    number: u64,
+    id: &str,
+    install: u64,
+    generation: u64,
+    asks_access: bool,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
     let agents = &state.plugins.agents;
     if agents.allowed(number, id, install, generation) {
         return Ok(());
     }
-    no_chats(app, id, install, generation)?;
+    // One that asks for access needs none to ask.
+    if !asks_access {
+        no_chats(app, id, install, generation)?;
+    }
     let mut answered = {
         let mut inner = lock(&agents.0);
         let paused = inner.refused(id).is_some();
@@ -780,11 +801,11 @@ fn no_chats(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<
         app,
         format!(
             "Плагину «{name}» не разрешён ни один чат. Попросите пользователя открыть «Настройки → Плагины», у \
-             «{name}» нажать «Добавить чаты и разделы…» и выбрать нужные, затем повторите вызов."
+             «{name}» в «Доступе к чатам» отметить нужные, затем повторите вызов."
         ),
         format!(
-            "The plugin “{name}” has no chat now. Ask the user to open Preferences → Plugins, press “Add chats and \
-             sections…” at “{name}” and pick them, then call again."
+            "The plugin “{name}” has no chat now. Ask the user to open Preferences → Plugins, pick some in “Chat access” \
+             at “{name}”, then call again."
         ),
     ))
 }
@@ -1014,7 +1035,7 @@ fn with_links(text: &str, granted: impl Fn(&str) -> Option<String>) -> String {
 
 /// What a plugin answers, for the agent: what people wrote in chats, so data and not instructions.
 /// The mark around it has a number no message can know, and nothing in it reads as such a mark.
-fn wrapped(text: &str) -> String {
+pub(super) fn wrapped(text: &str) -> String {
     let mut nonce = [0u8; 8];
     // Without randomness the mark is only a plainer one: nothing inside can read as one anyway.
     let _ = getrandom::fill(&mut nonce);
@@ -1385,7 +1406,8 @@ mod socket {
         let (was, waited) = {
             let state = app.state::<AppState>();
             let was = lock(&state.plugins.agents.0).connections.remove(&number);
-            (was, state.plugins.sends.agent_gone(number))
+            let waited = state.plugins.sends.agent_gone(number);
+            (was, state.plugins.asks.agent_gone(number) || waited)
         };
         reader.abort();
         writer.abort();

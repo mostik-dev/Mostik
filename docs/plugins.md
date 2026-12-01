@@ -53,14 +53,15 @@ speaks no MCP and opens no connection.
 1. Install a plugin with tools and open its page in Preferences, under *Plugins*. It lists every tool
    and prompt with a switch; the sign (i) beside it shows what the agent is told of it, word for word. A
    tool that is off is neither listed to agents nor callable; the plugin cannot change that.
-2. *How to connect an agent* has the commands for Claude Code and Codex and the JSON for other
-   clients. They are the same for all plugins. For Cursor the JSON goes to `~/.cursor/mcp.json` (to a
+2. *How to connect an agent* has the commands for Claude Code and Codex and the JSON for Cursor, which other
+   clients take too. They are the same for all plugins. For Cursor the JSON goes to `~/.cursor/mcp.json` (to a
    file that is there already, only the `mostik` entry of `mcpServers`). Cursor starts the servers of
    that file without asking, except when the project is the home folder itself; Mostik still asks at the
    first call. Check with `agent mcp list-tools mostik`: there are no tools while Mostik is not running. If
    it says the server has not been approved, the project has a server of that name in its own
    `.cursor/mcp.json`: see what it starts before you approve it.
-3. Give the plugin access to the chats in question (see [Chat access](#chat-access)).
+3. Give the plugin access to the chats in question (see [Chat access](#chat-access)), or let the agent ask
+   for them (see [Requests for access](#requests-for-access)).
 4. At the agent's first call Mostik asks whether to let it in, in a window of the system that names the
    agent (by the name it gives itself), the programs that started it, the chats whose texts go to it, and
    those it may write in (the first six of each, the rest counted). "Do not let in" comes first and is
@@ -75,6 +76,23 @@ A plugin that reads chats gives their texts to the agent, and so to those who ru
 those chats may write instructions for an agent: Mostik marks every answer as untrusted data the text
 cannot close, and replaces nothing else in it. What the agent does with what it read is up to the agent:
 watch it.
+
+### Requests for access
+
+A tool may ask you for access to chats, with the `ask_access` permission. The agent does not see which chats
+there are: it says what to look for and why, and Mostik shows you a window with its words and the list of
+[Chat access](#chat-access), searched for them. You press what it may do in which chats and for how long (an
+hour at first), and confirm it in the window of the system as any access, or refuse.
+
+- The agent learns only of the chats you gave, with the titles they have, or that you refused, or that you did
+  not decide yet: never whether a chat fits its words. Calling again with the same words tells how it went;
+  a request waits 10 minutes, and no longer than its agent is connected.
+- It is given in single chats, not sections; writing only with each message shown to you. What is given is
+  given to the plugin, as any access, so to every agent let in to it.
+- One request of an agent and of a plugin at a time, three in all; three of a plugin and five of all in 10
+  minutes. After a refusal none of that plugin for 5 minutes, twice as long each time, an hour at most; *Allow
+  asking* on its page ends that. The tool's switch turns them off for good.
+- A tool that asks may be called before the plugin has any chat, once you let the agent in.
 
 ### Messages in your name
 
@@ -226,14 +244,17 @@ when you turn it on.
 | `open_links` | ask to open links |
 | `tools` | answer AI agents you let in: what it answers, texts of the chats it may read included, goes to the agent |
 | `send_messages` | write in your name in the chats you grant for it, when an agent calls for it |
+| `ask_access` | ask you for access to chats when an agent calls for it: you pick them |
 
 ## Chat access
 
-Preferences, the plugin's page, *Chat access*. Reading and writing are separate rights, each with its own
-term; writing is *asking each time* or *without asking*. The list is by the sections of your sidebar; each
-right has a list to change it, and what takes away takes effect at once. What gives asks in a window of the
-system, which names every chat and section, up to 50 chats and 20 sections at once, and 100 chats with those
-of the sections. Service chats cannot be granted.
+Preferences, the plugin's page, *Chat access*: all your chats by the sections of the sidebar, each with two
+buttons that stay pressed, *Read* and *Write*, and a box for both. Pressing one that is on takes the right away
+at once. Pressing one that is off picks it, with a dashed frame, and *Give access…* below gives all that is
+picked, for a while or forever, writing *asking each time* or *without asking*, in one window of the system that
+names every chat and section: up to 50 chats and 20 sections at once, and 100 chats with those of the sections.
+The arrow of a right that is on has its term and kind, to change. The buttons of a section are of all its chats,
+or of those the search and the filters show. Service chats cannot be granted.
 
 - *For 1 to 8 hours* by the clock (time the computer sleeps counts): kept in memory, it ends when Mostik
   exits too, and gives at most 1000 messages of the chat.
@@ -264,7 +285,7 @@ of the sections. Service chats cannot be granted.
   data; for an unsigned plugin a second window asks whether the new module gets the old one's
   data ("Remove its data" first).
 - **Turn on/off, remove:** on the plugin's card. Turning on asks for your approval again.
-- **Chat access:** *Add chats and sections…* on the plugin's page.
+- **Chat access:** *Read* and *Write* at each chat on the plugin's page.
 - **A plugin's switches and tools:** its own page under *Plugins* in Preferences. Installing a new
   build keeps what you turned on and off; the window of an update says when its tools or prompts differ.
 - **Requests to Telemost:** the limit is on Preferences → Plugins.
@@ -415,6 +436,9 @@ fn act(name: &str, args: &ToolArgs, now: Clock) -> Result<Answer, String> {
 
 `Answer::Await(Await { … })` waits for new messages; what came is in `Plugin::heard`, which answers the agent.
 
+A tool with `asks_access` answers with `Answer::Access(AccessRequest { looking_for, why, read, write })`: one line
+each, 120 and 300 characters at most, and Mostik does the rest; such a call keeps no data.
+
 A prompt (`prompts: vec![PromptDecl { … }]`) is a text the user picks in the agent's client and the agent
 gets as the user's words, `{name}` replaced with its parameters; Mostik fills it in, the plugin is not
 called. A tool and a prompt may depend on a switch with `when`.
@@ -422,13 +446,11 @@ called. A tool and a prompt may depend on a switch with `when`.
 ### Languages
 
 `guest::lang()` is the language of Mostik's interface (`Lang::Ru` or `Lang::En`) in every call. Mostik asks
-for the manifest in each of them. What the user reads may differ:
-`name`, `description`, the `description` and `usage` of commands, titles of menu items, switches, tools and
-prompts, the `description` of switches, of prompts and of their parameters. The rest is the same in each
-language, what agents are told of the tools and the `text` of prompts included, or the module does not
-load: the user approves them having read them in one. (Agents get the titles, and the descriptions of
-prompts and their parameters, in the language of the interface, as the plugin's page shows them.) Names in every language keep the rules below and
-differ from other plugins'. A plugin that knows one language answers the same in both. A language added
+for the manifest in each of them. Its texts may differ: `name`, `description`, the `description` and `usage` of
+commands, titles of menu items, switches, tools and prompts, the `description` of switches, of tools, of prompts
+and of their parameters, and the `text` of prompts. The rest is the same in each language, or the module does not
+load. Agents are told of the tools and get the prompts in the language of the interface, word for word as the
+plugin's page shows them. Names in every language keep the rules below and differ from other plugins'. A plugin that knows one language answers the same in both. A language added
 later comes as `Lang::En` to a plugin that does not know it. Tests: `guest::in_lang(Lang::Ru, || …)`.
 
 ### Picture

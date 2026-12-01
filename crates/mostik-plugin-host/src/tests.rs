@@ -892,3 +892,51 @@ fn a_tool_s_answer_is_cleaned_and_bounded() {
     let without = Runtime::default().load(&plugin("")).unwrap();
     assert!(checked_tool_text(&without.manifest, "done").is_err());
 }
+
+#[test]
+fn a_request_for_access_is_of_a_tool_that_asks_and_says_what_for() {
+    use mostik_plugin_api::AccessRequest;
+    let tool = ToolDecl {
+        name: "request_access".into(),
+        title: "Access".into(),
+        description: "Asks.".into(),
+        params: vec![],
+        writes: None,
+        asks_access: true,
+        when: None,
+    };
+    let good = AccessRequest {
+        looking_for: " payments ".into(),
+        why: "to gather requirements".into(),
+        read: true,
+        write: true,
+    };
+    let all = manifest(vec![
+        Permission::Tools,
+        Permission::AskAccess,
+        Permission::ReadChats,
+        Permission::SendMessages,
+    ]);
+    let checked = checked_access(&all, &tool, good.clone()).unwrap();
+    assert_eq!(checked.looking_for, "payments");
+    let silent = ToolDecl {
+        asks_access: false,
+        ..tool.clone()
+    };
+    assert!(checked_access(&all, &silent, good.clone()).is_err());
+    for lacking in [Permission::AskAccess, Permission::ReadChats, Permission::SendMessages] {
+        let mut m = all.clone();
+        m.permissions.retain(|p| *p != lacking);
+        assert!(checked_access(&m, &tool, good.clone()).is_err(), "{lacking:?}");
+    }
+    let bad = |change: fn(&mut AccessRequest)| {
+        let mut r = good.clone();
+        change(&mut r);
+        assert!(checked_access(&all, &tool, r).is_err());
+    };
+    bad(|r| (r.read, r.write) = (false, false));
+    bad(|r| r.why = " ".into());
+    bad(|r| r.why = "one\ntwo".into());
+    bad(|r| r.why = "hid\u{200B}den".into());
+    bad(|r| r.looking_for = "x".repeat(limits::MAX_LOOKING_FOR + 1));
+}

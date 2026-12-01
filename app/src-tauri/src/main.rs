@@ -483,6 +483,7 @@ fn main() {
             backend::plugins::access::answer_plugin_section,
             backend::plugins::sends::set_plugin_prefix,
             backend::plugins::sends::answer_outgoing,
+            backend::plugins::asks::refuse_access,
             backend::plugins::set_plugin_tools,
             backend::plugins::disconnect_agents,
             backend::plugins::allow_agents,

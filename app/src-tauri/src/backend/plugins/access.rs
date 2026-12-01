@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use mostik_core::{ChatFolder, ChatId};
-use mostik_ipc::cmd::{self, Args, Out, PluginGrantArgs, PluginRevokeArgs, PluginSectionArgs};
+use mostik_ipc::cmd::{self, Args, Out, PluginGive, PluginGrantArgs, PluginRevokeArgs, PluginSectionArgs};
 use mostik_ipc::plugins::{ChatGrant, ChatRight, PluginsState, SectionGrant, SectionRef};
 use mostik_plugin_api::{Manifest, Permission};
 use mostik_yandex::clock;
@@ -719,42 +719,106 @@ fn warnings(
     lines
 }
 
-/// Gives a plugin rights in chats and sections, for some hours or forever, once the user agrees; the
-/// titles shown are the backend's own, not the page's. It is for the approval of the plugin and the
-/// session the window was opened in.
+/// What the page asks for, with each chat and section once; none when it may not be.
+fn checked_gives(mut gives: Vec<PluginGive>) -> Option<Vec<PluginGive>> {
+    let (mut chats, mut sections) = (BTreeSet::new(), BTreeSet::new());
+    for g in &mut gives {
+        g.rights.sort();
+        g.rights.dedup();
+        // In the order asked.
+        let (mut chats_here, mut sections_here) = (BTreeSet::new(), BTreeSet::new());
+        g.chats.retain(|c| chats_here.insert(c.0.clone()));
+        g.sections.retain(|s| sections_here.insert(s.clone()));
+        let writes = g.rights.iter().filter(|r| r.writes()).count();
+        let rights = (1..=2).contains(&g.rights.len()) && writes <= 1;
+        // What is in two of them has no rights one could tell.
+        let once =
+            g.chats.iter().all(|c| chats.insert(c.0.clone())) && g.sections.iter().all(|s| sections.insert(s.clone()));
+        if !rights || !once || (g.chats.is_empty() && g.sections.is_empty()) {
+            return None;
+        }
+    }
+    let few = chats.len() <= MAX_GRANT_CHATS && sections.len() <= MAX_SECTIONS;
+    (!gives.is_empty() && few).then_some(gives)
+}
+
+/// A part of what a window gives: the rights, and the chats and sections by their titles.
+struct Giving {
+    rights: Vec<ChatRight>,
+    chats: Vec<(String, String)>,
+    sections: Vec<(SectionRef, String, BTreeSet<String>)>,
+}
+
+impl Giving {
+    fn same_kind(&self, r: ChatRight) -> bool {
+        self.rights.iter().any(|g| g.writes() == r.writes())
+    }
+
+    /// Whether what it gives takes the place of right `r` in a chat.
+    fn in_place_of(&self, r: ChatRight, chat: &str) -> bool {
+        self.same_kind(r) && self.chats.iter().any(|(c, _)| c == chat)
+    }
+
+    fn in_place_of_section(&self, r: ChatRight, section: &SectionRef) -> bool {
+        self.same_kind(r) && self.sections.iter().any(|(s, ..)| s == section)
+    }
+
+    /// How many chats it names, those of its sections too.
+    fn named(&self) -> usize {
+        self.chats.len() + self.sections.iter().map(|(.., c)| c.len()).sum::<usize>()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.chats.is_empty() && self.sections.is_empty()
+    }
+
+    /// Its part of the window: what it lets the plugin do, and where.
+    fn lines(&self, app: &AppHandle, known: &Known) -> Vec<String> {
+        let mut parts = vec![rights_text(app, &self.rights)];
+        if !self.chats.is_empty() {
+            parts.push(t(app, "Чаты:".into(), "Chats:".into()));
+            parts.push(chats_listed(app, &self.chats));
+        }
+        for (_, title, chats) in &self.sections {
+            let titled: Vec<(String, String)> = chats
+                .iter()
+                .filter_map(|c| Some((c.clone(), known.title(c)?)))
+                .collect();
+            parts.push(t(
+                app,
+                format!("Раздел «{title}» (о новых чатах в нём Мостик спросит). Сейчас в нём:"),
+                format!("The section “{title}” (Mostik asks about new chats in it). It has now:"),
+            ));
+            parts.push(if titled.is_empty() {
+                t(app, "ни одного чата".into(), "no chats".into())
+            } else {
+                chats_listed(app, &titled)
+            });
+        }
+        parts
+    }
+}
+
+/// Gives a plugin rights in chats and sections, for some hours or forever, once the user agrees, in one
+/// window; the titles shown are the backend's own, not the page's. It is for the approval of the plugin
+/// and the session the window was opened in.
 #[tauri::command]
 pub async fn grant_plugin_chats(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     args: Args<cmd::GrantPluginChats>,
 ) -> Result<Out<cmd::GrantPluginChats>, String> {
-    let PluginGrantArgs {
-        id,
-        mut chats,
-        mut sections,
-        mut rights,
-        hours,
-    } = args;
+    let PluginGrantArgs { id, gives, hours, ask } = args;
     refuse_in_safe_mode(&app)?;
     ensure_loaded(&app).await;
-    // Each once, in the order asked.
-    let mut seen = BTreeSet::new();
-    chats.retain(|c| seen.insert(c.0.clone()));
-    let mut seen = BTreeSet::new();
-    sections.retain(|s| seen.insert(s.clone()));
-    rights.sort();
-    rights.dedup();
-    let one_of_each = (1..=2).contains(&rights.len()) && rights.iter().filter(|r| r.writes()).count() <= 1;
-    if (chats.is_empty() && sections.is_empty())
-        || chats.len() > MAX_GRANT_CHATS
-        || sections.len() > MAX_SECTIONS
-        || !one_of_each
-        || hours.is_some_and(|h| !(1..=MAX_GRANT_HOURS).contains(&h))
-    {
+    let gives = checked_gives(gives).filter(|_| hours.is_none_or(|h| (1..=MAX_GRANT_HOURS).contains(&h)));
+    let Some(gives) = gives else {
         return Err(format!(
             "1 to {MAX_GRANT_CHATS} chats or to {MAX_SECTIONS} sections, for 1 to {MAX_GRANT_HOURS} hours or forever"
         ));
-    }
+    };
+    let rights: BTreeSet<ChatRight> = gives.iter().flat_map(|g| g.rights.iter().copied()).collect();
+    let rights: Vec<ChatRight> = rights.into_iter().collect();
     let _one = one_at_a_time(&app, &state)?;
     let generation = state.session.current();
     account_known(&app, generation).await;
@@ -785,30 +849,57 @@ pub async fn grant_plugin_chats(
             e.record.chat_key.clone(),
         )
     };
+    // What an agent asks for is given as it asked, in chats alone, while it waits for that.
+    let no_ask = || {
+        t(
+            &app,
+            "Этот запрос больше не ждёт ответа: агент отключился, передумал или прошло 10 минут".into(),
+            "This request waits for no answer any more: the agent disconnected, gave up, or 10 minutes went by".into(),
+        )
+    };
+    let by = match ask {
+        Some(number) => {
+            let may = super::asks::rights_of(&state, number, &id, install).ok_or_else(no_ask)?;
+            if gives.iter().any(|g| !g.sections.is_empty()) || !rights.iter().all(|r| may.contains(r)) {
+                return Err("not what was asked for".into());
+            }
+            super::asks::client_of(&state, number)
+        }
+        None => None,
+    };
     let connected = live(&state).await?;
     let me = connected.me.0.clone();
     let known = Known::of(&app, &me, &*connected.shared.lock().map_err(|e| e.to_string())?);
     drop(connected);
     // One left since it was picked, or with nothing to name it by, is not given: the window names
     // those that are.
-    let titled: Vec<(String, String)> = chats
-        .iter()
-        .filter_map(|c| Some((c.0.clone(), known.title(&c.0)?)))
-        .collect();
     let folders = known.folders.clone().unwrap_or_default();
-    let in_sections: Vec<(SectionRef, String, BTreeSet<String>)> = sections
-        .iter()
-        .filter_map(|s| {
-            let f = folder(&folders, s)?;
-            let chats = members(f, |c| known.titles.contains_key(c));
-            Some((s.clone(), section_title(&app, f), chats))
+    let giving: Vec<Giving> = gives
+        .into_iter()
+        .map(|g| Giving {
+            rights: g.rights,
+            chats: g
+                .chats
+                .iter()
+                .filter_map(|c| Some((c.0.clone(), known.title(&c.0)?)))
+                .collect(),
+            sections: g
+                .sections
+                .iter()
+                .filter_map(|s| {
+                    let f = folder(&folders, s)?;
+                    let chats = members(f, |c| known.titles.contains_key(c));
+                    Some((s.clone(), section_title(&app, f), chats))
+                })
+                .collect(),
         })
+        .filter(|g| !g.is_empty())
         .collect();
-    if titled.is_empty() && in_sections.is_empty() {
+    if giving.is_empty() {
         return Err(no_chats_left(&app));
     }
     // A window that names more would push its buttons out of sight.
-    let named = titled.len() + in_sections.iter().map(|(.., c)| c.len()).sum::<usize>();
+    let named = giving.iter().map(Giving::named).sum::<usize>();
     if named > MAX_WINDOW {
         return Err(t(
             &app,
@@ -846,33 +937,21 @@ pub async fn grant_plugin_chats(
                 .into(),
         ),
     };
-    let rights_shown = rights_text(&app, &rights);
-    parts.push(t(
-        &app,
-        format!("«{name}» сможет {term}:\n{rights_shown}"),
-        format!("“{name}” will be able, {term}, to:\n{rights_shown}"),
-    ));
-    if !titled.is_empty() {
-        parts.push(String::new());
-        parts.push(t(&app, "Чаты:".into(), "Chats:".into()));
-        parts.push(chats_listed(&app, &titled));
-    }
-    for (_, title, chats) in &in_sections {
-        let titled: Vec<(String, String)> = chats
-            .iter()
-            .filter_map(|c| Some((c.clone(), known.title(c)?)))
-            .collect();
-        parts.push(String::new());
+    if let Some(client) = by {
         parts.push(t(
             &app,
-            format!("Раздел «{title}» (о новых чатах в нём Мостик спросит). Сейчас в нём:"),
-            format!("The section “{title}” (Mostik asks about new chats in it). It has now:"),
+            format!("Просит агент «{client}» (имя Мостик не проверяет)."),
+            format!("The agent “{client}” asks for it (Mostik does not check the name)."),
         ));
-        parts.push(if titled.is_empty() {
-            t(&app, "ни одного чата".into(), "no chats".into())
-        } else {
-            chats_listed(&app, &titled)
-        });
+    }
+    parts.push(t(
+        &app,
+        format!("«{name}» сможет {term}:"),
+        format!("“{name}” will be able, {term}, to:"),
+    ));
+    for g in &giving {
+        parts.push(String::new());
+        parts.extend(g.lines(&app, &known));
     }
     let title = t(&app, "Дать доступ к чатам?".into(), "Give access to chats?".into());
     let ok = t(&app, "Разрешить".into(), "Allow".into());
@@ -890,23 +969,31 @@ pub async fn grant_plugin_chats(
         let sh = now.shared.lock().map_err(|e| e.to_string())?;
         Known::of(&app, &me, &sh)
     };
-    let titled: Vec<(String, String)> = titled
-        .into_iter()
-        .filter(|(chat, _)| known.titles.contains_key(chat))
-        .collect();
     // Those of a section the window named: what came to it meanwhile is decided about by itself.
     let folders = known.folders.clone().unwrap_or_default();
-    let in_sections: Vec<(SectionRef, String, BTreeSet<String>)> = in_sections
+    let giving: Vec<Giving> = giving
         .into_iter()
-        .filter_map(|(s, title, named)| {
-            let now = members(folder(&folders, &s)?, |c| known.titles.contains_key(c));
-            Some((s, title, named.intersection(&now).cloned().collect()))
+        .map(|g| Giving {
+            rights: g.rights,
+            chats: g
+                .chats
+                .into_iter()
+                .filter(|(chat, _)| known.titles.contains_key(chat))
+                .collect(),
+            sections: g
+                .sections
+                .into_iter()
+                .filter_map(|(s, title, named)| {
+                    let now = members(folder(&folders, &s)?, |c| known.titles.contains_key(c));
+                    Some((s, title, named.intersection(&now).cloned().collect()))
+                })
+                .collect(),
         })
+        .filter(|g| !g.is_empty())
         .collect();
-    if titled.is_empty() && in_sections.is_empty() {
+    if giving.is_empty() {
         return Err(no_chats_left(&app));
     }
-    let granted: Vec<String> = titled.iter().map(|(chat, _)| chat.clone()).collect();
     {
         let mut inner = lock(&state.plugins.inner);
         // Given to the approval and the session the window was for, or not at all.
@@ -918,53 +1005,61 @@ pub async fn grant_plugin_chats(
             return Err(changed_meanwhile(&app));
         }
         let now = Instant::now();
-        let same_kind = |r: ChatRight| rights.iter().any(|g| g.writes() == r.writes());
-        let replaced = |g: &Grant| g.section.is_none() && granted.contains(&g.chat) && same_kind(g.right);
+        let replaced = |g: &Grant| g.section.is_none() && giving.iter().any(|x| x.in_place_of(g.right, &g.chat));
+        let section_replaced = |s: &SectionRef, r: ChatRight| giving.iter().any(|x| x.in_place_of_section(r, s));
         let others = inner.held(&id, generation, install).filter(|g| !replaced(g)).count();
-        let new = granted.len() + in_sections.iter().map(|(.., c)| c.len()).sum::<usize>();
+        let new: usize = giving.iter().map(|x| x.named() * x.rights.len()).sum();
         let sections_now = inner.sections.get(&id).into_iter().flatten();
         let sections_left = sections_now
-            .filter(|s| s.alive(now, generation, install))
-            .filter(|s| !(in_sections.iter().any(|(n, ..)| n == &s.section) && same_kind(s.right)))
+            .filter(|s| s.alive(now, generation, install) && !section_replaced(&s.section, s.right))
             .count();
-        if others + new * rights.len() > MAX_GRANTS
-            || sections_left + in_sections.len() * rights.len() > MAX_SECTIONS * 2
-        {
+        let new_sections: usize = giving.iter().map(|x| x.sections.len() * x.rights.len()).sum();
+        if others + new > MAX_GRANTS || sections_left + new_sections > MAX_SECTIONS * 2 {
             return Err(too_many(&app));
         }
         // What has no end is written before it is given, and a grant with an end takes its place.
         let mut record = inner.entry(&id).map(|e| e.record.clone()).ok_or("the plugin is off")?;
+        // From here on the request is being given: nothing of it is taken back by its agent.
+        let reserved = match ask {
+            Some(number) => Some(super::asks::reserve(&state, &inner, number, &id, install).ok_or_else(no_ask)?),
+            None => None,
+        };
         let before = (record.granted.clone(), record.sections.clone());
         record
             .granted
-            .retain(|g| !(granted.contains(&g.chat) && same_kind(g.right)));
-        record
-            .sections
-            .retain(|s| !(in_sections.iter().any(|(n, ..)| n == &s.section) && same_kind(s.right)));
+            .retain(|g| !giving.iter().any(|x| x.in_place_of(g.right, &g.chat)));
+        record.sections.retain(|s| !section_replaced(&s.section, s.right));
         if duration.is_none() {
             let owner = owner_of(&me);
-            for right in &rights {
-                record.granted.extend(granted.iter().map(|chat| Granted {
+            for (g, right) in giving.iter().flat_map(|g| g.rights.iter().map(move |r| (g, *r))) {
+                record.granted.extend(g.chats.iter().map(|(chat, _)| Granted {
                     chat: chat.clone(),
                     owner: owner.clone(),
-                    right: *right,
+                    right,
                 }));
                 record
                     .sections
-                    .extend(in_sections.iter().map(|(section, title, chats)| GrantedSection {
+                    .extend(g.sections.iter().map(|(section, title, chats)| GrantedSection {
                         section: section.clone(),
                         title: title.clone(),
                         owner: owner.clone(),
-                        right: *right,
+                        right,
                         chats: chats.clone(),
                         off: BTreeSet::new(),
                     }));
             }
         }
         if before != (record.granted.clone(), record.sections.clone()) {
-            inner.problem_refuses(&app)?;
-            let records = records_with(&inner, &id, record.clone());
-            save_records(&app, &mut inner, records, None)?;
+            let saved = inner.problem_refuses(&app).and_then(|()| {
+                let records = records_with(&inner, &id, record.clone());
+                save_records(&app, &mut inner, records, None)
+            });
+            if let Err(e) = saved {
+                if let Some(reserved) = reserved {
+                    super::asks::failed(&state, reserved, "Mostik could not write it");
+                }
+                return Err(e);
+            }
             if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
                 e.record.granted = record.granted;
                 e.record.sections = record.sections;
@@ -973,13 +1068,13 @@ pub async fn grant_plugin_chats(
         let until = duration.map(|d| (now + d, clock::now_ms() + d.as_millis() as u64));
         let grants = inner.grants.entry(id.clone()).or_default();
         grants.retain(|g| !replaced(g));
-        for right in &rights {
-            for (chat, title) in &titled {
+        for (g, right) in giving.iter().flat_map(|g| g.rights.iter().map(move |r| (g, *r))) {
+            for (chat, title) in &g.chats {
                 grants.push(Grant {
                     seen_as: seen_as(&key, chat),
                     chat: chat.clone(),
                     title: title.clone(),
-                    right: *right,
+                    right,
                     section: None,
                     until,
                     generation,
@@ -991,13 +1086,13 @@ pub async fn grant_plugin_chats(
             }
         }
         let held = inner.sections.entry(id.clone()).or_default();
-        held.retain(|s| !(in_sections.iter().any(|(n, ..)| n == &s.section) && same_kind(s.right)));
-        for right in &rights {
-            for (section, title, chats) in &in_sections {
+        held.retain(|s| !section_replaced(&s.section, s.right));
+        for (g, right) in giving.iter().flat_map(|g| g.rights.iter().map(move |r| (g, *r))) {
+            for (section, title, chats) in &g.sections {
                 held.push(Section {
                     section: section.clone(),
                     title: title.clone(),
-                    right: *right,
+                    right,
                     until,
                     generation,
                     install,
@@ -1009,7 +1104,24 @@ pub async fn grant_plugin_chats(
             }
         }
         inner.spread(&id, &key, |c| known.title(c));
+        if let Some(reserved) = reserved {
+            let until =
+                until.map(|_| hours.map_or(String::new(), |h| t(&app, format!("на {h} ч"), format!("for {h} h"))));
+            let chats: Vec<(String, String, Vec<ChatRight>)> = giving
+                .iter()
+                .flat_map(|g| {
+                    g.chats
+                        .iter()
+                        .map(|(c, title)| (c.clone(), title.clone(), g.rights.clone()))
+                })
+                .collect();
+            super::asks::given(&app, &state, reserved, &key, until, &chats);
+        }
     }
+    let granted: Vec<&String> = giving
+        .iter()
+        .flat_map(|g| g.chats.iter().map(|(chat, _)| chat))
+        .collect();
     if granted.is_empty() || granted.len() > GRANT_LOGGED {
         audit_in(&app, generation, &id, "grant", None, "ok");
     } else {
@@ -1343,6 +1455,43 @@ mod tests {
             r#"{"id":"org.example.x","sha256":"00","permissions":["read_chats"],"enabled":true,"installedMs":1}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn what_is_given_is_told_once_with_rights_one_can_tell() {
+        let chats = |list: &[&str]| list.iter().map(|c| ChatId((*c).into())).collect::<Vec<_>>();
+        let give = |list: &[&str], rights: &[ChatRight]| PluginGive {
+            chats: chats(list),
+            sections: vec![],
+            rights: rights.to_vec(),
+        };
+        let (read, ask, send) = (ChatRight::Read, ChatRight::Ask, ChatRight::Send);
+        let good = checked_gives(vec![give(&["b", "a", "b"], &[ask, read, ask]), give(&["c"], &[send])]).unwrap();
+        assert_eq!(good[0].chats, chats(&["b", "a"]));
+        assert_eq!(good[0].rights, [read, ask]);
+        let of_section = PluginGive {
+            sections: vec![section_ref(), section_ref()],
+            ..give(&[], &[read])
+        };
+        assert_eq!(
+            checked_gives(vec![of_section.clone()]).unwrap()[0].sections,
+            [section_ref()]
+        );
+        for bad in [
+            vec![],
+            vec![give(&[], &[read])],
+            vec![give(&["a"], &[])],
+            vec![give(&["a"], &[ask, send])],
+            vec![give(&["a"], &[read]), give(&["b", "a"], &[send])],
+            vec![of_section.clone(), of_section.clone()],
+            vec![give(&["a"], &[read]), give(&[], &[ask])],
+        ] {
+            assert!(checked_gives(bad.clone()).is_none(), "{bad:?}");
+        }
+        let many: Vec<String> = (0..=MAX_GRANT_CHATS).map(|i| i.to_string()).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(checked_gives(vec![give(&many[1..], &[read])]).is_some());
+        assert!(checked_gives(vec![give(&many[1..], &[read]), give(&many[..1], &[ask])]).is_none());
     }
 
     #[test]

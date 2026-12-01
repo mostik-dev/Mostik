@@ -584,21 +584,25 @@ pub struct Tr {
     pub chats_public: &'static str,
     pub chats_private: &'static str,
     pub chats_direct: &'static str,
-    pub grant_lasting_hint: &'static str,
     pub chats_all: &'static str,
     pub access_rest: &'static str,
     pub access_reads: &'static str,
     pub access_writes: &'static str,
-    pub access_writes_colon: &'static str,
-    pub access_none: &'static str,
-    pub access_take: &'static str,
     pub access_ask: &'static str,
     pub access_send: &'static str,
     pub access_forever: &'static str,
     pub access_forever_short: &'static str,
-    pub access_by_section: &'static str,
-    pub access_with_new: &'static str,
     pub access_leave_out: &'static str,
+    pub chats_given: &'static str,
+    pub access_reading: &'static str,
+    pub access_writing: &'static str,
+    pub access_whole: &'static str,
+    pub access_sending: &'static str,
+    pub access_give: &'static str,
+    pub access_on_all_hint: &'static str,
+    pub access_picked_hint: &'static str,
+    pub access_some_hint: &'static str,
+    pub access_off_hint: &'static str,
     pub access_hint: &'static str,
     pub access_send_hint: &'static str,
     pub prefix_title: &'static str,
@@ -607,6 +611,12 @@ pub struct Tr {
     pub prefix_as: &'static str,
     pub prefix_sample: &'static str,
     pub prefix_empty: &'static str,
+    pub tool_asks: &'static str,
+    pub ask_title: &'static str,
+    pub ask_why: &'static str,
+    pub ask_hint: &'static str,
+    pub ask_refuse: &'static str,
+    pub ask_none: &'static str,
     pub outgoing_title: &'static str,
     pub outgoing_thread: &'static str,
     pub outgoing_text: &'static str,
@@ -627,7 +637,6 @@ pub struct Tr {
     pub plugin_chat_access: &'static str,
     pub plugin_no_grants: &'static str,
     pub revoke_access: &'static str,
-    pub grant_chats: &'static str,
     pub grant_find_chat: &'static str,
     pub grant_no_chats: &'static str,
     pub grant_for: &'static str,
@@ -658,6 +667,7 @@ pub struct Tr {
     pub prompt_text: &'static str,
     pub agents_connect: &'static str,
     pub agents_hint: &'static str,
+    pub agents_command: &'static str,
     pub agents_json: &'static str,
     pub agents_now: &'static str,
     pub agents_none: &'static str,
@@ -1200,25 +1210,29 @@ pub static RU: Tr = Tr {
     remove_plugin: "Удалить",
     plugin_can: "Плагин может:",
     plugin_facts: "Что может плагин",
-    chats_public: "Публичные чаты",
-    chats_private: "Приватные чаты",
-    chats_direct: "Личные чаты",
-    grant_lasting_hint: "Доступ останется и после перезапуска, пока вы его не отзовёте.",
+    chats_public: "Публичные",
+    chats_private: "Приватные",
+    chats_direct: "Личные",
     chats_all: "Все",
     access_rest: "Остальные",
     access_reads: "Читать",
     access_writes: "Писать",
-    access_writes_colon: "Писать:",
-    access_none: "Нет",
-    access_take: "Убрать",
     access_ask: "С подтверждением",
     access_send: "Без вопроса",
     access_forever: "Навсегда",
     access_forever_short: "навсегда",
-    access_by_section: "Через раздел",
-    access_with_new: "о новых чатах в нём Мостик спросит",
     access_leave_out: "Не давать",
-    access_hint: "Чтение и отправка разрешаются отдельно. С подтверждением: каждое сообщение агента сначала покажет Мостик. Раздел можно дать целиком: о чатах, которые в нём появятся, Мостик спросит.",
+    chats_given: "С доступом",
+    access_reading: "чтение",
+    access_writing: "отправка",
+    access_whole: "раздел целиком",
+    access_sending: "Отправка:",
+    access_give: "Дать доступ…",
+    access_on_all_hint: "Разрешено во всех этих чатах. Нажмите, чтобы убрать.",
+    access_picked_hint: "Выбрано, ещё не дано. Нажмите, чтобы отменить.",
+    access_some_hint: "Не во всех этих чатах. Нажмите, чтобы выбрать все.",
+    access_off_hint: "Нажмите, чтобы разрешить.",
+    access_hint: "Нажмите справа, что агентам здесь можно. Выключается сразу, а включение Мостик попросит подтвердить: одним окном на всё выбранное.",
     access_send_hint: "Без вопроса агент может отправить что угодно, в том числе прочитанное в других чатах. О каждом сообщении Мостик скажет после отправки.",
     prefix_title: "Сообщения от вашего имени",
     prefix_hint: "С этих слов начинается каждое сообщение, которое отправит агент. Их ставит Мостик: ни агент, ни плагин не могут их убрать.",
@@ -1226,6 +1240,12 @@ pub static RU: Tr = Tr {
     prefix_as: "Пример:",
     prefix_sample: "Сборка прошла, можно проверять.",
     prefix_empty: "Без начала собеседники не отличат сообщения агента от ваших.",
+    tool_asks: "Просит у вас доступ к чатам: выбираете вы",
+    ask_title: "Дать доступ к чатам?",
+    ask_why: "Зачем, словами агента:",
+    ask_hint: "Агент не видит этот список: он узнает только о чатах, которые вы дадите. Нажмите справа, что в них можно.",
+    ask_refuse: "Отказать",
+    ask_none: "По словам агента ничего не нашлось. Сотрите их и поищите сами или откажите.",
     outgoing_title: "Отправить от вашего имени?",
     outgoing_thread: "В тред под сообщением:",
     outgoing_text: "Текст сообщения",
@@ -1233,8 +1253,8 @@ pub static RU: Tr = Tr {
     outgoing_drop: "Не отправлять",
     outgoing_take: "Поправить",
     outgoing_send: "Отправить",
-    tool_sends: "пишет от вашего имени",
-    tool_drafts: "предлагает черновик",
+    tool_sends: "Пишет от вашего имени туда, где вы разрешили",
+    tool_drafts: "Предлагает черновик: отправляете его вы",
     outgoing_scroll: "Прокрутите текст до конца, чтобы отправить.",
     plugin_unsigned: "Не подписан: издатель не проверен",
     plugins_unknown_commands: "Список плагинов не читается, поэтому неизвестно, команда ли это. Чтобы отправить текст с / в начале, начните его с //",
@@ -1246,7 +1266,6 @@ pub static RU: Tr = Tr {
     plugin_chat_access: "Доступ к чатам",
     plugin_no_grants: "Сейчас у плагина нет доступа ни к одному чату.",
     revoke_access: "Закрыть весь доступ",
-    grant_chats: "Добавить чаты и разделы…",
     grant_find_chat: "Найти чат",
     grant_no_chats: "Чаты не найдены",
     grant_for: "Срок:",
@@ -1276,8 +1295,9 @@ pub static RU: Tr = Tr {
     prompts_hint: "Готовые задания: вы выбираете их в самом агенте, и он получает текст как ваши слова.",
     prompt_text: "Текст задания",
     agents_connect: "Как подключить агента",
-    agents_hint: "Выполните команду для своего агента или добавьте JSON в его настройки MCP: если файл уже есть, допишите в mcpServers только запись mostik. При первом вызове Мостик спросит, пускать ли его. Агент получит тексты только тех чатов, которые вы разрешили плагину, и отправить ничего не сможет.",
-    agents_json: "JSON: для Cursor (agent) в ~/.cursor/mcp.json, для других в их настройки MCP",
+    agents_hint: "Для Cursor: если файл уже есть, допишите в mcpServers только запись mostik. Другим агентам подойдёт тот же JSON в их настройках MCP. При первом вызове Мостик спросит, пускать ли агента. Он получит тексты только тех чатов, которые вы разрешили читать, и напишет только туда, куда вы разрешили писать.",
+    agents_command: "команда для терминала",
+    agents_json: "JSON для ~/.cursor/mcp.json",
     agents_now: "Впущенные агенты",
     agents_none: "Сейчас ни один агент не впущен.",
     agents_not_here: "На этой системе подключить агента пока нельзя.",
@@ -1819,25 +1839,29 @@ pub static EN: Tr = Tr {
     remove_plugin: "Remove",
     plugin_can: "The plugin can:",
     plugin_facts: "What the plugin can do",
-    chats_public: "Public chats",
-    chats_private: "Private chats",
-    chats_direct: "Direct chats",
-    grant_lasting_hint: "The access stays after a restart too, until you revoke it.",
+    chats_public: "Public",
+    chats_private: "Private",
+    chats_direct: "Direct",
     chats_all: "All",
     access_rest: "Others",
     access_reads: "Read",
     access_writes: "Write",
-    access_writes_colon: "Write:",
-    access_none: "No",
-    access_take: "Take away",
     access_ask: "Asking each time",
     access_send: "Without asking",
     access_forever: "Forever",
     access_forever_short: "forever",
-    access_by_section: "By its section",
-    access_with_new: "Mostik asks about new chats in it",
     access_leave_out: "Leave out",
-    access_hint: "Reading and writing are allowed separately. Asking each time: Mostik shows you each message of an agent first. A section may be given whole: Mostik asks about chats that come to it.",
+    chats_given: "With access",
+    access_reading: "reading",
+    access_writing: "sending",
+    access_whole: "the whole section",
+    access_sending: "Sending:",
+    access_give: "Give access…",
+    access_on_all_hint: "Allowed in all these chats. Press to take away.",
+    access_picked_hint: "Picked, not given yet. Press to undo.",
+    access_some_hint: "Not in all these chats. Press to pick all.",
+    access_off_hint: "Press to allow.",
+    access_hint: "Press on the right what agents may do here. Turning off works at once; turning on Mostik asks you to confirm, in one window for all you picked.",
     access_send_hint: "Without asking an agent may send anything, what it read in other chats included. Mostik tells you of each message after it went.",
     prefix_title: "Messages in your name",
     prefix_hint: "Each message an agent sends begins with these words. Mostik puts them there: neither the agent nor the plugin can take them away.",
@@ -1845,6 +1869,12 @@ pub static EN: Tr = Tr {
     prefix_as: "For example:",
     prefix_sample: "The build is done, please check.",
     prefix_empty: "Without it people cannot tell an agent's messages from yours.",
+    tool_asks: "Asks you for access to chats: you pick them",
+    ask_title: "Give access to chats?",
+    ask_why: "Why, in the agent's words:",
+    ask_hint: "The agent does not see this list: it learns only of the chats you give. Press on the right what it may do there.",
+    ask_refuse: "Refuse",
+    ask_none: "Nothing fits the agent's words. Clear them and look yourself, or refuse.",
     outgoing_title: "Send in your name?",
     outgoing_thread: "To the thread under:",
     outgoing_text: "The message",
@@ -1852,8 +1882,8 @@ pub static EN: Tr = Tr {
     outgoing_drop: "Do not send",
     outgoing_take: "Change it",
     outgoing_send: "Send",
-    tool_sends: "writes in your name",
-    tool_drafts: "offers a draft",
+    tool_sends: "Writes in your name where you allowed it",
+    tool_drafts: "Offers a draft: you send it yourself",
     outgoing_scroll: "Scroll the text to its end to send it.",
     plugin_unsigned: "Not signed: the publisher is not verified",
     plugins_unknown_commands: "The list of plugins does not read, so it is not known whether this is a command. To send a text that starts with /, start it with //",
@@ -1865,7 +1895,6 @@ pub static EN: Tr = Tr {
     plugin_chat_access: "Chat access",
     plugin_no_grants: "The plugin has access to no chat now.",
     revoke_access: "Revoke all access",
-    grant_chats: "Add chats and sections…",
     grant_find_chat: "Find a chat",
     grant_no_chats: "No chats found",
     grant_for: "For:",
@@ -1895,8 +1924,9 @@ pub static EN: Tr = Tr {
     prompts_hint: "Ready tasks: you pick them in the agent itself, and it gets their text as your words.",
     prompt_text: "The text",
     agents_connect: "How to connect an agent",
-    agents_hint: "Run the command for your agent, or add the JSON to its MCP settings: to a file that is there already, only the mostik entry in mcpServers. At its first call Mostik asks whether to let it in. The agent gets the texts only of the chats you allowed the plugin, and can send nothing.",
-    agents_json: "JSON: for Cursor (agent) in ~/.cursor/mcp.json, for others in their MCP settings",
+    agents_hint: "For Cursor: if the file is there already, add only the mostik entry to its mcpServers. Other agents take the same JSON in their MCP settings. At the first call Mostik asks whether to let the agent in. It gets the texts only of the chats you let be read, and writes only where you allow writing.",
+    agents_command: "a command for the terminal",
+    agents_json: "JSON for ~/.cursor/mcp.json",
     agents_now: "Agents let in",
     agents_none: "No agent is let in now.",
     agents_not_here: "Agents cannot connect on this system yet.",
@@ -2513,6 +2543,10 @@ impl Tr {
                 "отвечать ИИ-агентам, которых вы пустите (MCP): его ответы уходят агенту",
                 "answer AI agents you let in (MCP): what it answers goes to the agent",
             ),
+            Permission::AskAccess => (
+                "просить у вас доступ к чатам по вызову ИИ-агента (выбираете их вы)",
+                "ask you for access to chats when an AI agent calls for it (you pick them)",
+            ),
             Permission::SendMessages => (
                 "писать от вашего имени туда, где вы разрешите, по вызову ИИ-агента",
                 "write in your name where you allow it, when an AI agent calls for it",
@@ -2549,6 +2583,9 @@ impl Tr {
             "search" => ("поиск в чатах", "search in chats"),
             "tools" => ("инструменты для агентов", "tools for agents"),
             "limit" => ("лимит запросов", "limit of requests"),
+            "send" => ("сообщение от вашего имени", "message in your name"),
+            "prefix" => ("начало сообщений", "what messages begin with"),
+            "ask_access" => ("запрос доступа", "request for access"),
             _ => return event.to_owned(),
         };
         match self.lang {
@@ -2615,23 +2652,88 @@ impl Tr {
 
     pub fn access_read_of(&self, name: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Чтение: «{name}»"),
-            Lang::En => format!("Reading: “{name}”"),
+            Lang::Ru => format!("Читать: «{name}»"),
+            Lang::En => format!("Read: “{name}”"),
         }
     }
 
     pub fn access_write_of(&self, name: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Отправка: «{name}»"),
-            Lang::En => format!("Writing: “{name}”"),
+            Lang::Ru => format!("Писать: «{name}»"),
+            Lang::En => format!("Write: “{name}”"),
         }
     }
 
-    /// How many chats of a section have its rights.
-    pub fn access_section_chats(&self, n: usize) -> String {
+    pub fn access_by_section(&self, text: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("весь раздел, чатов: {n}"),
-            Lang::En => format!("the whole section, chats: {n}"),
+            Lang::Ru => format!("через раздел, {text}"),
+            Lang::En => format!("by its section, {text}"),
+        }
+    }
+
+    /// What a pressed button of a right is, and what a press does.
+    pub fn access_on_hint(&self, what: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Разрешено: {what}. Нажмите, чтобы убрать."),
+            Lang::En => format!("Allowed: {what}. Press to take away."),
+        }
+    }
+
+    /// The list of how long and how a right is, beside its button.
+    pub fn access_terms_of(&self, label: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("{label}: срок и условия"),
+            Lang::En => format!("{label}: how long and how"),
+        }
+    }
+
+    /// In how many chats of a section the plugin may do something.
+    pub fn access_count(&self, n: usize, all: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("{n} из {all}"),
+            Lang::En => format!("{n} of {all}"),
+        }
+    }
+
+    /// What is picked to be given.
+    pub fn access_picked(&self, chats: usize, sections: usize) -> String {
+        let parts = match self.lang {
+            Lang::Ru => [
+                (chats > 0).then(|| format!("чатов {chats}")),
+                (sections > 0).then(|| format!("разделов {sections}")),
+            ],
+            Lang::En => [
+                (chats > 0).then(|| format!("chats {chats}")),
+                (sections > 0).then(|| format!("sections {sections}")),
+            ],
+        };
+        let parts = parts.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        match self.lang {
+            Lang::Ru => format!("Выбрано: {parts}"),
+            Lang::En => format!("Picked: {parts}"),
+        }
+    }
+
+    pub fn access_full(&self, max: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("За один раз можно дать не больше {max} чатов: остальные выберите следующим заходом."),
+            Lang::En => format!("No more than {max} chats are given at once: pick the rest after these."),
+        }
+    }
+
+    /// An agent asks for access, through a plugin.
+    pub fn ask_from(&self, client: &str, plugin: &str, write: bool) -> String {
+        match (self.lang, write) {
+            (Lang::Ru, false) => format!("Агент «{client}» просит через плагин «{plugin}» дать ему читать чаты."),
+            (Lang::Ru, true) => format!(
+                "Агент «{client}» просит через плагин «{plugin}» доступ к чатам. Писать он сможет, только если вы \
+                 подтвердите каждое сообщение."
+            ),
+            (Lang::En, false) => format!("The agent “{client}” asks through the plugin “{plugin}” to read chats."),
+            (Lang::En, true) => format!(
+                "The agent “{client}” asks through the plugin “{plugin}” for access to chats. It writes only once you \
+                 agree to each message."
+            ),
         }
     }
 
@@ -2682,14 +2784,6 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("Отправлено: за этот час {h} из {SENDS_PER_HOUR}, за сутки {d} из {SENDS_PER_DAY}."),
             Lang::En => format!("Sent: {h} of {SENDS_PER_HOUR} this hour, {d} of {SENDS_PER_DAY} today."),
-        }
-    }
-
-    /// Ends a plugin's access to one chat.
-    pub fn revoke_one(&self, chat: &str) -> String {
-        match self.lang {
-            Lang::Ru => format!("Отозвать доступ к чату «{chat}»"),
-            Lang::En => format!("Revoke access to “{chat}”"),
         }
     }
 
@@ -2803,19 +2897,6 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("Телемост отказывал, поэтому плагины не обращаются к нему. Снова можно: {when}."),
             Lang::En => format!("Telemost refused, so plugins make no requests to it. They may again: {when}."),
-        }
-    }
-
-    /// How many chats are picked for a plugin, of the most it may get at once, and how many sections.
-    pub fn grant_selected(&self, n: usize, max: usize, sections: usize) -> String {
-        let chats = match self.lang {
-            Lang::Ru => format!("Чатов: {n} из {max}"),
-            Lang::En => format!("Chats: {n} of {max}"),
-        };
-        match (self.lang, sections) {
-            (_, 0) => chats,
-            (Lang::Ru, s) => format!("{chats}, разделов: {s}"),
-            (Lang::En, s) => format!("{chats}, sections: {s}"),
         }
     }
 
@@ -3079,21 +3160,25 @@ mod tests {
                 t.chats_public,
                 t.chats_private,
                 t.chats_direct,
-                t.grant_lasting_hint,
                 t.chats_all,
                 t.access_rest,
                 t.access_reads,
                 t.access_writes,
-                t.access_writes_colon,
-                t.access_none,
-                t.access_take,
                 t.access_ask,
                 t.access_send,
                 t.access_forever,
                 t.access_forever_short,
-                t.access_by_section,
-                t.access_with_new,
                 t.access_leave_out,
+                t.chats_given,
+                t.access_reading,
+                t.access_writing,
+                t.access_whole,
+                t.access_sending,
+                t.access_give,
+                t.access_on_all_hint,
+                t.access_picked_hint,
+                t.access_some_hint,
+                t.access_off_hint,
                 t.access_hint,
                 t.access_send_hint,
                 t.prefix_title,
@@ -3102,6 +3187,12 @@ mod tests {
                 t.prefix_as,
                 t.prefix_sample,
                 t.prefix_empty,
+                t.tool_asks,
+                t.ask_title,
+                t.ask_why,
+                t.ask_hint,
+                t.ask_refuse,
+                t.ask_none,
                 t.outgoing_title,
                 t.outgoing_thread,
                 t.outgoing_text,
@@ -3118,6 +3209,7 @@ mod tests {
                 t.plugin_settings_gone,
                 t.agents_connect,
                 t.agents_hint,
+                t.agents_command,
                 t.agents_json,
                 t.agents_none,
                 t.agents_not_here,

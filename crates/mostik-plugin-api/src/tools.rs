@@ -22,6 +22,10 @@ pub struct ToolDecl {
     /// What it may answer with instead of a text ([`PluginReply::Message`](crate::PluginReply)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writes: Option<Writes>,
+    /// It asks the user for access to chats ([`PluginReply::Access`](crate::PluginReply::Access)). Needs
+    /// [`Permission::AskAccess`](crate::Permission::AskAccess).
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub asks_access: bool,
     /// The ID of a switch of [`Manifest::settings`](crate::Manifest::settings): the tool is there
     /// only while it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -392,6 +396,7 @@ mod tests {
                 param("text", false, ParamKind::LongText),
             ],
             writes: None,
+            asks_access: false,
             when: None,
         }
     }

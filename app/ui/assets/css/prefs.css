@@ -1,7 +1,7 @@
 /* ── Preferences ────────────────────────────────────────────────── */
 
 /* Room for the scroll bar: in WebKitGTK it is drawn over the content, over the keys at the right edge. */
-.prefs-section { flex: 1; min-width: 0; padding-right: 14px; }
+.prefs-section { flex: 1; min-width: 0; padding-right: 24px; }
 .prefs-section h3.pref-h { margin-top: 24px; }
 .pref-radio, .pref-check { display: flex; align-items: center; gap: 10px; margin-top: 10px; cursor: pointer; }
 .pref-radio input, .pref-check input { width: 16px; height: 16px; accent-color: var(--highlight); }
@@ -83,13 +83,13 @@
 .plugin-icon.plain { display: inline-block; border-radius: 0; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
 .prefs .plugin-icon.plain { outline: none; }
 .plugin-card.off .plugin-icon { opacity: 0.5; }
-.plugin-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plugin-title { display: flex; flex: 1; flex-wrap: wrap; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 .plugin-name { font-weight: 700; }
 .plugin-version { margin-left: 6px; font-size: 13px; color: var(--text-muted); }
 .pref-check.plugin-toggle { flex: none; margin-top: 0; }
 /* The sign (i) beside a name and its box, as wide as the whole line it is on, under it or over it. */
 .info-sign { flex: none; }
-.info-btn { display: inline-flex; margin-left: 4px; padding: 3px; border-radius: 50%; vertical-align: -5px; color: var(--text-muted); }
+.info-btn { display: inline-flex; margin-left: 4px; padding: 3px; border-radius: 50%; vertical-align: middle; color: var(--text-muted); }
 .info-btn:hover, .info-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
 .info-box { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0; padding: 12px 14px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 13px; font-weight: 400; color: var(--text); }
 .info-box.up { top: auto; bottom: calc(100% + 4px); }
@@ -105,42 +105,59 @@
 .plugin-lines li + li { margin-top: 2px; }
 .plugin-until { margin-left: 8px; color: var(--text-muted); }
 /* The chats a plugin may read, by parts, and the parts of the picker. */
-.plugin-part { margin-top: 10px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
-.plugin-part small { font-weight: 400; }
-.plugin-revoke { flex: none; width: 24px; height: 24px; }
 /* The chats and sections a plugin has rights in: a table by the sections of the sidebar. */
+.access { position: relative; margin-top: 8px; }
+.access-find { width: 100%; margin: 0; }
 .access-list { margin-top: 8px; font-size: 13px; }
-.access-head, .access-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px 24px; align-items: center; gap: 4px 8px; }
-.access-list.both .access-head, .access-list.both .access-row { grid-template-columns: minmax(0, 1fr) 104px 138px 24px; }
-.access-head { color: var(--text-muted); font-size: 12px; }
-.access-row { min-height: 32px; border-bottom: 1px solid var(--border-soft); }
-.access-row.nested { padding-left: 20px; }
-.access-group { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-weight: 700; color: var(--text-muted); }
-.access-group-own { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-.access-group-own .access-row { flex: 1; min-width: 0; }
-.access-row.section .access-title { font-weight: 700; }
-.access-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; overflow-wrap: anywhere; }
-.access-name small { flex: 0 0 auto; color: var(--text-muted); }
+/* A chat or a section: its box and name, and on the right a button for each right there is. */
+.access-row { display: flex; align-items: center; gap: 8px; min-height: 36px; border-bottom: 1px solid var(--border-soft); }
+.access-row.head { margin-top: 6px; border-bottom: none; }
+.access-row input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--highlight); cursor: pointer; }
+.access-chats { padding-left: 24px; }
+.access-name { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 36px; cursor: pointer; overflow-wrap: anywhere; }
 .access-title { min-width: 0; }
+.access-fold .access-note { flex: 0 1 auto; }
+.access-note { display: block; color: var(--text-muted); font-size: 12px; }
+.access-fold { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; min-height: 32px; padding: 0; border: none; background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.access-fold .access-title { font-weight: 700; }
+.access-fold small { color: var(--text-muted); }
+.access-chevron { display: inline-flex; flex: none; color: var(--text-muted); transition: transform 0.1s; }
+.access-chevron.open { transform: rotate(90deg); }
 .access-icon { display: inline-flex; flex: none; align-self: center; color: var(--text-muted); }
-.access-cell { width: 100%; min-width: 0; height: 26px; padding: 0 4px; border: 1px solid var(--border-soft); border-radius: 6px; background: var(--bg-input); color: var(--text-muted); font: inherit; font-size: 12px; text-overflow: ellipsis; }
-.access-cell.given { color: var(--text); }
-.access-cell.unasked { border-color: var(--accent-orange); }
+/* A button that stays pressed: filled for what is given, dashed for what is picked. */
+.right { display: inline-flex; flex: none; width: 92px; height: 28px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; color: var(--text-muted); font-size: 12px; }
+.right-press { display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: 4px; min-width: 0; padding: 0 4px; border: none; background: none; color: inherit; font: inherit; cursor: pointer; }
+.right:hover { background: var(--bg-hover); color: var(--text); }
+.right:focus-within { border-color: var(--accent-blue); }
+.right.some { border-color: var(--accent-blue); color: var(--accent-blue); }
+.right.picked { border: 1px dashed var(--accent-blue); background: none; color: var(--accent-blue); }
+.right.on { border-color: var(--highlight); background: var(--highlight); color: #fff; }
+.right.on.unasked { border-color: #a85f10; background: #a85f10; }
+.right-more { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; border-left: 1px solid rgba(255, 255, 255, 0.25); }
+.right-more select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.right-more:focus-within { background: rgba(255, 255, 255, 0.2); }
+/* What is picked stays in sight while the list scrolls. */
+.access-bar { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--accent-blue); border-radius: 8px; background: var(--bg-popover); font-size: 13px; }
+.access-bar .pref-select { min-width: 0; height: 30px; margin-top: 0; }
+.access-bar-actions { display: flex; gap: 8px; margin-left: auto; }
+.access.ask-access { max-height: 42vh; overflow-y: auto; padding-right: 24px; }
+.access-bar .access-warn, .modal .access-warn { flex: 0 0 100%; margin: 0; color: var(--accent-orange); font-size: 12px; }
 .access-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .access-pending span { flex: 1 1 160px; }
 .access-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .access-kinds .btn[aria-pressed="true"] { border-color: var(--accent-blue); color: var(--accent-blue); }
 .access-choice { display: flex; align-items: center; gap: 6px; }
-.access-count { flex: 0 0 100%; color: var(--text-muted); }
+.access-count { flex: 1 1 100%; font-weight: 700; }
 .access-prefix { display: flex; gap: 8px; max-width: 320px; margin-top: 8px; }
 .access-prefix .text-input { margin: 0; }
+/* As high as the field beside it. */
+.access-prefix .btn.small { height: auto; padding: 0 16px; }
 .access-sample { color: var(--text); }
 /* A message an agent wrote, for the user to send or not. */
 .outgoing-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
 .outgoing-place { margin-top: 8px; font-weight: 700; color: var(--text-strong); overflow-wrap: anywhere; }
 .outgoing-thread { margin-top: 8px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 .outgoing-text { flex: 0 1 auto; min-height: 60px; margin-top: 10px; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.plugin-part-chats { padding-left: 26px; }
 .plugin-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 10px; font-size: 13px; }
 .plugin-connect code { flex: 0 0 100%; order: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border-soft); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 .plugin-connect span { flex: 1; color: var(--text-muted); }
@@ -159,16 +176,10 @@
 .tool-params { margin: 4px 0 0; padding-left: 0; list-style: none; }
 .tool-params li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 6px; }
 .tool-params .tool-text { flex: 0 0 100%; min-width: 0; margin-top: 0; }
-.tool-writes { padding: 0 6px; border: 1px solid var(--accent-orange); border-radius: 8px; font-size: 11px; color: var(--accent-orange); }
+.tool-mark { display: inline-flex; flex: none; margin-top: 8px; color: var(--text-muted); cursor: help; }
+.tool-mark.sends { color: var(--accent-orange); }
 .tool-required { font-size: 12px; color: var(--text-muted); }
 .tool-prompt { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 6px; font: inherit; font-size: 12px; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; user-select: text; }
-.plugin-picker { margin-top: 10px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; }
-.plugin-chats { max-height: 320px; margin-top: 6px; overflow-y: auto; }
-.plugin-chats .pref-check { margin-top: 6px; }
-.plugin-chats .pref-check span { overflow-wrap: anywhere; }
-.plugin-picker-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; font-size: 13px; }
-.plugin-picker-foot .pref-select { min-width: 0; height: 30px; margin-top: 0; }
-.plugin-picker-foot .pref-check { margin-top: 0; }
 .plugin-log-toggle { display: inline-flex; align-items: center; gap: 6px; color: inherit; font: inherit; }
 .plugin-log-wrap { margin-top: 8px; overflow-x: auto; }
 .plugin-log { width: 100%; border-collapse: collapse; font-size: 12px; }

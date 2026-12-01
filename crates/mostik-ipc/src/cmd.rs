@@ -530,6 +530,13 @@ pub struct PluginIdArgs {
     pub id: String,
 }
 
+/// Refuses a request of an agent for access ([`crate::plugins::AccessAsk::number`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberArgs {
+    pub number: u64,
+}
+
 /// Turns a plugin on (the backend asks the user first) or off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -568,13 +575,24 @@ pub struct RequestsLimitArgs {
 #[serde(rename_all = "camelCase")]
 pub struct PluginGrantArgs {
     pub id: String,
+    /// Each chat and section in one of them.
+    pub gives: Vec<PluginGive>,
+    /// None for forever, until the user revokes it.
+    pub hours: Option<u8>,
+    /// The request of an agent it answers ([`crate::plugins::AccessAsk::number`]).
+    #[serde(default)]
+    pub ask: Option<u64>,
+}
+
+/// The rights given in some chats and sections: one to read, one to write, or both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginGive {
     #[serde(default)]
     pub chats: Vec<ChatId>,
     #[serde(default)]
     pub sections: Vec<SectionRef>,
     pub rights: Vec<ChatRight>,
-    /// None for forever, until the user revokes it.
-    pub hours: Option<u8>,
 }
 
 /// Ends a plugin's access to `chats` and `sections`, or all of it when none is named: of reading or of
@@ -819,6 +837,7 @@ commands! {
     AnswerPluginSection = "answer_plugin_section", PluginSectionArgs => crate::plugins::PluginsState;
     SetPluginPrefix = "set_plugin_prefix", PluginPrefixArgs => crate::plugins::PluginsState;
     AnswerOutgoing = "answer_outgoing", OutgoingArgs => crate::plugins::PluginsState;
+    RefuseAccess = "refuse_access", NumberArgs => crate::plugins::PluginsState;
     SetPluginTools = "set_plugin_tools", PluginToolsArgs => crate::plugins::PluginsState;
     DisconnectAgents = "disconnect_agents", PluginIdArgs => crate::plugins::PluginsState;
     AllowAgents = "allow_agents", PluginIdArgs => crate::plugins::PluginsState;

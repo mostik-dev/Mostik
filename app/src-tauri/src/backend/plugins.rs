@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 pub mod access;
 mod agents;
+pub mod asks;
 mod gate;
 mod heard;
 mod icon;
@@ -137,7 +138,7 @@ const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 24] = [
+const AUDIT_EVENTS: [&str; 25] = [
     "install",
     "enable",
     "disable",
@@ -162,6 +163,7 @@ const AUDIT_EVENTS: [&str; 24] = [
     "limit",
     "send",
     "prefix",
+    "ask_access",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -433,6 +435,7 @@ pub struct State {
     departed: access::Departed,
     /// The messages they write.
     sends: sends::Sends,
+    asks: asks::Asks,
     /// The new messages of the chats plugins may read, as they come.
     heard: heard::Heard,
     /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
@@ -457,6 +460,7 @@ impl Default for State {
             agents: agents::Agents::default(),
             departed: access::Departed::default(),
             sends: sends::Sends::default(),
+            asks: asks::Asks::default(),
             heard: heard::Heard::default(),
             loading: tokio::sync::Mutex::default(),
             safe_mode,
@@ -1594,9 +1598,14 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let state = app.state::<AppState>();
     let generation = state.session.current();
     let agents = state.plugins.agents.shown(generation);
-    let refused = state.plugins.agents.refused_until();
+    let mut refused = state.plugins.agents.refused_until();
+    for (id, until) in state.plugins.asks.refused_until() {
+        let of = refused.entry(id).or_default();
+        *of = until.max(*of);
+    }
     let agent_problem = state.plugins.agents.problem();
     let outgoing = sends::waiting(app);
+    let asks = asks::waiting(app);
     let lang = lang(app);
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
@@ -1607,6 +1616,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
         agent_command: agents::command(),
         agent_problem,
         outgoing,
+        asks,
         safe_mode: state.plugins.safe_mode,
         problem: inner.problem.clone(),
         changed_outside: inner.changed_outside,
@@ -1777,6 +1787,7 @@ fn tools_shown(m: &Manifest, record: &Record) -> Vec<PluginTool> {
         text: None,
         on: !record.tools_off.contains(&t.name),
         writes: t.writes,
+        asks_access: t.asks_access,
         waits_for: waits_for(&t.when),
     });
     let prompts = m.prompts.iter().map(|p| PluginTool {
@@ -1791,6 +1802,7 @@ fn tools_shown(m: &Manifest, record: &Record) -> Vec<PluginTool> {
         text: Some(p.text.clone()),
         on: !record.tools_off.contains(&prompt_key(&p.name)),
         writes: None,
+        asks_access: false,
         waits_for: waits_for(&p.when),
     });
     tools.chain(prompts).collect()
@@ -1916,6 +1928,7 @@ pub(super) fn end_session(state: &AppState) {
     state.plugins.kept.clear();
     state.plugins.agents.end_approvals(None);
     state.plugins.sends.end();
+    state.plugins.asks.end();
     state.plugins.heard.end();
     state.plugins.departed.clear();
     let mut inner = lock(&state.plugins.inner);
@@ -2377,6 +2390,10 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
         Permission::SendMessages => (
             "писать от вашего имени туда, где вы разрешите, по вызову ИИ-агента",
             "write in your name where you allow it, when an AI agent calls for it",
+        ),
+        Permission::AskAccess => (
+            "просить у вас доступ к чатам по вызову ИИ-агента (выбираете их вы)",
+            "ask you for access to chats when an AI agent calls for it (you pick them)",
         ),
     };
     t(app, ru.into(), en.into())
@@ -3708,7 +3725,9 @@ pub async fn set_requests_limit(
 pub async fn allow_agents(app: AppHandle, args: Args<cmd::AllowAgents>) -> Result<Out<cmd::AllowAgents>, String> {
     let PluginIdArgs { id } = args;
     ensure_loaded(&app).await;
-    app.state::<AppState>().plugins.agents.may_ask(&id);
+    let state = app.state::<AppState>();
+    state.plugins.agents.may_ask(&id);
+    state.plugins.asks.may_ask(&id);
     Ok(changed(&app))
 }
 
@@ -4342,7 +4361,8 @@ async fn run(
             PluginReply::Manifest { .. }
             | PluginReply::Tool { .. }
             | PluginReply::Message { .. }
-            | PluginReply::Await { .. },
+            | PluginReply::Await { .. }
+            | PluginReply::Access { .. },
         ) => Err("not an answer to the call".into()),
         Err(e) => Err(run_error(app, e)),
     };
@@ -4495,23 +4515,33 @@ fn ready(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option
 /// `agent` when it is a tool's, does not go on, when it does not.
 fn stopped(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option<&ForAgent>) -> Option<&'static str> {
     let state = app.state::<AppState>();
+    let why = stopped_by(&state, &lock(&state.plugins.inner), id, install, generation, agent);
+    // Nor when another Mostik may have the plugins now (the lock file was replaced).
+    why.or_else(|| (!still_held(app)).then_some("another Mostik may run with this data directory"))
+}
+
+/// [`stopped`], with the plugins at hand: without a look at the disk.
+fn stopped_by(
+    state: &AppState,
+    inner: &Inner,
+    id: &str,
+    install: u64,
+    generation: u64,
+    agent: Option<&ForAgent>,
+) -> Option<&'static str> {
     if !state.session.is_current(generation) {
         return Some("the session ended");
     }
-    {
-        let inner = lock(&state.plugins.inner);
-        if inner.current(id, install).is_none() {
-            return Some("the plugin was turned off, removed or changed");
-        }
-        if agent.is_some_and(|a| !inner.call_goes_on(id, install, a)) {
-            return Some("the agent gave up on the call, or the tool was turned off");
-        }
+    if inner.current(id, install).is_none() {
+        return Some("the plugin was turned off, removed or changed");
+    }
+    if agent.is_some_and(|a| !inner.call_goes_on(id, install, a)) {
+        return Some("the agent gave up on the call, or the tool was turned off");
     }
     if agent.is_some_and(|a| !state.plugins.agents.allowed(a.number, id, install, generation)) {
         return Some("the agent is not let in any more");
     }
-    // Nor when another Mostik may have the plugins now (the lock file was replaced).
-    (!still_held(app)).then_some("another Mostik may run with this data directory")
+    None
 }
 
 /// Whether plugin `id` may read `chat` (by Telemost's ID) now.

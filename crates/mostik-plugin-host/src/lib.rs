@@ -16,8 +16,8 @@ mod storage;
 
 use mostik_plugin_api::limits::{self, MAX_MESSAGE_BYTES};
 use mostik_plugin_api::{
-    API_VERSION, Effect, HostCall, HostReply, Lang, MIN_API_VERSION, Manifest, Permission, PluginCall, PluginReply,
-    ToolDecl, Writes, abi,
+    API_VERSION, AccessRequest, Effect, HostCall, HostReply, Lang, MIN_API_VERSION, Manifest, Permission, PluginCall,
+    PluginReply, ToolDecl, Writes, abi,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -880,6 +880,39 @@ pub fn checked_message(manifest: &Manifest, tool: &ToolDecl, text: &str) -> Resu
         None => return Err(format!("the tool {} does not say it writes", tool.name)),
     }
     checked_own_words(text, limits::MAX_OUTGOING).map_err(|e| format!("the text: {e}"))
+}
+
+/// What a tool asks the user for: `tool` of `manifest` says it asks, and the plugin may have that. Its words are
+/// on one line each, with nothing hidden.
+pub fn checked_access(manifest: &Manifest, tool: &ToolDecl, request: AccessRequest) -> Result<AccessRequest, String> {
+    if !tool.asks_access {
+        return Err(format!("the tool {} does not say it asks for access", tool.name));
+    }
+    need(manifest, Permission::AskAccess)?;
+    if request.read {
+        need(manifest, Permission::ReadChats)?;
+    }
+    if request.write {
+        need(manifest, Permission::SendMessages)?;
+    }
+    if !request.read && !request.write {
+        return Err("a request for nothing: neither to read nor to write".into());
+    }
+    let words = |what: &str, s: &str, most: usize| {
+        let s = s.trim();
+        if s.is_empty() || s.chars().count() > most {
+            return Err(format!("{what}: empty, or over {most} characters"));
+        }
+        match mostik_plugin_api::text_problem(s, false) {
+            Some(problem) => Err(format!("{what}: {problem}")),
+            None => Ok(s.to_owned()),
+        }
+    };
+    Ok(AccessRequest {
+        looking_for: words("what it looks for", &request.looking_for, limits::MAX_LOOKING_FOR)?,
+        why: words("why", &request.why, limits::MAX_WHY)?,
+        ..request
+    })
 }
 
 /// A text that may go out as the user's own words, without the spaces at the ends of its lines.

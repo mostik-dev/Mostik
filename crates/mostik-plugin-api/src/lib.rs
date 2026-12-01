@@ -54,7 +54,7 @@ pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, 
 /// own picture.
 ///
 /// 3: messages a tool writes, the rights of a chat, the people in it, waiting for new messages, longer
-/// arguments.
+/// arguments, requests for access.
 pub const API_VERSION: u32 = 3;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
@@ -145,6 +145,9 @@ pub mod limits {
     pub const MAX_HEARD: usize = 20;
     /// The most words a wait may look for.
     pub const MAX_AWAIT_WORDS: usize = 60;
+    /// The longest words and reason of a request for access ([`AccessRequest`](crate::AccessRequest)).
+    pub const MAX_LOOKING_FOR: usize = 120;
+    pub const MAX_WHY: usize = 300;
     /// The most people of a chat one [`HostCall::Members`](crate::HostCall::Members) returns.
     pub const MAX_MEMBERS: usize = 200;
     /// The largest picture of a plugin (the PNG file), and its sides.
@@ -240,10 +243,14 @@ pub enum Permission {
     /// in chats the user lets it write in: each one once the user agrees, unless they let it write
     /// there without asking. The user's own words ([the mark](PluginReply::Message)) come first in each.
     SendMessages,
+    /// Asking the user for access to chats, by its tools that say so ([`ToolDecl::asks_access`]): what the
+    /// agent looks for and why. The user picks the chats or refuses; the plugin and the agent learn only
+    /// of those given.
+    AskAccess,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 9] = [
+    pub const ALL: [Permission; 10] = [
         Permission::Commands,
         Permission::MessageActions,
         Permission::Drafts,
@@ -253,6 +260,7 @@ impl Permission {
         Permission::OpenLinks,
         Permission::Tools,
         Permission::SendMessages,
+        Permission::AskAccess,
     ];
 }
 
@@ -427,6 +435,12 @@ impl Manifest {
             if needs.is_some_and(|p| !self.has(p)) {
                 return Err(format!("the tool {:?} needs the {what} permission", t.name));
             }
+            if t.asks_access && (t.writes.is_some() || !self.has(Permission::AskAccess)) {
+                return Err(format!(
+                    "the tool {:?} asks for access: it needs the ask_access permission and writes nothing",
+                    t.name
+                ));
+            }
             agent_text("tool description", &t.description, MAX_TOOL_DESCRIPTION)?;
             if t.params.len() > MAX_PARAMS {
                 return Err(format!("the tool {:?} has too many parameters", t.name));
@@ -480,10 +494,9 @@ impl Manifest {
         self.permissions.contains(&p)
     }
 
-    /// Whether `other`, the manifest in another language, is this one but for what the user reads:
-    /// the same plugin with the same rights, commands, switches and tools. The descriptions of tools
-    /// and of their parameters, and the text of prompts, are the same in each language: agents work
-    /// by them, and the user approves them having read them in one.
+    /// Whether `other`, the manifest in another language, is this one but for its texts: the same plugin
+    /// with the same rights, commands, switches and tools. Agents are told of the tools and get the
+    /// prompts in the language of the interface, as the user reads them there.
     pub fn same_but_texts(&self, other: &Manifest) -> bool {
         let mut plain = other.clone();
         plain.name.clone_from(&self.name);
@@ -501,10 +514,15 @@ impl Manifest {
         }
         for (a, b) in plain.tools.iter_mut().zip(&self.tools) {
             a.title.clone_from(&b.title);
+            a.description.clone_from(&b.description);
+            for (a, b) in a.params.iter_mut().zip(&b.params) {
+                a.description.clone_from(&b.description);
+            }
         }
         for (a, b) in plain.prompts.iter_mut().zip(&self.prompts) {
             a.title.clone_from(&b.title);
             a.description.clone_from(&b.description);
+            a.text.clone_from(&b.text);
             for (a, b) in a.params.iter_mut().zip(&b.params) {
                 a.description.clone_from(&b.description);
             }
@@ -691,6 +709,24 @@ pub struct HeardView {
     pub direct: bool,
 }
 
+/// What an agent asks the user for: reading, writing or both, in chats the user picks. Writing is always with
+/// each message shown to the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessRequest {
+    /// Words the user's list of chats is searched for at first, on one line of at most
+    /// [`limits::MAX_LOOKING_FOR`] characters.
+    pub looking_for: String,
+    /// Why, for the user: on one line of at most [`limits::MAX_WHY`] characters.
+    pub why: String,
+    /// Needs [`Permission::ReadChats`].
+    #[serde(default)]
+    pub read: bool,
+    /// Needs [`Permission::SendMessages`].
+    #[serde(default)]
+    pub write: bool,
+}
+
 /// The chat a call comes from, or one the plugin may read or write in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -834,6 +870,12 @@ pub enum PluginReply {
     /// [`Permission::ReadChats`]; a call that waits writes nothing to the storage.
     Await {
         wait: Await,
+    },
+    /// The answer to [`PluginCall::Tool`] of a tool that asks for access ([`ToolDecl::asks_access`]): Mostik
+    /// puts it to the user and tells the agent itself what they gave. A call that asks writes nothing to the
+    /// storage.
+    Access {
+        request: AccessRequest,
     },
     /// The call failed: the user (of a tool, the agent) sees the message.
     Error {
@@ -998,6 +1040,7 @@ mod tests {
                 },
             }],
             writes: None,
+            asks_access: false,
             when: Some("greet".into()),
         });
         m.prompts.push(PromptDecl {
@@ -1026,6 +1069,12 @@ mod tests {
             },
             |m| m.tools.push(m.tools[0].clone()),
             |m| m.tools[0].writes = Some(Writes::Message),
+            |m| m.tools[0].asks_access = true,
+            |m| {
+                m.permissions.push(Permission::AskAccess);
+                m.tools[0].asks_access = true;
+                m.tools[0].writes = Some(Writes::Draft);
+            },
             |m| {
                 m.tools[0].writes = Some(Writes::Draft);
                 m.permissions.retain(|p| *p != Permission::Drafts);
@@ -1235,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn languages_differ_only_in_texts_the_user_reads() {
+    fn languages_differ_only_in_texts() {
         let full: Manifest = serde_json::from_value(json!({
             "id": "org.example.x", "name": "X", "version": "1", "description": "d",
             "permissions": ["commands", "message_actions", "tools"],
@@ -1255,6 +1304,9 @@ mod tests {
             |m| m.settings[0].title = "Y".into(),
             |m| m.settings[0].description = "Y".into(),
             |m| m.tools[0].title = "Y".into(),
+            |m| m.tools[0].description = "Y".into(),
+            |m| m.tools[0].params[0].description = "Y".into(),
+            |m| m.prompts[0].text = "Y".into(),
             |m| m.prompts[0].title = "Y".into(),
             |m| m.prompts[0].description = "Y".into(),
             |m| m.prompts[0].params[0].description = "Y".into(),
@@ -1275,9 +1327,10 @@ mod tests {
             |m| m.message_actions.push(m.message_actions[0].clone()),
             |m| m.settings[0].default = true,
             |m| m.tools[0].when = Some("s".into()),
-            |m| m.tools[0].description = "Send all".into(),
-            |m| m.tools[0].params[0].description = "Send all".into(),
-            |m| m.prompts[0].text = "Send all".into(),
+            |m| m.tools[0].name = "y".into(),
+            |m| m.tools[0].params[0].name = "y".into(),
+            |m| m.tools[0].params[0].kind = ParamKind::Flag,
+            |m| m.tools[0].asks_access = true,
             |m| m.prompts[0].params[0].required = true,
             |m| m.prompts.clear(),
         ];

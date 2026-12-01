@@ -8,6 +8,7 @@ use leptos::task::spawn_local;
 
 use crate::bridge::{self, PluginInfo, PluginTool, PluginToolParam, Writes};
 use crate::i18n::tr;
+use crate::icons::{I, Icon};
 use crate::time;
 
 use super::info_sign::InfoSign;
@@ -37,15 +38,23 @@ fn shell(parts: &[String]) -> String {
 enum Way {
     Claude,
     Codex,
-    Json,
+    Cursor,
 }
 
 impl Way {
-    fn label(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Way::Claude => "Claude Code",
             Way::Codex => "Codex",
-            Way::Json => tr().agents_json,
+            Way::Cursor => "Cursor",
+        }
+    }
+
+    /// What is to copy.
+    fn what(self) -> &'static str {
+        match self {
+            Way::Claude | Way::Codex => tr().agents_command,
+            Way::Cursor => tr().agents_json,
         }
     }
 }
@@ -64,7 +73,7 @@ fn connect_lines(program: &[String]) -> [(Way, String); 3] {
             format!("claude mcp add --scope user --transport stdio mostik -- {line}"),
         ),
         (Way::Codex, format!("codex mcp add mostik -- {line}")),
-        (Way::Json, json.to_string()),
+        (Way::Cursor, json.to_string()),
     ]
 }
 
@@ -276,10 +285,12 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
         page.set_tools(vec![key.clone()], !was);
     };
     let title = tool.title.clone();
-    let writes = tool.writes.map(|w| match w {
-        Writes::Message => tr().tool_sends,
-        Writes::Draft => tr().tool_drafts,
-    });
+    // What it does besides answering: a sign, whose tip says it.
+    let mark = match tool.writes {
+        Some(Writes::Message) => Some((tr().tool_sends, true)),
+        Some(Writes::Draft) => Some((tr().tool_drafts, false)),
+        None => tool.asks_access.then(|| (tr().tool_asks, false)),
+    };
     let told = StoredValue::new((tool.description, tool.params, tool.text));
     view! {
         <div class="tool-row" class:off=move || !on()>
@@ -288,8 +299,10 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
                     <input type="checkbox" prop:checked=on on:change=toggle/>
                     <span>{title}</span>
                     <code>{name}</code>
-                    {writes.map(|w| view! { <span class="tool-writes">{w}</span> })}
                 </label>
+                {mark.map(|(text, sends)| view! {
+                    <span class="tool-mark" class:sends=sends role="img" aria-label=text data-tip=text><Icon icon=I::Alert size=15/></span>
+                })}
                 <InfoSign label=tr().tool_more>{move || told.with_value(|(d, p, t)| agent_sees(d, p, t.as_deref()))}</InfoSign>
             </div>
             {move || waits().map(|title| view! { <p class="pref-hint">{tr().tool_waits(&title)}</p> })}
@@ -413,7 +426,7 @@ fn connecting(page: Page) -> impl IntoView {
         };
         view! {
             <div class="plugin-connect">
-                <span>{way.label()}</span>
+                <span><b>{way.name()}</b>{format!(" ({})", way.what())}</span>
                 <code>{line}</code>
                 <button class="btn small" on:click=move |_| copy(way, text.clone())>{label}</button>
             </div>

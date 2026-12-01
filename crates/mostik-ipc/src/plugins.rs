@@ -32,6 +32,27 @@ pub struct PluginsState {
     /// The messages agents wrote that wait for the user's word, the first one first.
     #[serde(default)]
     pub outgoing: Vec<Outgoing>,
+    /// What agents ask for access to, that waits for the user's word, the first one first.
+    #[serde(default)]
+    pub asks: Vec<AccessAsk>,
+}
+
+/// A request of an agent for access to chats, for the user to pick them or refuse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessAsk {
+    pub number: u64,
+    pub plugin_id: String,
+    pub plugin: String,
+    /// The approval of the plugin it came under ([`PluginInfo::install`]).
+    pub install: u64,
+    /// What the agent calls itself.
+    pub client: String,
+    /// Its own words.
+    pub looking_for: String,
+    pub why: String,
+    pub read: bool,
+    pub write: bool,
 }
 
 /// A message an agent wrote through a plugin, for the user to send or not.
@@ -226,6 +247,9 @@ pub struct PluginTool {
     /// It may send messages in the user's name, or offer drafts.
     #[serde(default)]
     pub writes: Option<Writes>,
+    /// It may ask the user for access to chats.
+    #[serde(default)]
+    pub asks_access: bool,
     /// The title of the plugin's own switch it waits for, when that is off.
     #[serde(default)]
     pub waits_for: Option<String>,

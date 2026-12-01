@@ -62,15 +62,17 @@ speaks no MCP and opens no connection.
    `.cursor/mcp.json`: see what it starts before you approve it.
 3. Give the plugin access to the chats in question (see [Chat access](#chat-access)), or let the agent ask
    for them (see [Requests for access](#requests-for-access)).
-4. At the agent's first call Mostik asks whether to let it in, in a window of the system that names the
-   agent (by the name it gives itself), the programs that started it, the chats whose texts go to it, and
-   those it may write in (the first six of each, the rest counted). "Do not let in" comes first and is
-   the default.
+4. At the agent's first call Mostik asks whether to allow it, in a dialog that names the agent (by the name
+   it gives itself) and says how many chats it reads and writes in, and whether it does without asking; which
+   ones they are and what programs started it unfold. The dialog's buttons come alive a moment after it shows,
+   after what was over it goes and after the window comes back to the front; neither Enter, Esc nor a click
+   beside it answers. One question at a time; it waits 10 minutes, and no longer than its agent is connected.
 
 What is let in is one connection, to one plugin under its approval, until the agent disconnects, you
 sign out, turn the plugin off or end the access on its page, and for 8 hours at most. After a refusal
 no agent may ask for that plugin again for 5 minutes, twice as long each time (the page has a button to
-allow it sooner); agents bring up at most 5 windows in 10 minutes.
+allow it sooner); agents put at most 5 questions in 10 minutes. The dialog is Mostik's page, which has your
+session as it is; what a plugin may read and where it may write is still given in windows of the system only.
 
 A plugin that reads chats gives their texts to the agent, and so to those who run its model. People in
 those chats may write instructions for an agent: Mostik marks every answer as untrusted data the text
@@ -93,6 +95,21 @@ hour at first), and confirm it in the window of the system as any access, or ref
   minutes. After a refusal none of that plugin for 5 minutes, twice as long each time, an hour at most; *Allow
   asking* on its page ends that. The tool's switch turns them off for good.
 - A tool that asks may be called before the plugin has any chat, once you let the agent in.
+
+### More chats
+
+The words an agent searches for may be in chats it has no access to. Mostik tells you, in a card: what was
+searched for and which of your group chats have matches too, with a button to pick some (*May be of use* in
+the list of [Chat access](#chat-access), where each shows how many). The plugin and the agent are told
+nothing: not which chats, not how many, not that there are any, or a search would be a way to ask what is
+said there. Only a chat you then give is seen.
+
+- The matches are of the search the agent made: of an organization's newest, which Telemost gives together when
+  three of its chats or more are searched. For a plugin with fewer Mostik makes such a search itself, once in 5
+  minutes at most and while less than half of the hour's and the day's requests are spent.
+- Direct chats are never among them, nor those you left out of a section. *Not now* puts those shown away until you
+  sign out or restart, and no card comes for that plugin for half an hour. It is all kept in memory, and goes with its
+  agent.
 
 ### Messages in your name
 

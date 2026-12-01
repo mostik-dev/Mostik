@@ -847,6 +847,7 @@ commands! {
     AnswerOutgoing = "answer_outgoing", OutgoingArgs => crate::plugins::PluginsState;
     RefuseAccess = "refuse_access", NumberArgs => crate::plugins::PluginsState;
     AnswerAgent = "answer_agent", LetInArgs => crate::plugins::PluginsState;
+    DismissHint = "dismiss_hint", PluginIdArgs => crate::plugins::PluginsState;
     SetPluginTools = "set_plugin_tools", PluginToolsArgs => crate::plugins::PluginsState;
     DisconnectAgents = "disconnect_agents", PluginIdArgs => crate::plugins::PluginsState;
     AllowAgents = "allow_agents", PluginIdArgs => crate::plugins::PluginsState;

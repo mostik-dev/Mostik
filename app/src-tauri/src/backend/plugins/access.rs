@@ -260,6 +260,22 @@ impl Inner {
         out
     }
 
+    /// Leaves in `chats` those plugin `id` does not read, and that the user did not leave out of what it
+    /// reads by a section.
+    pub(super) fn not_to_hint(&self, id: &str, generation: u64, install: u64, chats: &mut BTreeMap<String, u32>) {
+        let now = Instant::now();
+        let reads: BTreeSet<&str> = self
+            .held(id, generation, install)
+            .filter(|g| g.right.is_read())
+            .map(|g| g.chat.as_str())
+            .collect();
+        let left_out = |c: &str| {
+            let mut of = self.sections.get(id).into_iter().flatten();
+            of.any(|s| s.right.is_read() && s.alive(now, generation, install) && s.off.contains(c))
+        };
+        chats.retain(|c, _| !reads.contains(c.as_str()) && !left_out(c));
+    }
+
     /// The grant by which plugin `id` may write in the chat it knows as `seen`: the chat's own before
     /// that of a section, and of two sections the one that asks.
     pub(super) fn writing(&self, id: &str, generation: u64, install: u64, seen: &str) -> Option<&Grant> {

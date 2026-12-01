@@ -146,7 +146,7 @@
 .access.ask-access { max-height: 42vh; overflow-y: auto; padding-right: 24px; }
 .access-bar .access-warn, .modal .access-warn { flex: 0 0 100%; margin: 0; color: var(--accent-orange); font-size: 12px; }
 .access-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
-.access-pending span { flex: 1 1 160px; }
+.access-pending span { flex: 1 1 120px; }
 .access-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .access-kinds .btn[aria-pressed="true"] { border-color: var(--accent-blue); color: var(--accent-blue); }
 .access-choice { display: flex; align-items: center; gap: 6px; }
@@ -177,6 +177,12 @@
 .let-in-chats { max-height: 28vh; margin: 0; padding: 0 0 0 16px; overflow-y: auto; color: var(--text); }
 .let-in-chats small { margin-left: 6px; color: var(--accent-orange); }
 .let-in-program { user-select: text; }
+/* More chats may be of use to an agent: a card in the corner, clear of the message field and of the downloads. */
+.hint-cards { position: fixed; right: 24px; top: 112px; z-index: 34; max-width: min(380px, calc(100vw - 48px)); }
+.hint-card { padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 13px; overflow-wrap: anywhere; }
+.hint-card p { margin: 6px 0 0; }
+.hint-card .hint-note { color: var(--text-muted); }
+.hint-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .ask-modal .quote { overflow-wrap: anywhere; }
 .plugin-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 10px; font-size: 13px; }
 .plugin-connect code { flex: 0 0 100%; order: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border-soft); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; user-select: text; }

@@ -12,6 +12,7 @@ mod feed;
 mod field;
 mod file_kind;
 mod files;
+mod hint_card;
 mod info_sign;
 mod menus;
 mod message;
@@ -150,6 +151,7 @@ pub fn App() -> impl IntoView {
         profile: RwSignal::new(None),
         profiles: RwSignal::new(std::collections::HashMap::new()),
         pref_tab: RwSignal::new(PrefTab::Notifications),
+        hinted: RwSignal::new(None),
         sidebar_w: RwSignal::new(stored_width("mostik.sidebar_w", 270.0)),
         thread_w: RwSignal::new(stored_width("mostik.thread_w", 400.0)),
         dragging: RwSignal::new(None),
@@ -618,6 +620,7 @@ pub fn App() -> impl IntoView {
             <viewer::Viewer/>
         </Show>
         <downloads::DownloadCards/>
+        <hint_card::HintCard/>
     }
 }
 

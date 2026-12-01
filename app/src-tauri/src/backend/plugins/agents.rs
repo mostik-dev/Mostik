@@ -1413,7 +1413,8 @@ mod socket {
             let asked = state.plugins.agents.gone(number);
             let was = lock(&state.plugins.agents.0).connections.remove(&number);
             let waited = state.plugins.sends.agent_gone(number);
-            (was, state.plugins.asks.agent_gone(number) || waited || asked)
+            let hinted = state.plugins.hints.agent_gone(number);
+            (was, state.plugins.asks.agent_gone(number) || waited || asked || hinted)
         };
         reader.abort();
         writer.abort();

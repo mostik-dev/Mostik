@@ -178,14 +178,17 @@ enum Filter {
     All,
     /// Those the plugin has access to, or that are picked for it.
     Given,
+    /// Those an agent's search found something in, without access to them.
+    Hinted,
     Public,
     Private,
     Direct,
 }
 
 impl Filter {
-    const ALL: [Filter; 5] = [
+    const ALL: [Filter; 6] = [
         Filter::All,
+        Filter::Hinted,
         Filter::Given,
         Filter::Public,
         Filter::Private,
@@ -193,10 +196,11 @@ impl Filter {
     ];
 
     /// A channel, of which it is not known who may read it, is not a public one.
-    fn has(self, kind: Option<&ChatKind>, given: bool) -> bool {
+    fn has(self, kind: Option<&ChatKind>, given: bool, hinted: bool) -> bool {
         match self {
             Filter::All => true,
             Filter::Given => given,
+            Filter::Hinted => hinted,
             Filter::Public => matches!(kind, Some(ChatKind::Group { public: true })),
             Filter::Private => matches!(kind, Some(ChatKind::Group { public: false } | ChatKind::Broadcast)),
             Filter::Direct => matches!(kind, Some(ChatKind::Direct { .. } | ChatKind::Notes)),
@@ -207,6 +211,7 @@ impl Filter {
         match self {
             Filter::All => tr().chats_all,
             Filter::Given => tr().chats_given,
+            Filter::Hinted => tr().chats_hinted,
             Filter::Public => tr().chats_public,
             Filter::Private => tr().chats_private,
             Filter::Direct => tr().chats_direct,
@@ -303,6 +308,8 @@ struct Access {
     shut: RwSignal<BTreeSet<String>>,
     query: RwSignal<String>,
     filter: RwSignal<Filter>,
+    /// How many matches of an agent's search are in a chat the plugin may not read.
+    hints: Memo<BTreeMap<ChatId, u32>>,
     /// The request of an agent the list is for: only what it asks is given, in chats, and nothing is taken
     /// away.
     ask: StoredValue<Option<AccessAsk>>,
@@ -595,6 +602,16 @@ fn note(a: Access, of: Of) -> impl IntoView {
     }
 }
 
+/// How many matches of an agent's search a chat has.
+fn hint_note(a: Access, id: ChatId) -> impl IntoView {
+    let found = Memo::new(move |_| a.hints.with(|h| h.get(&id).copied()));
+    move || {
+        found
+            .get()
+            .map(|n| view! { <small class="access-note">{tr().hint_found(n)}</small> })
+    }
+}
+
 fn chat_row(a: Access, line: Line) -> impl IntoView {
     let of = Of::Chat(line.id.clone());
     let icon = line.mark.as_ref().map(|m| kind_icon(m, 14));
@@ -603,7 +620,7 @@ fn chat_row(a: Access, line: Line) -> impl IntoView {
             <label class="access-name">
                 {check(a, of.clone(), line.title.clone())}
                 {icon.map(|i| view! { <span class="access-icon">{i}</span> })}
-                <span class="access-title">{line.title.clone()}{note(a, of.clone())}</span>
+                <span class="access-title">{line.title.clone()}{note(a, of.clone())}{hint_note(a, line.id)}</span>
             </label>
             {rights(a, of, &line.title)}
         </div>
@@ -807,6 +824,20 @@ fn access(
     let all =
         Memo::new(move |_| held.with(|h| info.with(|p| p.as_ref().map(|p| all_places(c, p, h)).unwrap_or_default())));
     let picks = RwSignal::new(Picks::default());
+    let hints = {
+        let id = id.clone();
+        Memo::new(move |_| {
+            c.plugins.with(|s| {
+                let of = s.hints.iter().filter(|h| h.plugin_id == id);
+                let chats = of.flat_map(|h| &h.chats).filter(|h| !reads(held, &h.chat_id));
+                let listed = |id: &ChatId| all.with(|l| l.iter().any(|p| p.chats.iter().any(|l| &l.id == id)));
+                chats
+                    .filter(|h| listed(&h.chat_id))
+                    .map(|h| (h.chat_id.clone(), h.found))
+                    .collect::<BTreeMap<_, _>>()
+            })
+        })
+    };
     let first = ask.as_ref().map(|a| a.looking_for.clone()).unwrap_or_default();
     let query = RwSignal::new(first.clone());
     let filter = RwSignal::new(Filter::All);
@@ -832,9 +863,13 @@ fn access(
         let given = |id: &ChatId| {
             filter != Filter::Given || held.with(|h| sections.with(|s| picks.with(|p| p.chosen(h, s, id))))
         };
+        // Those hinted at fit the agent's words, whatever they are called.
+        let hinted = |id: &ChatId| hints.with(|h| h.contains_key(id));
         for p in &mut list {
-            p.chats
-                .retain(|l| filter.has(l.mark.as_ref().map(|m| &m.kind), given(&l.id)) && fits(&l.title));
+            p.chats.retain(|l| {
+                filter.has(l.mark.as_ref().map(|m| &m.kind), given(&l.id), hinted(&l.id))
+                    && (fits(&l.title) || words.is_some() && hinted(&l.id))
+            });
         }
         list.retain(|p| !p.chats.is_empty());
         list
@@ -856,6 +891,7 @@ fn access(
         shut: RwSignal::new(BTreeSet::new()),
         query,
         filter,
+        hints,
         ask: StoredValue::new(ask),
     };
     // Given, left or ended meanwhile: not picked any more.
@@ -883,6 +919,11 @@ fn access(
         a.open.set(open.collect());
     });
     a
+}
+
+/// Whether the plugin may read the chat.
+fn reads(held: Memo<Held>, id: &ChatId) -> bool {
+    held.with(|h| h.chat(id, Side::Read).is_some())
 }
 
 /// The words an agent looks for, as they are looked for in titles: without the ends of the long ones, which
@@ -913,10 +954,11 @@ fn List(a: Access) -> impl IntoView {
                 0 => f.title().to_owned(),
                 n => format!("{} · {n}", f.title()),
             }),
+            Filter::Hinted => format!("{} · {}", f.title(), a.hints.with(BTreeMap::len)),
             _ => f.title().to_owned(),
         };
         view! {
-            <button class="btn small" aria-pressed=move || (a.filter.get() == f).to_string() on:click=move |_| a.filter.set(f)>
+            <button class="btn small" hidden=move || f == Filter::Hinted && a.hints.with(BTreeMap::is_empty) aria-pressed=move || (a.filter.get() == f).to_string() on:click=move |_| a.filter.set(f)>
                 {text}
             </button>
         }
@@ -952,12 +994,29 @@ pub(super) fn PluginAccess(
     busy: RwSignal<bool>,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
-    let a = access(id, info, busy, error, None);
+    let c = ctx();
+    let a = access(id.clone(), info, busy, error, None);
     let writes = Memo::new(move |_| a.may(Side::Write));
+    let top = NodeRef::<leptos::html::Div>::new();
+    // Opened from the hint: at the chats it is about.
+    Effect::new(move |_| {
+        let Some(el) = top.get() else { return };
+        if c.hinted.with(|h| h.as_deref() == Some(id.as_str())) {
+            c.hinted.set(None);
+            a.filter.set(Filter::Hinted);
+            request_animation_frame(move || el.scroll_into_view());
+        }
+    });
+    // Nothing more to show there.
+    Effect::new(move |_| {
+        if a.filter.get() == Filter::Hinted && a.hints.with(BTreeMap::is_empty) && a.picks.with(Picks::is_empty) {
+            a.filter.set(Filter::All);
+        }
+    });
     view! {
         <h3 class="pref-h">{tr().plugin_chat_access}</h3>
         <p class="pref-hint flush">{tr().access_hint}</p>
-        <div class="access" class:busy=move || busy.get()>
+        <div class="access" class:busy=move || busy.get() node_ref=top>
             <List a=a/>
             {move || (!a.held.with(Held::is_empty)).then(|| view! {
                 <div class="pref-actions">
@@ -1096,10 +1155,12 @@ mod tests {
     fn the_filters_tell_chats_apart() {
         let public = ChatKind::Group { public: true };
         let private = ChatKind::Group { public: false };
-        assert!(Filter::Public.has(Some(&public), false) && !Filter::Public.has(Some(&private), false));
-        assert!(Filter::Private.has(Some(&private), false) && Filter::Private.has(Some(&ChatKind::Broadcast), false));
-        assert!(Filter::Direct.has(Some(&ChatKind::Notes), false) && !Filter::Direct.has(None, true));
-        assert!(Filter::Given.has(None, true) && !Filter::Given.has(Some(&public), false));
-        assert!(Filter::All.has(None, false));
+        let has = |f: Filter, kind: Option<&ChatKind>| f.has(kind, false, false);
+        assert!(has(Filter::Public, Some(&public)) && !has(Filter::Public, Some(&private)));
+        assert!(has(Filter::Private, Some(&private)) && has(Filter::Private, Some(&ChatKind::Broadcast)));
+        assert!(has(Filter::Direct, Some(&ChatKind::Notes)) && !Filter::Direct.has(None, true, true));
+        assert!(Filter::Given.has(None, true, false) && !has(Filter::Given, Some(&public)));
+        assert!(Filter::Hinted.has(None, false, true) && !Filter::Hinted.has(Some(&public), true, false));
+        assert!(has(Filter::All, None));
     }
 }

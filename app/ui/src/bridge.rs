@@ -5,9 +5,9 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{PluginGive, ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    AccessAsk, ActionDecl, AgentAsk, AuditEntry, ChatGrant, ChatRight, Outgoing, OutgoingAnswer, Permission,
-    PluginEvent, PluginInfo, PluginTool, PluginToolParam, PluginsState, RequestsLimit, SectionGrant, SectionRef,
-    Writes, cleaned, slug_ok,
+    AccessAsk, AccessHint, ActionDecl, AgentAsk, AuditEntry, ChatGrant, ChatRight, Outgoing, OutgoingAnswer,
+    Permission, PluginEvent, PluginInfo, PluginTool, PluginToolParam, PluginsState, RequestsLimit, SectionGrant,
+    SectionRef, Writes, cleaned, slug_ok,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -783,6 +783,11 @@ pub async fn set_plugin_prefix(id: &str, prefix: &str) -> Result<PluginsState, S
 /// Refuses request `number` of an agent for access; returns the plugins.
 pub async fn refuse_access(number: u64) -> Result<PluginsState, String> {
     call::<cmd::RefuseAccess>(cmd::NumberArgs { number }).await
+}
+
+/// Puts away the hint at more chats for plugin `id`; returns the plugins.
+pub async fn dismiss_hint(id: &str) -> Result<PluginsState, String> {
+    call::<cmd::DismissHint>(cmd::PluginIdArgs { id: id.into() }).await
 }
 
 /// Lets the agent of question `number` in, or does not; returns the plugins.

@@ -38,6 +38,31 @@ pub struct PluginsState {
     /// The agent that waits to be let in to a plugin, for the user to allow or not.
     #[serde(default)]
     pub agent_ask: Option<AgentAsk>,
+    /// The chats an agent's search found something in, that its plugin may not read. For the user alone.
+    #[serde(default)]
+    pub hints: Vec<AccessHint>,
+}
+
+/// Chats where the words an agent searched for are too, that its plugin may not read: the agent does not
+/// learn of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessHint {
+    pub number: u64,
+    pub plugin_id: String,
+    pub plugin: String,
+    /// What the agent calls itself, and the words it searched for.
+    pub client: String,
+    pub queries: Vec<String>,
+    pub chats: Vec<HintChat>,
+}
+
+/// A chat of a hint, and how many of the newest matches are in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HintChat {
+    pub chat_id: ChatId,
+    pub found: u32,
 }
 
 /// An agent that connects to a plugin's tools, for the user to let it in or not.

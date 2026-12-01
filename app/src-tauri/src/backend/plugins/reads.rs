@@ -89,6 +89,8 @@ impl Asked {
 struct Got {
     messages: Vec<Read>,
     more: Option<u64>,
+    /// Of a search of an organization, how many matches it gave in chats not searched. Never the plugin's.
+    elsewhere: BTreeMap<String, u32>,
 }
 
 impl Got {
@@ -262,6 +264,10 @@ pub(super) struct Found {
     pub(super) messages: Vec<Read>,
     pub(super) failed: Vec<String>,
     pub(super) partial: bool,
+    /// What is for the user alone (see [`super::hints`]): how many matches there were in chats not
+    /// searched, and by the organization the group chats searched one by one.
+    pub(super) elsewhere: BTreeMap<String, u32>,
+    pub(super) alone: Vec<(u64, BTreeSet<String>)>,
 }
 
 /// How a read is made: in which session, how long it may wait, and how many requests are left to
@@ -335,11 +341,14 @@ pub(super) async fn search(
     for chat in chats {
         own_chat(&live, chat)?;
     }
-    let (together, apart) = {
+    let (together, apart, alone) = {
         let sh = live.shared.lock().map_err(|e| e.to_string())?;
         by_organization(chats, &sh.orgs, &sh.chat_orgs)
     };
-    let mut found = Found::default();
+    let mut found = Found {
+        alone: alone.into_iter().collect(),
+        ..Found::default()
+    };
     let mut refused = None;
     for (org, chats) in together {
         // Always: there are those of the whole organization in what it gives, and whether that was
@@ -351,7 +360,12 @@ pub(super) async fn search(
             query: query.to_owned(),
         };
         match ask(app, &live, app.state::<AppState>().plugins.kept.mark(), budget, asked).await {
-            Ok(got) => found.messages.extend(got.messages.iter().cloned()),
+            Ok(got) => {
+                found.messages.extend(got.messages.iter().cloned());
+                for (chat, n) in &got.elsewhere {
+                    *found.elsewhere.entry(chat.clone()).or_default() += n;
+                }
+            }
             Err(e) => {
                 found.failed.extend(chats);
                 refused = Some(e);
@@ -388,13 +402,33 @@ pub(super) async fn search(
     Ok(found)
 }
 
+/// How many matches of `query` the search of organization `org` gives in chats other than `chats`.
+pub(super) async fn elsewhere(
+    app: &AppHandle,
+    budget: &mut Budget,
+    org: u64,
+    chats: BTreeSet<String>,
+    query: &str,
+) -> Result<BTreeMap<String, u32>, String> {
+    let live = live(&app.state::<AppState>()).await?;
+    let asked = Asked::InOrg {
+        org,
+        chats,
+        query: query.to_owned(),
+    };
+    let got = ask(app, &live, app.state::<AppState>().plugins.kept.mark(), budget, asked).await?;
+    Ok(got.elsewhere.clone())
+}
+
+type ByOrganization = BTreeMap<u64, BTreeSet<String>>;
+
 /// The chats to search together, by the organization, and those to search one by one: direct ones, of
-/// no organization of the user's that is known, or too few of it.
+/// no organization of the user's that is known, or too few of it; and those few, by it.
 fn by_organization(
     chats: &[String],
     mine: &[u64],
     orgs: &BTreeMap<String, Vec<u64>>,
-) -> (BTreeMap<u64, BTreeSet<String>>, Vec<String>) {
+) -> (ByOrganization, Vec<String>, ByOrganization) {
     let mut together: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
     let mut apart = vec![];
     for chat in chats {
@@ -406,14 +440,10 @@ fn by_organization(
             _ => apart.push(chat.clone()),
         }
     }
-    together.retain(|_, of| {
-        let some = of.len() >= CHATS_TOGETHER;
-        if !some {
-            apart.extend(of.iter().cloned());
-        }
-        some
-    });
-    (together, apart)
+    let (together, few): (ByOrganization, ByOrganization) =
+        together.into_iter().partition(|(_, of)| of.len() >= CHATS_TOGETHER);
+    apart.extend(few.values().flatten().cloned());
+    (together, apart, few)
 }
 
 /// Only a chat that is still the user's (not one left since the grant), and never the service one.
@@ -656,7 +686,15 @@ async fn history(live: &Live, chat: &str, page: Page, limit: u16) -> Answer {
     }
     messages.truncate(usize::from(limit));
     let messages = read(live, &messages, &data.users);
-    (Ended::Answered, Ok(Got { messages, more }))
+    let elsewhere = BTreeMap::new();
+    (
+        Ended::Answered,
+        Ok(Got {
+            messages,
+            more,
+            elsewhere,
+        }),
+    )
 }
 
 /// The time to read on from after a page of records at `times` (deleted ones and notes are among
@@ -692,9 +730,20 @@ async fn found(live: &Live, params: Value, wanted: impl Fn(&str) -> bool) -> Ans
     let more = total
         .map_or(given >= CHAT_FOUND as usize, |t| t > given as u64)
         .then_some(0);
+    let mut elsewhere: BTreeMap<String, u32> = BTreeMap::new();
+    for m in messages.iter().filter(|m| !wanted(&m.chat_id.0)) {
+        *elsewhere.entry(m.chat_id.0.clone()).or_default() += 1;
+    }
     messages.retain(|m| wanted(&m.chat_id.0));
     let messages = read(live, &messages, &users);
-    (Ended::Answered, Ok(Got { messages, more }))
+    (
+        Ended::Answered,
+        Ok(Got {
+            messages,
+            more,
+            elsewhere,
+        }),
+    )
 }
 
 /// What an error `code` of a search says of Telemost. Only one that can be of this search alone (its
@@ -935,6 +984,7 @@ mod tests {
         };
         let got = || {
             Arc::new(Got {
+                elsewhere: BTreeMap::new(),
                 messages: vec![message()],
                 more: Some(3),
             })
@@ -962,6 +1012,7 @@ mod tests {
             m.view.ts = n;
             m.view.text = "x".repeat(KEPT_BYTES / 3);
             Arc::new(Got {
+                elsewhere: BTreeMap::new(),
                 messages: vec![m],
                 more: None,
             })
@@ -984,12 +1035,13 @@ mod tests {
             ("0/0/d".to_owned(), vec![8]),
             ("0/0/guest".to_owned(), vec![9]),
         ]);
-        let (together, apart) = by_organization(&chats, &[7, 8], &orgs);
+        let (together, apart, few) = by_organization(&chats, &[7, 8], &orgs);
         let of_seven: BTreeSet<String> = chats[..3].iter().cloned().collect();
         assert_eq!(together, BTreeMap::from([(7, of_seven)]));
         // A lone chat of an organization, one of another's, a direct one.
         assert_eq!(apart, ["0/0/guest", "u1_u2", "0/0/d"]);
-        let (together, apart) = by_organization(&chats, &[], &orgs);
+        assert_eq!(few, BTreeMap::from([(8, BTreeSet::from(["0/0/d".to_owned()]))]));
+        let (together, apart, _) = by_organization(&chats, &[], &orgs);
         assert!(together.is_empty() && apart.len() == chats.len());
     }
 

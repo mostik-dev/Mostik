@@ -32,6 +32,7 @@ pub mod agents;
 pub mod asks;
 mod gate;
 mod heard;
+pub mod hints;
 mod icon;
 #[cfg(unix)]
 mod peer;
@@ -438,6 +439,7 @@ pub struct State {
     /// The messages they write.
     sends: sends::Sends,
     asks: asks::Asks,
+    hints: hints::Hints,
     /// The new messages of the chats plugins may read, as they come.
     heard: heard::Heard,
     /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
@@ -463,6 +465,7 @@ impl Default for State {
             departed: access::Departed::default(),
             sends: sends::Sends::default(),
             asks: asks::Asks::default(),
+            hints: hints::Hints::default(),
             heard: heard::Heard::default(),
             loading: tokio::sync::Mutex::default(),
             safe_mode,
@@ -1609,6 +1612,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let outgoing = sends::waiting(app);
     let asks = asks::waiting(app);
     let agent_ask = agents::question(app);
+    let hints = hints::shown(app);
     let lang = lang(app);
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
@@ -1621,6 +1625,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
         outgoing,
         asks,
         agent_ask,
+        hints,
         safe_mode: state.plugins.safe_mode,
         problem: inner.problem.clone(),
         changed_outside: inner.changed_outside,
@@ -1933,6 +1938,7 @@ pub(super) fn end_session(state: &AppState) {
     state.plugins.agents.end_approvals(None);
     state.plugins.sends.end();
     state.plugins.asks.end();
+    state.plugins.hints.end();
     state.plugins.heard.end();
     state.plugins.departed.clear();
     let mut inner = lock(&state.plugins.inner);
@@ -4983,6 +4989,15 @@ impl PluginHost {
                 return HostReply::Denied { reason: e };
             }
         };
+        if let Some(agent) = &self.agent {
+            let by = hints::Searched {
+                id: self.id.clone(),
+                install: self.install,
+                generation: self.generation,
+                agent: agent.clone(),
+            };
+            hints::searched(&self.app, by, query.clone(), found.elsewhere, found.alone);
+        }
         let (held, granted) = self.still(&reserved);
         let may = |c: &str| granted.iter().any(|g| reads::of_chat(c, g));
         let mut left: BTreeMap<String, (String, u32)> = asked

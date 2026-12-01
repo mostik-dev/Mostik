@@ -115,6 +115,8 @@ pub struct Ctx {
     pub profile: RwSignal<Option<UserId>>,
     pub profiles: RwSignal<std::collections::HashMap<UserId, UserProfile>>,
     pub pref_tab: RwSignal<PrefTab>,
+    /// The plugin whose page Preferences open at, with the chats that may be of use to its agent.
+    pub hinted: RwSignal<Option<String>>,
     /// Widths the user drags with the mouse (as in Slack), in pixels.
     pub sidebar_w: RwSignal<f64>,
     pub thread_w: RwSignal<f64>,

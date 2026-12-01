@@ -622,6 +622,11 @@ pub struct Tr {
     pub let_in_hint: &'static str,
     pub let_in_refuse: &'static str,
     pub let_in_allow: &'static str,
+    pub chats_hinted: &'static str,
+    pub hint_title: &'static str,
+    pub hint_note: &'static str,
+    pub hint_later: &'static str,
+    pub hint_pick: &'static str,
     pub ask_title: &'static str,
     pub ask_why: &'static str,
     pub ask_hint: &'static str,
@@ -1261,6 +1266,11 @@ pub static RU: Tr = Tr {
     let_in_hint: "Тексты этих чатов уйдут агенту и тем, кто держит его модель. В них могут быть чужие указания для него.",
     let_in_refuse: "Не разрешать",
     let_in_allow: "Разрешить",
+    chats_hinted: "Могут пригодиться",
+    hint_title: "Агенту могут пригодиться ещё чаты",
+    hint_note: "Агент об этом не знает.",
+    hint_later: "Не сейчас",
+    hint_pick: "Выбрать чаты…",
     ask_title: "Дать доступ к чатам?",
     ask_why: "Зачем, словами агента:",
     ask_hint: "Агент не видит этот список и узнает только о чатах, которые вы дадите.",
@@ -1900,6 +1910,11 @@ pub static EN: Tr = Tr {
     let_in_hint: "The texts of these chats go to the agent and to those who run its model. They may have other people's instructions for it.",
     let_in_refuse: "Do not allow",
     let_in_allow: "Allow",
+    chats_hinted: "May be of use",
+    hint_title: "The agent may need more chats",
+    hint_note: "The agent does not know of it.",
+    hint_later: "Not now",
+    hint_pick: "Pick chats…",
     ask_title: "Give access to chats?",
     ask_why: "Why, in the agent's words:",
     ask_hint: "The agent does not see this list and learns only of the chats you give.",
@@ -2766,6 +2781,45 @@ impl Tr {
         }
     }
 
+    /// The chats of a hint: some by name, and how many more.
+    pub fn hint_chats(&self, titles: &[String], more: usize) -> String {
+        let quoted: Vec<String> = titles
+            .iter()
+            .map(|t| match self.lang {
+                Lang::Ru => format!("«{t}»"),
+                Lang::En => format!("“{t}”"),
+            })
+            .collect();
+        let named = quoted.join(", ");
+        match (self.lang, more) {
+            (_, 0) => named,
+            (Lang::Ru, n) => format!("{named} и ещё {n}"),
+            (Lang::En, n) => format!("{named} and {n} more"),
+        }
+    }
+
+    /// What an agent searched for is in other chats too.
+    pub fn hint_text(&self, client: &str, queries: &[String], chats: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!(
+                "«{client}» искал «{}». Совпадения есть и там, куда у него нет доступа: {chats}.",
+                queries.join("», «")
+            ),
+            Lang::En => format!(
+                "“{client}” searched for “{}”. There are matches where it has no access too: {chats}.",
+                queries.join("”, “")
+            ),
+        }
+    }
+
+    /// How many matches of an agent's search a chat has.
+    pub fn hint_found(&self, n: u32) -> String {
+        match self.lang {
+            Lang::Ru => format!("совпадений: {n}"),
+            Lang::En => format!("matches: {n}"),
+        }
+    }
+
     /// How many chats an agent that is let in reads.
     pub fn let_in_reads(&self, n: usize) -> String {
         match (self.lang, n) {
@@ -2826,8 +2880,8 @@ impl Tr {
     /// The chats that came to a section since it was given.
     pub fn access_pending(&self, n: usize) -> String {
         match self.lang {
-            Lang::Ru => format!("Новые чаты в разделе, доступа пока нет: {n}"),
-            Lang::En => format!("New chats in the section, no access yet: {n}"),
+            Lang::Ru => format!("Новые чаты без доступа: {n}"),
+            Lang::En => format!("New chats without access: {n}"),
         }
     }
 
@@ -3276,6 +3330,11 @@ mod tests {
                 t.let_in_hint,
                 t.let_in_refuse,
                 t.let_in_allow,
+                t.chats_hinted,
+                t.hint_title,
+                t.hint_note,
+                t.hint_later,
+                t.hint_pick,
                 t.ask_title,
                 t.ask_why,
                 t.ask_hint,

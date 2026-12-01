@@ -1,8 +1,8 @@
 //! HTTP side of the client: the web client page, CSRF and the `/api/` RPC.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::StatusCode;
@@ -34,6 +34,13 @@ pub enum WebError {
     /// A gateway or server error (5xx): Telemost is overloaded or restarting.
     #[error("{method}: Telemost is not responding (HTTP {status})")]
     Unavailable { method: String, status: u16 },
+    /// Telemost says there are too many requests (429), and for how long to wait, when it says.
+    #[error("{method}: too many requests to Telemost")]
+    TooMany { method: String, wait: Option<Duration> },
+    /// Telemost did not take the CSRF token of a call asked once ([`WebClient::rpc_unrepeated`]):
+    /// the next call fetches another.
+    #[error("{method}: Telemost did not take the token of the request")]
+    StaleToken { method: String },
     #[error("JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("{0}")]
@@ -61,7 +68,8 @@ pub enum WebError {
 }
 
 impl WebError {
-    /// Whether trying again later may help: a timeout, no connection or a 5xx answer.
+    /// Whether trying again soon may help: a timeout, no connection or a 5xx answer. Not "too many
+    /// requests": another one right away makes it worse.
     pub fn is_transient(&self) -> bool {
         match self {
             WebError::Unavailable { .. } | WebError::Stalled => true,
@@ -128,6 +136,36 @@ const DISK_TIMING: DiskTiming = DiskTiming {
 
 /// Pauses before the repeats of a reading call that failed for a transient reason.
 const READ_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
+
+/// Until when Telemost asked for no more requests. Of the process, not of a client: each connection
+/// has a client of its own.
+static THROTTLED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// What is done when Telemost asks for no more requests (see [`on_throttled`]).
+static ON_THROTTLED: OnceLock<Box<dyn Fn(Duration) + Send + Sync>> = OnceLock::new();
+
+/// `f` is called with how long Telemost wants no more requests, each time it says so; set once.
+pub fn on_throttled(f: impl Fn(Duration) + Send + Sync + 'static) {
+    let _ = ON_THROTTLED.set(Box::new(f));
+}
+
+/// How long requests that can wait are held back when Telemost refused one and did not say.
+const THROTTLED_FOR: Duration = Duration::from_secs(60);
+
+/// The longest wait a server may ask for that is believed.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(6 * 3600);
+
+/// How long `Retry-After` says to wait, when it is there and in seconds (not a date).
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let seconds = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+}
 
 /// Whether an API method only reads, so it is safe to repeat. A write (send, create, leave)
 /// is never repeated on its own: the first attempt may have gone through.
@@ -309,7 +347,7 @@ impl WebClient {
 
     /// CSRF token for write requests; fetched once and cached until the server rejects it.
     async fn csrf_token(&self) -> Result<String, WebError> {
-        if let Some(t) = self.csrf.lock().ok().and_then(|c| c.clone()) {
+        if let Some(t) = self.known_token() {
             return Ok(t);
         }
         let resp = self
@@ -319,15 +357,60 @@ impl WebClient {
             .send()
             .await?;
         let status = resp.status();
+        let wait = retry_after(resp.headers());
         let body = resp.text().await?;
         if status.as_u16() == 401 || status.as_u16() == 403 {
             return Err(WebError::Unauthorized);
         }
-        let token = parse_csrf(&body).ok_or_else(|| WebError::BadResponse(format!("csrf: HTTP {status}")))?;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(Self::too_many("csrf", wait));
+        }
+        // The body of an error page is no token, whatever it reads as.
+        let token = Some(&body)
+            .filter(|_| status.is_success())
+            .and_then(|b| parse_csrf(b))
+            .ok_or_else(|| WebError::BadResponse(format!("csrf: HTTP {status}")))?;
         if let Ok(mut c) = self.csrf.lock() {
             *c = Some(token.clone());
         }
         Ok(token)
+    }
+
+    fn known_token(&self) -> Option<String> {
+        self.csrf.lock().ok().and_then(|c| c.clone())
+    }
+
+    /// Whether the next write request has a token without asking for one.
+    pub fn has_token(&self) -> bool {
+        self.known_token().is_some()
+    }
+
+    /// Asks for the CSRF token when there is none: one request. For calls that are counted, so this
+    /// one is too (see [`WebClient::rpc_unrepeated`]).
+    pub async fn fetch_token(&self) -> Result<(), WebError> {
+        self.csrf_token().await.map(drop)
+    }
+
+    /// Notes that Telemost says there are too many requests.
+    fn too_many(method: &str, wait: Option<Duration>) -> WebError {
+        let until = Instant::now() + wait.unwrap_or(THROTTLED_FOR);
+        if let Ok(mut t) = THROTTLED.lock() {
+            *t = Some(t.map_or(until, |t| t.max(until)));
+        }
+        if let (Some(f), Some(left)) = (ON_THROTTLED.get(), Self::throttled()) {
+            f(left);
+        }
+        WebError::TooMany {
+            method: method.to_owned(),
+            wait,
+        }
+    }
+
+    /// For how long yet Telemost wants no requests that can wait: it refused one, whoever asked, on
+    /// this connection or one before it.
+    pub fn throttled() -> Option<Duration> {
+        let until = (*THROTTLED.lock().ok()?)?;
+        until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
     }
 
     /// Forgets a token the server rejected, unless another request has already replaced it.
@@ -777,6 +860,19 @@ impl WebClient {
     /// `POST /api/` call in the web client format. Returns the whole response JSON. A reading
     /// call that times out or gets a 5xx answer is repeated twice, after a pause.
     pub async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, WebError> {
+        let retries = if reads_only(method) { READ_RETRIES.len() } else { 0 };
+        self.rpc_within(method, params, Some(retries)).await
+    }
+
+    /// [`WebClient::rpc`] asked once, for calls that are counted: neither a failure nor a token
+    /// Telemost did not take is asked again about. One request where there is a token
+    /// ([`WebClient::fetch_token`]).
+    pub async fn rpc_unrepeated(&mut self, method: &str, params: Value) -> Result<Value, WebError> {
+        self.rpc_within(method, params, None).await
+    }
+
+    /// `retries` repeats of a transient failure; `None`: asked once, whatever the answer.
+    async fn rpc_within(&mut self, method: &str, params: Value, retries: Option<usize>) -> Result<Value, WebError> {
         let request = RpcRequest::new(method, params).form_value()?;
         if crate::diag::traffic_logging() {
             let body = serde_json::from_str::<Value>(&request).unwrap_or_else(|_| Value::String(request.clone()));
@@ -784,11 +880,10 @@ impl WebClient {
                 serde_json::json!({ "dir": "out", "via": "http", "method": method, "body": body }),
             );
         }
-        let retries = if reads_only(method) { READ_RETRIES.len() } else { 0 };
         let mut attempt = 0;
         loop {
-            match self.rpc_once(method, &request, attempt).await {
-                Err(e) if e.is_transient() && attempt < retries => {
+            match self.rpc_once(method, &request, attempt, retries.is_some()).await {
+                Err(e) if e.is_transient() && attempt < retries.unwrap_or(0) => {
                     tokio::time::sleep(READ_RETRIES[attempt]).await;
                     attempt += 1;
                 }
@@ -797,11 +892,18 @@ impl WebClient {
         }
     }
 
-    /// One attempt of [`WebClient::rpc`]; `attempt` counts the earlier ones.
-    async fn rpc_once(&mut self, method: &str, request: &str, attempt: usize) -> Result<Value, WebError> {
+    /// One attempt of [`WebClient::rpc`]; `attempt` counts the earlier ones. A token not taken is
+    /// replaced and the call made again with `renew`.
+    async fn rpc_once(&mut self, method: &str, request: &str, attempt: usize, renew: bool) -> Result<Value, WebError> {
         let mut retried = false;
         loop {
-            let csrf = self.csrf_token().await?;
+            let csrf = match renew {
+                true => self.csrf_token().await?,
+                // Fetching one is a request of its own, to be counted as one.
+                false => self.known_token().ok_or_else(|| WebError::StaleToken {
+                    method: method.to_owned(),
+                })?,
+            };
             let form = reqwest::multipart::Form::new().text(FORM_FIELD, request.to_owned());
             let mut headers = self.headers("messenger.360.yandex.ru");
             if let Ok(v) = HeaderValue::from_str(&csrf) {
@@ -822,6 +924,7 @@ impl WebClient {
                 .send()
                 .await?;
             let status = resp.status();
+            let wait = retry_after(resp.headers());
             let body = resp.text().await?;
             if crate::diag::traffic_logging() {
                 let logged = serde_json::from_str::<Value>(&body).unwrap_or_else(|_| Value::String(body.clone()));
@@ -832,10 +935,18 @@ impl WebClient {
             if status == StatusCode::UNAUTHORIZED {
                 return Err(WebError::Unauthorized);
             }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(Self::too_many(method, wait));
+            }
             let parsed = serde_json::from_str::<Value>(&body);
             // The server rejects a stale CSRF token with a 403 or a `csrf…` error code: retry once with a fresh one.
             if !retried && csrf_rejected(status, parsed.as_ref().ok()) {
                 self.invalidate_csrf(&csrf);
+                if !renew {
+                    return Err(WebError::StaleToken {
+                        method: method.to_owned(),
+                    });
+                }
                 retried = true;
                 continue;
             }
@@ -844,7 +955,8 @@ impl WebClient {
                     method: method.to_owned(),
                 });
             }
-            if status.is_server_error() && parsed.is_err() {
+            // A call that is counted takes no answer of a server in trouble for one, whatever it says.
+            if status.is_server_error() && (parsed.is_err() || !renew) {
                 return Err(WebError::Unavailable {
                     method: method.to_owned(),
                     status: status.as_u16(),
@@ -1143,6 +1255,39 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_refusal_of_one_holds_back_the_others() {
+        assert_eq!(WebClient::throttled(), None);
+        WebClient::too_many("search", Some(Duration::from_secs(100)));
+        // A shorter wait told later does not end a longer one.
+        WebClient::too_many("search", None);
+        assert!(WebClient::throttled().is_some_and(|d| d > THROTTLED_FOR));
+        // A call that is counted does not fetch a token by the way.
+        let mut web = WebClient::new(CookieJar::default(), "test".into()).unwrap();
+        assert!(!web.has_token());
+        let asked = web.rpc_unrepeated("search", serde_json::json!({})).await;
+        assert!(matches!(asked, Err(WebError::StaleToken { .. })));
+    }
+
+    #[test]
+    fn too_many_requests_are_not_repeated_at_once() {
+        let many = |wait| WebError::TooMany {
+            method: "search".into(),
+            wait,
+        };
+        assert!(!many(None).is_transient());
+        let after = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_str(v).unwrap());
+            retry_after(&h)
+        };
+        assert_eq!(after(" 120 "), Some(Duration::from_secs(120)));
+        assert_eq!(after("99999999999"), Some(MAX_RETRY_AFTER));
+        assert_eq!(after("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+        assert_eq!(after("-1"), None);
+        assert_eq!(retry_after(&HeaderMap::new()), None);
+    }
 
     #[test]
     fn an_upload_goes_in_pieces_with_its_progress() {

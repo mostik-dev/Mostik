@@ -459,6 +459,11 @@ pub fn App() -> impl IntoView {
             e.prevent_default();
             return;
         }
+        // What an agent asks is answered with its buttons, and Esc is not for what is under it.
+        if crate::modal::holds_focus() {
+            e.prevent_default();
+            return;
+        }
         let popup = c.ctx_menu.with_untracked(Option::is_some)
             || c.picker.get_untracked().is_some()
             || c.lightbox.with_untracked(Option::is_some)
@@ -534,7 +539,15 @@ pub fn App() -> impl IntoView {
             c.me_menu.set(false);
         }
     });
-    scoped_window_listener(ev::wheel, move |_| c.ctx_menu.set(None));
+    scoped_window_listener(ev::wheel, move |e| {
+        // Its part of plugins scrolls.
+        let target = e
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        if target.is_none_or(|t| t.closest(".plugin-items").ok().flatten().is_none()) {
+            c.ctx_menu.set(None);
+        }
+    });
     scoped_window_listener(ev::blur, move |_| c.ctx_menu.set(None));
     scoped_window_listener(ev::focus, move |_| {
         ops::refresh_me(c);
@@ -594,15 +607,29 @@ pub fn App() -> impl IntoView {
         // What an agent wants of the user: what waits is under what is over it.
         {
             let asks = Memo::new(move |_| plugin_access::asked_first(c));
-            move || asks.get().map(|ask| view! { <plugin_access::AskDialog ask=ask/> })
+            // A dialog of its own for each, made anew: nothing of one (what was in sight, what is pressed) is
+            // another's.
+            view! {
+                <For each=move || asks.get() key=|ask| ask.number let:ask>
+                    <plugin_access::AskDialog ask=ask/>
+                </For>
+            }
         }
         {
             let question = Memo::new(move |_| agent_ask::number(c));
-            move || question.get().map(|number| view! { <agent_ask::AgentDialog number=number/> })
+            view! {
+                <For each=move || question.get() key=|number| *number let:number>
+                    <agent_ask::AgentDialog number=number/>
+                </For>
+            }
         }
         {
             let waits = Memo::new(move |_| outgoing::first(c));
-            move || waits.get().map(|m| view! { <outgoing::OutgoingDialog message=m/> })
+            view! {
+                <For each=move || waits.get() key=|m| m.number let:m>
+                    <outgoing::OutgoingDialog message=m/>
+                </For>
+            }
         }
         <Show when=move || c.ring.with(Option::is_some)>
             <crate::ring::RingDialog ring=c.ring/>

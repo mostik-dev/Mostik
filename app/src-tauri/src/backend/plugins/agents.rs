@@ -44,8 +44,10 @@ const ANSWER_WAIT: Duration = Duration::from_secs(35);
 const QUESTION_WAITS: Duration = Duration::from_secs(600);
 /// What is left of a call after a wait for messages, for the plugin to answer.
 const AFTER_WAIT: Duration = Duration::from_secs(6);
-/// How many questions agents may put to the user in [`WINDOWS_TIME`], all of them together.
-const WINDOWS: usize = 5;
+/// How many questions agents may put to the user in [`WINDOWS_TIME`], those of one program and all of
+/// them together.
+const WINDOWS_OF_ONE: usize = 5;
+const WINDOWS: usize = 8;
 const WINDOWS_TIME: Duration = Duration::from_secs(600);
 /// After the user refused an agent, how long no agent may ask for that plugin: doubled each time
 /// until one is let in.
@@ -129,7 +131,8 @@ struct Refusal {
 struct Inner {
     last: u64,
     connections: BTreeMap<u64, Connection>,
-    windows: VecDeque<Instant>,
+    /// When questions were put to the user, with the programs they were about.
+    windows: VecDeque<(Instant, Option<String>)>,
     refusals: BTreeMap<String, Refusal>,
     last_question: u64,
     /// The one put to the user now.
@@ -203,21 +206,44 @@ impl Inner {
         Some(q)
     }
 
-    /// Whether agents may put one more question to the user; counted when they may.
-    fn window(&mut self) -> bool {
+    /// Whether an agent of `program` may put one more question to the user; counted when it may.
+    fn window(&mut self, program: Option<&str>) -> bool {
         let now = Instant::now();
         while self
             .windows
             .front()
-            .is_some_and(|w| now.duration_since(*w) > WINDOWS_TIME)
+            .is_some_and(|(w, _)| now.duration_since(*w) > WINDOWS_TIME)
         {
             self.windows.pop_front();
         }
-        let may = self.windows.len() < WINDOWS;
+        let of_one = self.windows.iter().filter(|(_, p)| p.as_deref() == program).count();
+        let may = of_one < WINDOWS_OF_ONE && self.windows.len() < WINDOWS;
         if may {
-            self.windows.push_back(now);
+            self.windows.push_back((now, program.map(str::to_owned)));
         }
         may
+    }
+
+    /// The connection that gives its place to a new one of `program` when there is none left: one let in to
+    /// nothing and asking for nothing, of the program that has the most such, the one that came first. Only
+    /// where that program has more of them than the new one's has in all, also after: what gives way connects
+    /// again, and would take the place of the next, round and round.
+    fn gives_way(&self, program: Option<&str>) -> Option<u64> {
+        let idle = |c: &Connection| {
+            let busy = c.calls.available_permits() < MAX_CALLS || c.waits.available_permits() == 0;
+            !busy && c.asking.is_empty() && !c.approved.values().any(|a| a.holds(a.install, a.generation))
+        };
+        let idle = || self.connections.iter().filter(|(_, c)| idle(c));
+        let of = |c: &Connection| idle().filter(|(_, o)| o.program == c.program).count();
+        let new = self
+            .connections
+            .values()
+            .filter(|c| c.program.as_deref() == program)
+            .count();
+        idle()
+            .filter(|(_, c)| of(c) >= new + 2)
+            .max_by_key(|(n, c)| (of(c), std::cmp::Reverse(**n)))
+            .map(|(n, _)| *n)
     }
 }
 
@@ -612,6 +638,7 @@ async fn call(
         tool: tool.to_owned(),
         epoch,
         told: vec![],
+        read: std::collections::BTreeSet::new(),
     };
     let Ran {
         mut reply,
@@ -619,7 +646,9 @@ async fn call(
         mut storage,
         mut turn,
         reads,
+        read,
     } = execute(app, &id, install, generation, call, patience, Some(agent.clone())).await?;
+    agent.read.extend(read);
     let failed = |why: String| {
         audit_in(app, generation, &id, "tool", None, "failed");
         Err(why)
@@ -658,20 +687,48 @@ async fn call(
             now: now(),
             lang: super::lang(app),
         };
+        let read;
         Ran {
             reply,
             manifest,
             storage,
             turn,
+            read,
             ..
         } = execute(app, &id, install, generation, call, patience, Some(agent.clone())).await?;
+        agent.read.extend(read);
     }
+    // What the plugin says, an error too, goes only to an agent still let in, of a tool still on, in the
+    // session and under the approval it was asked in, while it may read what it read.
+    let goes_out = || {
+        let let_in = agents.allowed(number, &id, install, generation);
+        if let_in
+            && lock(&state.plugins.inner).call_goes_on(&id, install, &agent)
+            && state.session.is_current(generation)
+            && still_held(app)
+        {
+            return Ok(());
+        }
+        audit_in(app, generation, &id, "tool", None, "denied");
+        Err(match let_in {
+            true => t(
+                app,
+                "Пока шёл вызов, пользователь закрыл доступ к чату или выключил инструмент. Можно повторить вызов."
+                    .into(),
+                "While the call went on, the user ended access to a chat or turned the tool off. The call may be made \
+                 again."
+                    .into(),
+            ),
+            false => not_let_in(app),
+        })
+    };
     let text = match reply {
         Ok(PluginReply::Tool { text }) => match mostik_plugin_host::checked_tool_text(&manifest, &text) {
             Ok(text) => text,
             Err(e) => return failed(format!("{}: {e}", manifest.name)),
         },
         Ok(PluginReply::Error { message }) => {
+            goes_out()?;
             return failed(wrapped(&mostik_plugin_api::cleaned(&message, true, 2000)));
         }
         Ok(PluginReply::Message { chat, thread, text }) if decl.writes.is_some() && !heard_already => {
@@ -700,6 +757,13 @@ async fn call(
     }
     drop(turn);
     if wanted.is_some() || asked.is_some() {
+        // What it read it may read now; what becomes of a message or a request after that is the user's word,
+        // or the right to write by itself.
+        goes_out()?;
+        let agent = ForAgent {
+            read: std::collections::BTreeSet::new(),
+            ..agent.clone()
+        };
         let caller = super::sends::Caller {
             id: &id,
             install,
@@ -724,17 +788,9 @@ async fn call(
         );
         return said;
     }
-    // The links are to chats granted now; the answer goes only to an agent still let in, of a tool
-    // still on, in the session and under the approval it was asked in.
+    // The links are to chats granted now.
     let text = with_links(&text, |seen| granted_chat(app, &id, install, generation, seen));
-    let still = lock(&state.plugins.inner).call_goes_on(&id, install, &agent)
-        && state.session.is_current(generation)
-        && still_held(app)
-        && agents.allowed(number, &id, install, generation);
-    if !still {
-        audit_in(app, generation, &id, "tool", None, "denied");
-        return Err(not_let_in(app));
-    }
+    goes_out()?;
     audit_in(app, generation, &id, "tool", None, "ok");
     Ok(wrapped(&text))
 }
@@ -796,6 +852,7 @@ async fn let_in(
             return Err(not_let_in(app));
         }
         let asking = c.asking.get(id).cloned();
+        let program = c.program.clone();
         match asking {
             Some(answered) => (answered, None),
             None if paused => {
@@ -819,7 +876,7 @@ async fn let_in(
                     "Mostik asks the user about another agent already: ask them to answer and call again.".into(),
                 ));
             }
-            None if !inner.window() => {
+            None if !inner.window(program.as_deref()) => {
                 return Err(t(
                     app,
                     "Агенты слишком часто просят доступ: повторите через несколько минут".into(),
@@ -1235,8 +1292,12 @@ mod socket {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.agents.0);
         // The socket may have closed while it said what it is.
-        if inner.listener.is_none() || inner.connections.len() >= MAX_CONNECTIONS {
-            return None;
+        inner.listener.as_ref()?;
+        if inner.connections.len() >= MAX_CONNECTIONS {
+            // Whatever opens connections and leaves them keeps no agent out. Its task ends by itself, and an
+            // agent that is wanted connects again.
+            let gone = inner.gives_way(program.as_deref())?;
+            inner.connections.remove(&gone);
         }
         inner.last += 1;
         let number = inner.last;
@@ -1348,8 +1409,9 @@ mod socket {
         }
         let (was, waited) = {
             let state = app.state::<AppState>();
-            let asked = state.plugins.agents.gone(number);
+            // First: a call of it that goes on yet puts no question after.
             let was = lock(&state.plugins.agents.0).connections.remove(&number);
+            let asked = state.plugins.agents.gone(number);
             let waited = state.plugins.sends.agent_gone(number);
             let hinted = state.plugins.hints.agent_gone(number);
             (was, state.plugins.asks.agent_gone(number) || waited || asked || hinted)
@@ -1655,8 +1717,45 @@ mod tests {
     #[test]
     fn questions_are_few() {
         let mut inner = Inner::default();
-        assert!((0..WINDOWS).all(|_| inner.window()));
-        assert!(!inner.window());
+        assert!((0..WINDOWS_OF_ONE).all(|_| inner.window(Some("a"))));
+        assert!(!inner.window(Some("a")));
+        // A program that asks on and on leaves some to the others.
+        assert!((WINDOWS_OF_ONE..WINDOWS).all(|_| inner.window(Some("b"))));
+        assert!(!inner.window(Some("b")) && !inner.window(None));
+    }
+
+    #[test]
+    fn connections_left_idle_give_way() {
+        let mut inner = Inner::default();
+        let of = |program: &str| Connection {
+            program: Some(program.into()),
+            ..connection("c")
+        };
+        assert_eq!(inner.gives_way(Some("new")), None);
+        inner.connections.insert(1, of("agent"));
+        for n in 2..6 {
+            inner.connections.insert(n, of("other"));
+        }
+        // Of the program that has the most, the first; not one let in, nor one that calls or asks.
+        assert_eq!(inner.gives_way(Some("new")), Some(2));
+        let approved = [("p".to_owned(), approval(1, 1, LET_IN_FOR))].into();
+        inner.connections.get_mut(&2).unwrap().approved = approved;
+        assert_eq!(inner.gives_way(Some("new")), Some(3));
+        let call = inner.connections[&3].calls.clone().try_acquire_owned().unwrap();
+        assert_eq!(inner.gives_way(Some("new")), Some(4));
+        let asking = [("p".to_owned(), watch::channel(Asking::Open).1)].into();
+        inner.connections.get_mut(&4).unwrap().asking = asking;
+        // One more of them is no more than the new one's program would have.
+        assert_eq!(inner.gives_way(Some("new")), None);
+        drop(call);
+        assert_eq!(inner.gives_way(Some("new")), Some(3));
+        assert_eq!(inner.gives_way(Some("agent")), None);
+        // Nor does a program take the place of its own, so what gave way does not come back in the same way.
+        assert_eq!(inner.gives_way(Some("other")), None);
+        // Let in once, not any more.
+        let over = [("p".to_owned(), approval(1, 1, Duration::ZERO))].into();
+        inner.connections.get_mut(&2).unwrap().approved = over;
+        assert_eq!(inner.gives_way(Some("agent")), Some(2));
     }
 
     #[test]

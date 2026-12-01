@@ -9,6 +9,9 @@ pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, Writes, cleaned
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginsState {
+    /// Grows with each one taken: of two the greater was taken later.
+    #[serde(default)]
+    pub revision: u64,
     /// Mostik was started with `--safe-mode` (or `MOSTIK_NO_PLUGINS=1`): no plugin runs.
     pub safe_mode: bool,
     /// Why the list of installed plugins could not be read (it is kept aside, not overwritten).

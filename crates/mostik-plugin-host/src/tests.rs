@@ -566,12 +566,41 @@ fn waiting_for_the_host_does_not_count() {
         .load(&module(1, MANIFEST, NOTICE, &data, &thrice, 2))
         .unwrap();
     assert!(p.call(&command(), Box::new(Slow)).is_ok());
+    // And the people of a group.
+    let members = r#"{"call":"members","chat":"c"}"#;
+    let data = format!(r#"(data (i32.const 20480) "{}")"#, wat_string(members));
+    let body = format!(
+        "(drop (call $host_call (i32.const 20480) (i32.const {}))) (call $host_take (i32.const 32768))",
+        members.len()
+    );
+    let p = Runtime::with_limits(FUEL_PER_CALL, deadline)
+        .load(&module(1, MANIFEST, NOTICE, &data, &format!("{body} {body} {body}"), 2))
+        .unwrap();
+    assert!(p.call(&command(), Box::new(Slow)).is_ok());
     // Any other host call is the plugin's own time: two of 200 ms end past the deadline.
     let keys = "(drop (call $host_call (i32.const 16384) (i32.const 23))) (call $host_take (i32.const 32768))";
     let p = Runtime::with_limits(FUEL_PER_CALL, deadline)
         .load(&plugin(&format!("{keys} {keys}")))
         .unwrap();
     assert_eq!(p.call(&command(), Box::new(Slow)), Err(Error::TimedOut));
+}
+
+/// An initializer is one instruction: a formula would be evaluated by recursion as deep as it is long, past the
+/// end of the stack. Of a global, and of the place of a data segment.
+#[test]
+fn a_formula_for_an_initializer_is_refused() {
+    let load = |part: &str| Runtime::default().load(&module(1, MANIFEST, NOTICE, part, "", 2));
+    assert!(load("(global $g i32 (i32.const 1))").is_ok());
+    let formula = |depth: usize| format!("(i32.const 0) {}", "(i32.const 0) (i32.add)".repeat(depth));
+    for depth in [1, 20_000] {
+        let formula = formula(depth);
+        for part in [
+            format!("(global $g i32 {formula})"),
+            format!(r#"(data (offset {formula}) "x")"#),
+        ] {
+            assert!(matches!(load(&part), Err(Error::Invalid(_))), "{depth}");
+        }
+    }
 }
 
 /// An instruction that costs more than a slice still runs: the slice grows to what it needs. (A

@@ -153,10 +153,15 @@ pub(super) fn needs(right: ChatRight) -> Permission {
     }
 }
 
+/// Whether module `m` is of the publisher `old` was signed by: an unsigned file may be anyone's.
+pub(super) fn same_publisher(old: &Record, m: &Manifest) -> bool {
+    old.publisher.is_some() && old.publisher == m.publisher
+}
+
 /// What of the lasting access of `old` an update of it to a module with manifest `m` keeps: only one
 /// of the same publisher, and only what the module still has permissions for.
 pub(super) fn kept(old: &Record, m: &Manifest) -> (Vec<Granted>, Vec<GrantedSection>) {
-    if old.publisher.is_none() || old.publisher != m.publisher {
+    if !same_publisher(old, m) {
         return (vec![], vec![]);
     }
     let may = |right: ChatRight| m.has(needs(right));
@@ -231,6 +236,13 @@ impl Inner {
         let now = Instant::now();
         let all = self.grants.get(id).into_iter().flatten();
         all.filter(move |g| alive(g, now, generation, install))
+    }
+
+    /// Whether plugin `id` may read `chat` (by Telemost's ID) now.
+    pub(super) fn reads_now(&self, id: &str, install: u64, chat: &str) -> bool {
+        let now = Instant::now();
+        let mut all = self.grants.get(id).into_iter().flatten();
+        all.any(|g| g.right.is_read() && g.chat == chat && alive(g, now, g.generation, install))
     }
 
     /// Whether grant `number` of plugin `id` holds now.
@@ -476,8 +488,9 @@ pub(super) fn shown(inner: &Inner, id: &str, generation: u64, install: u64) -> (
             pending: s.pending.iter().map(|c| ChatId(c.clone())).collect(),
         })
         .collect();
-    // Those that are not active now (the sections are not known yet): the user may end them.
-    for g in inner.entry(id).map_or(&[][..], |e| &e.record.sections) {
+    // Those that are not active now (the sections are not known yet): the user may end them. Of this account.
+    let ours = inner.entry(id).filter(|_| inner.account == Some(generation));
+    for g in ours.map_or(&[][..], |e| &e.record.sections) {
         if !out.iter().any(|s| s.section == g.section && s.right == g.right) {
             out.push(section_off(g));
         }
@@ -864,6 +877,19 @@ fn lines_of(giving: &[Giving]) -> Vec<(Vec<ChatRight>, &Giving)> {
         }
     }
     lines
+}
+
+/// How long what ends at `until_ms` has yet, in words.
+fn left_text(app: &AppHandle, until_ms: Option<u64>, now_ms: u64) -> String {
+    let Some(until) = until_ms else {
+        return term_text(app, None);
+    };
+    let minutes = until.saturating_sub(now_ms).div_ceil(60_000);
+    match (minutes / 60, minutes % 60) {
+        (0, m) => t(app, format!("ещё {m} мин"), format!("{m} min more")),
+        (h, 0) => t(app, format!("ещё {h} ч"), format!("{h} h more")),
+        (h, m) => t(app, format!("ещё {h} ч {m} мин"), format!("{h} h {m} min more")),
+    }
 }
 
 /// What a window gives, a line of each with its term where they differ.
@@ -1270,10 +1296,6 @@ async fn answer(
     };
     if allow {
         let rights: Vec<ChatRight> = of.iter().map(|s| s.right).collect();
-        let titled: Vec<(String, String)> = pending
-            .iter()
-            .filter_map(|c| Some((c.clone(), known.title(c)?)))
-            .collect();
         let warned = warnings(
             app,
             answers
@@ -1285,11 +1307,28 @@ async fn answer(
         let title = unquoted(&first.title);
         let mut parts = vec![t(
             app,
-            format!("«{name}», новые чаты раздела «{title}», как и остальные в нём:"),
-            format!("“{name}”, new chats of the section “{title}”, as the others in it:"),
+            format!("«{name}», новые чаты раздела «{title}»:"),
+            format!("“{name}”, new chats of the section “{title}”:"),
         )];
-        let chats = chats_listed(app, &titled);
-        parts.push(format!("• {}: {chats}", rights_text(app, &rights)));
+        // Each right has its own term, and its own chats that wait.
+        let mut lines: Vec<(Vec<ChatRight>, String, BTreeSet<&String>)> = vec![];
+        for s in &of {
+            let chats: BTreeSet<&String> = s.pending.intersection(&pending).collect();
+            let term = left_text(app, s.until.map(|(_, ms)| ms), clock::now_ms());
+            match lines.iter_mut().find(|(_, t, c)| *t == term && *c == chats) {
+                Some((rights, ..)) => rights.push(s.right),
+                None if chats.is_empty() => {}
+                None => lines.push((vec![s.right], term, chats)),
+            }
+        }
+        for (rights, term, chats) in lines {
+            let titled: Vec<(String, String)> = chats
+                .into_iter()
+                .filter_map(|c| Some((c.clone(), known.title(c)?)))
+                .collect();
+            let chats = chats_listed(app, &titled);
+            parts.push(format!("• {} ({term}): {chats}", rights_text(app, &rights)));
+        }
         parts.extend(warned);
         let title = t(
             app,
@@ -1316,7 +1355,15 @@ async fn answer(
             return Err(too_many(app));
         }
         // Those the window named, of the sections it was about, when they are in it yet.
-        let decided = |s: &Section| -> BTreeSet<String> { s.pending.intersection(&pending).cloned().collect() };
+        // And of each right those it named for that right: more may wait for it since.
+        let decided = |s: &Section| -> BTreeSet<String> {
+            let shown = of.iter().find(|o| o.number == s.number).map(|o| &o.pending);
+            let waits = shown
+                .into_iter()
+                .flatten()
+                .filter(|c| s.pending.contains(*c) && pending.contains(*c));
+            waits.cloned().collect()
+        };
         let ours = |s: &Section| of.iter().any(|o| o.number == s.number);
         let mut record = inner.entry(id).map(|e| e.record.clone()).ok_or("the plugin is off")?;
         let now: Vec<Section> = inner.sections.get(id).into_iter().flatten().cloned().collect();
@@ -1335,8 +1382,8 @@ async fn answer(
             }
         }
         for s in inner.sections.get_mut(id).into_iter().flatten() {
-            if of.iter().any(|o| o.number == s.number) {
-                let decided: BTreeSet<String> = s.pending.intersection(&pending).cloned().collect();
+            if ours(s) {
+                let decided = decided(s);
                 s.pending.retain(|c| !decided.contains(c));
                 if allow { &mut s.chats } else { &mut s.off }.extend(decided);
             }

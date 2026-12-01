@@ -586,6 +586,7 @@ mod tests {
                 tool: "request_access".into(),
                 epoch: 0,
                 told: vec![],
+                read: std::collections::BTreeSet::new(),
             },
             client: "agent".into(),
             plugin: "P".into(),

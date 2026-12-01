@@ -46,63 +46,95 @@ impl One {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Inner {
-    /// The number of the last message, gaps counted too.
+    /// The last number given. Numbers are of the time since `began`, in microseconds, never counts: a cursor
+    /// goes to a plugin, and how many messages came is of chats it may not read too.
     n: u64,
+    began: Instant,
     epoch: u32,
     list: VecDeque<One>,
-    /// Where Mostik was not connected, and the last message that is gone from the list.
+    /// Where Mostik was not connected.
     gap: u64,
-    dropped: u64,
+    /// The last message of each chat that is gone from the list.
+    dropped: BTreeMap<String, u64>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Inner {
+            n: 0,
+            began: Instant::now(),
+            epoch: epoch(),
+            list: VecDeque::new(),
+            gap: 0,
+            dropped: BTreeMap::new(),
+        }
+    }
 }
 
 impl Inner {
+    /// The number of now: what came before has it or a smaller one, what comes after a greater one.
+    fn now(&mut self) -> u64 {
+        let now = u64::try_from(self.began.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.n = self.n.max(now);
+        self.n
+    }
+
+    fn next(&mut self) -> u64 {
+        self.n = self.now() + 1;
+        self.n
+    }
+
     fn cursor(&self, n: u64) -> String {
         format!("{:x}-{n}", self.epoch)
     }
 
-    /// Where a wait with cursor `after` goes on from, and what it may have missed.
-    fn from(&self, after: Option<&str>) -> (u64, Vec<String>) {
+    /// Where a wait with cursor `after` goes on from, and whether it is a cursor of this session.
+    fn from(&mut self, after: Option<&str>) -> (u64, bool) {
+        let now = self.now();
         let Some(after) = after else {
-            return (self.n, vec![]);
+            return (now, true);
         };
         let parsed = after.split_once('-').and_then(|(epoch, n)| {
-            let n = n.parse::<u64>().ok().filter(|n| *n <= self.n)?;
+            let n = n.parse::<u64>().ok().filter(|n| *n <= now)?;
             (u32::from_str_radix(epoch, 16).ok()? == self.epoch).then_some(n)
         });
-        let Some(n) = parsed else {
-            return (self.n, vec!["restarted".into()]);
-        };
-        let mut missed = vec![];
-        if n < self.gap {
-            missed.push("reconnected".to_owned());
-        }
-        if n < self.dropped {
-            missed.push("expired".to_owned());
-        }
-        (n, missed)
+        (parsed.unwrap_or(now), parsed.is_some())
     }
 
     fn push(&mut self, one: impl FnOnce(u64) -> One) {
-        self.n += 1;
-        let one = one(self.n);
-        let of = |o: &One| o.chat() == one.chat();
-        if self.list.iter().filter(|o| of(o)).count() >= KEPT_OF_CHAT
-            && let Some(at) = self.list.iter().position(of)
-        {
-            self.drop_at(at);
+        let one = one(self.next());
+        let mut of: BTreeMap<&str, usize> = BTreeMap::new();
+        for o in &self.list {
+            *of.entry(o.chat()).or_default() += 1;
         }
-        if self.list.len() >= KEPT {
-            self.drop_at(0);
+        // The chat with the most gives way, not the one that is quiet: that may be another plugin's.
+        let busiest = of.iter().max_by_key(|(_, n)| **n).map(|(chat, _)| (*chat).to_owned());
+        let full = of.get(one.chat()).is_some_and(|n| *n >= KEPT_OF_CHAT);
+        let goes = if full {
+            Some(one.chat().to_owned())
+        } else {
+            busiest.filter(|_| self.list.len() >= KEPT)
+        };
+        if let Some(at) = goes.and_then(|chat| self.list.iter().position(|o| o.chat() == chat))
+            && let Some(gone) = self.list.remove(at)
+        {
+            self.dropped.insert(gone.message.chat_id.0, gone.n);
         }
         self.list.push_back(one);
     }
 
-    fn drop_at(&mut self, at: usize) {
-        if let Some(gone) = self.list.remove(at) {
-            self.dropped = self.dropped.max(gone.n);
+    /// What a wait since `from` may have missed of chats `of`.
+    fn missed_since(&self, from: u64, of: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut missed = vec![];
+        if from < self.gap {
+            missed.push("reconnected".to_owned());
         }
+        if self.dropped.iter().any(|(chat, n)| from < *n && of(chat)) {
+            missed.push("expired".to_owned());
+        }
+        missed
     }
 }
 
@@ -122,10 +154,7 @@ impl Default for Heard {
     fn default() -> Self {
         Heard {
             chats: StdMutex::default(),
-            inner: StdMutex::new(Inner {
-                epoch: epoch(),
-                ..Inner::default()
-            }),
+            inner: StdMutex::default(),
             news: watch::channel(0).0,
         }
     }
@@ -141,20 +170,14 @@ impl Heard {
     /// The session ended: nothing of it stays, and no cursor of it is one of the next.
     pub(super) fn end(&self) {
         lock(&self.chats).1.clear();
-        let mut inner = lock(&self.inner);
-        *inner = Inner {
-            epoch: epoch(),
-            ..Inner::default()
-        };
-        drop(inner);
+        *lock(&self.inner) = Inner::default();
         self.news.send_modify(|n| *n += 1);
     }
 
     /// The connection ended: what is written until the next one is not heard.
     pub(super) fn gap(&self) {
         let mut inner = lock(&self.inner);
-        inner.n += 1;
-        inner.gap = inner.n;
+        inner.gap = inner.next();
     }
 }
 
@@ -330,7 +353,7 @@ async fn fits(app: &AppHandle, who: Who<'_>, wanted: &Wanted, from: u64) -> Resu
         let holds = |g: &access::Grant| g.right.is_read() && access::alive(g, now, who.generation, who.install);
         let may = grants.iter().filter(|g| holds(g));
         let may: Vec<(String, u64)> = may.map(|g| (g.chat.clone(), g.number)).collect();
-        let inner = lock(&state.plugins.heard.inner);
+        let mut inner = lock(&state.plugins.heard.inner);
         let mut list = vec![];
         for one in inner
             .list
@@ -349,7 +372,7 @@ async fn fits(app: &AppHandle, who: Who<'_>, wanted: &Wanted, from: u64) -> Resu
             }
             list.push((one.clone(), grant.seen_as.clone(), grant.number));
         }
-        (may, inner.n, list)
+        (may, inner.now(), list)
     };
     let mut fits = vec![];
     for (one, seen, grant) in list {
@@ -399,11 +422,15 @@ pub(super) async fn wait(
     let heard = &state.plugins.heard;
     // Before the first look: what comes from here on is not missed.
     let mut news = heard.news.subscribe();
-    let (from, mut missed, epoch) = {
-        let inner = lock(&heard.inner);
-        let (from, missed) = inner.from(wait.after.as_deref());
-        (from, missed, inner.epoch)
+    let (from, known, epoch) = {
+        let mut inner = lock(&heard.inner);
+        let (from, known) = inner.from(wait.after.as_deref());
+        (from, known, inner.epoch)
     };
+    let mut missed: Vec<String> = vec![];
+    if !known {
+        missed.push("restarted".to_owned());
+    }
     let seconds = Duration::from_secs(u64::from(wait.seconds.min(limits::MAX_AWAIT)));
     let mut until = until.min(Instant::now() + seconds);
     // What was looked at and does not fit is not looked at again.
@@ -436,11 +463,10 @@ pub(super) async fn wait(
         }
         if Instant::now() >= until {
             // Nothing came: the next wait goes on from what was looked at.
-            let inner = lock(&heard.inner);
-            missed.extend(inner.missed_since(from));
+            missed.extend(missed_of(app, who, &wanted, from));
             let came = Came {
                 messages: vec![],
-                cursor: inner.cursor(looked),
+                cursor: lock(&heard.inner).cursor(looked),
                 more: false,
                 missed: once(missed),
             };
@@ -465,18 +491,18 @@ fn once(list: Vec<String>) -> Vec<String> {
     list.into_iter().filter(|s| seen.insert(s.clone())).collect()
 }
 
-impl Inner {
-    /// What was missed while a wait that began at `from` went on.
-    fn missed_since(&self, from: u64) -> Option<String> {
-        let why = if from < self.gap {
-            "reconnected"
-        } else if from < self.dropped {
-            "expired"
-        } else {
-            return None;
-        };
-        Some(why.to_owned())
-    }
+/// What a wait since `from` may have missed of the chats it is for and may read.
+fn missed_of(app: &AppHandle, who: Who<'_>, wanted: &Wanted, from: u64) -> Vec<String> {
+    let state = app.state::<AppState>();
+    let plugins = lock(&state.plugins.inner);
+    let now = Instant::now();
+    let may: BTreeSet<&str> = plugins
+        .held(who.id, who.generation, who.install)
+        .filter(|g| g.right.is_read() && access::alive(g, now, who.generation, who.install))
+        .filter(|g| wanted.chats.is_empty() || wanted.chats.contains(&g.seen_as))
+        .map(|g| g.chat.as_str())
+        .collect();
+    lock(&state.plugins.heard.inner).missed_since(from, |chat| may.contains(chat))
 }
 
 /// The messages heard since `from`, as many as fit, each taken from the budget of its chat's grant.
@@ -524,11 +550,11 @@ async fn collect(
             messages.push(view);
         }
     }
+    missed.extend(missed_of(app, who, wanted, from));
     let inner = lock(&state.plugins.heard.inner);
     if inner.epoch != epoch {
         return Err("the session ended".into());
     }
-    missed.extend(inner.missed_since(from));
     let came = Came {
         messages,
         cursor: inner.cursor(last),
@@ -583,22 +609,49 @@ mod tests {
             epoch: 0xab,
             ..Inner::default()
         };
+        let mut numbers = vec![];
         for _ in 0..3 {
             inner.push(|n| one(n, "a"));
+            numbers.push(inner.n);
         }
-        assert_eq!(inner.from(None), (3, vec![]));
-        let cursor = inner.cursor(2);
-        assert_eq!(cursor, "ab-2");
-        assert_eq!(inner.from(Some(&cursor)), (2, vec![]));
+        assert!(numbers.is_sorted_by(|a, b| a < b));
+        let (now, known) = inner.from(None);
+        assert!(known && now >= numbers[2]);
+        let second = numbers[1];
+        let cursor = inner.cursor(second);
+        assert_eq!(cursor, format!("ab-{second}"));
+        assert_eq!(inner.from(Some(&cursor)), (second, true));
         // Of another run, of the future, or not one at all.
-        for bad in ["ac-2", "ab-4", "ab", "", "ab-x", "ab--1", "-2"] {
-            assert_eq!(inner.from(Some(bad)), (3, vec!["restarted".to_owned()]), "{bad}");
+        let future = format!("ab-{}", u64::MAX);
+        for bad in [&format!("ac-{second}"), &future, "ab", "", "ab-x", "ab--1", "-2"] {
+            let (from, known) = inner.from(Some(bad));
+            assert!(!known && from >= numbers[2], "{bad}");
         }
+        assert_eq!(inner.missed_since(second, |_| true), [""; 0]);
         // Not connected for a while after it.
-        inner.n += 1;
-        inner.gap = inner.n;
-        assert_eq!(inner.from(Some(&cursor)), (2, vec!["reconnected".to_owned()]));
-        assert_eq!(inner.from(Some(&inner.cursor(4))), (4, vec![]));
+        inner.gap = inner.next();
+        assert_eq!(inner.missed_since(second, |_| false), ["reconnected"]);
+        assert_eq!(inner.missed_since(inner.gap, |_| true), [""; 0]);
+        // What comes after a look has a greater number, also at once.
+        let looked = inner.now();
+        inner.push(|n| one(n, "a"));
+        assert!(inner.n > looked);
+    }
+
+    #[test]
+    fn a_cursor_does_not_tell_how_many_messages_came_in_other_chats() {
+        let (mut busy, mut quiet) = (Inner::default(), Inner::default());
+        for _ in 0..10 {
+            busy.push(|n| one(n, "of another plugin"));
+        }
+        let slack = u64::try_from(busy.began.elapsed().as_micros()).unwrap();
+        assert!(busy.now() <= slack + 1_000_000 && quiet.now() <= slack + 1_000_000);
+        // Nothing of other chats is missed by a wait for those it may read.
+        for _ in 0..KEPT_OF_CHAT + 1 {
+            busy.push(|n| one(n, "of another plugin"));
+        }
+        assert_eq!(busy.missed_since(0, |chat| chat == "its own"), [""; 0]);
+        assert_eq!(busy.missed_since(0, |chat| chat == "of another plugin"), ["expired"]);
     }
 
     #[test]
@@ -608,20 +661,22 @@ mod tests {
         for _ in 0..KEPT_OF_CHAT + 5 {
             inner.push(|n| one(n, "busy"));
         }
-        assert_eq!(inner.list.iter().filter(|o| o.chat() == "quiet").count(), 1);
-        assert_eq!(inner.list.iter().filter(|o| o.chat() == "busy").count(), KEPT_OF_CHAT);
-        assert_eq!(inner.dropped, 6);
+        let of = |inner: &Inner, chat: &str| inner.list.iter().filter(|o| o.chat() == chat).count();
+        assert_eq!(of(&inner, "quiet"), 1);
+        assert_eq!(of(&inner, "busy"), KEPT_OF_CHAT);
         // What went while a wait was on is told.
-        assert_eq!(inner.missed_since(3).as_deref(), Some("expired"));
-        assert_eq!(inner.missed_since(6), None);
-        let before = inner.cursor(3);
-        assert_eq!(inner.from(Some(&before)).1, ["expired"]);
+        let gone = inner.dropped["busy"];
+        assert_eq!(inner.missed_since(gone - 1, |_| true), ["expired"]);
+        assert_eq!(inner.missed_since(gone, |_| true), [""; 0]);
+        // Many busy chats give way to one another, not the quiet one to them.
         for i in 0..20 {
             for _ in 0..KEPT_OF_CHAT {
                 inner.push(|n| one(n, &format!("chat {i}")));
             }
         }
         assert_eq!(inner.list.len(), KEPT);
+        assert_eq!(of(&inner, "quiet"), 1);
+        assert!(!inner.dropped.contains_key("quiet"));
     }
 
     #[test]

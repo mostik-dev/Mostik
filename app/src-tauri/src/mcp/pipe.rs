@@ -10,11 +10,12 @@ use sha2::{Digest, Sha256};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, FILETIME, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    GetLengthSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetLengthSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -95,7 +96,8 @@ impl Access {
         unsafe {
             let mut text = PWSTR::null();
             ConvertSidToStringSidW(PSID(sid.as_mut_ptr().cast()), &raw mut text)?;
-            let sddl = text.to_string().map(|sid| format!("D:P(A;;GA;;;{sid})"));
+            // The owner by name: an object an elevated process makes is the administrators' otherwise.
+            let sddl = text.to_string().map(|sid| format!("O:{sid}D:P(A;;GA;;;{sid})"));
             LocalFree(Some(HLOCAL(text.0.cast())));
             let sddl = HSTRING::from(sddl.map_err(|_| windows::core::Error::empty())?);
             let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -152,7 +154,34 @@ pub async fn connect(name: &str) -> Option<NamedPipeClient> {
     let mut pid = 0;
     // SAFETY: the handle is the pipe's, which lives through the call; the number is this function's own.
     unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &raw mut pid) }.ok()?;
-    mine(pid).then_some(pipe)
+    // The pipe itself too: the process that made it may be gone, and its number another's now.
+    (mine(pid) && owned(&pipe)).then_some(pipe)
+}
+
+/// Whether the pipe is an object of this user's.
+fn owned(pipe: &NamedPipeClient) -> bool {
+    let mut owner = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the handle is the pipe's, which lives through the call; the owner points into the descriptor,
+    // which is freed once the owner's bytes are copied.
+    unsafe {
+        let got = GetSecurityInfo(
+            HANDLE(pipe.as_raw_handle()),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&raw mut owner),
+            None,
+            None,
+            None,
+            Some(&raw mut descriptor),
+        );
+        if got.is_err() || owner.0.is_null() {
+            return false;
+        }
+        let bytes = std::slice::from_raw_parts(owner.0.cast::<u8>(), GetLengthSid(owner) as usize).to_vec();
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        me().is_ok_and(|mine| mine == bytes)
+    }
 }
 
 /// The program process `pid` runs.

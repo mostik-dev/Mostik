@@ -158,6 +158,8 @@ pub(super) fn of_chat(origin: &str, chat: &str) -> bool {
 
 struct Kept {
     at: Instant,
+    /// The plugin it was read for: how fast another gets the same would tell it what this one reads.
+    plugin: String,
     /// The session and the account it was read in.
     generation: u64,
     me: String,
@@ -220,18 +222,18 @@ impl Cache {
         }
     }
 
-    fn get(&self, generation: u64, me: &str, asked: &Asked) -> Option<Arc<Got>> {
+    fn get(&self, plugin: &str, generation: u64, me: &str, asked: &Asked) -> Option<Arc<Got>> {
         let mut pages = lock(&self.0);
         let now = Instant::now();
         pages
             .kept
             .retain(|k| k.generation == generation && now.duration_since(k.at) < KEPT_FOR);
-        let of = |k: &&Kept| k.me == me && &k.asked == asked;
+        let of = |k: &&Kept| k.plugin == plugin && k.me == me && &k.asked == asked;
         pages.kept.iter().find(of).map(|k| k.got.clone())
     }
 
     /// Keeps what was asked for at `mark`; whether it did. Not when it changed on the way.
-    fn put(&self, mark: Mark, generation: u64, me: &str, asked: Asked, got: Arc<Got>) -> bool {
+    fn put(&self, mark: Mark, plugin: &str, generation: u64, me: &str, asked: Asked, got: Arc<Got>) -> bool {
         let mut pages = lock(&self.0);
         let since = usize::try_from(pages.heard - mark.heard).unwrap_or(usize::MAX);
         let changed = |c: &String| asked.chats().contains(&c.as_str());
@@ -242,16 +244,31 @@ impl Cache {
             return false;
         }
         let kept = &mut pages.kept;
-        kept.retain(|k| k.asked != asked);
+        kept.retain(|k| k.plugin != plugin || k.asked != asked);
         kept.push_back(Kept {
             at: Instant::now(),
+            plugin: plugin.to_owned(),
             generation,
             me: me.to_owned(),
             asked,
             got,
         });
+        // The plugin with the most gives way, not one that read little.
         while kept.len() > KEPT_PAGES || kept.iter().map(|k| k.got.bytes()).sum::<usize>() > KEPT_BYTES {
-            kept.pop_front();
+            let mut of: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+            for k in kept.iter() {
+                let (bytes, pages) = of.entry(&k.plugin).or_default();
+                (*bytes, *pages) = (*bytes + k.got.bytes(), *pages + 1);
+            }
+            let over = kept.len() > KEPT_PAGES;
+            let most = of
+                .iter()
+                .max_by_key(|(_, (bytes, pages))| if over { *pages } else { *bytes });
+            let most = most.map(|(plugin, _)| (*plugin).to_owned());
+            let Some(at) = kept.iter().position(|k| Some(&k.plugin) == most.as_ref()) else {
+                break;
+            };
+            kept.remove(at);
         }
         true
     }
@@ -274,6 +291,8 @@ pub(super) struct Found {
 /// it; each made is taken off.
 #[derive(Clone)]
 pub(super) struct Budget {
+    /// The plugin it is for.
+    pub(super) id: String,
     pub(super) generation: u64,
     pub(super) until: Instant,
     pub(super) requests: u32,
@@ -465,7 +484,7 @@ async fn ask(
 ) -> Result<Arc<Got>, String> {
     let state = app.state::<AppState>();
     let generation = budget.generation;
-    if let Some(kept) = state.plugins.kept.get(generation, &live.me.0, &asked) {
+    if let Some(kept) = state.plugins.kept.get(&budget.id, generation, &live.me.0, &asked) {
         return Ok(kept);
     }
     if matches!(asked, Asked::InChat { .. } | Asked::InOrg { .. }) && !live.web.has_token() {
@@ -498,8 +517,8 @@ async fn ask(
     }
     let got = Arc::new(got?);
     // Kept for this session and account only: ones that ended meanwhile keep nothing for the next.
-    if state.session.is_current(generation) && state.plugins.kept.put(mark, generation, &live.me.0, asked, got.clone())
-    {
+    let kept = &state.plugins.kept;
+    if state.session.is_current(generation) && kept.put(mark, &budget.id, generation, &live.me.0, asked, got.clone()) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(KEPT_FOR + Duration::from_secs(1)).await;
@@ -530,12 +549,20 @@ async fn through<T>(
         }
     };
     let dir = dir(app)?;
-    let gate = &app.state::<AppState>().plugins.gate;
+    let state = app.state::<AppState>();
+    let gate = &state.plugins.gate;
     let wait = budget.left().saturating_sub(LEAST_LEFT);
     // For one of its chats at least: what comes of the others goes nowhere.
     let goes_on = || asked.chats().into_iter().any(|c| (budget.goes_on)(Some(c)));
     let answer = gate
-        .pass(&dir, wait, WebClient::throttled, goes_on, request)
+        .pass(
+            &dir,
+            state.plugins.asker(&budget.id),
+            wait,
+            WebClient::throttled,
+            goes_on,
+            request,
+        )
         .await
         .map_err(|refused| refused.to_string())?;
     budget.requests -= 1;
@@ -560,18 +587,21 @@ pub(super) async fn members(
             Ok(Err(e)) => return failure(e),
             Err(_) => return (Ended::Failed, Err("Telemost did not answer in time".to_owned())),
         };
-        if let Err(e) = rpc_ok(&v) {
+        if rpc_ok(&v).is_err() {
             let code = v.pointer("/data/code").and_then(Value::as_str).unwrap_or_default();
-            return (search_error(code), Err(e));
+            let how = search_error(code);
+            return (how, Err(said(how)));
         }
         (Ended::Answered, Ok(convert::members(&v)))
     };
     let dir = dir(app)?;
-    let gate = &app.state::<AppState>().plugins.gate;
+    let state = app.state::<AppState>();
+    let gate = &state.plugins.gate;
     let wait = budget.left().saturating_sub(LEAST_LEFT);
     let found = gate
         .pass(
             &dir,
+            state.plugins.asker(&budget.id),
             wait,
             WebClient::throttled,
             || (budget.goes_on)(Some(chat)),
@@ -603,15 +633,26 @@ pub(super) async fn members(
 
 /// How a request whose token Telemost did not take ended.
 const STALE: &str = "Telemost did not take the request's token: try again";
+/// How others did, in Mostik's words: what the server says may name what the plugin is not to know.
+const NO_ANSWER: &str = "Telemost did not answer: try again later";
+const REFUSED: &str = "Telemost refused the request";
+const TOO_MANY: &str = "Telemost says there are too many requests";
+
+/// The words for an error the server answered with.
+fn said(how: Ended) -> String {
+    let words = match how {
+        Ended::TooMany(_) => TOO_MANY,
+        Ended::Answered => REFUSED,
+        Ended::Failed | Ended::CutShort => NO_ANSWER,
+    };
+    words.to_owned()
+}
 
 fn failure<T>(e: WebError) -> (Ended, Result<T, String>) {
     match e {
-        WebError::TooMany { wait, .. } => (
-            Ended::TooMany(wait),
-            Err("Telemost says there are too many requests".into()),
-        ),
+        WebError::TooMany { wait, .. } => (Ended::TooMany(wait), Err(TOO_MANY.into())),
         WebError::StaleToken { .. } => (Ended::Answered, Err(STALE.into())),
-        e => (Ended::Failed, Err(e.to_string())),
+        _ => (Ended::Failed, Err(NO_ANSWER.into())),
     }
 }
 
@@ -653,7 +694,7 @@ async fn history(live: &Live, chat: &str, page: Page, limit: u16) -> Answer {
         .await
     {
         Ok(body) => body,
-        Err(e) => return failed(&e.to_string()),
+        Err(_) => return failed(NO_ANSWER),
     };
     if body.get("Chats").is_none() {
         // The status of an error answer is as gRPC's: 8 is "too much asked", 3, 5 and 7 that there is
@@ -717,9 +758,10 @@ async fn found(live: &Live, params: Value, wanted: impl Fn(&str) -> bool) -> Ans
         Ok(v) => v,
         Err(e) => return failure(e),
     };
-    if let Err(e) = rpc_ok(&v) {
+    if rpc_ok(&v).is_err() {
         let code = v.pointer("/data/code").and_then(Value::as_str).unwrap_or_default();
-        return (search_error(code), Err(e));
+        let how = search_error(code);
+        return (how, Err(said(how)));
     }
     let (mut messages, users) = convert::search_messages(&v, Some(&live.me));
     let total = v.pointer("/data/messages/total").and_then(Value::as_u64);
@@ -990,22 +1032,24 @@ mod tests {
             })
         };
         let mark = cache.mark();
-        assert!(cache.put(mark, 1, "me", asked("a"), got()));
-        assert_eq!(cache.get(1, "me", &asked("a")), Some(got()));
-        assert!(cache.get(1, "me", &asked("b")).is_none());
-        assert!(cache.get(1, "another", &asked("a")).is_none());
+        assert!(cache.put(mark, "p", 1, "me", asked("a"), got()));
+        assert_eq!(cache.get("p", 1, "me", &asked("a")), Some(got()));
+        assert!(cache.get("p", 1, "me", &asked("b")).is_none());
+        assert!(cache.get("p", 1, "another", &asked("a")).is_none());
+        // Another plugin gets its own, and is not pushed out by one that reads much.
+        assert!(cache.get("q", 1, "me", &asked("a")).is_none());
         // Another session finds nothing, and takes the old one's away.
-        assert!(cache.get(2, "me", &asked("a")).is_none());
-        assert!(cache.get(1, "me", &asked("a")).is_none());
+        assert!(cache.get("p", 2, "me", &asked("a")).is_none());
+        assert!(cache.get("p", 1, "me", &asked("a")).is_none());
         for i in 0..KEPT_PAGES + 5 {
-            cache.put(mark, 1, "me", asked(&i.to_string()), Arc::default());
+            cache.put(mark, "p", 1, "me", asked(&i.to_string()), Arc::default());
         }
         assert_eq!(lock(&cache.0).kept.len(), KEPT_PAGES);
         // What was asked for before the account changed is not kept after.
         cache.clear();
-        assert!(!cache.put(mark, 1, "me", asked("a"), got()));
+        assert!(!cache.put(mark, "p", 1, "me", asked("a"), got()));
         assert!(lock(&cache.0).kept.is_empty());
-        assert!(cache.put(cache.mark(), 1, "me", asked("a"), got()));
+        assert!(cache.put(cache.mark(), "p", 1, "me", asked("a"), got()));
         // Nor more than some bytes.
         let long = |n: u64| {
             let mut m = message();
@@ -1018,7 +1062,7 @@ mod tests {
             })
         };
         for i in 0..5 {
-            cache.put(cache.mark(), 1, "me", asked(&format!("long {i}")), long(i));
+            cache.put(cache.mark(), "p", 1, "me", asked(&format!("long {i}")), long(i));
         }
         assert_eq!(lock(&cache.0).kept.len(), 2);
     }
@@ -1083,6 +1127,7 @@ mod tests {
     #[test]
     fn a_run_out_of_anything_asks_for_nothing() {
         let budget = |left: Duration, requests, goes_on: bool| Budget {
+            id: "p".into(),
             generation: 1,
             until: Instant::now() + left,
             requests,
@@ -1110,20 +1155,20 @@ mod tests {
         };
         let mark = cache.mark();
         for asked in [page("a"), page("b"), both.clone()] {
-            assert!(cache.put(mark, 1, "me", asked, Arc::default()));
+            assert!(cache.put(mark, "p", 1, "me", asked, Arc::default()));
         }
         cache.changed("a");
-        assert!(cache.get(1, "me", &page("a")).is_none() && cache.get(1, "me", &both).is_none());
-        assert!(cache.get(1, "me", &page("b")).is_some());
+        assert!(cache.get("p", 1, "me", &page("a")).is_none() && cache.get("p", 1, "me", &both).is_none());
+        assert!(cache.get("p", 1, "me", &page("b")).is_some());
         // What was on its way then is not kept, of other chats it is.
-        assert!(!cache.put(mark, 1, "me", page("a"), Arc::default()));
-        assert!(cache.put(mark, 1, "me", page("c"), Arc::default()));
-        assert!(cache.put(cache.mark(), 1, "me", page("a"), Arc::default()));
+        assert!(!cache.put(mark, "p", 1, "me", page("a"), Arc::default()));
+        assert!(cache.put(mark, "p", 1, "me", page("c"), Arc::default()));
+        assert!(cache.put(cache.mark(), "p", 1, "me", page("a"), Arc::default()));
         // Nor when there were more changes than are remembered.
         for i in 0..=CHANGES {
             cache.changed(&i.to_string());
         }
-        assert!(!cache.put(mark, 1, "me", page("d"), Arc::default()));
+        assert!(!cache.put(mark, "p", 1, "me", page("d"), Arc::default()));
     }
 
     #[test]

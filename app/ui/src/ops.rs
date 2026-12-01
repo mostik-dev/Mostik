@@ -34,7 +34,9 @@ pub use messages::{
     toggle_reaction, typing, upload_progress,
 };
 pub use people::{expire_presence, message_user, open_profile, refresh_me, refresh_presence, set_status};
-pub use plugins::{Offer, Slash, drop_offer, load_plugins, run_action, set_plugins, slash, take_outgoing, with_offer};
+pub use plugins::{
+    Offer, Slash, drop_offer, load_plugins, run_action, set_plugins, slash, slash_escapes, take_outgoing, with_offer,
+};
 pub use session::{apply_boot, install_update, sign_out, subscribe};
 pub use sidebar::{change_folders, hide_chat, is_starred, keep_in_sidebar, set_notify_level, toggle_star};
 pub use snapshot::add_channel;

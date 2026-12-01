@@ -80,6 +80,15 @@ impl Inner {
         most.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         most.truncate(MOST_CHATS);
         hint.chats = most.into_iter().collect();
+        // The same again is no news, and stays the one the user may be answering.
+        if let Some(b) = self.hints.get_mut(id)
+            && (b.install, b.generation, b.agent) == (hint.install, hint.generation, hint.agent)
+            && b.queries == hint.queries
+            && b.chats == hint.chats
+        {
+            b.at = hint.at;
+            return false;
+        }
         self.last += 1;
         hint.number = self.last;
         self.hints.insert(id.to_owned(), hint);
@@ -180,6 +189,7 @@ async fn look(app: &AppHandle, by: &Searched, query: &str, org: u64, chats: BTre
         return BTreeMap::new();
     }
     let mut budget = reads::Budget {
+        id: by.id.clone(),
         generation: by.generation,
         until: Instant::now() + LOOK_TIME,
         requests: 2,

@@ -374,11 +374,34 @@ fn MessageField(thread: bool) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
+    // A moment after what is offered changes: a press was on its way to what was there before.
+    let offers_still = RwSignal::new(true);
+    Effect::new(
+        move |before: Option<(Vec<ops::Offer>, Option<leptos::leptos_dom::helpers::TimeoutHandle>)>| {
+            let now = offers.get();
+            let (was, timer) = before.unwrap_or_default();
+            if was == now {
+                return (now, timer);
+            }
+            if let Some(timer) = timer {
+                timer.clear();
+            }
+            offers_still.set(true);
+            let timer = set_timeout_with_handle(
+                move || {
+                    offers_still.try_set(false);
+                },
+                super::outgoing::STILL,
+            );
+            (now, timer.ok())
+        },
+    );
     // An offered text goes after what the field has, never over it, and never as a command; the
     // offer is done then.
     let insert_offer = move |o: ops::Offer| {
-        // Not into the command that is still running here: it is cleared once it answers.
-        if running_here() {
+        // Not into the command that is still running here, nor the message on its way: it is cleared once
+        // it answers.
+        if running_here() || sending.get_untracked() || offers_still.get_untracked() {
             return;
         }
         let edited = field.edit(|el| {
@@ -480,8 +503,8 @@ fn MessageField(thread: bool) -> impl IntoView {
                     None => typed.clone(),
                 }
             }
-            ops::Slash::Escaped(rest) => rest.to_owned(),
-            ops::Slash::Text => typed.clone(),
+            ops::Slash::Escaped(rest) if ops::slash_escapes(c) => rest.to_owned(),
+            ops::Slash::Escaped(_) | ops::Slash::Text => typed.clone(),
         };
         let chat = c.current.get_untracked();
         let chat_for_draft = chat.clone();
@@ -661,7 +684,10 @@ fn MessageField(thread: bool) -> impl IntoView {
     view! {
         <div class=if thread { "composer-wrap in-thread" } else { "composer-wrap" }>
             <div class="composer">
-                {move || offers.get().into_iter().map(|o| view! { <OfferBar offer=o insert=Callback::new(insert_offer)/> }).collect_view()}
+                // Each by itself, made anew with its text: no press on one is another's.
+                <For each=move || offers.get() key=|o| (o.plugin_id.clone(), o.install, o.chat.clone(), o.thread, o.text.clone()) let:o>
+                    <OfferBar offer=o still=offers_still insert=Callback::new(insert_offer)/>
+                </For>
                 {move || reply.get().map(|r| view! { <ReplyBar target=r/> })}
                 <Show when=move || !files().is_empty()>
                     <div class="pending-files">
@@ -823,7 +849,7 @@ fn MessageField(thread: bool) -> impl IntoView {
 /// Text a plugin offers for the field above it, as plain text with its line breaks: "Insert" puts
 /// it after what the field has, "Hide" lets it go. Never sent by itself.
 #[component]
-fn OfferBar(offer: ops::Offer, insert: Callback<ops::Offer>) -> impl IntoView {
+fn OfferBar(offer: ops::Offer, still: RwSignal<bool>, insert: Callback<ops::Offer>) -> impl IntoView {
     let c = ctx();
     let hide = offer.clone();
     let head = tr().plugin_offers(&offer.plugin);
@@ -839,11 +865,10 @@ fn OfferBar(offer: ops::Offer, insert: Callback<ops::Offer>) -> impl IntoView {
     view! {
         <div class="plugin-offer">
             <div class="plugin-offer-head">
-                {super::plugins::plugin_icon(icon.as_ref(), 16)}
-                <span class="plugin-offer-from">{head}</span>
+                <span class="plugin-offer-from">{super::plugins::plugin_icon(icon.as_ref(), 16)}<span>{head}</span></span>
                 <span class="plugin-offer-size">{size}</span>
                 // Pressing them keeps the caret in the field.
-                <button class="btn small" on:mousedown=|e: ev::MouseEvent| e.prevent_default()
+                <button class="btn small" disabled=still on:mousedown=|e: ev::MouseEvent| e.prevent_default()
                     on:click=move |_| insert.run(offer.clone())>{tr().offer_insert}</button>
                 <button class="btn small" on:mousedown=|e: ev::MouseEvent| e.prevent_default()
                     on:click=move |_| ops::drop_offer(c, &hide)>{tr().offer_hide}</button>

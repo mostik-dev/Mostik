@@ -4,8 +4,11 @@
 //! one request at a time, a pause after each, a budget for a minute, an hour and a day (the last
 //! two kept on disk, so a restart gives none back), and none at all for a while once Telemost says
 //! there are too many or keeps failing. A request refused here was not made.
+//!
+//! One plugin does not take all of it from the others: while there are others that may make requests,
+//! a quarter of each budget is theirs.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
@@ -89,6 +92,55 @@ impl Kept {
     }
 }
 
+/// Whose request it is: the plugin, and whether others may make requests, and send, now. And whether the
+/// request sends a message: there are fewer of those.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Asker {
+    pub(super) id: String,
+    pub(super) others_read: bool,
+    pub(super) others_send: bool,
+    pub(super) message: bool,
+}
+
+/// What one plugin may take of `all` while there are others.
+const fn share(all: u32) -> u32 {
+    all - all / 4
+}
+
+/// What one plugin took, since Mostik was started: of the minute, the hour and the day.
+#[derive(Debug, Default)]
+struct Own {
+    minute: VecDeque<Instant>,
+    hour: u64,
+    in_hour: u32,
+    sent_hour: u32,
+    day: u64,
+    in_day: u32,
+    sent_day: u32,
+}
+
+impl Own {
+    /// As [`Kept::roll`], of the same hour and day.
+    fn roll(&mut self, now: Instant, hour: u64, day: u64) {
+        if hour > self.hour {
+            (self.in_hour, self.sent_hour) = (0, 0);
+        }
+        if day > self.day {
+            (self.in_day, self.sent_day) = (0, 0);
+        }
+        (self.hour, self.day) = (hour, day);
+        last_minute(&mut self.minute, now);
+    }
+}
+
+/// Only the times of the last minute stay in `times`.
+fn last_minute(times: &mut VecDeque<Instant>, now: Instant) {
+    let old = |t: &Instant| now.saturating_duration_since(*t) >= Duration::from_secs(60);
+    while times.front().is_some_and(old) {
+        times.pop_front();
+    }
+}
+
 /// How a request ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ended {
@@ -108,6 +160,8 @@ struct State {
     /// The requests of the last minute, and the messages among them.
     minute: VecDeque<Instant>,
     sent: VecDeque<Instant>,
+    /// What each plugin took of them.
+    own: BTreeMap<String, Own>,
     /// Not before then.
     next: Option<Instant>,
     /// Closed until then.
@@ -142,36 +196,50 @@ impl State {
         (!left.is_zero()).then_some(left)
     }
 
-    /// Takes one request from the budgets: how long to wait before making it, or how long it is
-    /// until one may be made. `patience` is the longest wait taken.
-    fn take(&mut self, now: Instant, wall_ms: u64, patience: Duration, message: bool) -> Result<Duration, Duration> {
+    /// Takes one request of `asker` from the budgets: how long to wait before making it, or how long it
+    /// is until one may be made. `patience` is the longest wait taken.
+    fn take(&mut self, asker: &Asker, now: Instant, wall_ms: u64, patience: Duration) -> Result<Duration, Duration> {
+        let message = asker.message;
         if let Some(left) = self.closed_for(now) {
             return Err(left);
         }
         self.closed = None;
         self.kept.closed_until_ms = 0;
         self.kept.roll(wall_ms);
+        last_minute(&mut self.minute, now);
+        last_minute(&mut self.sent, now);
+        let own = self.own.entry(asker.id.clone()).or_default();
+        own.roll(now, self.kept.hour, self.kept.day);
         let limit = self.kept.limit;
-        if self.kept.in_day >= limit.per_day() {
-            return Err(Duration::from_millis(DAY_MS - wall_ms % DAY_MS));
+        let next_day = Duration::from_millis(DAY_MS - wall_ms % DAY_MS);
+        let next_hour = Duration::from_millis(HOUR_MS - wall_ms % HOUR_MS);
+        // The most it may take of a budget, as there are others that need the rest or not.
+        let of = |all: u32, others: bool| if others { share(all) } else { all };
+        let (read, send) = (asker.others_read, asker.others_send);
+        let day = limit.per_day();
+        if self.kept.in_day >= day || own.in_day >= of(day, read) {
+            return Err(next_day);
         }
-        if self.kept.in_hour >= limit.per_hour() {
-            return Err(Duration::from_millis(HOUR_MS - wall_ms % HOUR_MS));
+        let hour = limit.per_hour();
+        if self.kept.in_hour >= hour || own.in_hour >= of(hour, read) {
+            return Err(next_hour);
         }
-        while self
-            .minute
-            .front()
-            .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(60))
-        {
-            self.minute.pop_front();
-        }
-        if self.minute.len() >= limit.per_minute()
-            && let Some(first) = self.minute.front()
-        {
-            return Err((*first + Duration::from_secs(60)).saturating_duration_since(now));
-        }
+        let in_minute = |times: &VecDeque<Instant>, most: usize| match times.front() {
+            Some(first) if times.len() >= most => {
+                Err((*first + Duration::from_secs(60)).saturating_duration_since(now))
+            }
+            _ => Ok(()),
+        };
+        in_minute(&self.minute, limit.per_minute())?;
+        in_minute(&own.minute, of(limit.per_minute() as u32, read) as usize)?;
         if message {
-            self.room_to_send(now, wall_ms)?;
+            if self.kept.sent_day >= SENDS_PER_DAY || own.sent_day >= of(SENDS_PER_DAY, send) {
+                return Err(next_day);
+            }
+            if self.kept.sent_hour >= SENDS_PER_HOUR || own.sent_hour >= of(SENDS_PER_HOUR, send) {
+                return Err(next_hour);
+            }
+            in_minute(&self.sent, SENDS_PER_MINUTE)?;
         }
         let wait = self
             .next
@@ -181,37 +249,20 @@ impl State {
             return Err(wait);
         }
         self.minute.push_back(now + wait);
+        own.minute.push_back(now + wait);
         self.next = Some(now + wait + GAP);
         self.kept.in_hour += 1;
         self.kept.in_day += 1;
+        own.in_hour += 1;
+        own.in_day += 1;
         if message {
             self.sent.push_back(now + wait);
             self.kept.sent_hour += 1;
             self.kept.sent_day += 1;
+            own.sent_hour += 1;
+            own.sent_day += 1;
         }
         Ok(wait)
-    }
-
-    /// Whether one more message may be sent, or how long it is until one may.
-    fn room_to_send(&mut self, now: Instant, wall_ms: u64) -> Result<(), Duration> {
-        if self.kept.sent_day >= SENDS_PER_DAY {
-            return Err(Duration::from_millis(DAY_MS - wall_ms % DAY_MS));
-        }
-        if self.kept.sent_hour >= SENDS_PER_HOUR {
-            return Err(Duration::from_millis(HOUR_MS - wall_ms % HOUR_MS));
-        }
-        let minute = Duration::from_secs(60);
-        while self
-            .sent
-            .front()
-            .is_some_and(|t| now.saturating_duration_since(*t) >= minute)
-        {
-            self.sent.pop_front();
-        }
-        match self.sent.front() {
-            Some(first) if self.sent.len() >= SENDS_PER_MINUTE => Err((*first + minute).saturating_duration_since(now)),
-            _ => Ok(()),
-        }
     }
 
     /// Whether the gate closed.
@@ -286,34 +337,11 @@ impl Gate {
     pub(super) async fn pass<T>(
         &self,
         dir: &Path,
+        asker: Asker,
         patience: Duration,
         throttled: impl Fn() -> Option<Duration>,
         goes_on: impl Fn() -> bool,
         request: impl Future<Output = (Ended, T)>,
-    ) -> Result<T, Refused> {
-        self.pass_as(dir, patience, throttled, goes_on, request, false).await
-    }
-
-    /// [`Self::pass`] for a request that sends a message: there are fewer of those.
-    pub(super) async fn pass_message<T>(
-        &self,
-        dir: &Path,
-        patience: Duration,
-        throttled: impl Fn() -> Option<Duration>,
-        goes_on: impl Fn() -> bool,
-        request: impl Future<Output = (Ended, T)>,
-    ) -> Result<T, Refused> {
-        self.pass_as(dir, patience, throttled, goes_on, request, true).await
-    }
-
-    async fn pass_as<T>(
-        &self,
-        dir: &Path,
-        patience: Duration,
-        throttled: impl Fn() -> Option<Duration>,
-        goes_on: impl Fn() -> bool,
-        request: impl Future<Output = (Ended, T)>,
-        message: bool,
     ) -> Result<T, Refused> {
         let asked = Instant::now();
         let over = async {
@@ -334,7 +362,7 @@ impl Gate {
             state.ready(dir, now, wall_ms);
             let closed = throttled().map(|left| state.close(now, wall_ms, left)).is_some();
             let left = patience.saturating_sub(asked.elapsed());
-            let taken = state.take(now, wall_ms, left, message);
+            let taken = state.take(&asker, now, wall_ms, left);
             // The close too: a restart gives nothing back.
             if taken.is_ok() || closed {
                 write(dir, &state.kept);
@@ -441,6 +469,14 @@ mod tests {
         (start + Duration::from_secs(s), 1_800_000_000_000 + s * 1000)
     }
 
+    /// A plugin alone.
+    fn of(id: &str) -> Asker {
+        Asker {
+            id: id.into(),
+            ..Asker::default()
+        }
+    }
+
     fn dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("mostik-gate-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -453,20 +489,20 @@ mod tests {
         let start = Instant::now();
         let mut state = State::default();
         let (now, wall) = at(start, 0);
-        assert_eq!(state.take(now, wall, LONG, false), Ok(Duration::ZERO));
-        assert_eq!(state.take(now, wall, LONG, false), Ok(GAP));
+        assert_eq!(state.take(&of("a"), now, wall, LONG), Ok(Duration::ZERO));
+        assert_eq!(state.take(&of("a"), now, wall, LONG), Ok(GAP));
         // No longer than one is ready to wait, and what is refused takes nothing.
         let before = state.kept;
-        assert_eq!(state.take(now, wall, GAP, false), Err(GAP * 2));
+        assert_eq!(state.take(&of("a"), now, wall, GAP), Err(GAP * 2));
         assert_eq!(state.kept, before);
         for i in 2..NORMAL.per_minute() {
             let (now, wall) = at(start, i as u64);
-            assert!(state.take(now, wall, LONG, false).is_ok(), "{i}");
+            assert!(state.take(&of("a"), now, wall, LONG).is_ok(), "{i}");
         }
         let (now, wall) = at(start, 30);
-        assert_eq!(state.take(now, wall, LONG, false), Err(Duration::from_secs(30)));
+        assert_eq!(state.take(&of("a"), now, wall, LONG), Err(Duration::from_secs(30)));
         let (now, wall) = at(start, 60);
-        assert!(state.take(now, wall, LONG, false).is_ok());
+        assert!(state.take(&of("a"), now, wall, LONG).is_ok());
     }
 
     #[test]
@@ -479,17 +515,64 @@ mod tests {
             // One request in 10 s: an hour lets only its budget through.
             for s in (0..3600).step_by(10) {
                 let (now, wall) = at(start, s);
-                made += u32::from(state.take(now, wall, LONG, false).is_ok());
+                made += u32::from(state.take(&of("a"), now, wall, LONG).is_ok());
             }
             // The start is inside an hour: two parts of hours at most.
             assert!((limit.per_hour()..=2 * limit.per_hour()).contains(&made), "{made}");
             state.kept.in_day = limit.per_day();
             let (now, wall) = at(start, 7200);
-            let left = state.take(now, wall, LONG, false).unwrap_err();
+            let left = state.take(&of("a"), now, wall, LONG).unwrap_err();
             assert!(left <= Duration::from_secs(24 * 3600) && left > LONG, "{left:?}");
             let (now, wall) = at(start, 7200 + 24 * 3600);
-            assert!(state.take(now, wall, LONG, false).is_ok());
+            assert!(state.take(&of("a"), now, wall, LONG).is_ok());
         }
+    }
+
+    #[test]
+    fn one_plugin_leaves_a_part_of_each_budget_to_the_others() {
+        let among = |id: &str| Asker {
+            others_read: true,
+            others_send: true,
+            ..of(id)
+        };
+        let sends = |asker: Asker| Asker { message: true, ..asker };
+        let start = Instant::now();
+        // The minute.
+        let mut state = State::default();
+        let (now, wall) = at(start, 0);
+        let its = share(NORMAL.per_minute() as u32);
+        for _ in 0..its {
+            assert!(state.take(&among("a"), now, wall, LONG).is_ok());
+        }
+        assert!(state.take(&among("a"), now, wall, LONG).is_err());
+        for _ in its..NORMAL.per_minute() as u32 {
+            assert!(state.take(&among("b"), now, wall, LONG).is_ok());
+        }
+        assert!(state.take(&among("b"), now, wall, LONG).is_err());
+        // The hour and the day, of messages too.
+        let mut state = State::default();
+        let made = |state: &mut State, id: &str, from: u64, message: bool| {
+            let times = (from..from + 3600).step_by(6).map(|s| at(start, s));
+            let asker = if message { sends(among(id)) } else { among(id) };
+            times
+                .filter(|(now, wall)| state.take(&asker, *now, *wall, LONG).is_ok())
+                .count() as u32
+        };
+        // From the start of an hour.
+        let first = 3600 - at(start, 0).1 / 1000 % 3600;
+        assert_eq!(made(&mut state, "a", first, false), share(NORMAL.per_hour()));
+        let (now, wall) = at(start, first + 3599);
+        assert!(state.take(&among("b"), now, wall, LONG).is_ok());
+        assert_eq!(made(&mut state, "a", first + 3600, true), share(SENDS_PER_HOUR));
+        // Alone it may have all of it.
+        let (now, wall) = at(start, first + 7199);
+        assert!(state.take(&sends(of("a")), now, wall, LONG).is_ok());
+        let mut state = State::default();
+        let day: u32 = (0..24).map(|h| made(&mut state, "a", first + h * 3600, false)).sum();
+        assert!(
+            day <= 2 * share(NORMAL.per_day()) && state.own["a"].in_day <= share(NORMAL.per_day()),
+            "{day}"
+        );
     }
 
     #[test]
@@ -515,22 +598,22 @@ mod tests {
         let (now, wall) = at(start, 0);
         let mut state = State::default();
         assert!(state.ended(now, wall, Ended::TooMany(None)));
-        assert_eq!(state.take(now, wall, LONG, false), Err(CLOSED_FOR_MANY));
+        assert_eq!(state.take(&of("a"), now, wall, LONG), Err(CLOSED_FOR_MANY));
         // Longer each time, also with an answer of another kind between, and as long as Telemost says.
         state.ended(now, wall, Ended::Answered);
         state.ended(now, wall, Ended::TooMany(None));
-        assert_eq!(state.take(now, wall, LONG, false), Err(CLOSED_FOR_MANY * 2));
+        assert_eq!(state.take(&of("a"), now, wall, LONG), Err(CLOSED_FOR_MANY * 2));
         state.ended(now, wall, Ended::TooMany(Some(LONG * 2)));
-        assert_eq!(state.take(now, wall, LONG, false), Err(LONG * 2));
+        assert_eq!(state.take(&of("a"), now, wall, LONG), Err(LONG * 2));
         for _ in 0..20 {
             state.ended(now, wall, Ended::TooMany(None));
         }
         let (later, wall) = at(start, 7200);
-        assert!(state.take(later, wall, LONG, false).is_ok());
+        assert!(state.take(&of("a"), later, wall, LONG).is_ok());
         // Long after, it starts over.
         let (late, wall) = at(start, 7200 + MANY_TIME.as_secs());
         state.ended(late, wall, Ended::TooMany(None));
-        assert_eq!(state.take(late, wall, LONG, false), Err(CLOSED_FOR_MANY));
+        assert_eq!(state.take(&of("a"), late, wall, LONG), Err(CLOSED_FOR_MANY));
     }
 
     #[test]
@@ -541,12 +624,12 @@ mod tests {
         for _ in 1..FAILURES_IN_ROW {
             assert!(!state.ended(now, wall, Ended::Failed));
         }
-        assert!(state.take(now, wall, LONG, false).is_ok());
+        assert!(state.take(&of("a"), now, wall, LONG).is_ok());
         state.ended(now, wall, Ended::Answered);
         for _ in 0..FAILURES_IN_ROW {
             state.ended(now, wall, Ended::Failed);
         }
-        assert_eq!(state.take(now, wall, LONG, false), Err(CLOSED_FOR_FAILURES));
+        assert_eq!(state.take(&of("a"), now, wall, LONG), Err(CLOSED_FOR_FAILURES));
     }
 
     #[tokio::test]
@@ -554,7 +637,9 @@ mod tests {
         let dir = dir("restart");
         let gate = Gate::default();
         let (open, on) = (|| None, || true);
-        let made = gate.pass(&dir, LONG, open, on, async { (Ended::Answered, 5) }).await;
+        let made = gate
+            .pass(&dir, of("a"), LONG, open, on, async { (Ended::Answered, 5) })
+            .await;
         assert_eq!(made, Ok(5));
         gate.set_limit(&dir, RequestsLimit::High);
         let next = Gate::default();
@@ -563,13 +648,13 @@ mod tests {
         for _ in 0..FAILURES_IN_ROW {
             let gone = tokio::time::timeout(
                 Duration::from_millis(1500),
-                next.pass(&dir, LONG, open, on, std::future::pending::<(Ended, ())>()),
+                next.pass(&dir, of("a"), LONG, open, on, std::future::pending::<(Ended, ())>()),
             );
             assert!(gone.await.is_err());
         }
         assert!(next.info(&dir).closed_until_ms.is_some());
         assert!(
-            next.pass(&dir, LONG, open, on, async { (Ended::Answered, ()) })
+            next.pass(&dir, of("a"), LONG, open, on, async { (Ended::Answered, ()) })
                 .await
                 .is_err()
         );
@@ -587,13 +672,20 @@ mod tests {
             made.store(true, Ordering::Relaxed);
             (Ended::Answered, ())
         };
-        let gone = gate.pass(&dir, LONG, || None, || false, request()).await;
+        let gone = gate.pass(&dir, of("a"), LONG, || None, || false, request()).await;
         assert_eq!((gone, gate.info(&dir).hour), (Err(Refused::Over), 0));
         // It waits for its turn no longer either.
         let wanted = AtomicBool::new(true);
         let turn = gate.turn.lock().await;
         let (gone, ()) = tokio::join!(
-            gate.pass(&dir, LONG, || None, || wanted.load(Ordering::Relaxed), request()),
+            gate.pass(
+                &dir,
+                of("a"),
+                LONG,
+                || None,
+                || wanted.load(Ordering::Relaxed),
+                request()
+            ),
             async {
                 tokio::time::sleep(LOOK).await;
                 wanted.store(false, Ordering::Relaxed);
@@ -610,11 +702,11 @@ mod tests {
         let dir = dir("told");
         let gate = Gate::default();
         let made = gate
-            .pass(&dir, LONG, || None, || true, async { (Ended::Answered, ()) })
+            .pass(&dir, of("a"), LONG, || None, || true, async { (Ended::Answered, ()) })
             .await;
         assert_eq!(made, Ok(()));
         let (next, ()) = tokio::join!(
-            gate.pass(&dir, LONG, || None, || true, async { (Ended::Answered, ()) }),
+            gate.pass(&dir, of("a"), LONG, || None, || true, async { (Ended::Answered, ()) }),
             async {
                 tokio::time::sleep(GAP / 4).await;
                 gate.hold(&dir, LONG);
@@ -638,7 +730,7 @@ mod tests {
         let gate = Gate::default();
         let wait = || Some(LONG);
         let made = gate
-            .pass(&dir, LONG, wait, || true, async { (Ended::Answered, ()) })
+            .pass(&dir, of("a"), LONG, wait, || true, async { (Ended::Answered, ()) })
             .await;
         assert_eq!(made, Err(Refused::Wait(LONG)));
         assert_eq!(gate.info(&dir).hour, 0);

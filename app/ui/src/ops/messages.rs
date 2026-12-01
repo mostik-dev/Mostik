@@ -148,9 +148,9 @@ fn keep_unsent(c: Ctx, chat: &ChatId, thread: Option<Timestamp>, sent: &str, rep
             .with(|who| mostik_core::markup::ids_to_names(rest, who))
     });
     // The rest goes as a text too: a `/` it starts with would make it a plugin's command.
-    let rest = match rest.trim_start().strip_prefix('/') {
-        Some(after) => format!("//{after}"),
-        None => rest,
+    let rest = match super::plugins::slash_escapes(c) {
+        true => super::plugins::escaped(&rest),
+        false => rest,
     };
     c.picked.update(|p| {
         for (name, id) in named {

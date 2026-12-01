@@ -15,7 +15,8 @@ when you install it and at start, with nothing to ask for and no effect):
 A command of a plugin that is off is not sent as text either, nor is any `/word` while the list of
 plugins does not read. Only a word a command may be named by counts (lowercase Latin letters,
 digits and `-`): a path such as `/etc/hosts`, `/Привет` or `// a comment` goes as it is. To send a
-`/word` that could be a command as text, start it with `//`: `//hello` goes as `/hello`.
+`/word` that could be a command as text, start it with `//`: `//hello` goes as `/hello`. Where no plugin is
+installed every text goes as it is written.
 
 It answers with **effects**, and Mostik carries them out:
 
@@ -68,12 +69,16 @@ speaks no MCP and opens no connection.
    it gives itself) and the programs that started it, and says how many chats it reads and writes in, and
    whether it writes without asking; which ones they are unfolds. The dialog's buttons come alive a moment after it shows,
    after what was over it goes and after the window comes back to the front; neither Enter, Esc nor a click
-   beside it answers. One question at a time; it waits 10 minutes, and no longer than its agent is connected.
+   beside it answers, and what you were typing does not go on in the field under it. One question at a time; it waits 10 minutes, and no longer than its agent is connected.
 
 What is let in is one connection, to one plugin under its approval, until the agent disconnects, you
 sign out, turn the plugin off or end the access on its page, and for 8 hours at most. After a refusal
 no agent may ask for that plugin again for 5 minutes, twice as long each time (the page has a button to
-allow it sooner); agents put at most 5 questions in 10 minutes. The dialog is Mostik's page, which has your
+allow it sooner); agents put at most 8 questions in 10 minutes, those of one program 5. Where all 32 places for
+connections are taken, one let in to nothing and idle gives way, of a program that has more of them than the new
+one's. Before it is let in an agent sees the
+lists of tools and prompts of all plugins with their texts, nothing of chats: what one plugin says there is read
+by an agent let in to another, so turn on only plugins you trust with that. The dialog is Mostik's page, which has your
 session as it is; what a plugin may read and where it may write is still given in windows of the system only.
 
 A plugin that reads chats gives their texts to the agent, and so to those who run its model. People in
@@ -133,9 +138,10 @@ the agent.
   agent learns what became of it, and it does not go twice. When Telemost did not answer, or answered
   with trouble of its own, nobody knows whether it went; the agent is told so, and the same text is not sent
   again for 8 hours. A restart of Mostik forgets both.
-- At most 5 a minute, 30 an hour and 100 a day of all plugins together (a restart gives none back), 15 an
-  hour to one chat and 3 seconds apart. You are asked about 10 in 10 minutes at most and 3 at once; after
-  three refusals one after another, about none for 5 minutes.
+- At most 5 a minute, 30 an hour and 100 a day of all plugins together (a restart gives none back), 20 an
+  hour to one chat and 3 seconds apart. Of one plugin, 15 an hour to one chat, and while others may send, three
+  quarters of the hour and the day. You are asked about 15 in 10 minutes at most and 5 at once, 10 and 3 of one
+  plugin; after three refusals of a plugin one after another, about none of it for 5 minutes.
 - The right it was taken under, the plugin's approval, the tool's switch, the agent's access and the session
   are checked again right before it goes: a right given later does not carry it.
 
@@ -146,7 +152,8 @@ A tool may offer a draft instead: for that the plugin needs only access to the c
 A tool may wait for new messages, so an agent acts when something is written: it calls the tool again and
 again, each time with the cursor of the last answer. Mostik waits, up to 45 seconds a call, with the
 messages it gets anyway: no requests, and other calls of the agent go on (an agent waits once at a time).
-It keeps the last messages (60 of a chat, 400 in all) of chats a plugin may read, since it may, in memory.
+It keeps the last messages (60 of a chat, 400 in all, the chat with the most giving way) of chats some plugin
+may read, in memory. A cursor tells a time, not how many messages came, which are of other plugins' chats too.
 Each one given counts against the limit of its chat. The user's own messages, and so those agents wrote in
 their name, are not among them. Where some may be missing (Mostik was not connected, restarted, or there
 were too many), the answer says so. Two agents of different people may still answer each other: limit
@@ -172,8 +179,13 @@ where it was downloaded to) cannot be connected: the page says to move it to App
   and filling memory cost a unit of fuel per 8 bytes, and growing memory past 32 MB answers -1.
   A module may declare at most 50 000 functions, 10 000 globals, 10 000 exports, 100 000 data
   segments, 50 000 locals in a function, one table and one memory; its start function gets 20
-  million units of fuel. Two plugin calls run at a time at most, and one more for an AI agent; a
+  million units of fuel. Two plugin calls run at a time at most, and two more for AI agents; a
   plugin called again while it runs is refused, an agent's call waits for its turn.
+- **Apart from each other.** A plugin has its own storage, settings, chats, chat IDs and cache, and cannot call
+  another, read what is its or answer for it. Commands, tools, prompts and names are never two plugins', also
+  when one of them is off. Where a limit is of all plugins, one leaves room to the others: of the requests and
+  messages an hour and a day three quarters at most while others may make them, of the places for agents one, and
+  pauses after your refusals are its own. What is left of such a limit is all a plugin can tell of the others.
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you. In every such dialog
   (install, turn on, allow chats, remove) the answer that gives nothing comes first and is the
@@ -218,8 +230,8 @@ where it was downloaded to) cannot be connected: the page says to move it to App
   0.7 seconds apart, 20 a minute, and by your choice in Preferences 60, 120 or 200 an hour and 300, 600
   or 1000 a day (the counts are kept on disk, so a restart gives none back). When Telemost answers that
   there are too many, to a plugin or to Mostik itself, plugins make none for a minute or as long as it
-  says, longer each time. The same page or search asked again within a minute costs no request while
-  nothing changed there. A request whose call was given up, or whose access was ended, while it waited
+  says, longer each time. The same page or search a plugin asks for again within a minute costs no request
+  while nothing changed there. A request whose call was given up, or whose access was ended, while it waited
   is not made. What you do in the window is not limited.
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat (access given to
   more than five at once is one line), the outcome, notices and writes to its storage included. Never the text of a message, nor anything
@@ -290,7 +302,7 @@ or of those the search and the filters show; dashed when some of them have the r
 - *A section* you made may be given as such: its chats, named in the window. A chat that comes to it later
   has no access until you allow it: when you move one there in this Mostik, a window asks at once; what came
   otherwise (a section is kept by Telemost and may change from anywhere you are signed in) waits on the
-  plugin's page. One that leaves the section has access no more, also when it comes back; one you take away
+  plugin's page. One that leaves the section has access no more, also when it comes back (as Mostik sees it: not what left and came back while it was closed); one you take away
   is left out of it. Of
   other sections (Channels, Direct messages) you give the chats in them now. A starred chat is still of the
   section it was put in.
@@ -443,7 +455,8 @@ address of a message of a granted group chat. `Err(message)` is an error the age
 
 A search of three or more chats of one organization is one request that covers the newest messages
 found in the whole organization, so it is always marked `partial`; one or two chats are searched by
-themselves. Chats not searched (no request left for them, say) are in `failed`: tell the agent, or it
+themselves. (By what such a search leaves out, one who knows the chats can tell that the words are said a hundred
+times or more since in others of the organization, not in which.) Chats not searched (no request left for them, say) are in `failed`: tell the agent, or it
 takes "not found" for "was not said".
 
 A tool with `writes: Some(Writes::Message)` (and the permission `send_messages`) or `Some(Writes::Draft)` (and

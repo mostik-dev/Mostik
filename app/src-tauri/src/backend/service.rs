@@ -328,6 +328,16 @@ fn marked_chats(v: &Value) -> Vec<(String, Vec<u64>, bool)> {
         .collect()
 }
 
+/// The organizations of `chat` in a `get_chats_info` answer, when it has the chat and tells them.
+fn organizations_in(v: &Value, chat: &str) -> Option<Vec<u64>> {
+    let chats = v.pointer("/data/chats")?.as_array()?;
+    let of = chats
+        .iter()
+        .find(|c| c.get("chat_id").and_then(Value::as_str) == Some(chat))?;
+    of.get("organization_ids")?.as_array()?;
+    Some(u64_list(of.get("organization_ids")))
+}
+
 /// Whether a `get_chats_info` chat gives the user the `change` right: they are its admin.
 fn may_change(c: &Value) -> bool {
     c.get("rights")
@@ -776,6 +786,13 @@ fn not_member(v: &Value) -> bool {
         .any(|m| m.contains("not in chat members"))
 }
 
+/// Whether a history answer is one with an error: it says nothing of the chat.
+fn failed(v: &Value) -> bool {
+    v.get("ErrorInfos")
+        .and_then(Value::as_array)
+        .is_some_and(|e| !e.is_empty())
+}
+
 /// Drops a service chat the user is no longer in: its set and its alias mark go, and the alias is
 /// looked up again at once, so the client joins the chat anew instead of keeping an empty set.
 fn forget(app: &AppHandle, chat: &str) {
@@ -835,12 +852,28 @@ async fn refresh(app: &AppHandle, live: &Arc<Live>, chat: &str, mut orgs: Vec<u6
             last_ts = c.get("LastTsMcs").and_then(Value::as_u64).unwrap_or(0);
             last_edit_ts = c.get("LastEditTsMcs").and_then(Value::as_u64).unwrap_or(0);
             last_seq = c.get("LastSeqNo").and_then(Value::as_u64).unwrap_or(0);
-            let o = u64_list(c.pointer("/ChatInfo/OrganizationIds"));
+            if failed(&body) {
+                return Err("Telemost did not return the service chat".to_owned());
+            }
+            let mut o = u64_list(c.pointer("/ChatInfo/OrganizationIds"));
+            let mut told = c.get("ChatInfo").is_some_and(Value::is_object);
             // The alias is global in Telemost and its preview may lack the organizations: only a
             // member sees them. A chat found for an organization it does not belong to is a
             // look-alike: the client leaves it and never uses it.
-            let expected = with_disk(app, |d| d.expected.get(chat).copied());
+            let (expected, known) = with_disk(app, |d| {
+                let known = d.sets.iter().any(|s| s.set.chat_id.0 == chat);
+                (d.expected.get(chat).copied(), known)
+            });
+            // Not used before that is known: asked for where the history does not tell.
+            if expected.is_some() && !known && !told {
+                let mut web = live.web.clone_light();
+                let info = web.rpc("get_chats_info", json!({ "chat_ids": [chat] })).await;
+                let orgs = info.map_err(|e| e.to_string()).map(|v| organizations_in(&v, chat))?;
+                o = orgs.ok_or("Telemost did not say whose the service chat is")?;
+                told = true;
+            }
             if let Some(org) = expected
+                && told
                 && !o.contains(&org)
             {
                 distrust(app, live, chat).await;
@@ -1369,6 +1402,16 @@ mod tests {
             "Status": 2});
         assert!(not_member(&left));
         assert!(!not_member(&json!({"Chats": [{"ChatId": "0/0/a", "Messages": []}]})));
+        let info = json!({"data": {"chats": [{"chat_id": "0/0/b"}, {"chat_id": "0/0/a", "organization_ids": [7]}]}});
+        assert_eq!(organizations_in(&info, "0/0/a"), Some(vec![7]));
+        // Not told, or no such chat: not the same as none.
+        assert_eq!(organizations_in(&info, "0/0/b"), None);
+        assert_eq!(organizations_in(&info, "0/0/c"), None);
+        // Nor does such an answer, or one with another error, say anything of the chat.
+        assert!(failed(&left) && failed(&json!({"ErrorInfos": [{"Message": "busy"}]})));
+        assert!(!failed(
+            &json!({"Chats": [{"ChatId": "0/0/a", "Messages": []}], "ErrorInfos": []})
+        ));
     }
 
     #[test]

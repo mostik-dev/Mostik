@@ -13,12 +13,12 @@ use crate::i18n::tr;
 use crate::modal::Modal;
 use crate::{ops, time};
 
-use super::avatar::place_title;
+use super::avatar::{Mark, display_title, kind_icon};
 use super::scoped_window_listener;
 use super::state::{Ctx, Phase, ctx};
 
 /// How long the buttons do nothing after a dialog of an agent shows.
-const STILL: Duration = Duration::from_millis(900);
+pub(super) const STILL: Duration = Duration::from_millis(900);
 /// How much of the message a thread is under shows.
 const PARENT_SHOWN: usize = 160;
 
@@ -95,9 +95,22 @@ pub(super) fn OutgoingDialog(message: Outgoing) -> impl IntoView {
         }
     };
     let (send, take, drop) = (answer.clone(), answer.clone(), answer);
-    let place = c.snap.with_untracked(|s| {
-        let title = s.chat(&message.chat_id).map(|ch| place_title(s, ch));
-        title.unwrap_or_else(|| message.title.clone())
+    // What tells chats of one name apart: the kind, and the organization where there are several.
+    let (mark, place, org) = c.snap.with_untracked(|s| {
+        let Some(ch) = s.chat(&message.chat_id) else {
+            return (None, message.title.clone(), None);
+        };
+        let mark = Mark {
+            kind: ch.kind.clone(),
+            emoji: None,
+        };
+        let of = |id: &u64| s.organizations.iter().find(|o| o.id == *id).map(|o| o.name.clone());
+        let org = ch
+            .organizations
+            .first()
+            .filter(|_| s.organizations.len() > 1)
+            .and_then(of);
+        (Some(mark), display_title(s, ch), org)
     });
     let parent = message.thread.map(|at| {
         let text = c.snap.with_untracked(|s| parent_of(s, &message));
@@ -109,7 +122,8 @@ pub(super) fn OutgoingDialog(message: Outgoing) -> impl IntoView {
     let seen = RwSignal::new(false);
     let text = NodeRef::<leptos::html::Div>::new();
     let look = move || {
-        if let Some(el) = text.get_untracked() {
+        // The frame may come after the dialog is gone.
+        if let Some(el) = text.try_get_untracked().flatten() {
             let end = el.scroll_top() + el.client_height() >= el.scroll_height() - 4;
             if end {
                 seen.set(true);
@@ -124,10 +138,14 @@ pub(super) fn OutgoingDialog(message: Outgoing) -> impl IntoView {
     // In a larger window all of it may be in sight.
     scoped_window_listener(ev::resize, move |_| look());
     view! {
-        <Modal class="outgoing-modal" backdrop_class="ring-backdrop" alert=tr().outgoing_title>
+        <Modal class="outgoing-modal" backdrop_class="ring-backdrop" holds=true alert=tr().outgoing_title>
             <header><h2>{tr().outgoing_title}</h2></header>
             <p class="outgoing-from">{tr().outgoing_from(&message.client, &message.plugin)}</p>
-            <div class="outgoing-place">{bridge::cleaned(&place, false, 80)}</div>
+            <div class="outgoing-place">
+                {mark.map(|m| kind_icon(&m, 15))}
+                <span>{bridge::cleaned(&place, false, 80)}</span>
+                {org.map(|name| view! { <small>{bridge::cleaned(&name, false, 60)}</small> })}
+            </div>
             {parent.map(|text| view! {
                 <div class="outgoing-thread">{tr().outgoing_thread}<blockquote class="quote">{text}</blockquote></div>
             })}

@@ -96,8 +96,10 @@ const ALL_OFF: &str = "*";
 /// The largest signature file read next to a module.
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 
-/// How many plugin runs may go at once, of all plugins together; one more for an AI agent.
+/// How many plugin runs may go at once, of all plugins together, and how many more for AI agents: of
+/// one plugin one at a time (see [`State::agent_turns`]).
 const MAX_RUNNING: usize = 2;
+const MAX_AGENT_RUNNING: usize = 2;
 /// How often one plugin may run, and open links.
 const RUNS_PER_MINUTE: usize = 20;
 const LINKS_PER_MINUTE: usize = 3;
@@ -215,6 +217,10 @@ struct Record {
     /// agents are told says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tools_sha: Option<String>,
+    /// The names of its tools and prompts, as agents see them: no other plugin takes them while this one is
+    /// installed, on or off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    agent_names: Vec<String>,
     /// The plugin's picture, as its manifest has it: shown while the module is not loaded too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
@@ -380,6 +386,7 @@ impl Inner {
         !agent.cancelled.load(Ordering::Relaxed)
             && self.tool_epoch(id, &agent.tool) == agent.epoch
             && agent.told.iter().all(|n| self.granted_now(id, install, *n))
+            && agent.read.iter().all(|chat| self.reads_now(id, install, chat))
             && self
                 .current(id, install)
                 .is_some_and(|e| tools_of(e).iter().any(|t| t.name == agent.tool))
@@ -415,10 +422,13 @@ pub struct State {
     /// One run of a plugin at a time: a run reads its storage once and writes it back whole. A
     /// second run while one goes is refused, not queued: waiting runs would hold threads.
     runs: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Runs of all plugins at once: each holds a thread and up to 32 MB. Runs for AI agents have a
-    /// place of their own, so however many of them wait, the user's commands find theirs.
+    /// Runs of all plugins at once: each holds a thread and up to 32 MB. Runs for AI agents have
+    /// places of their own, so however many of them wait, the user's commands find theirs.
     slots: Arc<tokio::sync::Semaphore>,
     agent_slots: Arc<tokio::sync::Semaphore>,
+    /// One call for an agent of a plugin has a place or waits for one, the others of the plugin wait
+    /// behind it: a plugin whose calls are many or long keeps one place, and the next is another's.
+    agent_turns: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Held by an operation that changes plugins (install, turning on, removal, grants), windows
     /// of the system included: they go one at a time.
     lifecycle: tokio::sync::Mutex<()>,
@@ -455,7 +465,8 @@ impl Default for State {
             files: StdMutex::default(),
             runs: StdMutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
-            agent_slots: Arc::new(tokio::sync::Semaphore::new(1)),
+            agent_slots: Arc::new(tokio::sync::Semaphore::new(MAX_AGENT_RUNNING)),
+            agent_turns: StdMutex::default(),
             lifecycle: tokio::sync::Mutex::default(),
             noting: tokio::sync::Mutex::default(),
             gate: gate::Gate::default(),
@@ -468,6 +479,21 @@ impl Default for State {
             heard: heard::Heard::default(),
             loading: tokio::sync::Mutex::default(),
             safe_mode,
+        }
+    }
+}
+
+impl State {
+    /// Plugin `id` as the gate asks: whether others that are on may make requests or send.
+    fn asker(&self, id: &str) -> gate::Asker {
+        let inner = lock(&self.inner);
+        let others = || inner.plugins.iter().filter(|e| e.record.enabled && e.record.id != id);
+        let may = |p: &[Permission]| others().any(|e| p.iter().any(|p| e.record.permissions.contains(p)));
+        gate::Asker {
+            id: id.to_owned(),
+            others_read: may(&[Permission::ReadChats, Permission::SendMessages]),
+            others_send: may(&[Permission::SendMessages]),
+            message: false,
         }
     }
 }
@@ -679,6 +705,11 @@ fn write_whole(path: &Path, bytes: &[u8], sync: bool) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
+    // The name too: what is told of the file elsewhere (its signature) is not to outlive it.
+    #[cfg(unix)]
+    if sync && let Some(dir) = path.parent().and_then(|p| std::fs::File::open(p).ok()) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -739,6 +770,9 @@ fn record_mac(key: &str, record: &Record) -> String {
     }
     if let Some(sha) = &record.tools_sha {
         fields["toolsSha"] = serde_json::json!(sha);
+    }
+    if !record.agent_names.is_empty() {
+        fields["agentNames"] = serde_json::json!(record.agent_names);
     }
     if !record.texts.is_empty() {
         fields["texts"] = serde_json::json!(record.texts);
@@ -978,6 +1012,30 @@ fn verified_records(file: &RegistryFile, key: &str, marks: &crate::store::Plugin
     (whole, each)
 }
 
+/// Why nothing is done with a list that is not the one Mostik wrote last.
+const LIST_CHANGED: &str =
+    "the list of plugins is not the one Mostik wrote last: it was removed, emptied or replaced outside Mostik";
+
+/// Whether the password store knows a list of plugins Mostik wrote.
+fn wrote_list(marks: &crate::store::PluginsMarks) -> bool {
+    marks.committed.is_some() || marks.pending.is_some()
+}
+
+/// Whether there are no plugins at `dir` and nothing of any: nobody installed one here. Then there is nothing
+/// of an account's to keep or to let go, and the password store is not bothered with it.
+fn untouched(dir: &Path) -> bool {
+    let kept = [REGISTRY, OFF, FORGET, AUDIT];
+    if !kept.iter().all(|f| missing(&dir.join(f))) {
+        return false;
+    }
+    match std::fs::read_dir(dir) {
+        Ok(entries) => !entries
+            .flatten()
+            .any(|e| plugin_dir_name(&e.file_name().to_string_lossy())),
+        Err(_) => missing(dir),
+    }
+}
+
 /// The place of the plugins' directory `dir` in the password store: a hash of its path as Mostik
 /// makes it, not as the disk spells it: a directory renamed in another case (on a file system that
 /// ignores case) is not another place with no signatures.
@@ -1052,19 +1110,22 @@ async fn read_plugins(app: &AppHandle) -> bool {
         let mut current = None;
         let mut changed_outside = false;
         let wait = crate::store::LOAD_WAIT;
-        let (key, fine) = match (
-            crate::store::plugins_key(&place, wait),
-            crate::store::plugins_marks(&place, wait),
-        ) {
+        let marks = crate::store::plugins_marks(&place, wait);
+        // Where nobody has plugins there is nothing to tell: no list, and none Mostik wrote. What is typed is no
+        // plugin's command, and the key is made with the first one installed (see `ensure_key`).
+        let none = problem.is_none() && untouched(&dir) && !marks.as_ref().is_some_and(wrote_list);
+        let key = if none {
+            None
+        } else {
+            crate::store::plugins_key(&place, wait)
+        };
+        let (key, fine) = match (key, marks) {
+            _ if none => (None, vec![]),
             (Some(key), Some(marks)) => {
                 let (whole, fine) = verified_records(&file, &key, &marks);
                 if !whole && problem.is_none() {
                     changed_outside = true;
-                    problem = Some(
-                        "the list of plugins is not the one Mostik wrote last: it was removed, emptied or \
-                         replaced outside Mostik"
-                            .into(),
-                    );
+                    problem = Some(LIST_CHANGED.into());
                 }
                 // The registry the last write left pending is the one: it is committed now.
                 if whole && marks.pending.as_deref() == Some(file.mac.as_str()) {
@@ -1127,7 +1188,17 @@ async fn read_plugins(app: &AppHandle) -> bool {
                         icon: icon::Drawn::default(),
                     }
                 } else {
-                    load_entry(&runtime, &dir, record)
+                    // One whose loading panics keeps the others from nothing.
+                    let load = std::panic::AssertUnwindSafe(|| load_entry(&runtime, &dir, record.clone()));
+                    std::panic::catch_unwind(load).unwrap_or_else(|_| Entry {
+                        record: Record {
+                            enabled: false,
+                            ..record.clone()
+                        },
+                        plugin: None,
+                        problem: Some("the module cannot be loaded".into()),
+                        icon: icon::Drawn::default(),
+                    })
                 }
             })
             .collect::<Vec<_>>();
@@ -1397,18 +1468,22 @@ fn chats_listed(app: &AppHandle, titled: &[(String, String)]) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join("; ")
 }
 
-/// `title` without the quotes that would end the ones around it.
+/// `title` without the quotes that would end the ones around it, nor what reads as them.
 fn unquoted(title: &str) -> String {
-    title
+    const QUOTES: &str = "«»“”„‟\"‹›″‴‶‷⁗〃〝〞〟❝❞❠❮❯❰❱＂《》〈〉⟨⟩⟪⟫〈〉≪≫⋘⋙⪡⪢⹂⸂⸃⸄⸅⸉⸊⸌⸍⸜⸝⸠⸡˝ʺˮ״‵❛❜❟ʻʼʽ‘’‚";
+    let title: String = title
         .chars()
-        .map(|c| {
-            if "«»“”„‟\"‹›″〃〝〞❝❞＂《》≪≫".contains(c) {
-                '\''
-            } else {
-                c
-            }
-        })
-        .collect()
+        .map(|c| if QUOTES.contains(c) { '\'' } else { c })
+        .collect();
+    // Two signs in a row read as one quote.
+    ["<<", ">>", "''", "``", ",,"].iter().fold(title, |t, pair| {
+        let one = &pair[..1];
+        let mut t = t;
+        while t.contains(pair) {
+            t = t.replace(pair, one);
+        }
+        t
+    })
 }
 
 /// The first builds kept a plugin in `plugins/<id>/`: moved to its hashed directory when its ID
@@ -1535,6 +1610,7 @@ fn approve(record: &mut Record, plugin: &Plugin) {
     record.icon.clone_from(&m.icon);
     record.texts = other_texts(plugin);
     record.tools_sha = plugin_tools_sha(plugin);
+    record.agent_names = agent_names(m).map(str::to_owned).collect();
 }
 
 /// The texts of `plugin`'s manifest in the languages other than English, where they differ.
@@ -1613,6 +1689,9 @@ fn seen_as(key: &str, chat: &str) -> String {
 
 /// The plugins as the UI shows them.
 fn snapshot(app: &AppHandle) -> PluginsState {
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    // Before anything of it: what a later one sees is no older.
+    let revision = TAKEN.fetch_add(1, Ordering::SeqCst) + 1;
     let state = app.state::<AppState>();
     let generation = state.session.current();
     let agents = state.plugins.agents.shown(generation);
@@ -1632,6 +1711,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
         e.icon.draw(e.record.icon.as_deref());
     }
     PluginsState {
+        revision,
         requests: dir(app).map(|d| state.plugins.gate.info(&d)).unwrap_or_default(),
         agent_command: agents::command(),
         agent_problem,
@@ -1690,7 +1770,9 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
                 let approved = approved_manifest(e);
                 let kept = e.record.texts_in(lang);
-                let (grants, sections) = if e.plugin.is_none() && inner.account == Some(generation) {
+                // What a record keeps of an account is shown in its sessions alone.
+                let ours = inner.account == Some(generation);
+                let (grants, sections) = if e.plugin.is_none() && ours {
                     access::shown_off(&e.record)
                 } else {
                     access::shown(&inner, &e.record.id, generation, e.record.install)
@@ -1712,7 +1794,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                     enabled: e.record.enabled,
                     grants,
                     sections,
-                    prefix: sends::prefix(&e.record).to_owned(),
+                    prefix: if ours { sends::prefix(&e.record) } else { "" }.to_owned(),
                     problem: e.problem.clone(),
                     settings: approved
                         .map(|m| {
@@ -1933,18 +2015,19 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
 }
 
 /// The log `text` cut to its last [`AUDIT_KEEP`] lines, of one plugin at most
-/// [`AUDIT_KEEP_PER_QUOTA`] of each [`quota`].
+/// [`AUDIT_KEEP_PER_QUOTA`] of each [`quota`] and its [`shared`] part of them all.
 fn trimmed_log(text: &str) -> String {
     let mut quotas = Quotas::new(AUDIT_KEEP_PER_QUOTA, AUDIT_KEEP_PER_CHAT);
-    let mut kept: Vec<&str> = text
+    let kept: Vec<(String, &str)> = text
         .lines()
         .rev()
-        .filter(|line| {
+        .filter_map(|line| {
             let key = serde_json::from_str::<AuditEntry>(line).map_or_else(|_| (String::new(), 3, None), |e| quota(&e));
-            quotas.fits(key)
+            let plugin = key.0.clone();
+            quotas.fits(key).then_some((plugin, line))
         })
-        .take(AUDIT_KEEP)
         .collect();
+    let mut kept = shared(kept, AUDIT_KEEP);
     kept.reverse();
     kept.iter().map(|l| format!("{l}\n")).collect()
 }
@@ -2087,6 +2170,10 @@ async fn forget_account_data(app: &AppHandle, generation: Option<u64>) -> bool {
             return false;
         }
         if inner.loaded {
+            // No plugins and no list of them: none is begun by a sign-out.
+            if inner.plugins.is_empty() && inner.current.is_none() && missing(&dir.join(REGISTRY)) {
+                return gone;
+            }
             for e in &mut inner.plugins {
                 e.record.chat_key = new_chat_key();
                 e.record.end_lasting();
@@ -2197,6 +2284,8 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
     if !known_id || !state.session.is_current(generation) {
         return;
     }
+    // Known first: whether there is anything of anyone's is asked of them too (see `nothing_here`).
+    read_plugins(app).await;
     // Whole, one at a time: the check, the removal of another's data and the note. One that
     // waited finds it done.
     let _noting = state.plugins.noting.lock().await;
@@ -2208,6 +2297,14 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
     // The note of the first builds, in a file anyone who writes the directory could write, means
     // nothing now.
     let _ = std::fs::remove_file(dir.join(OWNER));
+    // Nobody has plugins here: nothing is another's, and the owner is noted with the first one installed.
+    let nothing_here = || {
+        let inner = lock(&state.plugins.inner);
+        inner.loaded && inner.plugins.is_empty() && inner.current.is_none() && !inner.changed_outside && untouched(&dir)
+    };
+    if own_session(&state, me, generation, nothing_here).await {
+        return;
+    }
     let place = place(&dir);
     let asked = place.clone();
     let known =
@@ -2233,17 +2330,93 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
             return;
         }
     }
-    // The data are this account's: plugins may run in this session, while it is the account
-    // connected (checked under the lock a connection of another account is put in place under:
-    // a note of the account before that comes late notes nothing).
-    {
-        let slot = state.live.lock().await;
-        let _files = lock(&state.plugins.files);
-        if state.session.is_current(generation) && slot.as_ref().is_some_and(|l| l.me.0 == me) {
-            lock(&state.plugins.inner).account = Some(generation);
-        }
-    }
+    own_session(&state, me, generation, || true).await;
     restore_grants(app).await;
+    // What is of the account is shown from now on.
+    changed(app);
+}
+
+/// The data are account `me`'s, when `so` (asked under the lock the files are changed under): plugins may
+/// run in session `generation`, while it is the account connected (checked under the lock a connection of
+/// another account is put in place under: a note of the account before that comes late notes nothing).
+/// Whether it was `so`.
+async fn own_session(state: &AppState, me: &str, generation: u64, so: impl FnOnce() -> bool) -> bool {
+    let slot = state.live.lock().await;
+    let _files = lock(&state.plugins.files);
+    if !so() {
+        return false;
+    }
+    if state.session.is_current(generation) && slot.as_ref().is_some_and(|l| l.me.0 == me) {
+        lock(&state.plugins.inner).account = Some(generation);
+    }
+    true
+}
+
+/// Notes whose the plugins' data are, before the first plugin is there (see [`note_account`]): the account
+/// plugins run in this session for, if any. The session it noted that in.
+async fn note_first_owner(app: &AppHandle) -> Result<Option<u64>, String> {
+    let state = app.state::<AppState>();
+    let _noting = state.plugins.noting.lock().await;
+    let generation = state.session.current();
+    // The account of the session, connected now or not.
+    let me = async || state.live.lock().await.as_ref().map(|live| live.me.0.clone());
+    let Some(owner) = me().await else {
+        return Ok(None);
+    };
+    if lock(&state.plugins.inner).account != Some(generation) {
+        return Ok(None);
+    }
+    let place = place(&dir(app)?);
+    let hash = owner_of(&owner);
+    let noted = tauri::async_runtime::spawn_blocking(move || {
+        let known = crate::store::plugins_owner(&place, crate::store::MARK_WAIT);
+        match known {
+            Some(known) if known.as_deref() == Some(hash.as_str()) => Ok(()),
+            _ => crate::store::set_plugins_owner(&place, Some(&hash)),
+        }
+    });
+    noted.await.map_err(|e| e.to_string())??;
+    let same = state.session.is_current(generation) && me().await == Some(owner);
+    Ok(same.then_some(generation))
+}
+
+/// The password store has the key the list of plugins is signed with, or now makes it: an install is not
+/// asked about that could not be written.
+async fn ensure_key(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let place = {
+        let inner = lock(&state.plugins.inner);
+        if inner.key.is_some() {
+            return Ok(());
+        }
+        inner.place.clone()
+    };
+    // And whether there was a list, where that could not be told when the plugins were read.
+    let had = tauri::async_runtime::spawn_blocking(move || {
+        let wait = crate::store::LOAD_WAIT;
+        let marks = crate::store::plugins_marks(&place, wait)?;
+        Some((crate::store::plugins_key(&place, wait)?, marks))
+    });
+    let Some((key, marks)) = had.await.map_err(|e| e.to_string())? else {
+        return Err(t(
+            app,
+            "Системное хранилище паролей не отвечает, без него плагины не ставятся: повторите позже".into(),
+            "The system's password store does not answer, and plugins are not installed without it: try again later"
+                .into(),
+        ));
+    };
+    let mut inner = lock(&state.plugins.inner);
+    inner.key.get_or_insert(key);
+    if inner.plugins.is_empty() && inner.current.is_none() && wrote_list(&marks) {
+        inner.changed_outside = true;
+        inner.problem = Some(LIST_CHANGED.into());
+    }
+    let refused = inner.problem_refuses(app);
+    drop(inner);
+    if refused.is_err() {
+        changed(app);
+    }
+    refused
 }
 
 /// Whether the plugins' data are known to be of the account of session `generation`; if not yet
@@ -2296,6 +2469,15 @@ fn off_unsaved(app: &AppHandle, e: &str) -> String {
         app,
         format!("Плагины выключены до закрытия Мостика: выключение не записалось ({e})"),
         format!("The plugins are off until Mostik is closed: turning them off was not written ({e})"),
+    )
+}
+
+/// The same of one switch or tool.
+fn switch_unsaved(app: &AppHandle, e: &str) -> String {
+    t(
+        app,
+        format!("Выключено до закрытия Мостика: выключение не записалось ({e})"),
+        format!("It is off until Mostik is closed: turning it off was not written ({e})"),
     )
 }
 
@@ -2584,29 +2766,65 @@ fn name_clash(inner: &Inner, plugin: &Plugin, lang: Lang) -> Option<String> {
         .map(|e| e.record.name_in(lang).to_owned())
 }
 
-/// The command name of another enabled plugin that `m` would take over, if any.
-fn command_clash(inner: &Inner, m: &Manifest) -> Option<String> {
-    inner
-        .plugins
-        .iter()
-        .filter(|e| e.record.enabled && e.record.id != m.id)
-        .filter_map(|e| e.plugin.as_ref())
-        .flat_map(|p| p.manifest.commands.iter())
-        .find(|c| m.commands.iter().any(|mine| mine.name == c.name))
-        .map(|c| c.name.clone())
+/// The other plugins installed, on or off: what they are named and called by stays theirs, so none passes
+/// for one the user turned off. A record that did not verify counts for none: its names are whatever wrote it.
+fn others<'a>(inner: &'a Inner, id: &'a str) -> impl Iterator<Item = &'a Record> {
+    let others = inner.plugins.iter().map(|e| &e.record);
+    others.filter(move |r| r.id != id && !inner.unverified.contains(&r.id))
 }
 
-/// The tool or prompt of another enabled plugin that `m` would take the name of, if any: agents see
-/// the tools of all plugins together.
-fn tool_clash(inner: &Inner, m: &Manifest) -> Option<String> {
-    inner
-        .plugins
-        .iter()
-        .filter(|e| e.record.enabled && e.record.id != m.id)
-        .filter_map(|e| e.plugin.as_ref())
-        .flat_map(|p| agent_names(&p.manifest))
-        .find(|n| agent_names(m).any(|mine| mine == *n))
-        .map(str::to_owned)
+/// The command of another plugin that `m` would take over, if any, and whose it is.
+fn command_clash<'a>(inner: &'a Inner, m: &'a Manifest) -> Option<(&'a str, &'a Record)> {
+    let mine = |name: &str| m.commands.iter().any(|c| c.name == name);
+    let mut all = others(inner, &m.id).flat_map(|r| r.commands.iter().map(move |c| (c.name.as_str(), r)));
+    all.find(|(name, _)| mine(name))
+}
+
+/// The tool or prompt of another plugin that `m` would take the name of, if any, and whose it is: agents
+/// see the tools of all plugins together.
+fn tool_clash<'a>(inner: &'a Inner, m: &'a Manifest) -> Option<(&'a str, &'a Record)> {
+    let mine = |name: &str| agent_names(m).any(|n| n == name);
+    let mut all = others(inner, &m.id).flat_map(|r| r.agent_names.iter().map(move |n| (n.as_str(), r)));
+    all.find(|(name, _)| mine(name))
+}
+
+/// Why `plugin` cannot be there together with the others, when it cannot.
+fn clash(app: &AppHandle, inner: &Inner, plugin: &Plugin) -> Option<String> {
+    let lang = lang(app);
+    let whose = |r: &Record| {
+        let name = r.name_in(lang);
+        match r.enabled {
+            true => t(app, format!("«{name}»"), format!("“{name}”")),
+            false => t(
+                app,
+                format!("«{name}» (он выключен: удалите его, чтобы поставить этот)"),
+                format!("“{name}” (it is off: remove it to have this one)"),
+            ),
+        }
+    };
+    if let Some((command, r)) = command_clash(inner, &plugin.manifest) {
+        let whose = whose(r);
+        return Some(t(
+            app,
+            format!("Команда /{command} уже есть у плагина {whose}"),
+            format!("The plugin {whose} already has the command /{command}"),
+        ));
+    }
+    if let Some((tool, r)) = tool_clash(inner, &plugin.manifest) {
+        let whose = whose(r);
+        return Some(t(
+            app,
+            format!("Инструмент или подсказка {tool} для ИИ-агентов уже есть у плагина {whose}"),
+            format!("The plugin {whose} already has the tool or prompt {tool} for AI agents"),
+        ));
+    }
+    name_clash(inner, plugin, lang).map(|other| {
+        t(
+            app,
+            format!("Уже установлен плагин с таким же именем: «{other}»"),
+            format!("A plugin of the same name is installed: “{other}”"),
+        )
+    })
 }
 
 /// The names of `m`'s tools and prompts, as agents see them.
@@ -2683,6 +2901,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     let _one = one_at_a_time(&app, &state)?;
     // Before a file is picked and its module run for the manifest: nothing could be installed.
     lock(&state.plugins.inner).problem_refuses(&app)?;
+    ensure_key(&app).await?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -2787,26 +3006,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     let installed = {
         let inner = lock(&state.plugins.inner);
         inner.problem_refuses(&app)?;
-        if let Some(clash) = command_clash(&inner, &m) {
-            return Err(t(
-                &app,
-                format!("Команду /{clash} уже выполняет другой плагин"),
-                format!("Another plugin already runs /{clash}"),
-            ));
-        }
-        if let Some(clash) = tool_clash(&inner, &m) {
-            return Err(t(
-                &app,
-                format!("Инструмент {clash} для ИИ-агентов уже даёт другой плагин"),
-                format!("Another plugin already gives agents the tool {clash}"),
-            ));
-        }
-        if let Some(other) = name_clash(&inner, &plugin, lang(&app)) {
-            return Err(t(
-                &app,
-                format!("Уже установлен плагин с таким же именем: «{other}»"),
-                format!("A plugin of the same name is installed: “{other}”"),
-            ));
+        if let Some(why) = clash(&app, &inner, &plugin) {
+            return Err(why);
         }
         let installed = inner.entry(&m.id).map(|e| e.record.clone());
         (installed, inner.unverified.contains(&m.id))
@@ -2919,12 +3120,14 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     };
     let base = dir(&app)?;
     let plugin_dir = plugin_dir(&base, &m.id);
+    // Whose the data are is noted before there are any.
+    let noted = note_first_owner(&app).await?;
     // `files` before `inner`, as everywhere (a storage write holds `files` and checks `inner`).
     let files = lock(&state.plugins.files);
     let mut inner = lock(&state.plugins.inner);
     // What the window showed is still what is installed (operations go one at a time; this is
-    // what a sign-out meanwhile would change).
-    if inner.entry(&m.id).map(|e| &e.record) != installed.as_ref() {
+    // what a sign-out meanwhile would change), and the account the one noted.
+    if inner.entry(&m.id).map(|e| &e.record) != installed.as_ref() || inner.account.is_some_and(|g| noted != Some(g)) {
         return Err(t(
             &app,
             "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
@@ -2953,6 +3156,12 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             "The plugin's former data could not be removed, so the update is not installed".into(),
         ));
     }
+    // Nothing stays of one that is not installed: a directory left is not one of a plugin there was.
+    let not_made = || {
+        if installed.is_none() {
+            let _ = std::fs::remove_dir(&plugin_dir);
+        }
+    };
     let mut moved = false;
     if !keep_data {
         match std::fs::rename(&storage, &aside) {
@@ -2976,6 +3185,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     let staged = plugin_dir.join("plugin.wasm.new.tmp");
     if let Err(e) = write_atomic(&staged, &wasm) {
         put_back();
+        not_made();
         return Err(e);
     }
     let (granted, sections) = trusted.map(|r| access::kept(r, &m)).unwrap_or_default();
@@ -2994,11 +3204,14 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         // As its data do, and only from the same publisher: an unsigned file may be anyone's.
         granted,
         sections,
-        prefix: trusted.and_then(|r| r.prefix.clone()),
+        prefix: trusted
+            .filter(|r| access::same_publisher(r, &m))
+            .and_then(|r| r.prefix.clone()),
         // The user's own switches stay with a new build.
         settings: trusted.map(|r| r.settings.clone()).unwrap_or_default(),
         tools_off: trusted.map(|r| r.tools_off.clone()).unwrap_or_default(),
         tools_sha: None,
+        agent_names: vec![],
         icon: None,
         publisher: m.publisher.clone(),
         install: inner.next_install(),
@@ -3014,6 +3227,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     if let Err(e) = save_records(&app, &mut inner, records, Some(&m.id)) {
         let _ = std::fs::remove_file(&staged);
         put_back();
+        not_made();
         return Err(e);
     }
     // The registry names the new module now: should this last step fail (the old file held open
@@ -3135,9 +3349,22 @@ fn replacement_text(app: &AppHandle, old: &Record, plugin: &Plugin) -> Vec<Strin
         lines.push(t(app, "Новые права:".into(), "New permissions:".into()));
         lines.extend(new);
     }
-    let (kept, writes) = old.lasting();
+    if !old.enabled {
+        lines.push(t(
+            app,
+            "⚠ Плагин сейчас выключен, обновление его включит.".into(),
+            "⚠ The plugin is off now, the update turns it on.".into(),
+        ));
+    }
+    let (had, _) = old.lasting();
     let (granted, sections) = access::kept(old, m);
-    if kept > 0 && !(granted.is_empty() && sections.is_empty()) {
+    let (kept, writes) = Record {
+        granted,
+        sections,
+        ..old.clone()
+    }
+    .lasting();
+    if kept > 0 {
         lines.push(t(
             app,
             format!(
@@ -3153,7 +3380,7 @@ fn replacement_text(app: &AppHandle, old: &Record, plugin: &Plugin) -> Vec<Strin
                 if writes { ", the right to write included" } else { "" }
             ),
         ));
-    } else if kept > 0 {
+    } else if had > 0 {
         lines.push(t(
             app,
             "Доступ к чатам, который вы дали навсегда, кончится: дайте его новой версии заново.".into(),
@@ -3161,11 +3388,11 @@ fn replacement_text(app: &AppHandle, old: &Record, plugin: &Plugin) -> Vec<Strin
         ));
     }
     let sha = plugin_tools_sha(plugin);
-    if old.tools_sha.is_some() && sha.is_some() && old.tools_sha != sha {
+    if sha.is_some() && old.tools_sha != sha {
         lines.push(t(
             app,
-            "⚠ Изменились инструменты или сценарии для ИИ-агентов.".into(),
-            "⚠ The tools or prompts for AI agents are different.".into(),
+            "⚠ Инструменты или сценарии для ИИ-агентов не те, что были.".into(),
+            "⚠ The tools or prompts for AI agents are not those there were.".into(),
         ));
     }
     lines.push(if old.publisher.is_some() {
@@ -3392,34 +3619,9 @@ pub async fn set_plugin_enabled(
             ));
         }
     }
-    let (clash, same_tool, same_name) = {
-        let inner = lock(&state.plugins.inner);
-        (
-            command_clash(&inner, &plugin.manifest),
-            tool_clash(&inner, &plugin.manifest),
-            name_clash(&inner, &plugin, lang(&app)),
-        )
-    };
-    if let Some(clash) = same_tool {
-        return Err(t(
-            &app,
-            format!("Инструмент {clash} для ИИ-агентов уже даёт другой плагин"),
-            format!("Another plugin already gives agents the tool {clash}"),
-        ));
-    }
-    if let Some(other) = same_name {
-        return Err(t(
-            &app,
-            format!("Уже установлен плагин с таким же именем: «{other}»"),
-            format!("A plugin of the same name is installed: “{other}”"),
-        ));
-    }
-    if let Some(clash) = clash {
-        return Err(t(
-            &app,
-            format!("Команду /{clash} уже выполняет другой плагин"),
-            format!("Another plugin already runs /{clash}"),
-        ));
+    let why = clash(&app, &lock(&state.plugins.inner), &plugin);
+    if let Some(why) = why {
+        return Err(why);
     }
     let signed = before.publisher.as_deref().and_then(mostik_plugin_host::publisher_id);
     // A record that did not verify and names no publisher: Mostik cannot tell this is the module
@@ -3473,14 +3675,14 @@ pub async fn set_plugin_enabled(
     let files = lock(&state.plugins.files);
     let mut inner = lock(&state.plugins.inner);
     let install = inner.next_install();
-    let clash = command_clash(&inner, &plugin.manifest).or_else(|| tool_clash(&inner, &plugin.manifest));
+    let clashes = clash(&app, &inner, &plugin).is_some();
     let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) else {
         // Removed meanwhile (`snapshot` takes the lock itself).
         drop(inner);
         return Ok(snapshot(&app));
     };
     // The window approved this module: if the record changed meanwhile, nothing is turned on.
-    if e.record != before || e.record.sha256 != plugin.sha256 || clash.is_some() {
+    if e.record != before || e.record.sha256 != plugin.sha256 || clashes {
         return Err(t(
             &app,
             "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
@@ -3562,6 +3764,11 @@ pub async fn set_plugin_setting(
         return Err("no such plugin".into());
     };
     let before = record.settings.insert(setting.clone(), on);
+    let set = |inner: &mut Inner, record: Record| {
+        if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
+            e.record = record;
+        }
+    };
     if !on {
         // The tools that depend on it go with it.
         let tools: Vec<String> = inner
@@ -3573,17 +3780,24 @@ pub async fn set_plugin_setting(
             .map(|t| t.name.clone())
             .collect();
         inner.tools_turned_off(&id, tools);
+        // Taking away takes effect now, whatever the disk says.
+        set(&mut inner, record.clone());
     }
     let records = records_with(&inner, &id, record.clone());
-    save_records(&app, &mut inner, records, None)?;
-    if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
-        e.record = record;
+    let saved = save_records(&app, &mut inner, records, None);
+    if saved.is_ok() {
+        set(&mut inner, record);
     }
     drop(inner);
     if before != Some(on) {
-        audit(&app, &id, "setting", None, "ok");
+        audit(&app, &id, "setting", None, if saved.is_ok() { "ok" } else { "failed" });
     }
-    Ok(changed(&app))
+    let state = changed(&app);
+    match saved {
+        Ok(()) => Ok(state),
+        Err(e) if !on => Err(switch_unsaved(&app, &e)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Turns tools and prompts a plugin has for AI agents on or off. No window of the system: turning
@@ -3651,7 +3865,11 @@ pub async fn set_plugin_tools(
     drop(inner);
     audit(&app, &id, "tools", None, if saved.is_ok() { "ok" } else { "failed" });
     let state = changed(&app);
-    saved.map(|()| state)
+    match saved {
+        Ok(()) => Ok(state),
+        Err(e) if off => Err(switch_unsaved(&app, &e)),
+        Err(e) => Err(e),
+    }
 }
 
 /// How many requests to Telemost all plugins together may make.
@@ -3745,6 +3963,7 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
         inner.tools.remove(&id);
     }
     lock(&state.plugins.runs).remove(&id);
+    lock(&state.plugins.agent_turns).remove(&id);
     // The directory is the hash of the installed ID; a plugin of the first builds may still be in
     // one named by its ID, which goes too.
     let base = dir(&app)?;
@@ -3927,12 +4146,43 @@ fn quota(e: &AuditEntry) -> (String, u8, Option<String>) {
     (e.plugin.clone(), kind, chat)
 }
 
+/// The lines of plugins, newest first, that fit into `most`: where there are more, each plugin has as many
+/// of them as the others, and what one does not need is for the rest. So plugins with much to tell do not push
+/// out what a quiet one did.
+fn shared<T>(lines: Vec<(String, T)>, most: usize) -> Vec<T> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (plugin, _) in &lines {
+        *counts.entry(plugin).or_default() += 1;
+    }
+    let mut counts: Vec<usize> = counts.into_values().collect();
+    counts.sort_unstable();
+    let (mut room, mut left, mut each) = (most, counts.len(), usize::MAX);
+    for n in counts {
+        if n > room / left {
+            each = room / left;
+            break;
+        }
+        (room, left) = (room - n, left - 1);
+    }
+    let mut taken: BTreeMap<String, usize> = BTreeMap::new();
+    let mut fits = |plugin: String| {
+        let n = taken.entry(plugin).or_default();
+        *n += 1;
+        *n <= each
+    };
+    lines
+        .into_iter()
+        .filter_map(|(plugin, line)| fits(plugin).then_some(line))
+        .collect()
+}
+
 /// What the log shows: its last [`AUDIT_SHOWN`] lines, newest first, of one plugin at most
-/// [`AUDIT_SHOWN_PER_QUOTA`] of each [`quota`], so a busy plugin does not push the others' lines,
-/// nor its own of another kind, out of sight.
+/// [`AUDIT_SHOWN_PER_QUOTA`] of each [`quota`] and its [`shared`] part of them all, so a busy plugin does
+/// not push the others' lines, nor its own of another kind, out of sight.
 fn shown_log(text: &str) -> Vec<AuditEntry> {
     let mut quotas = Quotas::new(AUDIT_SHOWN_PER_QUOTA, AUDIT_SHOWN_PER_CHAT);
-    text.lines()
+    let shown = text
+        .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
         // Only lines Mostik writes: one put in the file by hand shows nothing it chose.
@@ -3945,8 +4195,9 @@ fn shown_log(text: &str) -> Vec<AuditEntry> {
                     .is_none_or(|c| c.0.len() <= 200 && c.0.chars().all(|ch| ch.is_ascii_graphic()))
         })
         .filter(|e| quotas.fits(quota(e)))
-        .take(AUDIT_SHOWN)
-        .collect()
+        .map(|e| (e.plugin.clone(), e))
+        .collect();
+    shared(shown, AUDIT_SHOWN)
 }
 
 /// The lines of the log counted against their quotas (see [`quota`]), newest first: a line fits
@@ -4433,6 +4684,8 @@ struct ForAgent {
     epoch: u64,
     /// The grants the messages it was told of came by: it goes on only with them.
     told: Vec<u64>,
+    /// The chats it read: what it says of them goes out only while the plugin may read them.
+    read: BTreeSet<String>,
 }
 
 /// A run that answered or failed: its storage, when changed, is the caller's to write, before
@@ -4442,8 +4695,9 @@ struct Ran {
     manifest: Manifest,
     storage: Option<PluginStorage>,
     turn: tokio::sync::OwnedMutexGuard<()>,
-    /// The requests it may still have made.
+    /// The requests it may still have made, and the chats it got something of.
     reads: u32,
+    read: BTreeSet<String>,
 }
 
 /// What a call runs with: the module, the permissions approved and the switches.
@@ -4530,28 +4784,37 @@ async fn execute(
     agent: Option<ForAgent>,
 ) -> Result<Ran, String> {
     let state = app.state::<AppState>();
-    // The place before the turn: a call that waits for a place does not keep its plugin from the
-    // user's commands.
-    let slots = match agent {
-        Some(_) => &state.plugins.agent_slots,
-        None => &state.plugins.slots,
+    let of = |all: &StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>| {
+        lock(all).entry(id.to_owned()).or_default().clone()
     };
-    let (for_place, for_turn) = match agent {
-        Some(_) => (patience.left(), patience.left()),
-        None => (Duration::ZERO, COMMAND_TURN),
+    let one_at_a_time = of(&state.plugins.runs);
+    let (behind, slot, turn) = match agent {
+        // The place before the turn: a call that waits for a place does not keep its plugin from the
+        // user's commands. And of one plugin one call waits for it, so the next place is another's.
+        Some(_) => {
+            let behind = tokio::time::timeout(patience.left(), of(&state.plugins.agent_turns).lock_owned()).await;
+            let slots = state.plugins.agent_slots.clone();
+            let slot = match &behind {
+                Ok(_) => tokio::time::timeout(patience.left(), slots.acquire_owned()).await.ok(),
+                Err(_) => None,
+            };
+            let slot = slot.and_then(Result::ok);
+            let turn = match slot {
+                Some(_) => tokio::time::timeout(patience.left(), one_at_a_time.lock_owned())
+                    .await
+                    .ok(),
+                None => None,
+            };
+            (behind.ok(), slot, turn)
+        }
+        // The turn before the place: one that waits for its plugin keeps no place from the others.
+        None => {
+            let wait = COMMAND_TURN.min(patience.left());
+            let turn = tokio::time::timeout(wait, one_at_a_time.lock_owned()).await.ok();
+            (None, state.plugins.slots.clone().try_acquire_owned().ok(), turn)
+        }
     };
-    let slot = tokio::time::timeout(for_place, slots.clone().acquire_owned())
-        .await
-        .ok()
-        .and_then(Result::ok);
-    let one_at_a_time = lock(&state.plugins.runs).entry(id.to_owned()).or_default().clone();
-    let turn = match slot {
-        Some(_) => tokio::time::timeout(for_turn.min(patience.left()), one_at_a_time.lock_owned())
-            .await
-            .ok(),
-        None => None,
-    };
-    if slot.is_some() && turn.is_none() {
+    if turn.is_none() && (slot.is_some() || agent.is_some() && behind.is_none()) {
         return Err(t(
             app,
             "Плагин ещё выполняет прошлый вызов".into(),
@@ -4569,6 +4832,7 @@ async fn execute(
     let (plugin, permissions, settings) = ready(app, id, install, generation, agent.as_ref())?;
     let kept = Arc::new(StdMutex::new(None));
     let left = Arc::new(AtomicU32::new(0));
+    let read = Arc::new(StdMutex::new(BTreeSet::new()));
     let host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
@@ -4578,6 +4842,7 @@ async fn execute(
         settings,
         storage: None,
         budget: reads::Budget {
+            id: id.to_owned(),
             generation,
             // Nor past what the sandbox waits for host calls: a run it ends answers nothing.
             until: patience
@@ -4596,11 +4861,12 @@ async fn execute(
         dirty: false,
         kept: kept.clone(),
         left: left.clone(),
+        read: read.clone(),
     };
     // `turn` is held until the run's storage is written (by the caller): the next run of the plugin
     // reads it after, not before, so neither loses the other's changes. The slot goes with the call.
     let reply = tauri::async_runtime::spawn_blocking(move || {
-        let _slot = slot;
+        let _place = (slot, behind);
         plugin.call(&call, Box::new(host))
     })
     .await
@@ -4627,6 +4893,7 @@ async fn execute(
         storage,
         turn,
         reads: left.load(Ordering::Relaxed),
+        read: std::mem::take(&mut *lock(&read)),
     })
 }
 
@@ -4758,6 +5025,8 @@ struct PluginHost {
     kept: Arc<StdMutex<Option<PluginStorage>>>,
     /// Where the requests it did not make are told.
     left: Arc<AtomicU32>,
+    /// The chats it got something of.
+    read: Arc<StdMutex<BTreeSet<String>>>,
 }
 
 impl Drop for PluginHost {
@@ -4944,16 +5213,19 @@ impl PluginHost {
             self.log("read", Some(&r.chat), "denied");
             return self.denied("the chat is not granted");
         }
-        let may = |c: &str| granted.iter().any(|g| reads::of_chat(c, g));
-        let mut messages: Vec<MessageView> = read.into_iter().map(|m| m.into_view(&r.seen, may)).collect();
+        let (mut messages, mut of): (Vec<MessageView>, Vec<BTreeSet<String>>) =
+            read.into_iter().map(|m| viewed(m, &r.seen, &granted)).unzip();
         // What fits into one reply, newest first; the rest is not read. Of a page after a time the
         // oldest are what was asked for, so there the newest go.
         let whole = messages.len();
         let after = matches!(page, reads::Page::After(_));
         if after {
             messages.reverse();
+            of.reverse();
         }
         reads::fit(&mut messages);
+        of.truncate(messages.len());
+        lock(&self.read).extend(of.into_iter().flatten().chain([r.chat.clone()]));
         if messages.len() < whole {
             more = messages.last().map(|m| m.ts);
         }
@@ -5007,7 +5279,10 @@ impl PluginHost {
                 return HostReply::Denied { reason: e };
             }
         };
-        if let Some(agent) = &self.agent {
+        // One that cost no request was made a moment ago: what it found beyond was told then.
+        if budget.requests < most
+            && let Some(agent) = &self.agent
+        {
             let by = hints::Searched {
                 id: self.id.clone(),
                 install: self.install,
@@ -5017,14 +5292,13 @@ impl PluginHost {
             hints::searched(&self.app, by, query.clone(), found.elsewhere, found.alone);
         }
         let (held, granted) = self.still(&reserved);
-        let may = |c: &str| granted.iter().any(|g| reads::of_chat(c, g));
         let mut left: BTreeMap<String, (String, u32)> = asked
             .iter()
             .filter(|r| held.contains(&r.chat))
             .map(|r| (r.chat.clone(), (r.seen.clone(), r.take)))
             .collect();
         let mut partial = found.partial;
-        let mut messages = vec![];
+        let (mut messages, mut of) = (vec![], vec![]);
         for m in found.messages {
             let Some((seen, left)) = left.get_mut(m.chat()) else {
                 continue;
@@ -5035,10 +5309,14 @@ impl PluginHost {
             }
             *left -= 1;
             let seen = seen.clone();
-            messages.push(m.into_view(&seen, may));
+            let (view, read) = viewed(m, &seen, &granted);
+            messages.push(view);
+            of.push(read);
         }
         let whole = messages.len();
         reads::fit(&mut messages);
+        of.truncate(messages.len());
+        lock(&self.read).extend(of.into_iter().flatten());
         partial |= messages.len() < whole;
         let name = |chat: &String| asked.iter().find(|r| &r.chat == chat).map(|r| r.seen.clone());
         failed.extend(found.failed.iter().filter_map(name));
@@ -5111,6 +5389,7 @@ impl PluginHost {
             self.log("read", Some(&r.chat), "denied");
             return self.denied("the chat is not granted");
         }
+        lock(&self.read).insert(r.chat.clone());
         self.log("read", Some(&r.chat), "ok");
         HostReply::Members { members, more }
     }
@@ -5127,6 +5406,18 @@ impl PluginHost {
             g.read = g.read.saturating_sub(n);
         }
     }
+}
+
+/// Message `m` as the plugin sees it, its chat as `seen`, with what is inside of the chats `granted`; and the
+/// chats (by Telemost's IDs) that is of.
+fn viewed(m: reads::Read, seen: &str, granted: &[String]) -> (MessageView, BTreeSet<String>) {
+    let of = std::cell::RefCell::new(BTreeSet::from([m.chat().to_owned()]));
+    let view = m.into_view(seen, |origin| {
+        let from = granted.iter().find(|g| reads::of_chat(origin, g));
+        of.borrow_mut().extend(from.cloned());
+        from.is_some()
+    });
+    (view, of.into_inner())
 }
 
 /// The two people of direct chat `chat`, or the user alone.
@@ -5658,6 +5949,7 @@ mod tests {
             settings: BTreeMap::new(),
             tools_off: BTreeSet::new(),
             tools_sha: None,
+            agent_names: vec![],
             icon: None,
             publisher: None,
             install: 1,
@@ -5759,6 +6051,10 @@ mod tests {
             },
             Record {
                 tools_sha: Some("00".into()),
+                ..signed.clone()
+            },
+            Record {
+                agent_names: vec!["find".into()],
                 ..signed.clone()
             },
             Record {
@@ -5894,6 +6190,72 @@ mod tests {
     }
 
     #[test]
+    fn what_a_plugin_is_called_by_stays_its_own_while_it_is_installed() {
+        let record = |id: &str, enabled: bool| -> Record {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "sha256": "00", "permissions": [], "enabled": enabled, "installedMs": 1,
+                "name": id, "commands": [{ "name": format!("do-{id}"), "description": "" }],
+                "agentNames": [format!("find_{id}")],
+            }))
+            .unwrap()
+        };
+        let entry = |record: Record| Entry {
+            record,
+            plugin: None,
+            problem: None,
+            icon: icon::Drawn::default(),
+        };
+        let mut inner = Inner {
+            plugins: vec![
+                entry(record("on", true)),
+                entry(record("off", false)),
+                entry(record("bad", false)),
+            ],
+            ..Inner::default()
+        };
+        inner.unverified.insert("bad".into());
+        let manifest = |id: &str, name: &str| -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": "New", "version": "1.0.0", "description": "",
+                "commands": [{ "name": format!("do-{name}"), "description": "" }],
+                "prompts": [{ "name": format!("find_{name}"), "title": "", "description": "", "text": "" }],
+            }))
+            .unwrap()
+        };
+        for taken in ["on", "off"] {
+            let m = manifest("new", taken);
+            assert_eq!(command_clash(&inner, &m).map(|(_, r)| r.id.as_str()), Some(taken));
+            assert_eq!(tool_clash(&inner, &m).map(|(_, r)| r.id.as_str()), Some(taken));
+            // Its own are no clash.
+            let m = manifest(taken, taken);
+            assert!(command_clash(&inner, &m).is_none() && tool_clash(&inner, &m).is_none());
+        }
+        // A record nobody vouches for takes no names.
+        for free in ["bad", "other"] {
+            let m = manifest("new", free);
+            assert!(command_clash(&inner, &m).is_none() && tool_clash(&inner, &m).is_none());
+        }
+    }
+
+    #[test]
+    fn a_quiet_plugin_s_lines_are_not_pushed_out() {
+        let lines = |of: &[(&str, usize)]| -> Vec<(String, String)> {
+            of.iter()
+                .flat_map(|(p, n)| (0..*n).map(move |i| ((*p).to_owned(), format!("{p}{i}"))))
+                .collect()
+        };
+        let count = |got: &[String], p: &str| got.iter().filter(|l| l.starts_with(p)).count();
+        let got = shared(lines(&[("a", 100), ("b", 100), ("c", 5)]), 50);
+        assert_eq!((count(&got, "a"), count(&got, "b"), count(&got, "c")), (22, 22, 5));
+        // The newest, in their order.
+        assert!(got.starts_with(&["a0".to_owned(), "a1".to_owned()]) && got.contains(&"c4".to_owned()));
+        // One alone has all the room, and where all fit all stay.
+        assert_eq!(shared(lines(&[("a", 100)]), 50).len(), 50);
+        assert_eq!(shared(lines(&[("a", 30), ("b", 20)]), 50).len(), 50);
+        assert_eq!(shared(lines(&[]), 50).len(), 0);
+    }
+
+    #[test]
     fn turning_a_tool_off_ends_the_calls_of_it_alone() {
         let mut inner = Inner::default();
         let (id, other) = ("org.example.a", "org.example.b");
@@ -5910,6 +6272,7 @@ mod tests {
             tool: "find".into(),
             epoch: 2,
             told: vec![],
+            read: BTreeSet::new(),
         };
         assert!(!inner.call_goes_on(id, 1, &agent));
     }

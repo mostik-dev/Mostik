@@ -41,11 +41,13 @@ const MAX_PREFIX: usize = 32;
 /// How long a message waits for the user's word, and the agent's call for what becomes of it.
 const WAITS: Duration = Duration::from_secs(600);
 const CALL_WAITS: Duration = Duration::from_secs(35);
-/// The most that wait at once, of all plugins.
-const MOST_WAITING: usize = 3;
-/// How many may be put to the user in [`ASKS_TIME`]; and after so many refused one after another none
-/// is for [`PAUSE`].
-const ASKS: usize = 10;
+/// The most that wait at once, of one plugin and of all.
+const MOST_OF_ONE: usize = 3;
+const MOST_WAITING: usize = 5;
+/// How many may be put to the user in [`ASKS_TIME`], of one plugin and of all; and after so many of a
+/// plugin refused one after another none of it is for [`PAUSE`].
+const ASKS_OF_ONE: usize = 10;
+const ASKS: usize = 15;
 const ASKS_TIME: Duration = Duration::from_secs(600);
 const MOST_REFUSED: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(300);
@@ -54,9 +56,12 @@ const PAUSE: Duration = Duration::from_secs(300);
 const REMEMBERED: Duration = Duration::from_secs(1800);
 const UNSURE_REMEMBERED: Duration = Duration::from_secs(8 * 3600);
 const MOST_REMEMBERED: usize = 500;
-/// How many may be sent to one chat in an hour, and the pause between two.
-const CHAT_HOUR: usize = 15;
+/// How many may be sent to one chat in an hour, by one plugin and by all, and the pause between two.
+const CHAT_HOUR_OF_ONE: usize = 15;
+const CHAT_HOUR: usize = 20;
 const CHAT_GAP: Duration = Duration::from_secs(3);
+/// The most of that pause that is waited for in the turn, which is others' too.
+const IN_TURN: Duration = Duration::from_millis(300);
 /// How long a message waits for its turn to be sent.
 const TURN: Duration = Duration::from_secs(10);
 /// How many times it is tried while the plugins' list is in use.
@@ -139,11 +144,12 @@ struct Inner {
     last: u64,
     waiting: VecDeque<Waiting>,
     remembered: VecDeque<Remembered>,
-    asks: VecDeque<Instant>,
-    refused: u32,
-    paused: Option<Instant>,
-    /// When messages went to each chat.
-    chats: BTreeMap<String, VecDeque<Instant>>,
+    /// When messages were put to the user, with their plugins.
+    asks: VecDeque<(Instant, String)>,
+    /// By plugin, how many were refused one after another, and until when none is put to the user.
+    refused: BTreeMap<String, (u32, Option<Instant>)>,
+    /// When messages went to each chat, with their plugins.
+    chats: BTreeMap<String, VecDeque<(Instant, String)>>,
 }
 
 impl Inner {
@@ -178,52 +184,84 @@ impl Inner {
         });
     }
 
-    /// Whether the user may be asked about one more now, else why not.
-    fn may_ask(&mut self, now: Instant) -> Result<(), Pause> {
-        if self.paused.is_some_and(|until| now < until) {
-            return Err(Pause::Refused);
+    /// Whether the user may be asked about one more of plugin `id` now, else why not.
+    fn may_ask(&mut self, id: &str, now: Instant) -> Result<(), Pause> {
+        match self.refused.get(id) {
+            Some((_, Some(until))) if now < *until => return Err(Pause::Refused),
+            Some((_, Some(_))) => {
+                self.refused.remove(id);
+            }
+            _ => {}
         }
-        self.paused = None;
-        if self.waiting.len() >= MOST_WAITING {
+        let of_one = self.waiting.iter().filter(|w| w.message.id == id).count();
+        if of_one >= MOST_OF_ONE || self.waiting.len() >= MOST_WAITING {
             return Err(Pause::Full);
         }
-        while self.asks.front().is_some_and(|t| now.duration_since(*t) > ASKS_TIME) {
+        while self
+            .asks
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > ASKS_TIME)
+        {
             self.asks.pop_front();
         }
-        if self.asks.len() >= ASKS {
+        let of_one = self.asks.iter().filter(|(_, of)| of == id).count();
+        if of_one >= ASKS_OF_ONE || self.asks.len() >= ASKS {
             return Err(Pause::Often);
         }
-        self.asks.push_back(now);
+        self.asks.push_back((now, id.to_owned()));
         Ok(())
     }
 
-    /// The user refused one, or did not.
-    fn answered(&mut self, now: Instant, refused: bool) {
-        self.refused = if refused { self.refused + 1 } else { 0 };
-        if self.refused >= MOST_REFUSED {
-            self.refused = 0;
-            self.paused = Some(now + PAUSE);
+    /// The user refused one of plugin `id`, or did not.
+    fn answered(&mut self, id: &str, now: Instant, refused: bool) {
+        if !refused {
+            self.refused.remove(id);
+            return;
+        }
+        let (times, paused) = self.refused.entry(id.to_owned()).or_default();
+        *times += 1;
+        if *times >= MOST_REFUSED {
+            (*times, *paused) = (0, Some(now + PAUSE));
         }
     }
 
-    /// Takes a place among the messages of `chat`: how long to wait for it, or `None` when there were too
-    /// many in an hour.
-    fn room_in(&mut self, chat: &str, now: Instant) -> Option<Duration> {
+    /// How long until a message of plugin `id` may go to `chat`, or `None` when there were too many in an hour.
+    fn wait_in(&self, id: &str, chat: &str, now: Instant) -> Option<Duration> {
+        let hour = |t: &Instant| now.saturating_duration_since(*t) < Duration::from_secs(3600);
+        let times: Vec<&(Instant, String)> = self
+            .chats
+            .get(chat)
+            .into_iter()
+            .flatten()
+            .filter(|(t, _)| hour(t))
+            .collect();
+        let of_one = times.iter().filter(|(_, of)| of == id).count();
+        if of_one >= CHAT_HOUR_OF_ONE || times.len() >= CHAT_HOUR {
+            return None;
+        }
+        let next = times.last().map_or(now, |(t, _)| *t + CHAT_GAP);
+        Some(next.saturating_duration_since(now))
+    }
+
+    /// Takes a place among the messages of `chat` for one of plugin `id`: how long to wait for it, or `None`
+    /// when there were too many in an hour.
+    fn room_in(&mut self, id: &str, chat: &str, now: Instant) -> Option<Duration> {
         self.chats.retain(|_, times| {
             while times
                 .front()
-                .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(3600))
+                .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= Duration::from_secs(3600))
             {
                 times.pop_front();
             }
             !times.is_empty()
         });
         let times = self.chats.entry(chat.to_owned()).or_default();
-        if times.len() >= CHAT_HOUR {
+        let of_one = times.iter().filter(|(_, of)| of == id).count();
+        if of_one >= CHAT_HOUR_OF_ONE || times.len() >= CHAT_HOUR {
             return None;
         }
-        let at = times.back().map_or(now, |t| (*t + CHAT_GAP).max(now));
-        times.push_back(at);
+        let at = times.back().map_or(now, |(t, _)| (*t + CHAT_GAP).max(now));
+        times.push_back((at, id.to_owned()));
         Some(at.saturating_duration_since(now))
     }
 }
@@ -565,7 +603,7 @@ async fn send(app: &AppHandle, caller: &Caller<'_>, wanted: Wanted, body: String
                     return denied(pause_text(app, Pause::Often));
                 }
                 let asks = message.right == ChatRight::Ask;
-                if asks && let Err(pause) = inner.may_ask(now) {
+                if asks && let Err(pause) = inner.may_ask(&message.id, now) {
                     drop(inner);
                     return denied(pause_text(app, pause));
                 }
@@ -747,35 +785,54 @@ async fn transmit(app: &AppHandle, m: &Message) -> Became {
 }
 
 async fn transmit_once(app: &AppHandle, m: &Message) -> Became {
-    let not = |why: &str| Became::Not(why.to_owned());
-    if let Some(why) = stops(app, m) {
-        return not(why);
-    }
     let state = app.state::<AppState>();
+    loop {
+        if let Some(why) = stops(app, m) {
+            return Became::Not(why.to_owned());
+        }
+        // What the chat has no room for takes nothing of the requests, and the time between two messages to it
+        // is waited for before the turn, which is others' too.
+        let wait = lock(&state.plugins.sends.0).wait_in(&m.id, &m.chat, Instant::now());
+        match wait {
+            None => return many(app),
+            Some(wait) if wait > IN_TURN => tokio::time::sleep(wait).await,
+            Some(_) => {
+                if let Some(became) = attempt(app, m).await {
+                    return became;
+                }
+            }
+        }
+    }
+}
+
+/// Sends `m` in its turn; nothing when another message to its chat went first and it waits again.
+async fn attempt(app: &AppHandle, m: &Message) -> Option<Became> {
+    let state = app.state::<AppState>();
+    let not = |why: &str| Became::Not(why.to_owned());
     let unavailable = || Became::Not(not_connected(app));
     let Ok(live) = live(&state).await else {
-        return unavailable();
+        return Some(unavailable());
     };
     let target = match target_chat(&m.chat, m.thread) {
         Ok(target) => target,
-        Err(why) => return Became::Not(why),
+        Err(why) => return Some(Became::Not(why)),
     };
     let Some(sub) = live.xiva.wait_subscription(Duration::from_secs(5)).await else {
-        return unavailable();
+        return Some(unavailable());
     };
     if live.xiva.is_closed() {
-        return unavailable();
+        return Some(unavailable());
     }
     let Ok(dir) = dir(app) else {
-        return not("no data directory");
+        return Some(not("no data directory"));
     };
     let message = wire::plain_text(&target, &request_id(), &m.text);
     let request = PushRequest::new(&sub, &live.user_agent, message).with_origin(live.service_id.as_deref());
     let began = Arc::new(AtomicBool::new(false));
     let begins = began.clone();
     let going = async {
-        // In its turn: what waits for it before does not come at once after.
-        let room = lock(&state.plugins.sends.0).room_in(&m.chat, Instant::now());
+        // In its turn: what waits for it before does not come at once after. There is little to wait for here.
+        let room = lock(&state.plugins.sends.0).room_in(&m.id, &m.chat, Instant::now());
         let Some(wait) = room else {
             return (Ended::CutShort, many(app));
         };
@@ -826,17 +883,32 @@ async fn transmit_once(app: &AppHandle, m: &Message) -> Became {
             Err(_) => (Ended::Failed, Became::Unsure),
         }
     };
-    let goes_on = || stops(app, m).is_none();
+    let soon = || {
+        let wait = lock(&state.plugins.sends.0).wait_in(&m.id, &m.chat, Instant::now());
+        wait.is_none_or(|wait| wait <= IN_TURN)
+    };
+    let goes_on = || stops(app, m).is_none() && soon();
     let gate = &state.plugins.gate;
-    match gate
-        .pass_message(&dir, TURN, mostik_yandex::web::WebClient::throttled, goes_on, going)
-        .await
-    {
+    let asker = super::gate::Asker {
+        message: true,
+        ..state.plugins.asker(&m.id)
+    };
+    let passed = gate
+        .pass(
+            &dir,
+            asker,
+            TURN,
+            mostik_yandex::web::WebClient::throttled,
+            goes_on,
+            going,
+        )
+        .await;
+    Some(match passed {
         Ok(became) => became,
         Err(_) if began.load(Ordering::Relaxed) => Became::Unsure,
-        Err(Refused::Over) => not(stops(app, m).unwrap_or("the call was given up")),
+        Err(Refused::Over) => not(stops(app, m)?),
         Err(refused @ Refused::Wait(_)) => Became::Not(refused.to_string()),
-    }
+    })
 }
 
 fn many(app: &AppHandle) -> Became {
@@ -886,7 +958,7 @@ pub async fn answer_outgoing(
                     .into(),
             ));
         };
-        inner.answered(now, answer == OutgoingAnswer::Drop);
+        inner.answered(&w.message.id, now, answer == OutgoingAnswer::Drop);
         let became = match answer {
             OutgoingAnswer::Send => Became::Goes,
             OutgoingAnswer::Take => Became::Taken,
@@ -1095,38 +1167,81 @@ mod tests {
     fn the_user_is_asked_about_few() {
         let mut inner = Inner::default();
         let now = Instant::now();
-        for _ in 0..ASKS {
-            assert_eq!(inner.may_ask(now), Ok(()));
+        for _ in 0..ASKS_OF_ONE {
+            assert_eq!(inner.may_ask("a", now), Ok(()));
         }
-        assert_eq!(inner.may_ask(now), Err(Pause::Often));
+        // Of one plugin there are fewer than of all: another may still ask.
+        assert_eq!(inner.may_ask("a", now), Err(Pause::Often));
+        for _ in ASKS_OF_ONE..ASKS {
+            assert_eq!(inner.may_ask("b", now), Ok(()));
+        }
+        assert_eq!(inner.may_ask("b", now), Err(Pause::Often));
         let later = now + ASKS_TIME + Duration::from_secs(1);
-        assert_eq!(inner.may_ask(later), Ok(()));
-        // Refused several times one after another: none for a while.
+        assert_eq!(inner.may_ask("a", later), Ok(()));
+        // Refused several times one after another: none for a while, of that plugin alone.
         for _ in 0..MOST_REFUSED {
-            inner.answered(later, true);
+            inner.answered("a", later, true);
         }
-        assert_eq!(inner.may_ask(later), Err(Pause::Refused));
-        assert_eq!(inner.may_ask(later + PAUSE), Ok(()));
-        inner.answered(later, true);
-        inner.answered(later, false);
-        inner.answered(later, true);
-        assert_eq!(inner.refused, 1);
+        assert_eq!(inner.may_ask("a", later), Err(Pause::Refused));
+        assert_eq!(inner.may_ask("b", later), Ok(()));
+        assert_eq!(inner.may_ask("a", later + PAUSE), Ok(()));
+        inner.answered("a", later, true);
+        inner.answered("a", later, false);
+        inner.answered("a", later, true);
+        assert_eq!(inner.refused["a"], (1, None));
+    }
+
+    #[test]
+    fn one_plugin_s_messages_leave_room_for_another_s() {
+        let mut inner = Inner::default();
+        let now = Instant::now();
+        let wait = |inner: &mut Inner, id: &str| {
+            let message = Message {
+                id: id.into(),
+                ..message("hi", None)
+            };
+            inner.waiting.push_back(Waiting {
+                number: 0,
+                message,
+                until: now + WAITS,
+            });
+        };
+        for _ in 0..MOST_OF_ONE {
+            assert_eq!(inner.may_ask("a", now), Ok(()));
+            wait(&mut inner, "a");
+        }
+        assert_eq!(inner.may_ask("a", now), Err(Pause::Full));
+        for _ in MOST_OF_ONE..MOST_WAITING {
+            assert_eq!(inner.may_ask("b", now), Ok(()));
+            wait(&mut inner, "b");
+        }
+        assert_eq!(inner.may_ask("b", now), Err(Pause::Full));
     }
 
     #[test]
     fn a_chat_gets_few_messages() {
         let mut inner = Inner::default();
         let now = Instant::now();
-        assert_eq!(inner.room_in("a", now), Some(Duration::ZERO));
+        assert_eq!(inner.wait_in("p", "a", now), Some(Duration::ZERO));
+        assert_eq!(inner.room_in("p", "a", now), Some(Duration::ZERO));
+        assert_eq!(inner.wait_in("p", "a", now), Some(CHAT_GAP));
+        assert_eq!(inner.wait_in("p", "b", now), Some(Duration::ZERO));
         // Another at once waits for its time, and the next for its own.
-        assert_eq!(inner.room_in("a", now), Some(CHAT_GAP));
-        assert_eq!(inner.room_in("a", now), Some(CHAT_GAP * 2));
-        assert_eq!(inner.room_in("b", now), Some(Duration::ZERO));
-        for _ in 3..CHAT_HOUR {
-            assert!(inner.room_in("a", now + Duration::from_secs(60)).is_some());
+        assert_eq!(inner.room_in("p", "a", now), Some(CHAT_GAP));
+        assert_eq!(inner.room_in("p", "a", now), Some(CHAT_GAP * 2));
+        assert_eq!(inner.room_in("p", "b", now), Some(Duration::ZERO));
+        for _ in 3..CHAT_HOUR_OF_ONE {
+            assert!(inner.room_in("p", "a", now + Duration::from_secs(60)).is_some());
         }
-        assert_eq!(inner.room_in("a", now + Duration::from_secs(120)), None);
-        assert!(inner.room_in("a", now + Duration::from_secs(3700)).is_some());
+        assert_eq!(inner.room_in("p", "a", now + Duration::from_secs(120)), None);
+        assert_eq!(inner.wait_in("p", "a", now + Duration::from_secs(120)), None);
+        assert!(inner.wait_in("q", "a", now + Duration::from_secs(120)).is_some());
+        // Another plugin's go there still, up to what a chat gets of all.
+        for _ in CHAT_HOUR_OF_ONE..CHAT_HOUR {
+            assert!(inner.room_in("q", "a", now + Duration::from_secs(120)).is_some());
+        }
+        assert_eq!(inner.room_in("q", "a", now + Duration::from_secs(180)), None);
+        assert!(inner.room_in("p", "a", now + Duration::from_secs(3700)).is_some());
     }
 
     #[test]
@@ -1179,6 +1294,7 @@ mod tests {
                 tool: "send".into(),
                 epoch: 0,
                 told: vec![],
+                read: std::collections::BTreeSet::new(),
             },
             client: "agent".into(),
             plugin: "P".into(),

@@ -156,6 +156,10 @@ impl Runtime {
         // Translated when loaded, not on a function's first call: a call's fuel and time are its
         // instructions', never a translation's (a slice of fuel could not even pay for a large one).
         config.compilation_mode(CompilationMode::Eager);
+        // An initializer of one instruction, not a formula: wasmi evaluates and drops one by recursion as deep
+        // as it is long, so a long one would overflow the stack, which ends the whole app.
+        config.wasm_extended_const(false);
+        config.wasm_multi_memory(false);
         // Custom sections mean nothing to the host: not kept.
         config.ignore_custom_sections(true);
         // No stacks kept between calls: a plugin's engine holds no memory a call left.
@@ -753,7 +757,10 @@ fn host_call(mut caller: Caller<'_, State>, ptr: i32, len: i32) -> Result<i32, w
             // Only reading chats waits for the network; the rest is the plugin's own time.
             let waits = matches!(
                 call,
-                HostCall::ReadHistory { .. } | HostCall::ReadThread { .. } | HostCall::Search { .. }
+                HostCall::ReadHistory { .. }
+                    | HostCall::ReadThread { .. }
+                    | HostCall::Search { .. }
+                    | HostCall::Members { .. }
             );
             (caller.data_mut().host.call(call), waits)
         }

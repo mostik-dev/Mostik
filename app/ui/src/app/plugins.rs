@@ -528,10 +528,11 @@ pub(super) fn plugin_menu_items(c: Ctx, msg: &Message, in_pane: bool) -> Option<
                     }
                 })
                 .collect_view();
-            view! { <div class="menu-label">{name}</div>{buttons} }
+            view! { <div class="menu-label">{tr().plugin_named(&name)}</div>{buttons} }
         })
         .collect_view();
-    Some(view! { <div class="menu-sep"></div>{items} }.into_any())
+    // However many there are, Mostik's own stay in sight.
+    Some(view! { <div class="menu-sep"></div><div class="plugin-items">{items}</div> }.into_any())
 }
 
 #[cfg(test)]

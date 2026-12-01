@@ -17,7 +17,8 @@ pub(super) fn programs(pid: i32) -> Option<String> {
     for _ in 0..DEPTH {
         let Some(path) = program(at) else { break };
         let bridge = at == pid && own(at, &path);
-        if !bridge && !shell(&path) {
+        let between = shell(&path) && is_file(at, &path);
+        if !bridge && !between {
             let shown = shown(&path);
             if !found.contains(&shown) {
                 found.push(shown);
@@ -84,6 +85,21 @@ fn shell(path: &Path) -> bool {
     let dir = path.parent().unwrap_or(Path::new(""));
     let of_system = ["/bin", "/usr/bin"].iter().any(|d| dir == Path::new(d)) || path.starts_with("/nix/store");
     of_system && ["sh", "bash", "dash", "zsh", "fish", "ksh", "busybox", "env"].contains(&name.as_ref())
+}
+
+/// Whether process `pid` runs the file this Mostik sees at `path`: a process may have another one mounted
+/// over it for itself.
+#[cfg(target_os = "linux")]
+fn is_file(pid: i32, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let file = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let theirs = file(Path::new(&format!("/proc/{pid}/exe")));
+    theirs.is_some() && theirs == file(path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_file(_: i32, _: &Path) -> bool {
+    true
 }
 
 /// A path as the window shows it: on one line, nothing hidden, the end of a long one.
@@ -217,6 +233,8 @@ mod tests {
         assert_eq!(parent(me), Some(unsafe { libc::getppid() }));
         // The test itself is what Mostik is here: only what started it shows.
         assert!(own(me, &program(me).unwrap()));
+        assert!(is_file(me, &program(me).unwrap()) && !is_file(me, Path::new("/usr/bin/env")));
+        assert!(!is_file(i32::MAX, Path::new("/usr/bin/env")));
         // SAFETY: a plain call without arguments.
         assert!(!own(unsafe { libc::getppid() }, Path::new("/")));
         let own = std::env::current_exe().unwrap();

@@ -1166,7 +1166,7 @@ pub(super) fn AskDialog(ask: AccessAsk) -> impl IntoView {
     };
     let still = move || !ready.get();
     view! {
-        <Modal class="outgoing-modal ask-modal" backdrop_class="ring-backdrop" alert=tr().ask_title>
+        <Modal class="outgoing-modal ask-modal" backdrop_class="ring-backdrop" holds=true alert=tr().ask_title>
             <header><h2>{tr().ask_title}</h2></header>
             <p class="outgoing-from">{tr().ask_from(&ask.client, &ask.plugin, ask.write)}</p>
             <p class="muted">{tr().ask_why}</p>

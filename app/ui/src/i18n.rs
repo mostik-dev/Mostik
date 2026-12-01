@@ -3061,6 +3061,14 @@ impl Tr {
         }
     }
 
+    /// A plugin by its name.
+    pub fn plugin_named(&self, name: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Плагин «{name}»"),
+            Lang::En => format!("Plugin “{name}”"),
+        }
+    }
+
     /// Above a text a plugin offers for the message field: always named as a plugin, so its name
     /// cannot pass for the app's.
     pub fn plugin_offers(&self, plugin: &str) -> String {

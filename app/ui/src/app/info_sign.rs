@@ -108,7 +108,7 @@ pub(super) fn InfoSign(label: &'static str, children: ChildrenFn) -> impl IntoVi
             // Into the box, to scroll it with the keys: a click on the sign does not give it the
             // focus everywhere.
             request_animation_frame(move || {
-                if let Some(b) = shown.get_untracked() {
+                if let Some(b) = shown.try_get_untracked().flatten() {
                     let _ = b.focus();
                 }
             });

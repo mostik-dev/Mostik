@@ -147,7 +147,7 @@
 .access-bar { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding: 8px 10px 8px 12px; border: 1px solid var(--accent-blue); border-radius: 8px; background: var(--bg-popover); font-size: 13px; }
 .access-bar .pref-select { min-width: 0; height: 30px; margin-top: 0; }
 .access-bar-actions { display: flex; gap: 8px; margin-left: auto; }
-.access.ask-access { max-height: 42vh; overflow-y: auto; padding-right: 24px; }
+.access.ask-access { flex: none; min-height: 160px; max-height: 42vh; overflow-y: auto; padding-right: 24px; }
 .access-bar .access-warn, .modal .access-warn { flex: 0 0 100%; margin: 0; color: var(--accent-orange); font-size: 12px; }
 .access-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .access-pending span { flex: 1 1 120px; }
@@ -163,13 +163,17 @@
 .access-sample { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--accent-blue); border-radius: 0 6px 6px 0; background: var(--bg-block); color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
 .access-sample b { color: var(--accent-blue); }
 /* A message an agent wrote, for the user to send or not. */
-.outgoing-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+/* In a window so small that it does not fit, the whole dialog scrolls to its buttons. */
+.outgoing-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px); overflow-y: auto; }
+.modal[data-holds-focus]:focus { outline: none; }
+.outgoing-place { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.outgoing-place small { color: var(--text-muted); font-weight: 400; }
 .outgoing-place { margin-top: 8px; font-weight: 700; color: var(--text-strong); overflow-wrap: anywhere; }
 .outgoing-thread { margin-top: 8px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 .outgoing-text { flex: 0 1 auto; min-height: 60px; margin-top: 10px; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* An agent connects: what is behind a line unfolds. */
 .outgoing-from small { color: var(--text-muted); }
-.let-in-parts { display: flex; flex-direction: column; gap: 6px; min-height: 0; margin: 12px 0; overflow-y: auto; }
+.let-in-parts { display: flex; flex: none; flex-direction: column; gap: 6px; margin: 12px 0; }
 .let-in-part { flex: none; border: 1px solid var(--border); border-radius: 6px; }
 .let-in-part summary { display: flex; align-items: center; gap: 6px; padding: 8px 10px; list-style: none; cursor: pointer; }
 .let-in-part summary::-webkit-details-marker { display: none; }

@@ -89,7 +89,7 @@ pub(super) fn AgentDialog(number: u64) -> impl IntoView {
         })
     });
     view! {
-        <Modal class="outgoing-modal let-in" backdrop_class="ring-backdrop" alert=tr().let_in_title>
+        <Modal class="outgoing-modal let-in" backdrop_class="ring-backdrop" holds=true alert=tr().let_in_title>
             <header><h2>{tr().let_in_title}</h2></header>
             <p class="outgoing-from">
                 <b>{move || of(|a| a.client.clone())}</b>

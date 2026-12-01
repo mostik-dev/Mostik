@@ -48,8 +48,16 @@ pub fn load_plugins(c: Ctx) {
 
 /// The plugins as the backend tells them: from now on the composer knows their commands.
 pub fn set_plugins(c: Ctx, state: bridge::PluginsState) {
-    c.plugins.set(state);
-    c.plugins_known.set(true);
+    if !older(c, &state) {
+        c.offers.update(|list| keep_current(list, &state));
+        c.plugins.set(state);
+        c.plugins_known.set(true);
+    }
+}
+
+/// Whether `state` was taken before the one the page has: answers and events come as they come.
+fn older(c: Ctx, state: &bridge::PluginsState) -> bool {
+    c.plugins.with_untracked(|s| state.revision < s.revision)
 }
 
 /// News of the plugins: a new list, an offered text, a notice shown with the plugin's name.
@@ -57,7 +65,6 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
     match ev {
         PluginEvent::Changed { state } => {
             CHANGES.with(|n| n.set(n.get() + 1));
-            c.offers.update(|list| keep_current(list, &state));
             set_plugins(c, *state);
         }
         // What a plugin turned off, removed or approved anew sent before the page heard of it is
@@ -90,17 +97,21 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
             )
         }),
         PluginEvent::Notice { plugin, text, .. } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
+        PluginEvent::Sent { .. } if c.phase.get_untracked() != crate::app::Phase::Ready => {}
         PluginEvent::Sent { plugin, client, title } => {
             c.notice.set(Some(tr().agent_wrote(&client, &plugin, &title)));
         }
     }
 }
 
-/// Adds `new` to the offers: it takes the place of the same plugin's older one for the same
-/// field; another plugin's stays.
+/// Adds `new` to the offers: it takes the place of the same plugin's older one for the same field; another
+/// plugin's stays, and where it is: a new one shows above them.
 fn offer(list: &mut Vec<Offer>, new: Offer) {
-    list.retain(|o| (&o.chat, o.thread, &o.plugin_id) != (&new.chat, new.thread, &new.plugin_id));
-    list.push(new);
+    let same = |o: &&mut Offer| (&o.chat, o.thread, &o.plugin_id) == (&new.chat, new.thread, &new.plugin_id);
+    match list.iter_mut().find(same) {
+        Some(o) => *o = new,
+        None => list.insert(0, new),
+    }
 }
 
 /// Whether plugin `id` is on under approval `install`.
@@ -120,6 +131,8 @@ fn keep_current(list: &mut Vec<Offer>, state: &bridge::PluginsState) {
 /// The user takes the message an agent wrote into the field of its chat or thread, to change it and send
 /// it themselves: what they send is theirs, so without the words put before an agent's.
 pub fn take_outgoing(c: Ctx, m: bridge::Outgoing) {
+    // The field is under them.
+    c.prefs.set(false);
     crate::ops::open_chat(c, m.chat_id.clone());
     if let Some(parent) = m.thread {
         crate::ops::open_thread(c, parent);
@@ -142,10 +155,11 @@ pub fn drop_offer(c: Ctx, offer: &Offer) {
 
 /// What the field holds after `offer` goes in after its `field`: an offer that would make the
 /// field start with a `/command` gets a second `/`, so it goes as the text it shows instead of
-/// running a plugin (perhaps another one, with rights the offering plugin lacks).
+/// running a plugin (perhaps another one, with rights the offering plugin lacks); one that starts with
+/// more of them gets another, for the one taken off.
 pub fn with_offer(field: &str, offer: &str) -> String {
     let joined = crate::text_edit::append_text(field, offer);
-    if matches!(slash(field), Slash::Text) && matches!(slash(&joined), Slash::Command(_)) {
+    if matches!(slash(field), Slash::Text) && !matches!(slash(&joined), Slash::Text) {
         let at = field.len() + (joined.len() - field.len() - offer.len()) + (offer.len() - offer.trim_start().len());
         return format!("{}/{}", &joined[..at], &joined[at..]);
     }
@@ -157,7 +171,7 @@ pub fn with_offer(field: &str, offer: &str) -> String {
 pub enum Slash<'a> {
     /// `/name args`: plugin command `name` (a name a command may have), if an enabled plugin has it.
     Command(&'a str),
-    /// `//name args`: the text that goes, `/name args`, with the first `/` taken off.
+    /// `//name args` (or with more of them): the text that goes, `/name args`, with the first `/` taken off.
     Escaped(&'a str),
     /// Anything else (`/etc/hosts`, `/Привет`, `// a comment`): it goes as it is.
     Text,
@@ -166,19 +180,31 @@ pub enum Slash<'a> {
 /// What `text` is by its first word (white space before it does not count): only a word a command
 /// may be named by is one, so a path or any other text that starts with `/` goes as it is.
 pub fn slash(text: &str) -> Slash<'_> {
-    let command = |rest: &str| {
-        rest.split(char::is_whitespace)
-            .next()
-            .filter(|name| bridge::slug_ok(name))
-            .map(|_| ())
-    };
-    match text.trim_start().strip_prefix('/') {
-        Some(rest) if rest.strip_prefix('/').and_then(command).is_some() => Slash::Escaped(rest),
-        Some(rest) => match rest.split(char::is_whitespace).next() {
-            Some(name) if bridge::slug_ok(name) => Slash::Command(name),
-            _ => Slash::Text,
-        },
-        None => Slash::Text,
+    let text = text.trim_start();
+    let words = text.trim_start_matches('/');
+    match (text.len() - words.len(), words.split(char::is_whitespace).next()) {
+        (1, Some(name)) if bridge::slug_ok(name) => Slash::Command(name),
+        (2.., Some(name)) if bridge::slug_ok(name) => Slash::Escaped(&text[1..]),
+        _ => Slash::Text,
+    }
+}
+
+/// Whether a `/word` may be a plugin's command, and so `//word` stands for a text that starts with `/`: where
+/// there are no plugins every text goes as it is written.
+pub fn slash_escapes(c: Ctx) -> bool {
+    !c.plugins_known.get_untracked()
+        || c.plugins
+            .with_untracked(|p| !p.plugins.is_empty() || p.changed_outside || p.problem.is_some())
+}
+
+/// `text` as a field holds it for it to go as it is.
+pub fn escaped(text: &str) -> String {
+    match slash(text) {
+        Slash::Text => text.to_owned(),
+        Slash::Command(_) | Slash::Escaped(_) => {
+            let at = text.len() - text.trim_start().len();
+            format!("{}/{}", &text[..at], &text[at..])
+        }
     }
 }
 
@@ -223,7 +249,8 @@ mod tests {
             },
         );
         let texts: Vec<&str> = list.iter().map(|o| o.text.as_str()).collect();
-        assert_eq!(texts, ["in the thread", "elsewhere", "two", "other"]);
+        // The newer is where the older was, and a new one above the others: nothing moves under the pointer.
+        assert_eq!(texts, ["other", "elsewhere", "in the thread", "two"]);
     }
 
     #[test]
@@ -267,6 +294,28 @@ mod tests {
         // The user's own command stays theirs.
         assert_eq!(with_offer("/echo", "text"), "/echo text");
         assert_eq!(slash(&with_offer("", "/probe")), Slash::Escaped("/probe"));
+        // Nor does one lose a slash it shows.
+        assert_eq!(slash(&with_offer("", "//probe")), Slash::Escaped("//probe"));
+    }
+
+    #[test]
+    fn an_escaped_text_goes_as_it_is() {
+        for text in [
+            "/echo hi",
+            "  /echo",
+            "//todo fix",
+            "/etc/hosts",
+            "// a comment",
+            "plain",
+            "",
+            " ",
+        ] {
+            match slash(&escaped(text)) {
+                Slash::Escaped(rest) => assert_eq!(rest, text.trim_start()),
+                Slash::Text => assert_eq!(escaped(text), text),
+                Slash::Command(_) => panic!("{text}"),
+            }
+        }
     }
 
     #[test]
@@ -275,6 +324,7 @@ mod tests {
         assert_eq!(slash("  /echo"), Slash::Command("echo"));
         assert_eq!(slash("/echo\nnext line"), Slash::Command("echo"));
         assert_eq!(slash("//echo hi"), Slash::Escaped("/echo hi"));
+        assert_eq!(slash(" ///echo hi"), Slash::Escaped("//echo hi"));
         // Only what could be a command is one: paths, other words and comments go as they are.
         assert_eq!(slash("// a comment"), Slash::Text);
         assert_eq!(slash("/etc/hosts"), Slash::Text);

@@ -87,13 +87,15 @@
 .plugin-name { font-weight: 700; }
 .plugin-version { margin-left: 6px; font-size: 13px; color: var(--text-muted); }
 .pref-check.plugin-toggle { flex: none; margin-top: 0; }
-/* The sign beside a plugin's name and the box it opens, under the whole head. */
-.plugin-info { display: inline-flex; margin-left: 4px; padding: 3px; border-radius: 50%; vertical-align: -5px; color: var(--text-muted); }
-.plugin-info:hover, .plugin-info[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
-.plugin-box { position: absolute; z-index: 5; top: calc(100% + 6px); left: 0; right: 0; max-height: 320px; padding: 12px 14px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-weight: 400; }
-.plugin-box:focus { outline: none; }
-.plugin-box .plugin-sub:first-child { margin-top: 0; }
-.plugin-box .plugin-lines + .plugin-meta { margin-top: 12px; }
+/* The sign (i) beside a name and its box, as wide as the whole line it is on, under it or over it. */
+.info-sign { flex: none; }
+.info-btn { display: inline-flex; margin-left: 4px; padding: 3px; border-radius: 50%; vertical-align: -5px; color: var(--text-muted); }
+.info-btn:hover, .info-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+.info-box { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0; padding: 12px 14px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 13px; font-weight: 400; color: var(--text); }
+.info-box.up { top: auto; bottom: calc(100% + 4px); }
+.info-box:focus { outline: none; }
+.info-box .plugin-sub:first-child { margin-top: 0; }
+.info-box .plugin-lines + .plugin-meta { margin-top: 12px; }
 .plugin-line { margin: 8px 0 0; font-size: 13px; color: var(--text-muted); }
 .plugin-meta { margin-top: 2px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .plugin-desc { margin: 8px 0 0; overflow-wrap: anywhere; }
@@ -118,19 +120,18 @@
 /* Each tool with its switch, its name for agents and what they are told of it. */
 .tools-all { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; font-size: 13px; color: var(--text-muted); }
 .tools-all > span { flex: 1 1 140px; }
-.tool-row { padding: 2px 0 8px; border-bottom: 1px solid var(--border-soft); }
-.tool-row > .pref-check { flex-wrap: wrap; gap: 4px 10px; }
+.tool-row { position: relative; padding: 2px 0 8px; border-bottom: 1px solid var(--border-soft); }
+.tool-head { display: flex; align-items: center; gap: 8px; }
+.tool-head > .pref-check { flex: 1; min-width: 0; flex-wrap: wrap; gap: 4px 10px; }
+.tool-head > .info-sign { margin-top: 8px; }
 .tool-row code { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; user-select: text; }
-.tool-row.off > .pref-check > span { color: var(--text-muted); }
-.tool-more { margin: 4px 0 0 26px; font-size: 13px; }
-.tool-more > summary { width: fit-content; color: var(--text-muted); cursor: pointer; }
-.tool-more > summary:hover { color: var(--text); }
+.tool-row.off .pref-check > span { color: var(--text-muted); }
 .tool-text { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tool-params { margin: 4px 0 0; padding-left: 0; list-style: none; }
 .tool-params li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 6px; }
 .tool-params .tool-text { flex: 0 0 100%; min-width: 0; margin-top: 0; }
 .tool-required { font-size: 12px; color: var(--text-muted); }
-.tool-prompt { max-height: 300px; margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 6px; font: inherit; font-size: 12px; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; user-select: text; }
+.tool-prompt { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 6px; font: inherit; font-size: 12px; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; user-select: text; }
 .plugin-picker { margin-top: 10px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; }
 .plugin-chats { max-height: 320px; margin-top: 6px; overflow-y: auto; }
 .plugin-chats .pref-check { margin-top: 6px; }

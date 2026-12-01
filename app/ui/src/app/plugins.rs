@@ -16,6 +16,7 @@ use crate::icons::{I, Icon};
 use crate::{ops, time};
 
 use super::avatar::place_title;
+use super::info_sign::InfoSign;
 use super::state::{Ctx, close_menus, ctx};
 
 /// The most chats one grant may have, and the hours it may last (the backend's limits).
@@ -340,63 +341,10 @@ fn plugin_about(
 }
 
 /// The sign beside a plugin's name: what the plugin may do, its commands and menu items, and what
-/// it is (its ID, hash and publisher), in a box the sign opens and closes.
+/// it is (its ID, hash and publisher).
 #[component]
 pub(super) fn PluginFacts(info: Memo<Option<PluginInfo>>) -> impl IntoView {
-    let open = RwSignal::new(false);
-    let whole = NodeRef::<leptos::html::Span>::new();
-    let button = NodeRef::<leptos::html::Button>::new();
-    super::scoped_window_listener(ev::mousedown, move |e| {
-        if !open.get_untracked() {
-            return;
-        }
-        let target = e
-            .target()
-            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Node>(t).ok());
-        if !whole.get_untracked().is_some_and(|w| w.contains(target.as_ref())) {
-            open.set(false);
-        }
-    });
-    // Esc closes the box, not Preferences, and the focus goes back to the sign.
-    let on_key = move |e: ev::KeyboardEvent| {
-        if e.key() == "Escape" && open.get_untracked() {
-            e.prevent_default();
-            e.stop_propagation();
-            open.set(false);
-            if let Some(b) = button.get_untracked() {
-                let _ = b.focus();
-            }
-        }
-    };
-    // The box closes as the focus goes elsewhere, so Esc is never Preferences' while it is open.
-    let on_focus_out = move |e: ev::FocusEvent| {
-        let to = e
-            .related_target()
-            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Node>(t).ok());
-        let outside = to.is_some() && !whole.get_untracked().is_some_and(|w| w.contains(to.as_ref()));
-        if outside {
-            open.set(false);
-        }
-    };
-    // The focus goes into the box: a click on the sign does not give it one everywhere.
-    let shown = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move |_| {
-        if let Some(b) = shown.get() {
-            let _ = b.focus();
-        }
-    });
-    let facts = move || info.get().map(plugin_facts);
-    view! {
-        <span class="plugin-facts" node_ref=whole on:keydown=on_key on:focusout=on_focus_out>
-            <button class="plugin-info" node_ref=button aria-label=tr().plugin_facts title=tr().plugin_facts
-                aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|v| *v = !*v)>
-                <Icon icon=I::Info size=16/>
-            </button>
-            <Show when=move || open.get()>
-                <div class="plugin-box" node_ref=shown role="group" aria-label=tr().plugin_facts tabindex="-1">{facts}</div>
-            </Show>
-        </span>
-    }
+    view! { <InfoSign label=tr().plugin_facts>{move || info.get().map(plugin_facts)}</InfoSign> }
 }
 
 fn plugin_facts(p: PluginInfo) -> impl IntoView {

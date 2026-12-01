@@ -40,8 +40,8 @@ A plugin may speak Mostik's languages: its name, description, commands, switches
 tools in the language of the interface, and its answers too. Another language changes nothing else of it
 (see [Languages](#languages)).
 
-The sign (i) beside a plugin's name shows what it may do, its commands and menu items, its ID, hash and
-publisher.
+Pointed at, the sign (i) beside a plugin's name shows what it may do, its commands and menu items, its ID,
+hash and publisher. A click keeps the box open.
 
 ## AI agents
 
@@ -51,8 +51,8 @@ calls to the running Mostik, and Mostik runs the plugin in its sandbox as for a 
 speaks no MCP and opens no connection.
 
 1. Install a plugin with tools and open its page in Preferences, under *Plugins*. It lists every tool
-   and prompt with a switch and with what the agent is told of it, word for word. A tool that is off
-   is neither listed to agents nor callable; the plugin cannot change that.
+   and prompt with a switch; the sign (i) beside it shows what the agent is told of it, word for word. A
+   tool that is off is neither listed to agents nor callable; the plugin cannot change that.
 2. *How to connect an agent* has the commands for Claude Code and Codex and the JSON for other
    clients. They are the same for all plugins. For Cursor the JSON goes to `~/.cursor/mcp.json` (to a
    file that is there already, only the `mostik` entry of `mcpServers`). Cursor starts the servers of

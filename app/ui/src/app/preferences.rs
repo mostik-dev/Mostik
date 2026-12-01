@@ -14,6 +14,7 @@ use crate::settings::{
 };
 use crate::{bridge, ops};
 
+use super::info_sign::OpenSign;
 use super::org::current_org;
 use super::plugin_page::PrefPluginPage;
 use super::plugins::{PrefPlugins, has_page, icon_of};
@@ -57,6 +58,7 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
     if tab.get_untracked() == PrefTab::PluginPage {
         tab.set(PrefTab::Plugins);
     }
+    provide_context(OpenSign::new());
     let open_plugin = Callback::new(move |id: String| {
         plugin_tab.set(Some(id));
         tab.set(PrefTab::PluginPage);

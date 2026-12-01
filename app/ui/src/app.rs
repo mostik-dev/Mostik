@@ -11,6 +11,7 @@ mod feed;
 mod field;
 mod file_kind;
 mod files;
+mod info_sign;
 mod menus;
 mod message;
 mod org;

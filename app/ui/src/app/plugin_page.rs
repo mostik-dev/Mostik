@@ -6,10 +6,11 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::bridge::{self, Permission, PluginInfo, PluginTool};
+use crate::bridge::{self, Permission, PluginInfo, PluginTool, PluginToolParam};
 use crate::i18n::tr;
 use crate::time;
 
+use super::info_sign::InfoSign;
 use super::plugins::{PluginFacts, PluginGrants, act, has_page, icon_of, plugin_icon};
 use super::state::{Ctx, ctx};
 
@@ -250,7 +251,7 @@ fn tool_list(page: Page, title: &'static str, hint: &'static str, list: Vec<Plug
     }
 }
 
-/// A tool or a prompt: its switch, and what the agent is told of it, word for word.
+/// A tool or a prompt: its switch, and the sign that shows what the agent is told of it.
 fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
     let state = Memo::new({
         let key = tool.key.clone();
@@ -273,39 +274,48 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
         event_target::<web_sys::HtmlInputElement>(&e).set_checked(was);
         page.set_tools(vec![key.clone()], !was);
     };
-    let params = (!tool.params.is_empty()).then(|| {
-        let rows = tool.params.into_iter().map(|p| {
+    let title = tool.title.clone();
+    let told = StoredValue::new((tool.description, tool.params, tool.text));
+    view! {
+        <div class="tool-row" class:off=move || !on()>
+            <div class="tool-head">
+                <label class="pref-check">
+                    <input type="checkbox" prop:checked=on on:change=toggle/>
+                    <span>{title}</span>
+                    <code>{name}</code>
+                </label>
+                <InfoSign label=tr().tool_more>{move || told.with_value(|(d, p, t)| agent_sees(d, p, t.as_deref()))}</InfoSign>
+            </div>
+            {move || waits().map(|title| view! { <p class="pref-hint">{tr().tool_waits(&title)}</p> })}
+        </div>
+    }
+}
+
+/// What the agent is told of a tool or a prompt, word for word.
+fn agent_sees(description: &str, params: &[PluginToolParam], text: Option<&str>) -> impl IntoView + use<> {
+    let params = (!params.is_empty()).then(|| {
+        let rows = params.iter().map(|p| {
             let required = p
                 .required
                 .then(|| view! { <span class="tool-required">{tr().tool_required}</span> });
-            view! { <li><code>{p.name}</code>{required}<span class="tool-text">{p.description}</span></li> }
+            view! { <li><code>{p.name.clone()}</code>{required}<span class="tool-text">{p.description.clone()}</span></li> }
         });
         view! {
             <div class="plugin-sub">{tr().tool_params}</div>
             <ul class="tool-params">{rows.collect_view()}</ul>
         }
     });
-    let text = tool.text.map(|text| {
+    let text = text.map(|text| {
         view! {
             <div class="plugin-sub">{tr().prompt_text}</div>
-            <pre class="tool-prompt">{text}</pre>
+            <pre class="tool-prompt">{text.to_owned()}</pre>
         }
     });
     view! {
-        <div class="tool-row" class:off=move || !on()>
-            <label class="pref-check">
-                <input type="checkbox" prop:checked=on on:change=toggle/>
-                <span>{tool.title}</span>
-                <code>{name}</code>
-            </label>
-            {move || waits().map(|title| view! { <p class="pref-hint">{tr().tool_waits(&title)}</p> })}
-            <details class="tool-more">
-                <summary>{tr().tool_more}</summary>
-                <p class="tool-text">{tool.description}</p>
-                {params}
-                {text}
-            </details>
-        </div>
+        <div class="plugin-sub">{tr().tool_more}</div>
+        <p class="tool-text">{description.to_owned()}</p>
+        {params}
+        {text}
     }
 }
 

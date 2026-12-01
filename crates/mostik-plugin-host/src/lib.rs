@@ -16,8 +16,10 @@ mod storage;
 
 use mostik_plugin_api::limits::{self, MAX_MESSAGE_BYTES};
 use mostik_plugin_api::{
-    API_VERSION, Effect, HostCall, HostReply, MIN_API_VERSION, Manifest, Permission, PluginCall, PluginReply, abi,
+    API_VERSION, Effect, HostCall, HostReply, Lang, MIN_API_VERSION, Manifest, Permission, PluginCall, PluginReply, abi,
 };
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -132,7 +134,10 @@ pub struct Plugin {
     fuel: u64,
     deadline: Duration,
     module: Module,
+    /// What it is and asks for, its texts in the language it speaks now (see [`Plugin::speak`]).
     pub manifest: Manifest,
+    /// The manifest in each language.
+    manifests: Arc<BTreeMap<Lang, Manifest>>,
     /// SHA-256 of the module, hex: what the user approved.
     pub sha256: String,
 }
@@ -202,17 +207,44 @@ impl Runtime {
             deadline: self.deadline,
             module,
             manifest: Manifest::default(),
+            manifests: Arc::default(),
             sha256,
         };
-        // One instance for the version and the manifest: the start function runs once.
-        let manifest = match plugin.run_call(&PluginCall::Manifest, Box::new(NoHost), true)? {
-            PluginReply::Manifest { manifest } => manifest,
-            // Not its words: a plugin could put any text in its answer.
-            _ => return Err(Error::Invalid("the module does not answer with a manifest".into())),
-        };
-        manifest.validate().map_err(Error::Invalid)?;
-        plugin.manifest = manifest;
+        let mut manifests: BTreeMap<Lang, Manifest> = BTreeMap::new();
+        for lang in Lang::ALL {
+            // One instance for the version and the first manifest. The module is trusted with no
+            // more in one language than in another: it is the same plugin in all of them.
+            let version = manifests.is_empty();
+            let manifest = match plugin.run_call(&PluginCall::Manifest { lang }, Box::new(NoHost), version)? {
+                PluginReply::Manifest { manifest } => manifest,
+                // Not its words: a plugin could put any text in its answer.
+                _ => return Err(Error::Invalid("the module does not answer with a manifest".into())),
+            };
+            manifest.validate().map_err(Error::Invalid)?;
+            if manifests.values().any(|m| !m.same_but_texts(&manifest)) {
+                return Err(Error::Invalid(
+                    "the manifest differs between languages in more than the texts the user reads".into(),
+                ));
+            }
+            manifests.insert(lang, manifest);
+        }
+        plugin.manifests = Arc::new(manifests);
+        plugin.speak(Lang::default());
         Ok(plugin)
+    }
+}
+
+impl Plugin {
+    /// The manifest in `lang`.
+    pub fn manifest_in(&self, lang: Lang) -> &Manifest {
+        self.manifests.get(&lang).unwrap_or(&self.manifest)
+    }
+
+    /// From now on [`Plugin::manifest`] is the one in `lang`.
+    pub fn speak(&mut self, lang: Lang) {
+        if let Some(m) = self.manifests.get(&lang) {
+            self.manifest.clone_from(m);
+        }
     }
 }
 

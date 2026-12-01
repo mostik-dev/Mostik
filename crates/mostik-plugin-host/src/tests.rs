@@ -51,6 +51,7 @@ fn command() -> PluginCall {
             id: "c".into(),
             title: "t".into(),
         },
+        lang: mostik_plugin_api::Lang::En,
     }
 }
 
@@ -565,6 +566,7 @@ fn the_example_plugin_runs() {
             id: "c".into(),
             title: "#dev".into(),
         },
+        lang: mostik_plugin_api::Lang::En,
     };
     let PluginReply::Effects { effects } = p.call(&call, Box::new(Memory::default())).unwrap() else {
         panic!("no effects");
@@ -616,6 +618,7 @@ fn samples_load_and_answer() {
                         id: "c".into(),
                         title: "t".into(),
                     },
+                    lang: mostik_plugin_api::Lang::En,
                 };
                 let started = std::time::Instant::now();
                 let reply = p.call(&call, Box::new(NoHost));
@@ -810,6 +813,7 @@ fn a_tool_s_answer_is_cleaned_and_bounded() {
         name: "go".into(),
         arguments: Default::default(),
         now: Default::default(),
+        lang: mostik_plugin_api::Lang::En,
     };
     assert_eq!(
         p.call(&call, Box::new(NoHost)).unwrap(),

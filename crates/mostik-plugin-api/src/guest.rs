@@ -20,13 +20,17 @@
 
 #![allow(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use crate::{ChatView, Clock, Effect, HostCall, HostReply, Manifest, MessageView, PluginCall, PluginReply, ToolArgs};
+use crate::{
+    ChatView, Clock, Effect, HostCall, HostReply, Lang, Manifest, MessageView, PluginCall, PluginReply, ToolArgs,
+};
 
 /// What a plugin implements. The defaults answer that the plugin has no such command, action or
 /// tool.
 pub trait Plugin {
+    /// Its texts in [`lang`]; the rest is the same in each language.
     fn manifest() -> Manifest;
 
     /// The user typed `/name args` in `chat`.
@@ -48,6 +52,24 @@ pub trait Plugin {
     }
 }
 
+thread_local! {
+    static LANG: Cell<Lang> = const { Cell::new(Lang::En) };
+}
+
+/// The language of the call now handled: that of Mostik's interface, for the texts of the manifest
+/// and of the answers.
+pub fn lang() -> Lang {
+    LANG.get()
+}
+
+/// Runs `f` as a call in `lang` (tests of a plugin).
+pub fn in_lang<T>(lang: Lang, f: impl FnOnce() -> T) -> T {
+    let before = LANG.replace(lang);
+    let done = f();
+    LANG.set(before);
+    done
+}
+
 /// Handles one call: what `mostik_call` of [`export_plugin!`] runs.
 pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
     let call: PluginCall = match serde_json::from_slice(input) {
@@ -58,15 +80,25 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
             };
         }
     };
+    LANG.set(match &call {
+        PluginCall::Manifest { lang }
+        | PluginCall::Command { lang, .. }
+        | PluginCall::MessageAction { lang, .. }
+        | PluginCall::Tool { lang, .. } => *lang,
+    });
     let result = match call {
-        PluginCall::Manifest => {
+        PluginCall::Manifest { .. } => {
             return PluginReply::Manifest {
                 manifest: P::manifest(),
             };
         }
-        PluginCall::Command { name, args, chat } => P::command(&name, &args, &chat),
-        PluginCall::MessageAction { action, chat, message } => P::message_action(&action, &chat, &message),
-        PluginCall::Tool { name, arguments, now } => {
+        PluginCall::Command { name, args, chat, .. } => P::command(&name, &args, &chat),
+        PluginCall::MessageAction {
+            action, chat, message, ..
+        } => P::message_action(&action, &chat, &message),
+        PluginCall::Tool {
+            name, arguments, now, ..
+        } => {
             return match P::tool(&name, &ToolArgs(arguments), now) {
                 Ok(text) => PluginReply::Tool { text },
                 Err(message) => PluginReply::Error { message },

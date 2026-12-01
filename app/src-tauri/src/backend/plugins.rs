@@ -43,8 +43,8 @@ use mostik_ipc::plugins::{
     AuditEntry, ChatGrant, PluginEvent, PluginInfo, PluginSetting, PluginTool, PluginToolParam, PluginsState,
 };
 use mostik_plugin_api::{
-    ChatView, CommandDecl, Effect, HostCall, HostReply, Manifest, MessageView, Permission, PluginCall, PluginReply,
-    limits,
+    ChatView, CommandDecl, Effect, HostCall, HostReply, Lang, Manifest, MessageView, Permission, PluginCall,
+    PluginReply, limits,
 };
 use mostik_plugin_host::{Plugin, PluginStorage, Runtime, checked_effects};
 use mostik_yandex::clock;
@@ -173,6 +173,9 @@ struct Record {
     commands: Vec<CommandDecl>,
     #[serde(default)]
     message_actions: Vec<mostik_plugin_api::ActionDecl>,
+    /// Those texts in the other languages, where they differ: above they are in English.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    texts: BTreeMap<Lang, RecordTexts>,
     /// The switches of the plugin's section of Preferences the user changed.
     #[serde(default)]
     settings: BTreeMap<String, bool>,
@@ -203,6 +206,58 @@ struct Record {
     /// approves it again.
     #[serde(default)]
     mac: String,
+}
+
+/// What a record keeps of a manifest in one language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordTexts {
+    name: String,
+    description: String,
+    commands: Vec<CommandDecl>,
+    message_actions: Vec<mostik_plugin_api::ActionDecl>,
+}
+
+impl RecordTexts {
+    fn of(m: &Manifest) -> Self {
+        Self {
+            name: m.name.clone(),
+            description: m.description.clone(),
+            commands: m.commands.clone(),
+            message_actions: m.message_actions.clone(),
+        }
+    }
+}
+
+impl Entry {
+    /// The plugin gives its texts in `lang`.
+    fn speak(&mut self, lang: Lang) {
+        if let Some(p) = &mut self.plugin {
+            p.speak(lang);
+        }
+    }
+}
+
+impl Record {
+    /// The plugin's name in `lang`.
+    fn name_in(&self, lang: Lang) -> &str {
+        self.texts.get(&lang).map_or(&self.name, |t| &t.name)
+    }
+
+    /// Its names in all languages.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let others = self.texts.values().map(|t| t.name.as_str());
+        std::iter::once(self.name.as_str()).chain(others)
+    }
+
+    fn texts_in(&self, lang: Lang) -> RecordTexts {
+        self.texts.get(&lang).cloned().unwrap_or_else(|| RecordTexts {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            commands: self.commands.clone(),
+            message_actions: self.message_actions.clone(),
+        })
+    }
 }
 
 struct Entry {
@@ -656,6 +711,9 @@ fn record_mac(key: &str, record: &Record) -> String {
     if let Some(sha) = &record.tools_sha {
         fields["toolsSha"] = serde_json::json!(sha);
     }
+    if !record.texts.is_empty() {
+        fields["texts"] = serde_json::json!(record.texts);
+    }
     hmac_hex(key, fields.to_string().as_bytes())
 }
 
@@ -1028,6 +1086,10 @@ async fn ensure_loaded(app: &AppHandle) {
         inner.current = current;
         inner.changed_outside = changed_outside;
         inner.plugins = entries;
+        let lang = lang(app);
+        for e in &mut inner.plugins {
+            e.speak(lang);
+        }
         // Two enabled plugins with the same command or tool (a registry written outside Mostik): the
         // later one stays off, so a command always goes to the plugin approved for it.
         for i in 1..inner.plugins.len() {
@@ -1053,7 +1115,7 @@ async fn ensure_loaded(app: &AppHandle) {
             let same_name = inner.plugins[..i]
                 .iter()
                 .filter(|e| !inner.unverified.contains(&e.record.id))
-                .any(|e| mostik_plugin_api::names_alike(&e.record.name, &inner.plugins[i].record.name));
+                .any(|e| alike(e.record.names(), || inner.plugins[i].record.names()));
             if same_name && inner.plugins[i].record.enabled {
                 let e = &mut inner.plugins[i];
                 e.record.enabled = false;
@@ -1154,7 +1216,7 @@ fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record) -> Entry {
             Some("the module asks for other permissions than were approved".into()),
         ),
         Ok(p) => {
-            approve(&mut record, &p.manifest);
+            approve(&mut record, &p);
             (Some(p), None)
         }
     };
@@ -1192,7 +1254,8 @@ fn restore_aside(dir: &Path, sha256: &str) {
 
 /// What the record keeps of approved manifest `m`, to show and to know the plugin's commands when
 /// its module is not loaded.
-fn approve(record: &mut Record, m: &Manifest) {
+fn approve(record: &mut Record, plugin: &Plugin) {
+    let m = plugin.manifest_in(Lang::default());
     record.permissions.clone_from(&m.permissions);
     record.name.clone_from(&m.name);
     record.version.clone_from(&m.version);
@@ -1200,15 +1263,45 @@ fn approve(record: &mut Record, m: &Manifest) {
     record.commands.clone_from(&m.commands);
     record.message_actions.clone_from(&m.message_actions);
     record.icon.clone_from(&m.icon);
-    record.tools_sha = tools_sha(m);
+    record.texts = other_texts(plugin);
+    record.tools_sha = plugin_tools_sha(plugin);
 }
 
-/// The hash of what agents are told of `m`'s tools and prompts, when it has any.
-fn tools_sha(m: &Manifest) -> Option<String> {
-    if m.tools.is_empty() && m.prompts.is_empty() {
+/// The texts of `plugin`'s manifest in the languages other than English, where they differ.
+fn other_texts(plugin: &Plugin) -> BTreeMap<Lang, RecordTexts> {
+    let english = RecordTexts::of(plugin.manifest_in(Lang::default()));
+    let all = Lang::ALL.into_iter().filter(|l| *l != Lang::default());
+    all.map(|l| (l, RecordTexts::of(plugin.manifest_in(l))))
+        .filter(|(_, t)| *t != english)
+        .collect()
+}
+
+/// The hash of what agents are told of `plugin`'s tools and prompts, in all languages.
+fn plugin_tools_sha(plugin: &Plugin) -> Option<String> {
+    tools_sha(&Lang::ALL.map(|l| plugin.manifest_in(l)))
+}
+
+/// The hash of what agents are told of the tools and prompts of a plugin with manifests `all`, one
+/// for each language, when it has any.
+fn tools_sha(all: &[&Manifest]) -> Option<String> {
+    let mut told: Vec<_> = all.iter().map(|m| (&m.tools, &m.prompts)).collect();
+    if told
+        .iter()
+        .all(|(tools, prompts)| tools.is_empty() && prompts.is_empty())
+    {
         return None;
     }
-    serde_json::to_vec(&(&m.tools, &m.prompts)).ok().map(|b| sha256_hex(&b))
+    told.dedup();
+    let bytes = match told.as_slice() {
+        [one] => serde_json::to_vec(one),
+        several => serde_json::to_vec(several),
+    };
+    bytes.ok().map(|b| sha256_hex(&b))
+}
+
+/// Whether any of names `a` reads as one of `b`.
+fn alike<'a, 'b, B: Iterator<Item = &'b str>>(mut a: impl Iterator<Item = &'a str>, b: impl Fn() -> B) -> bool {
+    a.any(|a| b().any(|b| mostik_plugin_api::names_alike(a, b)))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1255,6 +1348,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let agents = state.plugins.agents.shown(generation);
     let refused = state.plugins.agents.refused_until();
     let agent_problem = state.plugins.agents.problem();
+    let lang = lang(app);
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
         e.icon.draw(e.record.icon.as_deref());
@@ -1311,20 +1405,21 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                 }
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
                 let approved = approved_manifest(e);
+                let kept = e.record.texts_in(lang);
                 PluginInfo {
                     id: e.record.id.clone(),
                     name: approved
                         .map(|m| m.name.clone())
-                        .or_else(|| Some(e.record.name.clone()).filter(|n| !n.is_empty()))
+                        .or_else(|| Some(kept.name).filter(|n| !n.is_empty()))
                         .unwrap_or_else(|| e.record.id.clone()),
                     version: m.map_or_else(|| e.record.version.clone(), |m| m.version.clone()),
-                    description: m.map_or_else(|| e.record.description.clone(), |m| m.description.clone()),
+                    description: m.map_or(kept.description, |m| m.description.clone()),
                     sha256: e.record.sha256.clone(),
                     publisher: e.record.publisher.as_deref().and_then(mostik_plugin_host::publisher_id),
                     install: e.record.install,
                     permissions: e.record.permissions.clone(),
-                    commands: approved.map_or_else(|| e.record.commands.clone(), |m| m.commands.clone()),
-                    message_actions: m.map_or_else(|| e.record.message_actions.clone(), |m| m.message_actions.clone()),
+                    commands: approved.map_or(kept.commands, |m| m.commands.clone()),
+                    message_actions: m.map_or(kept.message_actions, |m| m.message_actions.clone()),
                     enabled: e.record.enabled,
                     grants: inner
                         .grants
@@ -1908,6 +2003,27 @@ fn off_unsaved(app: &AppHandle, e: &str) -> String {
     )
 }
 
+/// The language of the interface, for the plugins.
+fn lang(app: &AppHandle) -> Lang {
+    if english(app) { Lang::En } else { Lang::Ru }
+}
+
+/// The interface is in another language: the plugins give their texts in it, also to the agents.
+pub(super) fn speak(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    {
+        let mut inner = lock(&state.plugins.inner);
+        if !inner.loaded {
+            return;
+        }
+        let lang = lang(app);
+        for e in &mut inner.plugins {
+            e.speak(lang);
+        }
+    }
+    changed(app);
+}
+
 /// A text in the UI language.
 fn t(app: &AppHandle, ru: String, en: String) -> String {
     if english(app) { en } else { ru }
@@ -2013,7 +2129,8 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
 /// and what an update changes; then the plugin's own words (its commands and menu items, a few of
 /// each, its name, version and description), each on one line and the description cut short, so
 /// they cannot push the rest out of sight.
-fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str, signed: Option<&str>, old: Option<&Record>) -> String {
+fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Option<&Record>) -> String {
+    let (m, sha256) = (&plugin.manifest, &plugin.sha256);
     let mut lines = vec![t(app, "Плагин сможет:".into(), "The plugin will be able to:".into())];
     for p in &m.permissions {
         lines.push(format!("• {}", permission_text(app, *p)));
@@ -2043,7 +2160,7 @@ fn consent_text(app: &AppHandle, m: &Manifest, sha256: &str, signed: Option<&str
     });
     if let Some(old) = old {
         lines.push(String::new());
-        lines.extend(replacement_text(app, old, m));
+        lines.extend(replacement_text(app, old, plugin));
     }
     lines.push(String::new());
     let few = |all: Vec<String>, more: fn(usize) -> (String, String)| {
@@ -2190,13 +2307,14 @@ fn short(s: &str, max: usize) -> String {
 /// The name of another installed plugin that reads as `m`'s, if any: two plugins one cannot tell
 /// apart in the windows, the offers and the notices. Not one whose record did not verify, whose
 /// name is whatever wrote it (it would keep the real plugin out).
-fn name_clash(inner: &Inner, m: &Manifest) -> Option<String> {
+fn name_clash(inner: &Inner, plugin: &Plugin, lang: Lang) -> Option<String> {
+    let names = || Lang::ALL.into_iter().map(|l| plugin.manifest_in(l).name.as_str());
     inner
         .plugins
         .iter()
-        .filter(|e| e.record.id != m.id && !inner.unverified.contains(&e.record.id))
-        .find(|e| mostik_plugin_api::names_alike(&e.record.name, &m.name))
-        .map(|e| e.record.name.clone())
+        .filter(|e| e.record.id != plugin.manifest.id && !inner.unverified.contains(&e.record.id))
+        .find(|e| alike(e.record.names(), names))
+        .map(|e| e.record.name_in(lang).to_owned())
 }
 
 /// The command name of another enabled plugin that `m` would take over, if any.
@@ -2351,10 +2469,11 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     // The module runs here only for its manifest, in the sandbox with nothing to ask for.
     let runtime = state.plugins.runtime.clone();
     let bytes = wasm.clone();
-    let plugin = tauri::async_runtime::spawn_blocking(move || runtime.load(&bytes))
+    let mut plugin = tauri::async_runtime::spawn_blocking(move || runtime.load(&bytes))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| load_error(&app, e))?;
+    plugin.speak(lang(&app));
     let m = plugin.manifest.clone();
     let signed = match &m.publisher {
         // A signature the module names no key for: whoever expects a signed plugin gets another.
@@ -2415,7 +2534,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
                 format!("Another plugin already gives agents the tool {clash}"),
             ));
         }
-        if let Some(other) = name_clash(&inner, &m) {
+        if let Some(other) = name_clash(&inner, &plugin, lang(&app)) {
             return Err(t(
                 &app,
                 format!("Уже установлен плагин с таким же именем: «{other}»"),
@@ -2448,7 +2567,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             ),
         ));
     }
-    let mut text = consent_text(&app, &m, &plugin.sha256, signed.as_deref(), trusted);
+    let mut text = consent_text(&app, &plugin, signed.as_deref(), trusted);
     if untrusted {
         text = format!(
             "{}\n\n{text}",
@@ -2592,22 +2711,23 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         put_back();
         return Err(e);
     }
-    let record = Record {
+    let mut record = Record {
         id: m.id.clone(),
         sha256: plugin.sha256.clone(),
-        permissions: m.permissions.clone(),
+        permissions: vec![],
         enabled: true,
         installed_ms: clock::now_ms(),
-        name: m.name.clone(),
-        version: m.version.clone(),
-        description: m.description.clone(),
-        commands: m.commands.clone(),
-        message_actions: m.message_actions.clone(),
+        name: String::new(),
+        version: String::new(),
+        description: String::new(),
+        commands: vec![],
+        message_actions: vec![],
+        texts: BTreeMap::new(),
         // The user's own switches stay with a new build.
         settings: trusted.map(|r| r.settings.clone()).unwrap_or_default(),
         tools_off: trusted.map(|r| r.tools_off.clone()).unwrap_or_default(),
-        tools_sha: tools_sha(&m),
-        icon: m.icon.clone(),
+        tools_sha: None,
+        icon: None,
         publisher: m.publisher.clone(),
         install: inner.next_install(),
         // Chat IDs it kept in its data still mean the same chats when the data stay.
@@ -2617,6 +2737,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         },
         mac: String::new(),
     };
+    approve(&mut record, &plugin);
     let records = records_with(&inner, &m.id, record.clone());
     if let Err(e) = save_records(&app, &mut inner, records, Some(&m.id)) {
         let _ = std::fs::remove_file(&staged);
@@ -2665,6 +2786,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     inner.plugins.retain(|e| e.record.id != m.id);
     inner.grants.remove(&m.id);
     inner.unverified.remove(&m.id);
+    // The language may be another since the window opened.
+    plugin.speak(lang(&app));
     inner.plugins.push(Entry {
         record,
         plugin: Some(plugin),
@@ -2702,16 +2825,18 @@ fn file_name(path: &Path) -> String {
 
 /// What an update changes, for its window: the version (an older one or one that does not compare
 /// with a warning) and the permissions it adds.
-fn replacement_text(app: &AppHandle, old: &Record, m: &Manifest) -> Vec<String> {
+fn replacement_text(app: &AppHandle, old: &Record, plugin: &Plugin) -> Vec<String> {
+    let m = &plugin.manifest;
+    let old_name = old.name_in(lang(app));
     let mut lines = vec![t(
         app,
         format!(
             "Заменяет установленный «{}» {} версией {}.",
-            old.name, old.version, m.version
+            old_name, old.version, m.version
         ),
         format!(
             "Replaces the installed “{}” {} with version {}.",
-            old.name, old.version, m.version
+            old_name, old.version, m.version
         ),
     )];
     match compare_versions(&m.version, &old.version) {
@@ -2737,7 +2862,7 @@ fn replacement_text(app: &AppHandle, old: &Record, m: &Manifest) -> Vec<String> 
         lines.push(t(app, "Новые права:".into(), "New permissions:".into()));
         lines.extend(new);
     }
-    let sha = tools_sha(m);
+    let sha = plugin_tools_sha(plugin);
     if old.tools_sha.is_some() && sha.is_some() && old.tools_sha != sha {
         lines.push(t(
             app,
@@ -2924,7 +3049,7 @@ pub async fn set_plugin_enabled(
     }
     // A plugin that is off is not loaded: its module is checked against the approved hash and
     // loaded now, for the window.
-    let plugin = match loaded {
+    let mut plugin = match loaded {
         Some(plugin) => plugin,
         None => {
             let (runtime, dir) = (state.plugins.runtime.clone(), dir(&app)?);
@@ -2945,6 +3070,7 @@ pub async fn set_plugin_enabled(
             }
         }
     };
+    plugin.speak(lang(&app));
     // A record that did not verify names a publisher only as far as the publisher's signature,
     // kept beside the module, signs the module it names: else anyone who wrote the record could
     // keep a publisher's key on a module of their own.
@@ -2973,7 +3099,7 @@ pub async fn set_plugin_enabled(
         (
             command_clash(&inner, &plugin.manifest),
             tool_clash(&inner, &plugin.manifest),
-            name_clash(&inner, &plugin.manifest),
+            name_clash(&inner, &plugin, lang(&app)),
         )
     };
     if let Some(clash) = same_tool {
@@ -3005,7 +3131,7 @@ pub async fn set_plugin_enabled(
     let title = t(&app, "Включить плагин?".into(), "Turn the plugin on?".into());
     let ok = t(&app, "Включить".into(), "Turn on".into());
     let keep = t(&app, "Не включать".into(), "Do not turn on".into());
-    let mut text = consent_text(&app, &plugin.manifest, &plugin.sha256, signed.as_deref(), None);
+    let mut text = consent_text(&app, &plugin, signed.as_deref(), None);
     if fresh {
         text = format!(
             "{}\n\n{text}",
@@ -3043,7 +3169,7 @@ pub async fn set_plugin_enabled(
         ));
     }
     let mut record = e.record.clone();
-    approve(&mut record, &plugin.manifest);
+    approve(&mut record, &plugin);
     record.enabled = true;
     record.install = install;
     if fresh {
@@ -3067,6 +3193,7 @@ pub async fn set_plugin_enabled(
     if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
         e.record = record;
         e.plugin = Some(plugin);
+        e.speak(lang(&app));
         e.problem = None;
     }
     drop(inner);
@@ -3264,7 +3391,7 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
     let name = if lock(&state.plugins.inner).unverified.contains(&id) {
         id.clone()
     } else {
-        before.name.clone()
+        before.name_in(lang(&app)).to_owned()
     };
     let message = t(
         &app,
@@ -3366,7 +3493,7 @@ pub async fn grant_plugin_chats(
         let storage = e.record.permissions.contains(&Permission::Storage);
         let answers = e.record.permissions.contains(&Permission::Tools);
         (
-            e.record.name.clone(),
+            e.record.name_in(lang(&app)).to_owned(),
             e.record.install,
             storage,
             answers,
@@ -3798,6 +3925,7 @@ pub async fn run_plugin_command(
         name: name.to_owned(),
         args: rest.to_owned(),
         chat,
+        lang: lang(&app),
     };
     run(&app, &id, install, call, "command", &chat_id, thread, generation).await
 }
@@ -3898,6 +4026,7 @@ pub async fn run_plugin_action(
         action,
         chat,
         message: view,
+        lang: lang(&app),
     };
     run(&app, &id, install, call, "action", &chat_id, thread, generation).await
 }
@@ -4035,7 +4164,7 @@ async fn run(
             chat.id = seen_as(&key, &chat.id);
             message.chat = seen_as(&key, &message.chat);
         }
-        PluginCall::Manifest | PluginCall::Tool { .. } => {}
+        PluginCall::Manifest { .. } | PluginCall::Tool { .. } => {}
     }
     let Ran {
         reply,
@@ -5229,12 +5358,14 @@ mod tests {
         assert_eq!((names(&off).len(), prompts_left(&m, &off).len()), (1, 0));
         // What agents are told is compared with what was approved.
         let mut other = m.clone();
-        assert_eq!(tools_sha(&m), tools_sha(&other));
+        assert_eq!(tools_sha(&[&m, &m]), tools_sha(&[&other]));
         other.prompts[0].text = "Do another thing".into();
-        assert_ne!(tools_sha(&m), tools_sha(&other));
+        assert_ne!(tools_sha(&[&m]), tools_sha(&[&other]));
+        // In any language.
+        assert_ne!(tools_sha(&[&m, &m]), tools_sha(&[&m, &other]));
         other.tools.clear();
         other.prompts.clear();
-        assert_eq!(tools_sha(&other), None);
+        assert_eq!(tools_sha(&[&other]), None);
     }
 
     #[test]
@@ -5272,6 +5403,7 @@ mod tests {
                 when: None,
             }],
             message_actions: vec![],
+            texts: BTreeMap::new(),
             settings: BTreeMap::new(),
             tools_off: BTreeSet::new(),
             tools_sha: None,
@@ -5365,6 +5497,10 @@ mod tests {
             },
             Record {
                 tools_sha: Some("00".into()),
+                ..signed.clone()
+            },
+            Record {
+                texts: BTreeMap::from([(Lang::Ru, signed.texts_in(Lang::Ru))]),
                 ..signed.clone()
             },
         ] {

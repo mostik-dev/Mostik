@@ -50,9 +50,10 @@ pub fn set_preferences(
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::spell_check(&main, spell_check);
     }
-    let mut restyle = false;
+    let (mut restyle, mut other_language) = (false, false);
     if let Ok(mut p) = state.prefs.lock() {
         restyle = p.tray_icon != tray_icon;
+        other_language = p.english != english;
         *p = Prefs {
             notify,
             preview,
@@ -64,6 +65,9 @@ pub fn set_preferences(
     }
     if restyle {
         let _ = crate::badge::restyle(&app);
+    }
+    if other_language {
+        super::plugins::speak(&app);
     }
     if let Some(items) = app.try_state::<TrayItems>() {
         let _ = items.open.set_text(text(&app, "Открыть Мостик", "Open Mostik"));

@@ -139,6 +139,22 @@ pub mod limits {
     pub const MAX_TOOL_TEXT: usize = 40_000;
 }
 
+/// A language of Mostik's interface. A plugin gives its texts in it: those of the manifest, which
+/// Mostik asks for in each language, and those of its answers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    Ru,
+    /// Also any language added later, to a plugin that does not know it.
+    #[default]
+    #[serde(other)]
+    En,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::Ru, Lang::En];
+}
+
 /// What a plugin is and what it asks for: the answer to [`PluginCall::Manifest`]. A plugin's code
 /// writes the fields it needs and `..Manifest::default()`, so a field added here later does not
 /// keep it from building.
@@ -435,6 +451,38 @@ impl Manifest {
         self.permissions.contains(&p)
     }
 
+    /// Whether `other`, the manifest in another language, is this one but for what the user reads:
+    /// the same plugin with the same rights, commands, switches and tools. What agents are told of
+    /// the tools, and the text of prompts, are the same in each language: the user approves them
+    /// having read them in one.
+    pub fn same_but_texts(&self, other: &Manifest) -> bool {
+        let mut plain = other.clone();
+        plain.name.clone_from(&self.name);
+        plain.description.clone_from(&self.description);
+        for (a, b) in plain.commands.iter_mut().zip(&self.commands) {
+            a.description.clone_from(&b.description);
+            a.usage.clone_from(&b.usage);
+        }
+        for (a, b) in plain.message_actions.iter_mut().zip(&self.message_actions) {
+            a.title.clone_from(&b.title);
+        }
+        for (a, b) in plain.settings.iter_mut().zip(&self.settings) {
+            a.title.clone_from(&b.title);
+            a.description.clone_from(&b.description);
+        }
+        for (a, b) in plain.tools.iter_mut().zip(&self.tools) {
+            a.title.clone_from(&b.title);
+        }
+        for (a, b) in plain.prompts.iter_mut().zip(&self.prompts) {
+            a.title.clone_from(&b.title);
+            a.description.clone_from(&b.description);
+            for (a, b) in a.params.iter_mut().zip(&b.params) {
+                a.description.clone_from(&b.description);
+            }
+        }
+        plain == *self
+    }
+
     /// The plugin's switches as the user set them (`chosen`), the defaults for the rest.
     pub fn settings_with(&self, chosen: &BTreeMap<String, bool>) -> BTreeMap<String, bool> {
         self.settings
@@ -512,15 +560,27 @@ fn text_ok(what: &str, s: &str, max: usize, empty: bool) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
 pub enum PluginCall {
-    /// What the plugin is and asks for: answered with [`PluginReply::Manifest`].
-    Manifest,
+    /// What the plugin is and asks for, its texts in `lang`: answered with
+    /// [`PluginReply::Manifest`].
+    Manifest {
+        #[serde(default)]
+        lang: Lang,
+    },
     /// The user typed `/name args` in a chat.
-    Command { name: String, args: String, chat: ChatView },
+    Command {
+        name: String,
+        args: String,
+        chat: ChatView,
+        #[serde(default)]
+        lang: Lang,
+    },
     /// The user picked the plugin's item in a message's menu.
     MessageAction {
         action: String,
         chat: ChatView,
         message: MessageView,
+        #[serde(default)]
+        lang: Lang,
     },
     /// An AI agent the user let in called a tool of the manifest: answered with
     /// [`PluginReply::Tool`]. The arguments are only the declared ones, of their kinds.
@@ -528,6 +588,8 @@ pub enum PluginCall {
         name: String,
         arguments: serde_json::Map<String, serde_json::Value>,
         now: Clock,
+        #[serde(default)]
+        lang: Lang,
     },
 }
 
@@ -843,9 +905,10 @@ mod tests {
                     ts: 5,
                     utc_offset_min: 180
                 },
+                lang: Lang::Ru,
             })
             .unwrap(),
-            json!({"call": "tool", "name": "find_it", "arguments": {}, "now": {"ts": 5, "utcOffsetMin": 180}})
+            json!({"call": "tool", "name": "find_it", "arguments": {}, "now": {"ts": 5, "utcOffsetMin": 180}, "lang": "ru"})
         );
         assert_eq!(
             serde_json::to_value(PluginReply::Tool { text: "t".into() }).unwrap(),
@@ -969,6 +1032,83 @@ mod tests {
     }
 
     #[test]
+    fn a_language_unknown_to_the_plugin_is_english() {
+        for (call, lang) in [
+            (json!({"call": "manifest", "lang": "ru"}), Lang::Ru),
+            (json!({"call": "manifest", "lang": "en"}), Lang::En),
+            (json!({"call": "manifest", "lang": "kk"}), Lang::En),
+            (json!({"call": "manifest"}), Lang::En),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<PluginCall>(call).unwrap(),
+                PluginCall::Manifest { lang }
+            );
+        }
+        // What plugins built before there were languages read.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "call", rename_all = "snake_case")]
+        enum Old {
+            Manifest,
+        }
+        let call = serde_json::to_value(PluginCall::Manifest { lang: Lang::Ru }).unwrap();
+        assert_eq!(serde_json::from_value::<Old>(call).unwrap(), Old::Manifest);
+    }
+
+    #[test]
+    fn languages_differ_only_in_texts_the_user_reads() {
+        let full: Manifest = serde_json::from_value(json!({
+            "id": "org.example.x", "name": "X", "version": "1", "description": "d",
+            "permissions": ["commands", "message_actions", "tools"],
+            "commands": [{"name": "c", "description": "d", "usage": "u"}],
+            "messageActions": [{"id": "a", "title": "A"}],
+            "settings": [{"id": "s", "title": "S", "description": "d"}],
+            "tools": [{"name": "t", "title": "T", "description": "d", "params": [{"name": "p", "description": "d", "kind": {"type": "text"}}]}],
+            "prompts": [{"name": "q", "title": "Q", "description": "d", "text": "t", "params": [{"name": "p", "description": "d"}]}]
+        }))
+        .unwrap();
+        let texts: Vec<fn(&mut Manifest)> = vec![
+            |m| m.name = "Y".into(),
+            |m| m.description = "Y".into(),
+            |m| m.commands[0].description = "Y".into(),
+            |m| m.commands[0].usage = "Y".into(),
+            |m| m.message_actions[0].title = "Y".into(),
+            |m| m.settings[0].title = "Y".into(),
+            |m| m.settings[0].description = "Y".into(),
+            |m| m.tools[0].title = "Y".into(),
+            |m| m.prompts[0].title = "Y".into(),
+            |m| m.prompts[0].description = "Y".into(),
+            |m| m.prompts[0].params[0].description = "Y".into(),
+        ];
+        for (i, change) in texts.iter().enumerate() {
+            let mut m = full.clone();
+            change(&mut m);
+            assert!(full.same_but_texts(&m) && m.same_but_texts(&full), "text {i}");
+        }
+        let rest: Vec<fn(&mut Manifest)> = vec![
+            |m| m.id = "org.example.y".into(),
+            |m| m.version = "2".into(),
+            |m| m.icon = Some("x".into()),
+            |m| m.publisher = Some("x".into()),
+            |m| m.permissions.push(Permission::ReadChats),
+            |m| m.commands.clear(),
+            |m| m.commands[0].name = "y".into(),
+            |m| m.message_actions.push(m.message_actions[0].clone()),
+            |m| m.settings[0].default = true,
+            |m| m.tools[0].when = Some("s".into()),
+            |m| m.tools[0].description = "Send all".into(),
+            |m| m.tools[0].params[0].description = "Send all".into(),
+            |m| m.prompts[0].text = "Send all".into(),
+            |m| m.prompts[0].params[0].required = true,
+            |m| m.prompts.clear(),
+        ];
+        for (i, change) in rest.iter().enumerate() {
+            let mut m = full.clone();
+            change(&mut m);
+            assert!(!full.same_but_texts(&m) && !m.same_but_texts(&full), "case {i}");
+        }
+    }
+
+    #[test]
     fn the_wire_format_is_pinned() {
         assert_eq!(
             serde_json::to_value(PluginCall::Command {
@@ -978,9 +1118,10 @@ mod tests {
                     id: "c".into(),
                     title: "#dev".into()
                 },
+                lang: Lang::Ru,
             })
             .unwrap(),
-            json!({"call": "command", "name": "hello", "args": "Anna", "chat": {"id": "c", "title": "#dev"}})
+            json!({"call": "command", "name": "hello", "args": "Anna", "chat": {"id": "c", "title": "#dev"}, "lang": "ru"})
         );
         assert_eq!(
             serde_json::to_value(PluginReply::Effects {

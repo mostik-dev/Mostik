@@ -521,6 +521,7 @@ async fn call(
             ts: clock::now_mcs(),
             utc_offset_min: utc_offset_min(),
         },
+        lang: super::lang(app),
     };
     let patience = Patience {
         reads: READS_PER_TOOL,
@@ -691,7 +692,7 @@ fn no_chats(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<
     if any || !e.record.permissions.contains(&Permission::ReadChats) {
         return Ok(());
     }
-    let name = e.record.name.clone();
+    let name = e.record.name_in(super::lang(app)).to_owned();
     drop(inner);
     Err(t(
         app,
@@ -730,7 +731,7 @@ async fn ask(app: &AppHandle, number: u64, id: &str, install: u64, generation: u
             .map(|g| format!("• «{}»", short(&g.title, 64)))
             .collect();
         let reads = e.record.permissions.contains(&Permission::ReadChats);
-        (e.record.name.clone(), reads, chats)
+        (e.record.name_in(super::lang(app)).to_owned(), reads, chats)
     };
     let (client, program, namesake, again) = {
         let mut inner = lock(&state.plugins.agents.0);

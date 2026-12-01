@@ -69,6 +69,11 @@ pub(super) fn handle_incoming(
             let Some(ev) = convert::from_push(&body, me.as_ref()) else {
                 return;
             };
+            if let LiveEvent::Upsert { message, .. } = &ev {
+                super::plugins::note_change(app, &message.chat_id.0);
+            } else if let LiveEvent::Deleted { chat_id, .. } | LiveEvent::Reactions { chat_id, .. } = &ev {
+                super::plugins::note_change(app, &chat_id.0);
+            }
             if service::swallows(app, shared, &ev) {
                 return;
             }
@@ -137,6 +142,8 @@ pub(super) fn handle_incoming(
         }
         Incoming::Text(_) => {}
         Incoming::Closed => {
+            // What changes from now on is not heard of.
+            super::plugins::note_closed(app);
             // What this connection saw, for the next one to notify of what came meanwhile. The
             // first drop counts: the connections of a storm that never got ready saw nothing.
             if let Ok(sh) = shared.lock()

@@ -19,6 +19,68 @@ pub struct PluginsState {
     #[serde(default)]
     pub changed_outside: bool,
     pub plugins: Vec<PluginInfo>,
+    /// The requests plugins made to Telemost, of those they may make.
+    #[serde(default)]
+    pub requests: RequestsInfo,
+    /// The program AI agents start to reach the plugins' tools over MCP, with its arguments, when
+    /// this system has it.
+    #[serde(default)]
+    pub agent_command: Option<Vec<String>>,
+    /// Why agents cannot reach Mostik now, though there are tools for them.
+    #[serde(default)]
+    pub agent_problem: Option<String>,
+}
+
+/// The requests plugins made to Telemost in this hour and day, of those all of them together may
+/// make ([`RequestsLimit`]), and until when they make none (ms since the epoch) after Telemost
+/// refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestsInfo {
+    #[serde(default)]
+    pub limit: RequestsLimit,
+    pub hour: u32,
+    pub day: u32,
+    #[serde(default)]
+    pub closed_until_ms: Option<u64>,
+}
+
+/// How many requests to Telemost all plugins together may make. The user chooses; the highest is
+/// still less than a person who reads and searches chats in the window makes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestsLimit {
+    Careful,
+    #[default]
+    Normal,
+    High,
+}
+
+impl RequestsLimit {
+    pub const ALL: [Self; 3] = [Self::Careful, Self::Normal, Self::High];
+
+    pub const fn per_minute(self) -> usize {
+        match self {
+            Self::Careful => 10,
+            Self::Normal | Self::High => 20,
+        }
+    }
+
+    pub const fn per_hour(self) -> u32 {
+        match self {
+            Self::Careful => 60,
+            Self::Normal => 120,
+            Self::High => 200,
+        }
+    }
+
+    pub const fn per_day(self) -> u32 {
+        match self {
+            Self::Careful => 300,
+            Self::Normal => 600,
+            Self::High => 1000,
+        }
+    }
 }
 
 impl PluginsState {
@@ -52,7 +114,7 @@ impl PluginInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
     pub id: String,
@@ -80,6 +142,81 @@ pub struct PluginInfo {
     /// The switches of its section of Preferences, as the user set them.
     #[serde(default)]
     pub settings: Vec<PluginSetting>,
+    /// Its tools and prompts for AI agents while it is on, those the user turned off included.
+    #[serde(default)]
+    pub tools: Vec<PluginTool>,
+    /// The AI agents let in to its tools now.
+    #[serde(default)]
+    pub agents: Vec<AgentInfo>,
+    /// Until when no agent may ask to be let in (ms since the epoch): the user refused one.
+    #[serde(default)]
+    pub agents_refused_until_ms: Option<u64>,
+    /// Its picture as a `data:` address of a PNG Mostik drew.
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// A tool or a prompt a plugin has for AI agents.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginTool {
+    /// What [`SetPluginTools`](crate::cmd::SetPluginTools) takes: the name, of a prompt after
+    /// [`PROMPT`].
+    pub key: String,
+    pub title: String,
+    /// What the agent is told of it.
+    pub description: String,
+    pub params: Vec<PluginToolParam>,
+    /// Of a prompt: what the agent gets as the user's words.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The user did not turn it off.
+    pub on: bool,
+    /// The title of the plugin's own switch it waits for, when that is off.
+    #[serde(default)]
+    pub waits_for: Option<String>,
+}
+
+/// What a prompt's key starts with; no tool's name has a colon.
+pub const PROMPT: &str = "prompt:";
+
+impl PluginTool {
+    /// The name agents see.
+    pub fn name(&self) -> &str {
+        self.key.strip_prefix(PROMPT).unwrap_or(&self.key)
+    }
+
+    pub fn is_prompt(&self) -> bool {
+        self.key.starts_with(PROMPT)
+    }
+
+    /// Whether agents have it now.
+    pub fn there(&self) -> bool {
+        self.on && self.waits_for.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginToolParam {
+    pub name: String,
+    pub description: String,
+    pub required: bool,
+}
+
+/// An AI agent the user let in to a plugin's tools.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInfo {
+    /// Which connection it is.
+    pub number: u64,
+    /// What it calls itself: Mostik cannot check it.
+    pub client: String,
+    /// The program that started the connection, when the system tells.
+    #[serde(default)]
+    pub program: Option<String>,
+    /// Until when it is let in (ms since the epoch), if it stays connected.
+    pub until_ms: u64,
 }
 
 /// A switch of a plugin's section of Preferences.
@@ -174,6 +311,7 @@ mod tests {
                 description: String::new(),
                 on: true,
             }],
+            ..PluginInfo::default()
         };
         assert!(p.command_on("always") && p.command_on("switched"));
         p.settings[0].on = false;

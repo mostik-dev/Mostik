@@ -51,9 +51,9 @@ impl Plugin for Hello {
                     default: true,
                 },
             ],
-            // A published plugin names its minisign key here and ships `<file>.minisig` with
-            // the module (see docs/plugins.md); the example is unsigned.
-            publisher: None,
+            // A published plugin names its minisign key here (`publisher`) and ships
+            // `<file>.minisig` with the module (see docs/plugins.md); the example is unsigned.
+            ..Manifest::default()
         }
     }
 
@@ -149,7 +149,7 @@ mod tests {
             ts: 1,
             author: "Anna".into(),
             text: "two words".into(),
-            files: vec![],
+            ..MessageView::default()
         };
         let chat = ChatView {
             id: "c".into(),

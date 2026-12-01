@@ -607,6 +607,30 @@ pub struct Tr {
     pub plugins_not_known: &'static str,
     pub plugin_settings_hint: &'static str,
     pub plugin_settings_gone: &'static str,
+    pub plugin_switches: &'static str,
+    pub plugin_open_page: &'static str,
+    pub tools_title: &'static str,
+    pub tools_hint: &'static str,
+    pub tools_all_on: &'static str,
+    pub tools_all_off: &'static str,
+    pub tool_more: &'static str,
+    pub tool_params: &'static str,
+    pub tool_required: &'static str,
+    pub prompts_title: &'static str,
+    pub prompts_hint: &'static str,
+    pub prompt_text: &'static str,
+    pub agents_title: &'static str,
+    pub agents_connect: &'static str,
+    pub agents_hint: &'static str,
+    pub agents_now: &'static str,
+    pub agents_none: &'static str,
+    pub agents_not_here: &'static str,
+    pub agents_disconnect: &'static str,
+    pub agents_may_ask: &'static str,
+    pub requests_title: &'static str,
+    pub requests_hint: &'static str,
+    pub copy_command: &'static str,
+    pub command_copied: &'static str,
 }
 
 /// Russian strings.
@@ -1129,7 +1153,7 @@ pub static RU: Tr = Tr {
     in_app_only_groups: "Управление каналами работает только в приложении",
     // Plugins
     p_plugins: "Плагины",
-    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Включённый плагин действует, только когда вы с ним взаимодействуете.",
+    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Включённый плагин действует, только когда вы с ним взаимодействуете или его вызывает ИИ-агент, которого вы пустили.",
     plugins_safe_mode: "Мостик запущен в безопасном режиме, плагины выключены. Чтобы они работали, запустите Мостик без --safe-mode.",
     install_plugin: "Установить плагин…",
     disable_all_plugins: "Отключить все плагины",
@@ -1165,6 +1189,30 @@ pub static RU: Tr = Tr {
     plugins_not_known: "Плагины ещё не загрузились, текст не отправлен. Повторите через секунду или начните текст с //, чтобы отправить его как есть.",
     plugin_settings_hint: "Эти переключатели задаёт плагин. Они меняют только то, что делает он сам, и не дают ему новых прав.",
     plugin_settings_gone: "Плагин выключен или удалён: его настроек сейчас нет.",
+    plugin_switches: "Переключатели плагина",
+    plugin_open_page: "Настройки плагина",
+    tools_title: "Инструменты для ИИ-агентов",
+    tools_hint: "Что агент может вызвать. Выключенное агент не видит и вызвать не может: это решает Мостик, плагин тут ничего не изменит. Что написано в «Что видит агент», агент читает дословно.",
+    tools_all_on: "Включить все",
+    tools_all_off: "Выключить все",
+    tool_more: "Что видит агент",
+    tool_params: "Параметры",
+    tool_required: "обязательный",
+    prompts_title: "Сценарии для ИИ-агентов",
+    prompts_hint: "Готовые задания: вы выбираете их в самом агенте, и он получает текст как ваши слова.",
+    prompt_text: "Текст задания",
+    agents_title: "Для ИИ-агентов (MCP)",
+    agents_connect: "Как подключить агента",
+    agents_hint: "Выполните команду для своего агента или добавьте JSON в его настройки MCP. При первом вызове Мостик спросит, пускать ли его. Агент получит тексты только тех чатов, которые вы разрешили плагину, и отправить ничего не сможет.",
+    agents_now: "Впущенные агенты",
+    agents_none: "Сейчас ни один агент не впущен.",
+    agents_not_here: "На этой системе подключить агента пока нельзя.",
+    agents_disconnect: "Закрыть доступ агентам",
+    agents_may_ask: "Разрешить спрашивать",
+    requests_title: "Запросы плагинов к Телемосту",
+    requests_hint: "Телемост может принять частые запросы за работу робота. Поэтому у всех плагинов и агентов вместе есть лимит, и соблюдает его Мостик. Того, что вы сами делаете в окне, он не касается.",
+    copy_command: "Копировать",
+    command_copied: "Скопировано",
 };
 
 /// English strings.
@@ -1687,7 +1735,7 @@ pub static EN: Tr = Tr {
     in_app_only_groups: "Channel management works only in the desktop app",
     // Plugins
     p_plugins: "Plugins",
-    plugins_hint: "Plugins run in a sandbox, without access to files, the network or your Telemost session. A plugin that is on acts only when you interact with it.",
+    plugins_hint: "Plugins run in a sandbox, without access to files, the network or your Telemost session. A plugin that is on acts only when you interact with it or an AI agent you let in calls it.",
     plugins_safe_mode: "Mostik runs in safe mode, plugins are off. To use them, start Mostik without --safe-mode.",
     install_plugin: "Install a plugin…",
     disable_all_plugins: "Turn off all plugins",
@@ -1723,6 +1771,30 @@ pub static EN: Tr = Tr {
     plugins_not_known: "The plugins have not loaded yet, so the text was not sent. Try again in a second, or start it with // to send it as it is.",
     plugin_settings_hint: "These switches come from the plugin. They change only what the plugin itself does and give it no new permissions.",
     plugin_settings_gone: "The plugin is off or removed: it has no settings now.",
+    plugin_switches: "The plugin's switches",
+    plugin_open_page: "Plugin settings",
+    tools_title: "Tools for AI agents",
+    tools_hint: "What an agent may call. What is off an agent neither sees nor can call: Mostik decides it, and the plugin changes nothing here. What “What the agent sees” says, the agent reads word for word.",
+    tools_all_on: "Turn all on",
+    tools_all_off: "Turn all off",
+    tool_more: "What the agent sees",
+    tool_params: "Parameters",
+    tool_required: "required",
+    prompts_title: "Prompts for AI agents",
+    prompts_hint: "Ready tasks: you pick them in the agent itself, and it gets their text as your words.",
+    prompt_text: "The text",
+    agents_title: "For AI agents (MCP)",
+    agents_connect: "How to connect an agent",
+    agents_hint: "Run the command for your agent, or add the JSON to its MCP settings. At its first call Mostik asks whether to let it in. The agent gets the texts only of the chats you allowed the plugin, and can send nothing.",
+    agents_now: "Agents let in",
+    agents_none: "No agent is let in now.",
+    agents_not_here: "Agents cannot connect on this system yet.",
+    agents_disconnect: "End the agents' access",
+    agents_may_ask: "Allow asking",
+    requests_title: "Requests of plugins to Telemost",
+    requests_hint: "Telemost may take frequent requests for a robot's. So all plugins and agents together have a limit, and Mostik keeps it. What you do in the window yourself it does not touch.",
+    copy_command: "Copy",
+    command_copied: "Copied",
 };
 
 thread_local! {
@@ -2326,6 +2398,10 @@ impl Tr {
                 "просить открыть ссылку (каждую вы подтверждаете)",
                 "ask to open links (you confirm each one)",
             ),
+            Permission::Tools => (
+                "отвечать ИИ-агентам, которых вы пустите (MCP): его ответы уходят агенту",
+                "answer AI agents you let in (MCP): what it answers goes to the agent",
+            ),
         };
         match self.lang {
             Lang::Ru => ru,
@@ -2352,6 +2428,12 @@ impl Tr {
             "open_link" => ("открытие ссылки", "link opening"),
             "notice" => ("уведомление", "notice"),
             "storage" => ("запись своих данных", "own data written"),
+            "agent" => ("доступ ИИ-агента", "AI agent let in"),
+            "agent_off" => ("доступ агентов закрыт", "agents' access ended"),
+            "tool" => ("вызов агентом", "agent's call"),
+            "search" => ("поиск в чатах", "search in chats"),
+            "tools" => ("инструменты для агентов", "tools for agents"),
+            "limit" => ("лимит запросов", "limit of requests"),
             _ => return event.to_owned(),
         };
         match self.lang {
@@ -2391,6 +2473,90 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("истекает {when}"),
             Lang::En => format!("expires {when}"),
+        }
+    }
+
+    /// The requests plugins made to Telemost, of those they may make.
+    pub fn plugin_requests(&self, r: &mostik_ipc::plugins::RequestsInfo) -> String {
+        let (h, ph, d, pd) = (r.hour, r.limit.per_hour(), r.day, r.limit.per_day());
+        match self.lang {
+            Lang::Ru => format!("Сделано: за этот час {h} из {ph}, за сутки {d} из {pd}."),
+            Lang::En => format!("Made: {h} of {ph} this hour, {d} of {pd} today."),
+        }
+    }
+
+    /// A limit of requests of plugins, to choose.
+    pub fn requests_limit(&self, limit: mostik_ipc::plugins::RequestsLimit) -> String {
+        use mostik_ipc::plugins::RequestsLimit as Limit;
+        let (h, d) = (limit.per_hour(), limit.per_day());
+        let (ru, en) = match limit {
+            Limit::Careful => ("Осторожный", "Careful"),
+            Limit::Normal => ("Обычный", "Normal"),
+            Limit::High => ("Высокий", "High"),
+        };
+        match self.lang {
+            Lang::Ru => format!("{ru}: {h} в час, {d} в сутки"),
+            Lang::En => format!("{en}: {h} an hour, {d} a day"),
+        }
+    }
+
+    /// How many of a plugin's tools are on.
+    pub fn tools_count(&self, on: usize, total: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("Включено: {on} из {total}"),
+            Lang::En => format!("On: {on} of {total}"),
+        }
+    }
+
+    /// A plugin's tools and agents, for its card.
+    pub fn agents_summary(&self, on: usize, total: usize, agents: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("Инструментов и сценариев включено: {on} из {total}. Впущено агентов: {agents}."),
+            Lang::En => format!("Tools and prompts on: {on} of {total}. Agents let in: {agents}."),
+        }
+    }
+
+    /// A tool that is there only while the plugin's switch `title` is on.
+    pub fn tool_waits(&self, title: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Появится, когда вы включите переключатель плагина «{title}»."),
+            Lang::En => format!("It comes once you turn on the plugin's switch “{title}”."),
+        }
+    }
+
+    /// What started an agent's connection.
+    pub fn agents_program(&self, program: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("запустила программа: {program}"),
+            Lang::En => format!("started by: {program}"),
+        }
+    }
+
+    /// Agents may not ask for access until `when`.
+    pub fn agents_refused(&self, when: &str) -> String {
+        match self.lang {
+            Lang::Ru => {
+                format!("Вы не пустили агента, поэтому Мостик пока не спрашивает снова. Спросит {when} или позже.")
+            }
+            Lang::En => {
+                format!("You did not let an agent in, so Mostik does not ask again yet. It may {when} or later.")
+            }
+        }
+    }
+
+    /// Why agents cannot reach Mostik.
+    pub fn agents_problem(&self, why: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("ИИ-агенты не могут подключиться к Мостику: {why}"),
+            Lang::En => format!("AI agents cannot connect to Mostik: {why}"),
+        }
+    }
+
+    /// Plugins make no requests until `when`.
+    pub fn plugin_requests_closed(&self, when: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Телемост отказывал, поэтому плагины не обращаются к нему. Снова можно: {when}."),
+            Lang::En => format!("Telemost refused, so plugins make no requests to it. They may again: {when}."),
         }
     }
 
@@ -2662,6 +2828,19 @@ mod tests {
                 t.plugins_not_known,
                 t.plugin_settings_hint,
                 t.plugin_settings_gone,
+                t.agents_title,
+                t.agents_connect,
+                t.agents_hint,
+                t.agents_none,
+                t.agents_not_here,
+                t.agents_disconnect,
+                t.agents_may_ask,
+                t.tools_title,
+                t.tools_hint,
+                t.prompts_title,
+                t.prompts_hint,
+                t.requests_title,
+                t.requests_hint,
             ];
             all.extend(Permission::ALL.map(|p| t.permission(p)));
             assert!(all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}'])), "{all:?}");

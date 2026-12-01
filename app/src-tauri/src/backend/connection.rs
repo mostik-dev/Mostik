@@ -673,6 +673,9 @@ async fn connect_inner(
                 _ => mostik_core::chat_title(&snapshot, ch),
             };
             sh.titles.insert(ch.id.0.clone(), title);
+            if !ch.organizations.is_empty() {
+                sh.chat_orgs.insert(ch.id.0.clone(), ch.organizations.clone());
+            }
         }
         sh.learn_names(&snapshot.users);
         sh.channels = snapshot.mention_channels();

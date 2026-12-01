@@ -9,7 +9,10 @@
 //! A plugin runs only when the user asks for it: a slash command typed in a chat
 //! ([`PluginCall::Command`]) or an item of a message's menu ([`PluginCall::MessageAction`]). It
 //! answers with [`Effect`]s that Mostik carries out: a draft offered above the message field
-//! (the user inserts it), a short notice, a link opened once the user agrees. While it runs it
+//! (the user inserts it), a short notice, a link opened once the user agrees. One with
+//! [`Permission::Tools`] also answers the tools it declares ([`ToolDecl`]) when an AI agent the
+//! user connected and let in calls them over MCP ([`PluginCall::Tool`]): Mostik speaks MCP, the
+//! plugin only gets the checked arguments and answers with a text. While it runs it
 //! may ask the host for its storage and for the history of the chats the user granted it
 //! ([`HostCall`]). Every ability needs a [`Permission`] the manifest declares and the user
 //! approves when installing the plugin. A plugin may also have switches of its own
@@ -26,12 +29,16 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "guest")]
 pub mod guest;
+mod icon;
 mod text;
+mod tools;
 
+pub use icon::{icon_png, icon_problem};
 pub use text::{
     MAX_EMOJI_JOINERS, NAME_SIGNS, cleaned, combining, draft_problem, first_hidden, hidden, mixed_script_word,
     mixed_scripts, name_problem, names_alike, one_script, reads_as_latin, reserved_name, text_problem,
 };
+pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, tool_name_ok};
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
 /// a newer Mostik or a rebuild.
@@ -40,7 +47,10 @@ pub use text::{
 /// a plugin sends, a new call, effect or host call. A field added to what a plugin reads needs no
 /// new version (plugins let unknown fields through), and neither do wording and checks that keep
 /// the messages as they are.
-pub const API_VERSION: u32 = 1;
+///
+/// 2: tools and prompts for AI agents, threads, search and the messages after a time; a plugin's
+/// own picture.
+pub const API_VERSION: u32 = 2;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
 /// [`API_VERSION`] loads. Raised only when a change leaves older plugins unable to work.
@@ -102,10 +112,37 @@ pub mod limits {
     pub const MAX_STORAGE_BYTES: usize = 256 * 1024;
     /// The most messages one [`HostCall::ReadHistory`](crate::HostCall::ReadHistory) returns.
     pub const MAX_HISTORY: u16 = 50;
+    /// The most chats one [`HostCall::Search`](crate::HostCall::Search) covers, messages it
+    /// returns of each, and the longest query.
+    pub const MAX_SEARCH_CHATS: usize = 10;
+    pub const MAX_FOUND: u16 = 20;
+    pub const MAX_QUERY: usize = 200;
+    /// How many tools, prompts and parameters of each a plugin may declare.
+    pub const MAX_TOOLS: usize = 12;
+    pub const MAX_PROMPTS: usize = 4;
+    pub const MAX_PARAMS: usize = 10;
+    /// The most values a parameter may choose from.
+    pub const MAX_CHOICES: usize = 16;
+    /// The longest description of a tool or prompt, and text of a prompt, in characters.
+    pub const MAX_TOOL_DESCRIPTION: usize = 1500;
+    pub const MAX_PROMPT: usize = 6000;
+    /// The longest text of a prompt with its parameters filled in, in bytes.
+    pub const MAX_FILLED: usize = 64 * 1024;
+    /// The longest argument of a call, and the most items of a list, in characters.
+    pub const MAX_ARGUMENT: usize = 500;
+    pub const MAX_ARGUMENT_ITEMS: usize = 12;
+    /// The largest picture of a plugin (the PNG file), and its sides.
+    pub const MAX_ICON_BYTES: usize = 16 * 1024;
+    pub const MIN_ICON_SIDE: u32 = 32;
+    pub const MAX_ICON_SIDE: u32 = 256;
+    /// The longest answer of a tool, in characters: past it agents cut it or set it aside.
+    pub const MAX_TOOL_TEXT: usize = 40_000;
 }
 
-/// What a plugin is and what it asks for: the answer to [`PluginCall::Manifest`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a plugin is and what it asks for: the answer to [`PluginCall::Manifest`]. A plugin's code
+/// writes the fields it needs and `..Manifest::default()`, so a field added here later does not
+/// keep it from building.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
     /// A stable ID in reverse domain form, such as `org.example.hello` (see [`id_ok`]).
@@ -126,6 +163,17 @@ pub struct Manifest {
     /// changes them, and they change nothing but what the plugin itself does.
     #[serde(default)]
     pub settings: Vec<SettingDecl>,
+    /// Tools for AI agents the user connects over MCP. Need [`Permission::Tools`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolDecl>,
+    /// Prompts for them, picked by the user in the agent's client. Need [`Permission::Tools`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<PromptDecl>,
+    /// The plugin's picture: a square PNG file in base64 (see [`icon_problem`]). Mostik draws it
+    /// anew and shows it only beside the plugin's name; without one the plugin has Mostik's
+    /// puzzle piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// The publisher's minisign public key: the base64 line of its `minisign.pub`. A module that
     /// names one installs only with its signature by that key (`<file>.minisig` next to it), and
     /// once it is installed, only a module signed by the same key replaces it.
@@ -153,10 +201,13 @@ pub enum Permission {
     ReadChats,
     /// Asking to open links; each one opens only once the user agrees.
     OpenLinks,
+    /// Answering the tools it declares when an AI agent the user let in calls them over MCP:
+    /// what it answers, texts of the chats it may read included, goes to the agent.
+    Tools,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 7] = [
+    pub const ALL: [Permission; 8] = [
         Permission::Commands,
         Permission::MessageActions,
         Permission::Drafts,
@@ -164,6 +215,7 @@ impl Permission {
         Permission::Storage,
         Permission::ReadChats,
         Permission::OpenLinks,
+        Permission::Tools,
     ];
 }
 
@@ -224,6 +276,9 @@ impl Manifest {
             if key.len() != 56 || !key.starts_with("RW") || !key.chars().all(base64) {
                 return Err("the publisher is not a minisign public key".into());
             }
+        }
+        if let Some(problem) = self.icon.as_deref().and_then(icon_problem) {
+            return Err(format!("the picture: {problem}"));
         }
         text_ok("name", &self.name, MAX_NAME, false)?;
         if let Some(problem) = name_problem(&self.name) {
@@ -297,6 +352,81 @@ impl Manifest {
             }
             ids.push(&a.id);
             text_ok("action title", &a.title, MAX_NAME, false)?;
+        }
+        self.tools_ok(&switch_ok)
+    }
+
+    /// The part of [`Manifest::validate`] for tools and prompts.
+    fn tools_ok(&self, switch_ok: &impl Fn(&Option<String>) -> bool) -> Result<(), String> {
+        use limits::*;
+        if (!self.tools.is_empty() || !self.prompts.is_empty()) && !self.has(Permission::Tools) {
+            return Err("tools and prompts need the tools permission".into());
+        }
+        if self.tools.len() > MAX_TOOLS || self.prompts.len() > MAX_PROMPTS {
+            return Err("too many tools or prompts".into());
+        }
+        // A text for the agent: more than one line, nothing hidden in it.
+        let agent_text = |what: &str, s: &str, max: usize| {
+            if s.trim().is_empty() || s.chars().count() > max {
+                return Err(format!("bad {what}"));
+            }
+            match text_problem(s, true) {
+                Some(problem) => Err(format!("bad {what}: {problem}")),
+                None => Ok(()),
+            }
+        };
+        let mut names = Vec::new();
+        for t in &self.tools {
+            if !tool_name_ok(&t.name) || names.contains(&&t.name) || !switch_ok(&t.when) {
+                return Err(format!("bad or repeated tool {:?}", t.name));
+            }
+            names.push(&t.name);
+            text_ok("tool title", &t.title, MAX_NAME, false)?;
+            agent_text("tool description", &t.description, MAX_TOOL_DESCRIPTION)?;
+            if t.params.len() > MAX_PARAMS {
+                return Err(format!("the tool {:?} has too many parameters", t.name));
+            }
+            let mut params = Vec::new();
+            for p in &t.params {
+                if !tool_name_ok(&p.name) || params.contains(&&p.name) {
+                    return Err(format!("bad or repeated parameter {:?}", p.name));
+                }
+                params.push(&p.name);
+                agent_text("parameter description", &p.description, MAX_DESCRIPTION)?;
+                match &p.kind {
+                    ParamKind::Choice { values } | ParamKind::Choices { values } => {
+                        let plain = values.iter().all(|v| tool_name_ok(v));
+                        if values.is_empty() || values.len() > MAX_CHOICES || !plain {
+                            return Err(format!("bad choices of the parameter {:?}", p.name));
+                        }
+                    }
+                    ParamKind::Integer { min, max } if min > max => {
+                        return Err(format!("bad bounds of the parameter {:?}", p.name));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut names = Vec::new();
+        for p in &self.prompts {
+            if !tool_name_ok(&p.name) || names.contains(&&p.name) || !switch_ok(&p.when) {
+                return Err(format!("bad or repeated prompt {:?}", p.name));
+            }
+            names.push(&p.name);
+            text_ok("prompt title", &p.title, MAX_NAME, false)?;
+            agent_text("prompt description", &p.description, MAX_TOOL_DESCRIPTION)?;
+            agent_text("prompt text", &p.text, MAX_PROMPT)?;
+            let mut params = Vec::new();
+            for param in &p.params {
+                if !tool_name_ok(&param.name) || params.contains(&&param.name) {
+                    return Err(format!("bad or repeated parameter {:?}", param.name));
+                }
+                params.push(&param.name);
+                agent_text("parameter description", &param.description, MAX_DESCRIPTION)?;
+            }
+            if params.len() > MAX_PARAMS {
+                return Err(format!("the prompt {:?} has too many parameters", p.name));
+            }
         }
         Ok(())
     }
@@ -377,6 +507,8 @@ fn text_ok(what: &str, s: &str, max: usize, empty: bool) -> Result<(), String> {
 /// A call from Mostik to a plugin. What a plugin reads (this, [`ChatView`], [`MessageView`],
 /// [`HostReply`]) lets unknown fields through, so a field Mostik adds later breaks no plugin; what
 /// Mostik reads from a plugin refuses them.
+// One at a time, and read and written at once: not worth a box in every plugin's code.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
 pub enum PluginCall {
@@ -389,6 +521,13 @@ pub enum PluginCall {
         action: String,
         chat: ChatView,
         message: MessageView,
+    },
+    /// An AI agent the user let in called a tool of the manifest: answered with
+    /// [`PluginReply::Tool`]. The arguments are only the declared ones, of their kinds.
+    Tool {
+        name: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        now: Clock,
     },
 }
 
@@ -405,7 +544,7 @@ pub struct ChatView {
 
 /// A message as a plugin sees it: its text and file names cleaned of hidden characters, a link
 /// whose caption differs from its address written as `caption (address)`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageView {
     /// Its chat's ID for this plugin (see [`ChatView::id`]).
@@ -418,9 +557,60 @@ pub struct MessageView {
     /// The names of its files and pictures.
     #[serde(default)]
     pub files: Vec<String>,
+    // The rest comes with messages read from a granted chat ([`HostCall::ReadHistory`],
+    // [`HostCall::ReadThread`], [`HostCall::Search`]), not with the one of a menu item.
+    /// For a reply in a thread, the time of the message the thread is under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u64>,
+    /// How many replies its thread has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replies: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<ReactionView>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edited: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub important: bool,
+    /// The message of the same chat it replies to by quoting it, or the part of it that is quoted,
+    /// with … where it is cut: always what the original says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<QuoteView>,
+    /// The messages forwarded in it: their texts only when they are of a chat granted too, an
+    /// empty one otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwarded: Vec<QuoteView>,
+    /// What it is when not a text: `voice`, `sticker`, `call`, `system` (a note about the chat),
+    /// `other`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+/// A reaction to a message and how many people gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionView {
+    pub emoji: String,
+    pub count: u32,
+}
+
+/// A message inside another: quoted or forwarded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuoteView {
+    pub author: String,
+    pub text: String,
 }
 
 /// A plugin's answer to a [`PluginCall`].
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginReply {
@@ -431,7 +621,13 @@ pub enum PluginReply {
     Effects {
         effects: Vec<Effect>,
     },
-    /// The call failed: the user sees the message.
+    /// The answer to [`PluginCall::Tool`]: the text the agent gets, at most
+    /// [`limits::MAX_TOOL_TEXT`] characters. Where it has `{link:<chat>:<ts>}`, with a chat's ID
+    /// for the plugin and a message's time, Mostik puts the message's address.
+    Tool {
+        text: String,
+    },
+    /// The call failed: the user (of a tool, the agent) sees the message.
     Error {
         message: String,
     },
@@ -464,10 +660,28 @@ pub enum HostCall {
     /// The chats the user granted it now ([`Permission::ReadChats`]).
     Chats,
     /// Up to `limit` messages of a chat the user granted it, newest first, older than `before`
-    /// when given ([`Permission::ReadChats`]).
+    /// when given; with `after` instead, the first ones after that time ([`Permission::ReadChats`]).
+    /// Replies of threads are not among them.
     ReadHistory {
         chat: String,
         before: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        limit: u16,
+    },
+    /// Up to `limit` replies of the thread under message `thread` of a granted chat, newest first,
+    /// older than `before` when given ([`Permission::ReadChats`]).
+    ReadThread {
+        chat: String,
+        thread: u64,
+        before: Option<u64>,
+        limit: u16,
+    },
+    /// The messages Telemost finds for `query` in granted chats, replies of threads included, up to
+    /// `limit` of each chat, newest first ([`Permission::ReadChats`]).
+    Search {
+        chats: Vec<String>,
+        query: String,
         limit: u16,
     },
     /// A line for the developer log (debug builds print it).
@@ -487,8 +701,23 @@ pub enum HostReply {
     Keys {
         keys: Vec<String>,
     },
+    /// A page, newest first. `more` is there when there may be more of it: the time to ask for the
+    /// next page with (`before`, or `after` where that was asked with). Messages deleted since and
+    /// notes about the chat are not in a page, so one may be short or empty with more to come.
     Messages {
         messages: Vec<MessageView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<u64>,
+    },
+    /// What a search found, the chats it was not made in, and whether there may be more than it
+    /// gave (always of three chats of an organization or more: they are searched together with the
+    /// rest of it, the newest messages first): then a narrower query or one chat finds the rest.
+    Found {
+        messages: Vec<MessageView>,
+        #[serde(default)]
+        failed: Vec<String>,
+        #[serde(default)]
+        partial: bool,
     },
     Chats {
         chats: Vec<ChatView>,
@@ -527,8 +756,134 @@ mod tests {
                 description: String::new(),
                 default: true,
             }],
+            tools: vec![],
+            prompts: vec![],
+            icon: None,
             publisher: None,
         }
+    }
+
+    /// [`manifest`] with a tool and a prompt.
+    fn with_tools() -> Manifest {
+        let mut m = manifest();
+        m.permissions.push(Permission::Tools);
+        m.tools.push(ToolDecl {
+            name: "find_it".into(),
+            title: "Find".into(),
+            description: "Finds it.\nCall it first.".into(),
+            params: vec![ParamDecl {
+                name: "sort".into(),
+                description: "How".into(),
+                required: false,
+                kind: ParamKind::Choice {
+                    values: vec!["new".into(), "old".into()],
+                },
+            }],
+            when: Some("greet".into()),
+        });
+        m.prompts.push(PromptDecl {
+            name: "research".into(),
+            title: "Research".into(),
+            description: "Researches".into(),
+            params: vec![PromptParam {
+                name: "task".into(),
+                description: "The task".into(),
+                required: true,
+            }],
+            text: "Research {task}.\n\n1. Find it.".into(),
+            when: None,
+        });
+        m
+    }
+
+    #[test]
+    fn tools_and_prompts_are_checked() {
+        assert_eq!(with_tools().validate(), Ok(()));
+        let cases: Vec<fn(&mut Manifest)> = vec![
+            |m| m.permissions.retain(|p| *p != Permission::Tools),
+            |m| {
+                m.permissions.retain(|p| *p != Permission::Tools);
+                m.tools.clear();
+            },
+            |m| m.tools.push(m.tools[0].clone()),
+            |m| m.tools[0].name = "find-it".into(),
+            |m| m.tools[0].title = "Two\nlines".into(),
+            |m| m.tools[0].description = String::new(),
+            |m| m.tools[0].description = "Finds\u{200B} it".into(),
+            |m| m.tools[0].when = Some("missing".into()),
+            |m| {
+                let twice = m.tools[0].params[0].clone();
+                m.tools[0].params.push(twice);
+            },
+            |m| m.tools[0].params[0].kind = ParamKind::Choice { values: vec![] },
+            |m| m.tools[0].params[0].kind = ParamKind::Integer { min: 2, max: 1 },
+            |m| {
+                m.tools[0].params[0].kind = ParamKind::Choices {
+                    values: vec!["Any words".into()],
+                }
+            },
+            |m| m.prompts.push(m.prompts[0].clone()),
+            |m| m.prompts[0].text = "x".repeat(limits::MAX_PROMPT + 1),
+            |m| m.prompts[0].params[0].name = "Task".into(),
+        ];
+        for (i, change) in cases.into_iter().enumerate() {
+            let mut m = with_tools();
+            change(&mut m);
+            assert!(m.validate().is_err(), "case {i}");
+        }
+    }
+
+    #[test]
+    fn tools_on_the_wire() {
+        assert_eq!(
+            serde_json::to_value(PluginCall::Tool {
+                name: "find_it".into(),
+                arguments: serde_json::Map::new(),
+                now: Clock {
+                    ts: 5,
+                    utc_offset_min: 180
+                },
+            })
+            .unwrap(),
+            json!({"call": "tool", "name": "find_it", "arguments": {}, "now": {"ts": 5, "utcOffsetMin": 180}})
+        );
+        assert_eq!(
+            serde_json::to_value(PluginReply::Tool { text: "t".into() }).unwrap(),
+            json!({"reply": "tool", "text": "t"})
+        );
+        assert_eq!(
+            serde_json::from_value::<HostCall>(json!({"call": "search", "chats": ["c"], "query": "q", "limit": 5}))
+                .unwrap(),
+            HostCall::Search {
+                chats: vec!["c".into()],
+                query: "q".into(),
+                limit: 5
+            }
+        );
+        // A read as plugins of version 1 write it, and a message as they get it.
+        assert_eq!(
+            serde_json::from_value::<HostCall>(json!({"call": "read_history", "chat": "c", "before": 9, "limit": 5}))
+                .unwrap(),
+            HostCall::ReadHistory {
+                chat: "c".into(),
+                before: Some(9),
+                after: None,
+                limit: 5
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(MessageView {
+                chat: "c".into(),
+                ts: 1,
+                author: "A".into(),
+                text: "t".into(),
+                ..MessageView::default()
+            })
+            .unwrap(),
+            json!({"chat": "c", "ts": 1, "author": "A", "text": "t", "files": []})
+        );
+        // A manifest without tools reads and writes as before.
+        assert!(serde_json::to_value(manifest()).unwrap().get("tools").is_none());
     }
 
     #[test]
@@ -568,6 +923,7 @@ mod tests {
             |m| m.id = "org.example-".into(),
             |m| m.id = "org.-example".into(),
             |m| m.publisher = Some("not a key".into()),
+            |m| m.icon = Some("not a picture".into()),
             |m| m.name = " ".into(),
             |m| m.name = "Hello\u{202E}olleH".into(),
             |m| m.name = "Mostik".into(),
@@ -641,6 +997,7 @@ mod tests {
             HostCall::ReadHistory {
                 chat: "c".into(),
                 before: None,
+                after: None,
                 limit: 5
             }
         );

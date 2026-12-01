@@ -46,7 +46,7 @@ const MIN_SLICE: u64 = 100_000;
 const SLICE_TIME: Duration = Duration::from_millis(50);
 /// How much of a call's deadline its history reads may move in all: a read that waits longer
 /// ends the call.
-pub const MAX_HOST_WAIT: Duration = Duration::from_secs(20);
+pub const MAX_HOST_WAIT: Duration = Duration::from_secs(45);
 /// What a module may declare: room for what Go, .NET and the rest build (Go's data segments run to
 /// tens of thousands), not for a module made to make its translation slow or large.
 const MAX_FUNCTIONS: u32 = 50_000;
@@ -201,17 +201,7 @@ impl Runtime {
             fuel: self.fuel,
             deadline: self.deadline,
             module,
-            manifest: Manifest {
-                id: String::new(),
-                name: String::new(),
-                version: String::new(),
-                description: String::new(),
-                permissions: vec![],
-                commands: vec![],
-                message_actions: vec![],
-                settings: vec![],
-                publisher: None,
-            },
+            manifest: Manifest::default(),
             sha256,
         };
         // One instance for the version and the manifest: the start function runs once.
@@ -727,8 +717,11 @@ fn host_call(mut caller: Caller<'_, State>, ptr: i32, len: i32) -> Result<i32, w
     let started = Instant::now();
     let (reply, waits) = match serde_json::from_slice::<HostCall>(&request) {
         Ok(call) => {
-            // Only reading history waits for the network; the rest is the plugin's own time.
-            let waits = matches!(call, HostCall::ReadHistory { .. });
+            // Only reading chats waits for the network; the rest is the plugin's own time.
+            let waits = matches!(
+                call,
+                HostCall::ReadHistory { .. } | HostCall::ReadThread { .. } | HostCall::Search { .. }
+            );
             (caller.data_mut().host.call(call), waits)
         }
         Err(e) => (
@@ -860,6 +853,20 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
             }
         })
         .collect()
+}
+
+/// The text of a tool's answer as the agent gets it: cleaned of hidden characters, within its
+/// length. A longer one is refused, not cut: an agent would take a part for the whole.
+pub fn checked_tool_text(manifest: &Manifest, text: &str) -> Result<String, String> {
+    need(manifest, Permission::Tools)?;
+    if text.chars().count() > limits::MAX_TOOL_TEXT {
+        return Err(format!("the answer is over {} characters", limits::MAX_TOOL_TEXT));
+    }
+    let text = mostik_plugin_api::cleaned(text, true, limits::MAX_TOOL_TEXT);
+    if text.trim().is_empty() {
+        return Err("an empty answer".into());
+    }
+    Ok(text)
 }
 
 fn need(manifest: &Manifest, p: Permission) -> Result<(), String> {

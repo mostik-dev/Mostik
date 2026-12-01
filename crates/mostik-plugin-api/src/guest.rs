@@ -22,9 +22,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::{ChatView, Effect, HostCall, HostReply, Manifest, MessageView, PluginCall, PluginReply};
+use crate::{ChatView, Clock, Effect, HostCall, HostReply, Manifest, MessageView, PluginCall, PluginReply, ToolArgs};
 
-/// What a plugin implements. The defaults answer that the plugin has no such command or action.
+/// What a plugin implements. The defaults answer that the plugin has no such command, action or
+/// tool.
 pub trait Plugin {
     fn manifest() -> Manifest;
 
@@ -38,6 +39,12 @@ pub trait Plugin {
     fn message_action(action: &str, chat: &ChatView, message: &MessageView) -> Result<Vec<Effect>, String> {
         let _ = (chat, message);
         Err(format!("no action {action}"))
+    }
+
+    /// An AI agent called the tool `name`: the text it gets, or why there is none.
+    fn tool(name: &str, args: &ToolArgs, now: Clock) -> Result<String, String> {
+        let _ = (args, now);
+        Err(format!("no tool {name}"))
     }
 }
 
@@ -59,6 +66,12 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         }
         PluginCall::Command { name, args, chat } => P::command(&name, &args, &chat),
         PluginCall::MessageAction { action, chat, message } => P::message_action(&action, &chat, &message),
+        PluginCall::Tool { name, arguments, now } => {
+            return match P::tool(&name, &ToolArgs(arguments), now) {
+                Ok(text) => PluginReply::Tool { text },
+                Err(message) => PluginReply::Error { message },
+            };
+        }
     };
     match result {
         Ok(effects) => PluginReply::Effects { effects },
@@ -108,14 +121,82 @@ pub fn chats() -> Result<Vec<ChatView>, String> {
     }
 }
 
-/// Up to `limit` messages of a chat the user granted the plugin, newest first.
-pub fn read_history(chat: &str, before: Option<u64>, limit: u16) -> Result<Vec<MessageView>, String> {
-    match call(&HostCall::ReadHistory {
+/// A page of messages, newest first, and the time to read on from when there may be more (see
+/// [`HostReply::Messages`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Page {
+    pub messages: Vec<MessageView>,
+    pub more: Option<u64>,
+}
+
+/// Up to `limit` messages of a chat the user granted the plugin, older than `before` when given.
+pub fn history_page(chat: &str, before: Option<u64>, limit: u16) -> Result<Page, String> {
+    page(&HostCall::ReadHistory {
         chat: chat.into(),
         before,
+        after: None,
+        limit,
+    })
+}
+
+/// The first `limit` messages of a granted chat after time `after`.
+pub fn after_page(chat: &str, after: u64, limit: u16) -> Result<Page, String> {
+    page(&HostCall::ReadHistory {
+        chat: chat.into(),
+        before: None,
+        after: Some(after),
+        limit,
+    })
+}
+
+/// Up to `limit` replies of the thread under message `thread` of a granted chat, older than `before`
+/// when given.
+pub fn thread_page(chat: &str, thread: u64, before: Option<u64>, limit: u16) -> Result<Page, String> {
+    page(&HostCall::ReadThread {
+        chat: chat.into(),
+        thread,
+        before,
+        limit,
+    })
+}
+
+/// The messages of [`history_page`].
+pub fn read_history(chat: &str, before: Option<u64>, limit: u16) -> Result<Vec<MessageView>, String> {
+    history_page(chat, before, limit).map(|p| p.messages)
+}
+
+/// What a search found (see [`HostReply::Found`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub messages: Vec<MessageView>,
+    pub failed: Vec<String>,
+    pub partial: bool,
+}
+
+/// The messages Telemost finds for `query` in granted `chats`, up to `limit` of each, newest
+/// first.
+pub fn search(chats: &[String], query: &str, limit: u16) -> Result<Found, String> {
+    match call(&HostCall::Search {
+        chats: chats.to_vec(),
+        query: query.into(),
         limit,
     }) {
-        HostReply::Messages { messages } => Ok(messages),
+        HostReply::Found {
+            messages,
+            failed,
+            partial,
+        } => Ok(Found {
+            messages,
+            failed,
+            partial,
+        }),
+        other => Err(reason(other)),
+    }
+}
+
+fn page(request: &HostCall) -> Result<Page, String> {
+    match call(request) {
+        HostReply::Messages { messages, more } => Ok(Page { messages, more }),
         other => Err(reason(other)),
     }
 }
@@ -132,6 +213,11 @@ pub fn settings() -> Result<BTreeMap<String, bool>, String> {
 /// Whether switch `id` is on; off when it cannot be read.
 pub fn setting_on(id: &str) -> bool {
     settings().is_ok_and(|s| s.get(id).copied().unwrap_or(false))
+}
+
+/// [`Manifest::icon`] of a PNG file: `icon(include_bytes!("icon.png"))`.
+pub fn icon(png: &[u8]) -> String {
+    crate::icon::encode(png)
 }
 
 /// A line for the developer log.
@@ -255,10 +341,12 @@ mod tests {
                     usage: String::new(),
                     when: None,
                 }],
-                message_actions: vec![],
-                settings: vec![],
-                publisher: None,
+                ..Manifest::default()
             }
+        }
+
+        fn tool(name: &str, args: &ToolArgs, now: Clock) -> Result<String, String> {
+            Ok(format!("{name} {} {}", args.text("q").unwrap_or("-"), now.ts))
         }
 
         fn command(_name: &str, args: &str, _chat: &ChatView) -> Result<Vec<Effect>, String> {
@@ -285,6 +373,14 @@ mod tests {
             ),
             PluginReply::Error { .. }
         ));
+        assert_eq!(
+            handle::<Echo>(br#"{"call":"tool","name":"say","arguments":{"q":"hi"},"now":{"ts":7}}"#),
+            PluginReply::Tool {
+                text: "say hi 7".into()
+            }
+        );
         assert_eq!(storage_get("k"), Err("no host".into()));
+        assert_eq!(after_page("c", 1, 5), Err("no host".into()));
+        assert_eq!(search(&["c".into()], "q", 5), Err("no host".into()));
     }
 }

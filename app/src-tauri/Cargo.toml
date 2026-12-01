@@ -53,7 +53,9 @@ opus-rs = "=0.1.42"
 serde.workspace = true
 serde_json.workspace = true
 # Plugins: the hash of a module and of a plugin's ID (its directory), and the chat IDs a plugin
-# sees, keyed per plugin (HMAC with a random key). Already in the tree.
+# sees, keyed per plugin (HMAC with a random key); the picture of a plugin as the page gets it.
+# Already in the tree.
+base64 = "0.22"
 getrandom = "0.3"
 hmac = "0.12"
 sha2 = "0.10"
@@ -64,7 +66,7 @@ tauri-plugin-notification = "2"
 # and rustls then panics without a process default. reqwest is shared with mostik-yandex, so the
 # updater uses the same rustls setup.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["system-proxy"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # A second start shows the window of the running Mostik and exits (see instance.rs).
@@ -92,6 +94,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # fd setup for the DevTools pipe of the call browser; close-on-exec flags before the restart after an
 # update (Linux); plugin files opened without blocking on a pipe or following a link (see plugins.rs).
 libc = "0.2"
+# The bridge AI agents start to reach plugins' tools over MCP (see mcp.rs): the protocol's official
+# SDK, both generations of it. Its majors come often, so a minor is taken on purpose.
+rmcp = { version = "~3.12", default-features = false, features = ["server", "transport-io"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same version as wry uses: needed to customise the WebKitGTK context menu.

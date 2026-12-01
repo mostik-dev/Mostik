@@ -546,6 +546,21 @@ pub struct PluginSettingArgs {
     pub on: bool,
 }
 
+/// Turns the tools and prompts `keys` of a plugin (see `PluginTool::key`) on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginToolsArgs {
+    pub id: String,
+    pub keys: Vec<String>,
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestsLimitArgs {
+    pub limit: crate::plugins::RequestsLimit,
+}
+
 /// Lets a plugin read `chats` for `hours` (the backend asks the user first).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -754,6 +769,10 @@ commands! {
     RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;
     GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
     RevokePluginChats = "revoke_plugin_chats", PluginIdArgs => crate::plugins::PluginsState;
+    SetPluginTools = "set_plugin_tools", PluginToolsArgs => crate::plugins::PluginsState;
+    DisconnectAgents = "disconnect_agents", PluginIdArgs => crate::plugins::PluginsState;
+    AllowAgents = "allow_agents", PluginIdArgs => crate::plugins::PluginsState;
+    SetRequestsLimit = "set_requests_limit", RequestsLimitArgs => crate::plugins::PluginsState;
     DisableAllPlugins = "disable_all_plugins", () => crate::plugins::PluginsState;
     AcceptPluginsList = "accept_plugins_list", () => crate::plugins::PluginsState;
     PluginAudit = "plugin_audit", () => Vec<crate::plugins::AuditEntry>;

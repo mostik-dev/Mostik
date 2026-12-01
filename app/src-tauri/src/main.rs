@@ -13,6 +13,7 @@ mod clipboard;
 mod downloads;
 mod instance;
 mod login;
+mod mcp;
 mod ring;
 mod sound;
 #[cfg(target_os = "linux")]
@@ -250,6 +251,10 @@ fn main() {
     if let Some(code) = voice::child_main() {
         std::process::exit(code);
     }
+    // Started by an AI agent as its bridge to the plugins' tools (see mcp.rs): no app either.
+    if let Some(code) = mcp::child_main() {
+        std::process::exit(code);
+    }
     // Before Tauri starts any thread: it sets an environment variable for enchant.
     #[cfg(target_os = "linux")]
     spelling::install();
@@ -398,6 +403,7 @@ fn main() {
                 eprintln!("tray icon unavailable: {e}");
             }
             call::cleanup(app.handle());
+            backend::plugins::watch_throttle(app.handle());
             update::start(app.handle());
             Ok(())
         })
@@ -474,6 +480,10 @@ fn main() {
             backend::plugins::remove_plugin,
             backend::plugins::grant_plugin_chats,
             backend::plugins::revoke_plugin_chats,
+            backend::plugins::set_plugin_tools,
+            backend::plugins::disconnect_agents,
+            backend::plugins::allow_agents,
+            backend::plugins::set_requests_limit,
             backend::plugins::disable_all_plugins,
             backend::plugins::accept_plugins_list,
             backend::plugins::plugin_audit,
@@ -500,6 +510,7 @@ fn main() {
             // The call browser and its profile with the session cookies go with the app.
             if let tauri::RunEvent::Exit = event {
                 instance::release();
+                backend::plugins::release_agents(app);
                 window_size::write(app);
                 call::shutdown(app);
                 #[cfg(target_os = "linux")]

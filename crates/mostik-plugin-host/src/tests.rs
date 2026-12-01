@@ -115,8 +115,8 @@ fn another_contract_version_is_refused() {
     let newer = load(API_VERSION as i32 + 1);
     assert_eq!(newer, Error::Version(API_VERSION + 1));
     assert!(newer.to_string().contains("needs a newer Mostik"), "{newer}");
-    let older = load(API_VERSION as i32 - 1);
-    assert_eq!(older, Error::Version(API_VERSION - 1));
+    let older = load(MIN_API_VERSION as i32 - 1);
+    assert_eq!(older, Error::Version(MIN_API_VERSION - 1));
     assert!(older.to_string().contains("needs a rebuild"), "{older}");
 }
 
@@ -212,9 +212,7 @@ fn manifest(permissions: Vec<Permission>) -> Manifest {
             usage: String::new(),
             when: None,
         }],
-        message_actions: vec![],
-        settings: vec![],
-        publisher: None,
+        ..Manifest::default()
     }
 }
 
@@ -798,4 +796,30 @@ fn a_bad_reply_does_not_put_its_text_in_the_error() {
         err.len() < 400 && mostik_plugin_api::first_hidden(&err, false).is_none(),
         "{err}"
     );
+}
+
+#[test]
+fn a_tool_s_answer_is_cleaned_and_bounded() {
+    const TOOLS: &str = r#"{"reply":"manifest","manifest":{"id":"org.example.tools","name":"Tools","version":"1","description":"","permissions":["tools"],"tools":[{"name":"go","title":"Go","description":"Goes"}]}}"#;
+    let answer = r#"{"reply":"tool","text":"done"}"#;
+    // A module of the contract's current version, with tools, and the tool's call.
+    let p = Runtime::default()
+        .load(&module(API_VERSION as i32, TOOLS, answer, "", "", 2))
+        .expect("loads");
+    let call = PluginCall::Tool {
+        name: "go".into(),
+        arguments: Default::default(),
+        now: Default::default(),
+    };
+    assert_eq!(
+        p.call(&call, Box::new(NoHost)).unwrap(),
+        PluginReply::Tool { text: "done".into() }
+    );
+    let check = |text: &str| checked_tool_text(&p.manifest, text);
+    assert_eq!(check("a\u{202E}b\n\u{200B}c").as_deref(), Ok("ab\nc"));
+    assert!(check(" \u{200B}\n").is_err());
+    assert!(check(&"x".repeat(limits::MAX_TOOL_TEXT)).is_ok());
+    assert!(check(&"x".repeat(limits::MAX_TOOL_TEXT + 1)).is_err());
+    let without = Runtime::default().load(&plugin("")).unwrap();
+    assert!(checked_tool_text(&without.manifest, "done").is_err());
 }

@@ -68,6 +68,11 @@ tauri-plugin-notification = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["system-proxy"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 
+# The windows of two answers that plugins ask in; the dialog plugin shows its own by it. On Linux they are
+# GTK's (see window.rs).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # A second start shows the window of the running Mostik and exits (see instance.rs).
 tauri-plugin-single-instance = "2"

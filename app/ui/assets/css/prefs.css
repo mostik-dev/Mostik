@@ -110,15 +110,18 @@
 .access-find { width: 100%; margin: 0; }
 .access-list { margin-top: 8px; font-size: 13px; }
 /* A chat or a section: its box and name, and on the right a button for each right there is. */
-.access-row { display: flex; align-items: center; gap: 8px; min-height: 36px; border-bottom: 1px solid var(--border-soft); }
+.access-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 36px; border-bottom: 1px solid var(--border-soft); }
 .access-row.head { margin-top: 6px; border-bottom: none; }
 .access-row input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--highlight); cursor: pointer; }
 .access-chats { padding-left: 24px; }
-.access-name { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 36px; cursor: pointer; overflow-wrap: anywhere; }
+.access-name { display: flex; flex: 1 1 150px; align-items: center; gap: 8px; min-width: 0; min-height: 36px; cursor: pointer; overflow-wrap: anywhere; }
 .access-title { min-width: 0; }
-.access-fold .access-note { flex: 0 1 auto; }
+.access-words { min-width: 0; }
+.access-fold .access-note { display: inline; }
+/* Below the name, where there is no room beside it. */
+.rights { display: flex; flex: none; gap: 8px; margin: 4px 0 4px auto; }
 .access-note { display: block; color: var(--text-muted); font-size: 12px; }
-.access-fold { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; min-height: 32px; padding: 0; border: none; background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.access-fold { display: flex; flex: 1 1 120px; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 0; border: none; background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .access-fold .access-title { font-weight: 700; }
 .access-fold small { color: var(--text-muted); }
 .access-chevron { display: inline-flex; flex: none; color: var(--text-muted); transition: transform 0.1s; }
@@ -158,6 +161,23 @@
 .outgoing-place { margin-top: 8px; font-weight: 700; color: var(--text-strong); overflow-wrap: anywhere; }
 .outgoing-thread { margin-top: 8px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 .outgoing-text { flex: 0 1 auto; min-height: 60px; margin-top: 10px; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* An agent connects: what is behind a line unfolds. */
+.outgoing-from small { color: var(--text-muted); }
+.let-in-parts { display: flex; flex-direction: column; gap: 6px; min-height: 0; margin: 12px 0; overflow-y: auto; }
+.let-in-part { flex: none; border: 1px solid var(--border); border-radius: 6px; }
+.let-in-part summary { display: flex; align-items: center; gap: 6px; padding: 8px 10px; list-style: none; cursor: pointer; }
+.let-in-part summary::-webkit-details-marker { display: none; }
+.let-in-part summary:hover { background: var(--bg-hover); }
+.let-in-part[open] .access-chevron { transform: rotate(90deg); }
+.let-in-part.warn { border-color: var(--accent-orange); }
+.let-in-part.warn .let-in-line { color: var(--accent-orange); }
+.let-in-line { min-width: 0; overflow-wrap: anywhere; }
+.let-in-inside { padding: 0 10px 8px 30px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.let-in-inside p { margin: 6px 0 0; }
+.let-in-chats { max-height: 28vh; margin: 0; padding: 0 0 0 16px; overflow-y: auto; color: var(--text); }
+.let-in-chats small { margin-left: 6px; color: var(--accent-orange); }
+.let-in-program { user-select: text; }
+.ask-modal .quote { overflow-wrap: anywhere; }
 .plugin-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 10px; font-size: 13px; }
 .plugin-connect code { flex: 0 0 100%; order: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border-soft); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 .plugin-connect span { flex: 1; color: var(--text-muted); }
@@ -165,13 +185,15 @@
 .prefs-section > .plugin-sub { margin-top: 24px; font-size: 16px; color: var(--text); }
 /* Each tool with its switch, its name for agents and what they are told of it. */
 .tools-all { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; font-size: 13px; color: var(--text-muted); }
-.tools-all > span { flex: 1 1 140px; }
+.tools-all > span { flex: 1 1 100px; }
 .tool-row { position: relative; padding: 2px 0 8px; border-bottom: 1px solid var(--border-soft); }
 .tool-head { display: flex; align-items: center; gap: 8px; }
-.tool-head > .pref-check { flex: 1; min-width: 0; flex-wrap: wrap; gap: 4px 10px; }
+.tool-head > .pref-check { flex: 1; min-width: 0; }
+.tool-name { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+.tool-head .pref-check input { flex: none; }
 .tool-head > .info-sign { margin-top: 8px; }
 .tool-row code { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; user-select: text; }
-.tool-row.off .pref-check > span { color: var(--text-muted); }
+.tool-row.off .tool-name > span { color: var(--text-muted); }
 .tool-text { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tool-params { margin: 4px 0 0; padding-left: 0; list-style: none; }
 .tool-params li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 6px; }

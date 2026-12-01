@@ -3,7 +3,7 @@
 //! An agent starts `mostik --mcp-stdio` (see [`crate::mcp`]), which speaks MCP to it and passes its
 //! calls on to the running Mostik over a Unix socket only the user can open. The socket is there
 //! only while a plugin that answers agents is on. Connecting gives nothing: the first call of a
-//! plugin's tool on a connection asks the user in a window of the system, and what they approve is
+//! plugin's tool on a connection asks the user in a dialog, and what they approve is
 //! that connection, for that plugin under its approval, in that session, for some hours at most.
 //! What the plugin may read is what the user granted it, as for any other call of a plugin; what it
 //! answers goes to the agent marked as what other people wrote.
@@ -15,7 +15,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use mostik_ipc::plugins::AgentInfo;
+use mostik_ipc::cmd::{self, Args, LetInArgs, Out};
+use mostik_ipc::plugins::{AgentAsk, AgentInfo};
 use mostik_plugin_api::{Clock, Permission, PluginCall, PluginReply};
 use mostik_yandex::clock;
 use serde_json::{Map, Value, json};
@@ -24,8 +25,8 @@ use tokio::sync::{Semaphore, mpsc, watch};
 
 use super::{
     ForAgent, MAX_GRANT_HOURS, Patience, READS_PER_TOOL, Ran, TOOLS_PER_MINUTE, account_known, audit_in, changed,
-    confirm, ensure_loaded, execute, lock, prompts_of, refuse_in_safe_mode, run_error, save_storage, still_held, t,
-    tools_of, within_rate,
+    ensure_loaded, execute, lock, prompts_of, refuse_in_safe_mode, run_error, save_storage, still_held, t, tools_of,
+    within_rate,
 };
 use crate::backend::AppState;
 
@@ -37,12 +38,13 @@ const MAX_REQUESTS: usize = 8;
 /// The longest an agent is let in for.
 const LET_IN_FOR: Duration = Duration::from_secs(MAX_GRANT_HOURS as u64 * 3600);
 /// How long a call takes at most, the user's answer, its turn and its reads included: less than the
-/// minute some agents wait. The window waits for the answer longer; the next call finds it.
+/// minute some agents wait. The question waits for the answer longer; the next call finds it.
 const CALL_TIME: Duration = Duration::from_secs(55);
 const ANSWER_WAIT: Duration = Duration::from_secs(35);
+const QUESTION_WAITS: Duration = Duration::from_secs(600);
 /// What is left of a call after a wait for messages, for the plugin to answer.
 const AFTER_WAIT: Duration = Duration::from_secs(6);
-/// How many windows agents may bring up in [`WINDOWS_TIME`], all of them together.
+/// How many questions agents may put to the user in [`WINDOWS_TIME`], all of them together.
 const WINDOWS: usize = 5;
 const WINDOWS_TIME: Duration = Duration::from_secs(600);
 /// After the user refused an agent, how long no agent may ask for that plugin: doubled each time
@@ -57,8 +59,6 @@ const LISTS_PER_MINUTE: usize = 60;
 const MAX_LIST: usize = 2 * 1024 * 1024;
 /// How many refused calls of a plugin's tools the log has a line for, a minute.
 const DENIED_PER_MINUTE: usize = 2;
-/// How many chats the window names; the rest are counted.
-const CHATS_SHOWN: usize = 6;
 /// The longest name of a client.
 const MAX_CLIENT: usize = 48;
 /// How many addresses of messages one answer may have.
@@ -106,6 +106,17 @@ struct Connection {
     news: mpsc::Sender<()>,
 }
 
+/// Whether to let connection `connection` in to a plugin: the user is asked.
+struct Question {
+    number: u64,
+    connection: u64,
+    id: String,
+    install: u64,
+    generation: u64,
+    until: Instant,
+    tell: watch::Sender<Asking>,
+}
+
 /// The user refused agents access to a plugin: how often, and until when none may ask.
 #[derive(Debug, Clone, Copy)]
 struct Refusal {
@@ -120,6 +131,9 @@ struct Inner {
     connections: BTreeMap<u64, Connection>,
     windows: VecDeque<Instant>,
     refusals: BTreeMap<String, Refusal>,
+    last_question: u64,
+    /// The one put to the user now.
+    question: Option<Question>,
     /// The tools and prompts agents were last told of: they are told again when there are others.
     told: Option<Value>,
     /// Why the socket did not open.
@@ -148,7 +162,49 @@ impl Inner {
         );
     }
 
-    /// Whether agents may bring up one more window; counted when they may.
+    /// Nothing is asked any more: `how` it ended, for the calls that wait for it.
+    fn close(&mut self, how: Asking) -> Option<Question> {
+        let q = self.question.take()?;
+        if let Some(c) = self.connections.get_mut(&q.connection) {
+            c.asking.remove(&q.id);
+        }
+        q.tell.send_replace(how);
+        Some(q)
+    }
+
+    /// The answer to question `number`, when that is asked still and `current` is not over.
+    fn answered(&mut self, number: u64, allow: bool, current: bool) -> Option<Question> {
+        if self
+            .question
+            .as_ref()
+            .is_none_or(|q| q.number != number || q.until <= Instant::now())
+        {
+            return None;
+        }
+        // The calls that wait look once this is all done: the lock is held.
+        let q = self.close(Asking::Answered)?;
+        if !allow {
+            self.refuse(&q.id);
+        }
+        let c = self.connections.get_mut(&q.connection)?;
+        if allow && current {
+            c.approved.insert(
+                q.id.clone(),
+                Approval {
+                    install: q.install,
+                    generation: q.generation,
+                    until: Instant::now() + LET_IN_FOR,
+                    until_ms: clock::now_ms() + LET_IN_FOR.as_millis() as u64,
+                },
+            );
+            self.refusals.remove(&q.id);
+        } else if !allow {
+            c.refused.insert(q.id.clone(), q.install);
+        }
+        Some(q)
+    }
+
+    /// Whether agents may put one more question to the user; counted when they may.
     fn window(&mut self) -> bool {
         let now = Instant::now();
         while self
@@ -280,6 +336,13 @@ impl Agents {
             ended |= c.approved.len() != before;
         }
         ended
+    }
+
+    /// What connection `number` asked the user is asked no more; whether it did.
+    fn gone(&self, number: u64) -> bool {
+        let mut inner = lock(&self.0);
+        let asked = inner.question.as_ref().is_some_and(|q| q.connection == number);
+        asked && inner.close(Asking::Busy).is_some()
     }
 
     fn tell(&self, list: &Value) {
@@ -679,11 +742,11 @@ fn now() -> Clock {
 fn not_let_in(app: &AppHandle) -> String {
     t(
         app,
-        "Пользователь не пустил этого агента к плагину или закрыл ему доступ. Спросить снова можно только в новом \
-         подключении."
+        "Пользователь не разрешил этому агенту подключиться к плагину или закрыл ему доступ. Спросить снова можно \
+         только в новом подключении."
             .into(),
-        "The user did not let this agent in to the plugin, or ended its access. It can ask again only on a new \
-         connection."
+        "The user did not allow this agent to connect to the plugin, or ended its access. It can ask again only on a \
+         new connection."
             .into(),
     )
 }
@@ -693,13 +756,12 @@ fn not_let_in(app: &AppHandle) -> String {
 enum Asking {
     Open,
     Answered,
-    /// Not put: another window of the plugins is open, or agents asked too often.
+    /// Nobody answered it in time, or what it was about is over.
     Busy,
-    TooOften,
 }
 
 /// Lets a call of connection `number` through to plugin `id`, asking the user first when they have
-/// not answered on this connection: the window stays after the call stops waiting, so the next call
+/// not answered on this connection: the question stays after the call stops waiting, so the next call
 /// finds its answer.
 async fn let_in(
     app: &AppHandle,
@@ -718,66 +780,106 @@ async fn let_in(
     if !asks_access {
         no_chats(app, id, install, generation)?;
     }
-    let mut answered = {
+    let (mut answered, put) = {
         let mut inner = lock(&agents.0);
         let paused = inner.refused(id).is_some();
-        let c = inner.connections.get_mut(&number).ok_or("the connection ended")?;
+        let again = inner.refusals.contains_key(id);
+        let c = inner.connections.get(&number).ok_or("the connection ended")?;
         if c.refused.get(id) == Some(&install) {
             return Err(not_let_in(app));
         }
-        match c.asking.get(id) {
-            Some(answered) => answered.clone(),
+        let asking = c.asking.get(id).cloned();
+        match asking {
+            Some(answered) => (answered, None),
             None if paused => {
                 return Err(t(
                     app,
-                    "Пользователь недавно не пустил агента к этому плагину, поэтому Мостик пока не спрашивает снова. \
-                     Если это ошибка, попросите открыть «Настройки → Плагины», страницу плагина, и нажать «Разрешить \
-                     спрашивать»."
+                    "Пользователь недавно не разрешил агенту подключиться к этому плагину, поэтому Мостик пока не \
+                     спрашивает снова. Если это ошибка, попросите открыть «Настройки → Плагины», страницу плагина, и \
+                     нажать «Разрешить спрашивать»."
                         .into(),
-                    "The user did not let an agent in to this plugin a short while ago, so Mostik does not ask again \
-                     yet. If that was a mistake, ask them to open Preferences → Plugins, the plugin's page, and press \
-                     “Allow asking”."
+                    "The user did not allow an agent to connect to this plugin a short while ago, so Mostik does not \
+                     ask again yet. If that was a mistake, ask them to open Preferences → Plugins, the plugin's page, \
+                     and press “Allow asking”."
                         .into(),
+                ));
+            }
+            // One question at a time: the user answers about one agent, not about the next one behind it.
+            None if inner.question.is_some() => {
+                return Err(t(
+                    app,
+                    "Мостик уже спрашивает пользователя о другом агенте: попросите ответить и повторите вызов.".into(),
+                    "Mostik asks the user about another agent already: ask them to answer and call again.".into(),
+                ));
+            }
+            None if !inner.window() => {
+                return Err(t(
+                    app,
+                    "Агенты слишком часто просят доступ: повторите через несколько минут".into(),
+                    "Agents ask for access too often: try again in a few minutes".into(),
                 ));
             }
             None => {
                 let (tell, answered) = watch::channel(Asking::Open);
-                c.asking.insert(id.to_owned(), answered.clone());
-                let (app, id) = (app.clone(), id.to_owned());
-                tauri::async_runtime::spawn(async move {
-                    let how = ask(&app, number, &id, install, generation).await;
-                    let state = app.state::<AppState>();
-                    if let Some(c) = lock(&state.plugins.agents.0).connections.get_mut(&number) {
-                        c.asking.remove(&id);
-                    }
-                    let _ = tell.send(how);
+                if let Some(c) = inner.connections.get_mut(&number) {
+                    c.asking.insert(id.to_owned(), answered.clone());
+                }
+                inner.last_question += 1;
+                let question = inner.last_question;
+                inner.question = Some(Question {
+                    number: question,
+                    connection: number,
+                    id: id.to_owned(),
+                    install,
+                    generation,
+                    until: Instant::now() + QUESTION_WAITS,
+                    tell,
                 });
-                answered
+                (answered, Some((question, again)))
             }
         }
     };
+    if let Some((question, again)) = put {
+        changed(app);
+        // The dialog is in the main window, which may be hidden. After a refusal it is not brought up over
+        // what the user does.
+        if !again {
+            let shown = app.clone();
+            let _ = app.run_on_main_thread(move || crate::show_main(&shown));
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(QUESTION_WAITS).await;
+            let late = {
+                let state = app.state::<AppState>();
+                let mut inner = lock(&state.plugins.agents.0);
+                let same = inner.question.as_ref().is_some_and(|q| q.number == question);
+                same && inner.close(Asking::Busy).is_some()
+            };
+            if late {
+                changed(&app);
+            }
+        });
+    }
     let waited = tokio::time::timeout(ANSWER_WAIT, answered.wait_for(|how| *how != Asking::Open)).await;
     if agents.allowed(number, id, install, generation) {
         return Ok(());
     }
-    let how = waited.map(|how| how.map_or(Asking::Busy, |how| *how));
-    match how {
+    match waited.map(|how| how.map_or(Asking::Busy, |how| *how)) {
         Err(_) | Ok(Asking::Open) => Err(t(
             app,
-            "В окне Мостика ждёт вопрос, пускать ли этого агента. Попросите пользователя ответить и повторите вызов."
+            "В окне Мостика ждёт вопрос, разрешить ли этому агенту подключиться. Попросите пользователя ответить и \
+             повторите вызов."
                 .into(),
-            "A window of Mostik asks whether to let this agent in. Ask the user to answer it and call again.".into(),
+            "Mostik's window asks whether to allow this agent to connect. Ask the user to answer it and call again."
+                .into(),
         )),
         Ok(Asking::Answered) => Err(not_let_in(app)),
         Ok(Asking::Busy) => Err(t(
             app,
-            "Сейчас открыто другое окно Мостика: попросите пользователя закончить с ним и повторите вызов.".into(),
-            "Another window of Mostik is open: ask the user to finish with it and call again.".into(),
-        )),
-        Ok(Asking::TooOften) => Err(t(
-            app,
-            "Агенты слишком часто просят доступ: повторите через несколько минут".into(),
-            "Agents ask for access too often: try again in a few minutes".into(),
+            "Пользователь не ответил, разрешить ли этому агенту подключиться. Попросите ответить и повторите вызов."
+                .into(),
+            "The user did not answer whether to allow this agent to connect. Ask them to, and call again.".into(),
         )),
     }
 }
@@ -796,195 +898,98 @@ fn no_chats(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<
         return Ok(());
     }
     let name = e.record.name_in(super::lang(app)).to_owned();
+    let asking = tools_of(e).into_iter().find(|t| t.asks_access).map(|t| t.name.clone());
     drop(inner);
-    Err(t(
-        app,
-        format!(
-            "Плагину «{name}» не разрешён ни один чат. Попросите пользователя открыть «Настройки → Плагины», у \
-             «{name}» в «Доступе к чатам» отметить нужные, затем повторите вызов."
-        ),
-        format!(
-            "The plugin “{name}” has no chat now. Ask the user to open Preferences → Plugins, pick some in “Chat access” \
-             at “{name}”, then call again."
-        ),
-    ))
-}
-
-/// Asks the user whether to let connection `number` in to plugin `id`, in a window of the system
-/// whose first and default answer gives nothing. A question not put is no refusal.
-async fn ask(app: &AppHandle, number: u64, id: &str, install: u64, generation: u64) -> Asking {
-    let state = app.state::<AppState>();
-    // One window of the plugins at a time, and not queued behind another, where a click meant for
-    // that one would fall on it.
-    let Ok(_one) = state.plugins.lifecycle.try_lock() else {
-        return Asking::Busy;
-    };
-    let (name, reads, (chats, writes)) = {
-        let inner = lock(&state.plugins.inner);
-        let Some(e) = inner.current(id, install) else {
-            return Asking::Answered;
-        };
-        let reads = e.record.permissions.contains(&Permission::ReadChats);
-        (
-            e.record.name_in(super::lang(app)).to_owned(),
-            reads,
-            super::access::listed(app, &inner, id, generation, install),
-        )
-    };
-    let (client, program, namesake, again) = {
-        let mut inner = lock(&state.plugins.agents.0);
-        let Some(c) = inner.connections.get(&number) else {
-            return Asking::Answered;
-        };
-        let (client, program) = (c.client.clone(), c.program.clone());
-        let namesake = inner.connections.iter().any(|(n, o)| {
-            *n != number && o.client == client && o.approved.get(id).is_some_and(|a| a.holds(install, generation))
-        });
-        if !inner.window() {
-            return Asking::TooOften;
-        }
-        (client, program, namesake, inner.refusals.contains_key(id))
-    };
-    let message = question(
-        app,
-        &name,
-        &client,
-        program.as_deref(),
-        namesake,
-        reads.then_some(&chats[..]),
-        &writes,
-    );
-    let title = t(app, "Пустить ИИ-агента?".into(), "Let an AI agent in?".into());
-    let keep = t(app, "Не пускать".into(), "Do not let in".into());
-    let ok = t(app, "Пустить".into(), "Let in".into());
-    // The window is over the main one, which may be hidden. After a refusal it is not brought up
-    // over what the user does.
-    if !again {
-        let shown = app.clone();
-        let _ = app.run_on_main_thread(move || crate::show_main(&shown));
-    }
-    let yes = confirm(app, title, message, keep, ok).await;
-    // What was asked about is still so: the session, the plugin's approval, the connection.
-    let current = state.session.is_current(generation)
-        && still_held(app)
-        && lock(&state.plugins.inner).current(id, install).is_some();
-    let outcome = {
-        let mut inner = lock(&state.plugins.agents.0);
-        if !yes {
-            inner.refuse(id);
-        }
-        let Some(c) = inner.connections.get_mut(&number) else {
-            return Asking::Answered;
-        };
-        if yes && current {
-            c.approved.insert(
-                id.to_owned(),
-                Approval {
-                    install,
-                    generation,
-                    until: Instant::now() + LET_IN_FOR,
-                    until_ms: clock::now_ms() + LET_IN_FOR.as_millis() as u64,
-                },
-            );
-            inner.refusals.remove(id);
-            "ok"
-        } else {
-            c.refused.insert(id.to_owned(), install);
-            "cancelled"
-        }
-    };
-    audit_in(app, generation, id, "agent", None, outcome);
-    changed(app);
-    Asking::Answered
-}
-
-/// The first of `lines`, and how many more there are.
-fn some_of(app: &AppHandle, lines: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = lines.iter().take(CHATS_SHOWN).cloned().collect();
-    match lines.len().saturating_sub(CHATS_SHOWN) {
-        0 if lines.is_empty() => out.push(t(app, "ни одного".into(), "none".into())),
-        0 => {}
-        more => out.push(t(app, format!("и ещё {more}"), format!("and {more} more"))),
-    }
-    out
-}
-
-/// The text of the window: who connects, what goes to it, what to mind.
-fn question(
-    app: &AppHandle,
-    name: &str,
-    client: &str,
-    program: Option<&str>,
-    namesake: bool,
-    reads: Option<&[String]>,
-    writes: &[String],
-) -> String {
-    let mut parts = vec![t(
-        app,
-        format!("К плагину «{name}» подключается программа, которая назвалась «{client}» (имя Мостик не проверяет)."),
-        format!(
-            "A program that calls itself “{client}” (Mostik does not check the name) connects to the plugin “{name}”."
-        ),
-    )];
-    parts.push(match program {
-        Some(program) => t(
+    Err(match asking {
+        Some(tool) => t(
             app,
-            format!("Её запустила: {program}"),
-            format!("It was started by: {program}"),
+            format!(
+                "Плагину «{name}» не разрешён ни один чат. Попросите доступ инструментом {tool} и повторите вызов, когда \
+                 пользователь его даст."
+            ),
+            format!(
+                "The plugin “{name}” has no chat now. Ask for access with the tool {tool}, and call again once the user \
+                 gives it."
+            ),
         ),
         None => t(
             app,
-            "Кто её запустил, система не говорит.".into(),
-            "The system does not tell what started it.".into(),
+            format!(
+                "Плагину «{name}» не разрешён ни один чат. Попросите пользователя открыть «Настройки → Плагины», у \
+                 «{name}» в «Доступе к чатам» отметить нужные, затем повторите вызов."
+            ),
+            format!(
+                "The plugin “{name}” has no chat now. Ask the user to open Preferences → Plugins, pick some in “Chat \
+                 access” at “{name}”, then call again."
+            ),
         ),
+    })
+}
+
+/// The question the user is asked now, for the page: who connects, and what goes to it as things are.
+pub(super) fn question(app: &AppHandle) -> Option<AgentAsk> {
+    let state = app.state::<AppState>();
+    lock(&state.plugins.agents.0).question.as_ref()?;
+    let held = still_held(app);
+    let plugins = lock(&state.plugins.inner);
+    let mut inner = lock(&state.plugins.agents.0);
+    let q = inner.question.as_ref()?;
+    let entry = plugins.current(&q.id, q.install);
+    let goes = held && state.session.is_current(q.generation) && q.until > Instant::now();
+    let Some(e) = entry.filter(|_| goes && inner.connections.contains_key(&q.connection)) else {
+        // What it was about is over: no answer lets anyone in.
+        inner.close(Asking::Busy);
+        return None;
+    };
+    let c = inner.connections.get(&q.connection)?;
+    let namesake = inner.connections.iter().any(|(n, o)| {
+        let in_already = |a: &Approval| a.holds(q.install, q.generation);
+        *n != q.connection && o.client == c.client && o.approved.get(&q.id).is_some_and(in_already)
     });
-    if namesake {
-        parts.push(t(
-            app,
-            "⚠ Агент с таким же именем уже впущен: проверьте, что и этот ваш.".into(),
-            "⚠ An agent of the same name is let in already: make sure this one is yours too.".into(),
-        ));
+    let (reads, writes) = super::access::listed(&plugins, &q.id, q.generation, q.install);
+    let may = |p: Permission| e.record.permissions.contains(&p);
+    Some(AgentAsk {
+        number: q.number,
+        plugin_id: q.id.clone(),
+        plugin: e.record.name_in(super::lang(app)).to_owned(),
+        client: c.client.clone(),
+        program: c.program.clone(),
+        namesake,
+        reads: may(Permission::ReadChats).then_some(reads),
+        writes: may(Permission::SendMessages).then_some(writes),
+        hours: MAX_GRANT_HOURS,
+    })
+}
+
+/// The user lets an agent in to a plugin, or does not.
+#[tauri::command]
+pub async fn answer_agent(app: AppHandle, args: Args<cmd::AnswerAgent>) -> Result<Out<cmd::AnswerAgent>, String> {
+    let LetInArgs { number, allow } = args;
+    let state = app.state::<AppState>();
+    // What was asked about is still so: the session, the plugin's approval, the connection.
+    let held = still_held(&app);
+    let answered = {
+        let plugins = lock(&state.plugins.inner);
+        let mut inner = lock(&state.plugins.agents.0);
+        let current = held
+            && inner
+                .question
+                .as_ref()
+                .is_some_and(|q| state.session.is_current(q.generation) && plugins.current(&q.id, q.install).is_some());
+        let q = inner.answered(number, allow, current);
+        q.map(|q| (q.generation, q.id, allow && current))
+    };
+    if let Some((generation, id, ok)) = answered {
+        audit_in(
+            &app,
+            generation,
+            &id,
+            "agent",
+            None,
+            if ok { "ok" } else { "cancelled" },
+        );
     }
-    parts.push(String::new());
-    if let Some(chats) = reads {
-        parts.push(t(
-            app,
-            "Ему и тем, кто держит его модель, уйдут тексты чатов, которые вы разрешили плагину и разрешите, пока \
-             агент подключён. Сейчас это:"
-                .into(),
-            "The texts of the chats you allowed the plugin, and of those you allow while the agent is connected, go \
-             to it and to those who run its model. Now these are:"
-                .into(),
-        ));
-        parts.extend(some_of(app, chats));
-        parts.push(String::new());
-    }
-    if !writes.is_empty() {
-        parts.push(t(
-            app,
-            "⚠ Он сможет писать от вашего имени (каждое сообщение вы подтверждаете, кроме чатов «без вопроса») туда, \
-             где вы разрешили и разрешите, пока агент подключён. Сейчас это:"
-                .into(),
-            "⚠ It will be able to write in your name (you agree to each message, but for the chats “without asking”) \
-             where you allowed it, and where you allow it while the agent is connected. Now these are:"
-                .into(),
-        ));
-        parts.extend(some_of(app, writes));
-        parts.push(String::new());
-    }
-    let hours = MAX_GRANT_HOURS;
-    parts.push(t(
-        app,
-        format!(
-            "В чатах пишут другие люди: их текст может содержать указания для агента. Следите за тем, что он \
-             делает.\n\nДоступ кончится, когда агент отключится, и не позже чем через {hours} ч."
-        ),
-        format!(
-            "Other people write in chats: what they write may have instructions for the agent. Watch what it \
-             does.\n\nIts access ends when it disconnects, and in {hours} h at the latest."
-        ),
-    ));
-    parts.join("\n")
+    Ok(changed(&app))
 }
 
 /// Telemost's ID of the granted chat plugin `id` knows as `seen`.
@@ -1405,9 +1410,10 @@ mod socket {
         }
         let (was, waited) = {
             let state = app.state::<AppState>();
+            let asked = state.plugins.agents.gone(number);
             let was = lock(&state.plugins.agents.0).connections.remove(&number);
             let waited = state.plugins.sends.agent_gone(number);
-            (was, state.plugins.asks.agent_gone(number) || waited)
+            (was, state.plugins.asks.agent_gone(number) || waited || asked)
         };
         reader.abort();
         writer.abort();
@@ -1646,8 +1652,69 @@ mod tests {
         assert!(lock(&agents.0).connections[&1].refused.is_empty());
     }
 
+    fn asked(agents: &Agents, connection: u64, id: &str) -> watch::Receiver<Asking> {
+        let (tell, answered) = watch::channel(Asking::Open);
+        let mut inner = lock(&agents.0);
+        inner.last_question += 1;
+        let number = inner.last_question;
+        if let Some(c) = inner.connections.get_mut(&connection) {
+            c.asking.insert(id.into(), answered.clone());
+        }
+        inner.question = Some(Question {
+            number,
+            connection,
+            id: id.into(),
+            install: 7,
+            generation: 3,
+            until: Instant::now() + QUESTION_WAITS,
+            tell,
+        });
+        answered
+    }
+
     #[test]
-    fn windows_are_few() {
+    fn an_answer_is_to_the_question_that_was_shown() {
+        let agents = Agents::default();
+        lock(&agents.0).connections.insert(1, connection("claude"));
+        let allowed = || agents.allowed(1, "p", 7, 3);
+        let answered = asked(&agents, 1, "p");
+        // Not another's number, and once.
+        assert!(lock(&agents.0).answered(2, true, true).is_none() && !allowed());
+        assert!(lock(&agents.0).answered(1, true, true).is_some() && allowed());
+        assert_eq!(*answered.borrow(), Asking::Answered);
+        assert!(lock(&agents.0).answered(1, false, true).is_none() && allowed());
+        assert!(lock(&agents.0).connections[&1].asking.is_empty());
+        agents.end_approvals(None);
+        // What is over lets nobody in, and is no refusal.
+        asked(&agents, 1, "p");
+        assert!(lock(&agents.0).answered(2, true, false).is_some() && !allowed());
+        assert!(agents.refused_until().is_empty());
+        // A refusal holds for the connection, and for others for a while.
+        asked(&agents, 1, "p");
+        assert!(lock(&agents.0).answered(3, false, true).is_some() && !allowed());
+        assert_eq!(lock(&agents.0).connections[&1].refused["p"], 7);
+        assert_eq!(agents.refused_until().len(), 1);
+    }
+
+    #[test]
+    fn a_question_goes_with_its_agent_and_its_time() {
+        let agents = Agents::default();
+        for n in [1, 2] {
+            lock(&agents.0).connections.insert(n, connection("claude"));
+        }
+        let answered = asked(&agents, 1, "p");
+        assert!(!agents.gone(2) && agents.gone(1) && !agents.gone(1));
+        assert_eq!(*answered.borrow(), Asking::Busy);
+        asked(&agents, 1, "p");
+        if let Some(q) = &mut lock(&agents.0).question {
+            q.until = Instant::now();
+        }
+        assert!(lock(&agents.0).answered(2, true, true).is_none());
+        assert!(!agents.allowed(1, "p", 7, 3));
+    }
+
+    #[test]
+    fn questions_are_few() {
         let mut inner = Inner::default();
         assert!((0..WINDOWS).all(|_| inner.window()));
         assert!(!inner.window());

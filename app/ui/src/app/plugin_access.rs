@@ -4,7 +4,6 @@
 //! before anything is given.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -19,8 +18,9 @@ use crate::time;
 
 use super::avatar::{Mark, kind_icon};
 use super::org::{current_org, in_current_org};
+use super::outgoing::settled;
 pub(super) use super::plugin_picks::there;
-use super::plugin_picks::{Cell, Held, MAX_CHATS, Part, Picks, Press, Sections, Side, Stand};
+use super::plugin_picks::{Boxes, Cell, Held, MAX_CHATS, Part, Picks, Press, Sections, Side, Stand};
 use super::plugins::act;
 use super::sidebar::section_icon;
 use super::state::{Ctx, Phase, ctx};
@@ -160,14 +160,15 @@ fn all_places(c: Ctx, info: &PluginInfo, held: &Held) -> Vec<Place> {
     out
 }
 
-/// The chats of the sections the user made, of those Telemost keeps.
+/// The chats of the sections the user made, of those Telemost keeps and the page knows.
 fn sections(c: Ctx) -> Sections {
     c.snap.with(|s| {
         let of = |f: &ChatFolder| SectionRef {
             org: f.org.clone(),
             folder: f.id.clone(),
         };
-        s.folders.iter().map(|f| (of(f), f.chats.clone())).collect()
+        let known = |f: &ChatFolder| f.chats.iter().filter(|id| s.chat(id).is_some()).cloned().collect();
+        s.folders.iter().map(|f| (of(f), known(f))).collect()
     })
 }
 
@@ -329,9 +330,11 @@ impl Access {
         self.ask.with_value(Option::is_some)
     }
 
-    /// What a box gives first.
-    fn first(self) -> Side {
-        if self.may(Side::Read) { Side::Read } else { Side::Write }
+    fn boxes(self) -> Boxes {
+        Boxes {
+            sides: Side::BOTH.into_iter().filter(|s| self.may(*s)).collect(),
+            take: !self.asked(),
+        }
     }
 
     /// What the buttons of a section are about: the section as such when all of it is shown.
@@ -368,11 +371,12 @@ impl Access {
             Of::Place(id) => self.part(id),
             Of::Chat(_) => Part::default(),
         };
+        let boxes = self.boxes();
         self.picks.with(|p| {
             self.held.with(|held| {
                 self.sections.with(|sections| match of {
-                    Of::Chat(id) => Some(p.chat_checked(held, sections, id)),
-                    Of::Place(_) => p.part_checked(held, sections, &part),
+                    Of::Chat(id) => Some(p.chat_checked(held, sections, id, &boxes)),
+                    Of::Place(_) => p.part_checked(held, sections, &part, &boxes),
                 })
             })
         })
@@ -384,7 +388,7 @@ impl Access {
         if self.busy.get_untracked() {
             return;
         }
-        let first = untrack(|| self.first());
+        let boxes = untrack(|| self.boxes());
         let part = match of {
             Of::Place(id) => untrack(|| self.part(id)),
             Of::Chat(_) => Part::default(),
@@ -393,9 +397,9 @@ impl Access {
         let mut picks = self.picks.get_untracked();
         let what = match (of, side) {
             (Of::Chat(id), Some(side)) => picks.press_chat(&held, &sections, id, side),
-            (Of::Chat(id), None) => picks.check_chat(&held, &sections, id, first),
+            (Of::Chat(id), None) => picks.check_chat(&held, &sections, id, &boxes),
             (Of::Place(_), Some(side)) => picks.press_part(&held, &sections, &part, side),
-            (Of::Place(_), None) => picks.check_part(&held, &sections, &part, first),
+            (Of::Place(_), None) => picks.check_part(&held, &sections, &part, &boxes),
         };
         // Nothing is taken away where an agent asks for more.
         if self.asked() && matches!(what, Press::Take(_)) {
@@ -574,11 +578,12 @@ fn right_button(a: Access, of: Of, side: Side, name: String) -> impl IntoView {
 }
 
 fn rights(a: Access, of: Of, name: &str) -> impl IntoView + use<> {
-    Side::BOTH
+    let buttons = Side::BOTH
         .into_iter()
         .filter(|side| untrack(|| a.may(*side)))
         .map(|side| right_button(a, of.clone(), side, name.to_owned()))
-        .collect_view()
+        .collect_view();
+    view! { <span class="rights">{buttons}</span> }
 }
 
 /// What of a row is not as most are.
@@ -696,9 +701,11 @@ fn PlaceView(a: Access, id: String) -> impl IntoView {
             <button type="button" class="access-fold" aria-expanded=move || open.get().to_string() on:click=fold.clone()>
                 <span class="access-chevron" class:open=move || open.get()><Icon icon=I::ChevronRight size=14/></span>
                 {icon_of_place(&id, emoji)}
-                <span class="access-title">{title.clone()}</span>
-                <small>{count}</small>
-                {note(a, of.clone())}
+                <span class="access-words">
+                    <span class="access-title">{title.clone()}</span>
+                    " "<small>{count}</small>" "
+                    {note(a, of.clone())}
+                </span>
             </button>
             {rights(a, of, &title)}
         })
@@ -823,8 +830,7 @@ fn access(
         };
         // What is picked is there too, whatever the filter of those given.
         let given = |id: &ChatId| {
-            filter != Filter::Given
-                || held.with(|h| sections.with(|s| picks.with(|p| h.any(id) || p.chat_checked(h, s, id))))
+            filter != Filter::Given || held.with(|h| sections.with(|s| picks.with(|p| p.chosen(h, s, id))))
         };
         for p in &mut list {
             p.chats
@@ -966,17 +972,12 @@ pub(super) fn PluginAccess(
     }
 }
 
-/// How long the buttons of a request do nothing after it shows: a click or a key was on its way to
-/// something else.
-const STILL: Duration = Duration::from_millis(900);
-
-/// The request of an agent that waits first, when one does and no message waits.
+/// The request of an agent that waits first, when one does.
 pub(super) fn asked_first(c: Ctx) -> Option<AccessAsk> {
     if c.phase.get() != Phase::Ready {
         return None;
     }
-    c.plugins
-        .with(|s| s.asks.first().filter(|_| s.outgoing.is_empty()).cloned())
+    c.plugins.with(|s| s.asks.first().cloned())
 }
 
 /// An agent asks for access: what it looks for and why, in its words, and the list to pick from.
@@ -991,15 +992,8 @@ pub(super) fn AskDialog(ask: AccessAsk) -> impl IntoView {
     };
     let number = ask.number;
     let a = access(id, info, busy, error, Some(ask.clone()));
-    let ready = RwSignal::new(false);
-    if let Ok(timer) = set_timeout_with_handle(
-        move || {
-            ready.try_set(true);
-        },
-        STILL,
-    ) {
-        on_cleanup(move || timer.clear());
-    }
+    // A message or an agent to let in shows over it.
+    let ready = settled(move || c.plugins.with(|s| !s.outgoing.is_empty() || s.agent_ask.is_some()));
     let refuse = move |_| {
         act(
             c,

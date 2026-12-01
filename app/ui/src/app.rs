@@ -1,6 +1,7 @@
 //! The main window: `App` sets up the shared state and its effects and shows the login screen, the
 //! splash or the workspace with the dialogs over it. The parts of the window are in the submodules.
 
+mod agent_ask;
 mod avatar;
 mod composer;
 mod dates;
@@ -588,13 +589,18 @@ pub fn App() -> impl IntoView {
         {move || c.confirm_leave.get().map(|id| view! { <LeaveDialog id=id/> })}
         {move || c.folder_edit.get().map(|edit| view! { <FolderDialog edit=edit/> })}
         {move || c.adding_emoji.get().then(|| view! { <AddEmojiDialog/> })}
-        {
-            let waits = Memo::new(move |_| outgoing::first(c));
-            move || waits.get().map(|m| view! { <outgoing::OutgoingDialog message=m/> })
-        }
+        // What an agent wants of the user: what waits is under what is over it.
         {
             let asks = Memo::new(move |_| plugin_access::asked_first(c));
             move || asks.get().map(|ask| view! { <plugin_access::AskDialog ask=ask/> })
+        }
+        {
+            let question = Memo::new(move |_| agent_ask::number(c));
+            move || question.get().map(|number| view! { <agent_ask::AgentDialog number=number/> })
+        }
+        {
+            let waits = Memo::new(move |_| outgoing::first(c));
+            move || waits.get().map(|m| view! { <outgoing::OutgoingDialog message=m/> })
         }
         <Show when=move || c.ring.with(Option::is_some)>
             <crate::ring::RingDialog ring=c.ring/>

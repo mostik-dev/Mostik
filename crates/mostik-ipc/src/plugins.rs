@@ -35,6 +35,38 @@ pub struct PluginsState {
     /// What agents ask for access to, that waits for the user's word, the first one first.
     #[serde(default)]
     pub asks: Vec<AccessAsk>,
+    /// The agent that waits to be let in to a plugin, for the user to allow or not.
+    #[serde(default)]
+    pub agent_ask: Option<AgentAsk>,
+}
+
+/// An agent that connects to a plugin's tools, for the user to let it in or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAsk {
+    pub number: u64,
+    pub plugin_id: String,
+    pub plugin: String,
+    /// What it calls itself: Mostik cannot check it.
+    pub client: String,
+    /// The program that started it, when the system tells.
+    pub program: Option<String>,
+    /// One that calls itself the same is let in to the plugin already.
+    pub namesake: bool,
+    /// The chats it reads, and those it writes in, by their titles; none when the plugin may not.
+    pub reads: Option<Vec<String>>,
+    pub writes: Option<Vec<AgentWrites>>,
+    /// How long it is let in for at most.
+    pub hours: u8,
+}
+
+/// A chat an agent writes in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentWrites {
+    pub title: String,
+    /// Without showing each message to the user first.
+    pub unasked: bool,
 }
 
 /// A request of an agent for access to chats, for the user to pick them or refuse.

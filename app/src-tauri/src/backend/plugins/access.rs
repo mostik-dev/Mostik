@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use mostik_core::{ChatFolder, ChatId};
 use mostik_ipc::cmd::{self, Args, Out, PluginGive, PluginGrantArgs, PluginRevokeArgs, PluginSectionArgs};
-use mostik_ipc::plugins::{ChatGrant, ChatRight, PluginsState, SectionGrant, SectionRef};
+use mostik_ipc::plugins::{AgentWrites, ChatGrant, ChatRight, PluginsState, SectionGrant, SectionRef};
 use mostik_plugin_api::{Manifest, Permission};
 use mostik_yandex::clock;
 use serde::{Deserialize, Serialize};
@@ -684,28 +684,28 @@ fn warnings(
             String::new()
         } else {
             let names = now.iter().map(|n| format!("«{n}»")).collect::<Vec<_>>().join(", ");
-            t(app, format!(" (сейчас: {names})"), format!(" (now: {names})"))
+            format!(" ({names})")
         };
         lines.push(t(
             app,
             format!(
-                "⚠ Тексты этих чатов уйдут ИИ-агентам, которых вы пустили или пустите к «{name}»{who}, и тем, кто \
-                 держит их модели."
+                "⚠ Тексты этих чатов уйдут ИИ-агентам с доступом к «{name}», нынешним{who} и будущим, и тем, кто держит \
+                 их модели."
             ),
             format!(
-                "⚠ The texts of these chats go to the AI agents you let in to “{name}”, now or later{who}, and to \
-                 those who run their models."
+                "⚠ The texts of these chats go to the AI agents with access to “{name}”, now{who} or later, and to those \
+                 who run their models."
             ),
         ));
     }
     if rights.contains(&ChatRight::Send) {
         lines.push(t(
             app,
-            "⚠ Без вопроса агент может отправить что угодно, в том числе прочитанное в других разрешённых чатах, и \
-             сделать это по указанию из чужого сообщения."
+            "⚠ Без вопроса агент может отправить что угодно, в том числе прочитанное в других чатах или по указанию \
+             из чужого сообщения."
                 .into(),
-            "⚠ Without asking an agent may send anything, what it read in the other chats you allowed included, and \
-             may do so because somebody's message told it to."
+            "⚠ Without asking an agent may send anything, what it read in other chats included, or because somebody's \
+             message told it to."
                 .into(),
         ));
     }
@@ -721,10 +721,14 @@ fn warnings(
 
 /// What the page asks for, with each chat and section once; none when it may not be.
 fn checked_gives(mut gives: Vec<PluginGive>) -> Option<Vec<PluginGive>> {
-    let (mut chats, mut sections) = (BTreeSet::new(), BTreeSet::new());
+    let (mut chats, mut sections, mut kinds) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for g in &mut gives {
         g.rights.sort();
         g.rights.dedup();
+        // What has the same rights is one part of the window, so it has few.
+        if !kinds.insert(g.rights.clone()) {
+            return None;
+        }
         // In the order asked.
         let (mut chats_here, mut sections_here) = (BTreeSet::new(), BTreeSet::new());
         g.chats.retain(|c| chats_here.insert(c.0.clone()));
@@ -929,12 +933,8 @@ pub async fn grant_plugin_chats(
         ),
         None => t(
             &app,
-            "навсегда, и после перезапуска тоже, пока вы не отзовёте доступ, не выйдете из чата или аккаунта и не \
-             удалите плагин"
-                .into(),
-            "forever, also after a restart, until you revoke the access, leave the chat, sign out or remove the \
-             plugin"
-                .into(),
+            "навсегда, пока вы не отзовёте доступ и не выйдете из чата или аккаунта".into(),
+            "forever, until you revoke the access, leave the chat or sign out".into(),
         ),
     };
     if let Some(client) = by {
@@ -1055,8 +1055,11 @@ pub async fn grant_plugin_chats(
                 save_records(&app, &mut inner, records, None)
             });
             if let Err(e) = saved {
+                drop(inner);
                 if let Some(reserved) = reserved {
                     super::asks::failed(&state, reserved, "Mostik could not write it");
+                    // The request is there no more.
+                    changed(&app);
                 }
                 return Err(e);
             }
@@ -1332,6 +1335,7 @@ pub async fn revoke_plugin_chats(
             format!("The access is ended until Mostik is closed: that was not written ({e})"),
         )
     };
+    app.state::<AppState>().plugins.asks.revoked(&id);
     // Only when grants of an installed plugin ended: never any string the page sent, nor a line
     // for nothing done, which would push the plugin's real lines out of the log.
     if !ended {
@@ -1357,36 +1361,22 @@ fn leave_out(chats: &mut BTreeSet<String>, off: &mut BTreeSet<String>, gone: imp
     any
 }
 
-/// The chats plugin `id` has and what it may do in them, for a window that lets an agent in: what it
-/// reads, and where it writes.
-pub(super) fn listed(
-    app: &AppHandle,
-    inner: &Inner,
-    id: &str,
-    generation: u64,
-    install: u64,
-) -> (Vec<String>, Vec<String>) {
+/// The chats plugin `id` has and what it may do in them, for the question whether to let an agent in: what it
+/// reads, and where it writes, those without asking first.
+pub(super) fn listed(inner: &Inner, id: &str, generation: u64, install: u64) -> (Vec<String>, Vec<AgentWrites>) {
     let held = inner.chats_held(id, generation, install);
-    let line = |h: &Held, unasked: bool| {
-        let title = short(&h.title, 64);
-        if unasked {
-            t(
-                app,
-                format!("• «{title}» (без вопроса)"),
-                format!("• “{title}” (without asking)"),
-            )
-        } else {
-            t(app, format!("• «{title}»"), format!("• “{title}”"))
-        }
-    };
-    let reads = held.iter().filter(|h| h.read).map(|h| line(h, false)).collect();
-    let mut writes: Vec<&Held> = held.iter().filter(|h| h.write.is_some()).collect();
-    // Those without asking first: the list may be cut.
-    writes.sort_by_key(|h| h.write != Some(ChatRight::Send));
-    let writes = writes
+    let reads = held.iter().filter(|h| h.read).map(|h| short(&h.title, 64)).collect();
+    let mut writes: Vec<AgentWrites> = held
         .iter()
-        .map(|h| line(h, h.write == Some(ChatRight::Send)))
+        .filter_map(|h| {
+            let right = h.write?;
+            Some(AgentWrites {
+                title: short(&h.title, 64),
+                unasked: right == ChatRight::Send,
+            })
+        })
         .collect();
+    writes.sort_by_key(|w| !w.unasked);
     (reads, writes)
 }
 
@@ -1485,6 +1475,7 @@ mod tests {
             vec![give(&["a"], &[read]), give(&["b", "a"], &[send])],
             vec![of_section.clone(), of_section.clone()],
             vec![give(&["a"], &[read]), give(&[], &[ask])],
+            vec![give(&["a"], &[read, ask]), give(&["b"], &[ask, read])],
         ] {
             assert!(checked_gives(bad.clone()).is_none(), "{bad:?}");
         }

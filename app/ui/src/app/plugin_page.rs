@@ -297,8 +297,7 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
             <div class="tool-head">
                 <label class="pref-check">
                     <input type="checkbox" prop:checked=on on:change=toggle/>
-                    <span>{title}</span>
-                    <code>{name}</code>
+                    <span class="tool-name"><span>{title}</span><code>{name}</code></span>
                 </label>
                 {mark.map(|(text, sends)| view! {
                     <span class="tool-mark" class:sends=sends role="img" aria-label=text data-tip=text><Icon icon=I::Alert size=15/></span>

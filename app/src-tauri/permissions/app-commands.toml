@@ -82,6 +82,7 @@ permissions = [
   "allow-set-plugin-prefix",
   "allow-answer-outgoing",
   "allow-refuse-access",
+  "allow-answer-agent",
   "allow-set-plugin-tools",
   "allow-disconnect-agents",
   "allow-allow-agents",

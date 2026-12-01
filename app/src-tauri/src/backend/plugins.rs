@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 pub mod access;
-mod agents;
+pub mod agents;
 pub mod asks;
 mod gate;
 mod heard;
@@ -37,6 +37,7 @@ mod icon;
 mod peer;
 mod reads;
 pub mod sends;
+mod window;
 
 use mostik_core::{ChatId, Message, Timestamp};
 use mostik_ipc::cmd::{
@@ -57,6 +58,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
 use access::{Grant, Granted, GrantedSection, Section, alive, next_grant};
+use window::{Choice, choose, confirm};
 
 use super::{AppState, Live, english, live};
 
@@ -1606,6 +1608,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let agent_problem = state.plugins.agents.problem();
     let outgoing = sends::waiting(app);
     let asks = asks::waiting(app);
+    let agent_ask = agents::question(app);
     let lang = lang(app);
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
@@ -1617,6 +1620,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
         agent_problem,
         outgoing,
         asks,
+        agent_ask,
         safe_mode: state.plugins.safe_mode,
         problem: inner.problem.clone(),
         changed_outside: inner.changed_outside,
@@ -2297,68 +2301,6 @@ fn t(app: &AppHandle, ru: String, en: String) -> String {
     if english(app) { en } else { ru }
 }
 
-/// Asks the user in a window of the system, over the main window: `true` only for `ok`. The answer
-/// that gives nothing, `keep`, is first, where Enter and the default button are (Windows, macOS):
-/// the page asks for the window when it likes, and a key the user meant for the message field must
-/// not approve. Closing the window gives nothing either.
-async fn confirm(app: &AppHandle, title: String, message: String, keep: String, ok: String) -> bool {
-    choose(app, title, message, keep, ok).await == Choice::Second
-}
-
-/// What the user picked in a window of [`choose`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    First,
-    Second,
-    Cancel,
-}
-
-/// `text` as a window of the system takes it. The GTK one (Linux) gets the message as a printf
-/// format (`gtk_message_dialog_format_secondary_text` in rfd): a `%` there would read and write
-/// memory as the format says (a link's `%D0%BF`, a group's title, a plugin's name), so each is
-/// doubled. A NUL ends the text short in every system's dialog, and makes rfd panic on GTK: none
-/// stays (no text of the plugins has one, this is in case).
-fn dialog_text(text: &str, format: bool) -> String {
-    let text = text.replace('\0', "");
-    if format && cfg!(all(unix, not(target_os = "macos"))) {
-        return text.replace('%', "%%");
-    }
-    text
-}
-
-/// Asks the user in a window of the system with two answers and "Cancel"; closing it cancels.
-async fn choose(app: &AppHandle, title: String, message: String, first: String, second: String) -> Choice {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
-    let cancel = t(app, "Отмена".into(), "Cancel".into());
-    let (title, message) = (dialog_text(&title, false), dialog_text(&message, true));
-    let (first, second) = (dialog_text(&first, false), dialog_text(&second, false));
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app
-        .dialog()
-        .message(message)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::YesNoCancelCustom(
-            first.clone(),
-            second.clone(),
-            cancel,
-        ));
-    if let Some(main) = app.get_webview_window("main") {
-        dialog = dialog.parent(&main);
-    }
-    dialog.show_with_result(move |result| {
-        let choice = match result {
-            MessageDialogResult::Yes => Choice::First,
-            MessageDialogResult::No => Choice::Second,
-            MessageDialogResult::Custom(label) if label == first => Choice::First,
-            MessageDialogResult::Custom(label) if label == second => Choice::Second,
-            _ => Choice::Cancel,
-        };
-        let _ = tx.send(choice);
-    });
-    rx.await.unwrap_or(Choice::Cancel)
-}
-
 fn permission_text(app: &AppHandle, p: Permission) -> String {
     let (ru, en) = match p {
         Permission::Commands => (
@@ -2384,7 +2326,7 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
             "ask to open links (you confirm each one)",
         ),
         Permission::Tools => (
-            "отвечать ИИ-агентам, которых вы пустите (MCP): его ответы уходят агенту",
+            "отвечать ИИ-агентам, которым вы разрешите доступ (MCP): его ответы уходят агенту",
             "answer AI agents you let in (MCP): what it answers goes to the agent",
         ),
         Permission::SendMessages => (
@@ -2506,11 +2448,9 @@ fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
     if m.has(Permission::ReadChats) && m.has(Permission::Tools) {
         lines.push(t(
             app,
-            "⚠ Тексты чатов, которые вы ему разрешите, уйдут ИИ-агентам, которых вы к нему пустите, и тем, кто \
-             держит их модели."
+            "⚠ Тексты чатов, которые вы ему разрешите, уйдут ИИ-агентам с доступом к нему и тем, кто держит их модели."
                 .into(),
-            "⚠ The texts of chats you allow it go to the AI agents you let in to it and to those who run their \
-             models."
+            "⚠ The texts of chats you allow it go to the AI agents with access to it and to those who run their models."
                 .into(),
         ));
     }
@@ -2528,11 +2468,11 @@ fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
     if m.has(Permission::SendMessages) {
         lines.push(t(
             app,
-            "⚠ Сообщения от вашего имени пишет агент. По умолчанию каждое вы подтверждаете; где разрешите без вопроса, \
-             он может отправить что угодно, и прочитанное в других чатах тоже."
+            "⚠ Сообщения от вашего имени пишет агент. Каждое вы подтверждаете; где разрешите без вопроса, он может \
+             отправить что угодно, и прочитанное в других чатах тоже."
                 .into(),
-            "⚠ Messages in your name are written by an agent. You agree to each by default; where you let it write \
-             without asking, it may send anything, what it read in other chats too."
+            "⚠ Messages in your name are written by an agent. You agree to each; where you let it write without \
+             asking, it may send anything, what it read in other chats too."
                 .into(),
         ));
         // The plugin chooses the words of what they answer with: these may send, whatever they are called.
@@ -6096,16 +6036,6 @@ mod tests {
             assert!(!plugins_still_held(&dir));
         }
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_window_s_message_is_no_format() {
-        let message = dialog_text("https://ya.ru/%D0%BF %s %n%x\0end", true);
-        assert!(!message.contains('\0'));
-        if cfg!(all(unix, not(target_os = "macos"))) {
-            assert_eq!(message, "https://ya.ru/%%D0%%BF %%s %%n%%xend");
-        }
-        assert_eq!(dialog_text("50% «a»", false), "50% «a»");
     }
 
     #[test]

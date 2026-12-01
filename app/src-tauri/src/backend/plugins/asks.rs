@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use mostik_ipc::cmd::{self, Args, NumberArgs, Out};
 use mostik_ipc::plugins::{AccessAsk, ChatRight};
 use mostik_plugin_api::AccessRequest;
+use mostik_yandex::clock;
 use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 
@@ -86,6 +87,8 @@ struct Waiting {
 
 struct Remembered {
     key: String,
+    /// The plugin it is of.
+    id: String,
     at: Instant,
     tell: watch::Sender<Became>,
 }
@@ -97,8 +100,15 @@ struct Inner {
     remembered: VecDeque<Remembered>,
     /// When requests were put to the user, with their plugins.
     asked: VecDeque<(Instant, String)>,
-    /// The refusals one after another of a plugin's requests, and until when none is put.
-    refusals: BTreeMap<String, (u32, Instant)>,
+    refusals: BTreeMap<String, Refusal>,
+}
+
+/// The user refused requests of a plugin: how many one after another, and until when none is put.
+#[derive(Debug, Clone, Copy)]
+struct Refusal {
+    times: u32,
+    until: Instant,
+    until_ms: u64,
 }
 
 /// Why the user is not asked now.
@@ -131,12 +141,12 @@ impl Inner {
             Became::Not(_) => false,
             Became::Given(_) | Became::Refused => now.duration_since(r.at) < REMEMBERED,
         });
-        self.refusals.retain(|_, (_, until)| now < *until + LONGEST_PAUSE);
+        self.refusals.retain(|_, r| now < r.until + LONGEST_PAUSE);
     }
 
     /// Whether the user may be asked about one of plugin `id` by connection `number` now, else why not.
     fn may_ask(&mut self, id: &str, number: u64, now: Instant) -> Result<(), Pause> {
-        if self.refusals.get(id).is_some_and(|(_, until)| now < *until) {
+        if self.refusals.get(id).is_some_and(|r| now < r.until) {
             return Err(Pause::Refused);
         }
         let its = |w: &Waiting| w.ask.id == id || w.ask.agent.number == number;
@@ -159,10 +169,21 @@ impl Inner {
     }
 
     fn refused(&mut self, id: &str, now: Instant) {
-        let (times, until) = self.refusals.entry(id.to_owned()).or_insert((0, now));
-        *times += 1;
-        let pause = PAUSE * 2u32.saturating_pow((*times - 1).min(8));
-        *until = now + pause.min(LONGEST_PAUSE);
+        let times = self.refusals.get(id).map_or(0, |r| r.times);
+        let pause = (PAUSE * 2u32.saturating_pow(times.min(8))).min(LONGEST_PAUSE);
+        self.refusals.insert(
+            id.to_owned(),
+            Refusal {
+                times: times.saturating_add(1),
+                until: now + pause,
+                until_ms: clock::now_ms() + pause.as_millis() as u64,
+            },
+        );
+    }
+
+    /// What was answered about plugin `id` as `gone` says is asked anew.
+    fn forget(&mut self, id: &str, gone: impl Fn(&Became) -> bool) {
+        self.remembered.retain(|r| r.id != id || !gone(&r.tell.borrow()));
     }
 
     fn take(&mut self, number: u64) -> Option<Ask> {
@@ -198,18 +219,24 @@ impl Asks {
         !gone.is_empty()
     }
 
-    /// The user lets agents ask for plugin `id` again.
+    /// The user lets agents ask for plugin `id` again, for what they refused too.
     pub(super) fn may_ask(&self, id: &str) {
-        lock(&self.0).refusals.remove(id);
+        let mut inner = lock(&self.0);
+        inner.refusals.remove(id);
+        inner.forget(id, |b| *b == Became::Refused);
+    }
+
+    /// The user took access away from plugin `id`: what they gave it by a request may be asked for again.
+    pub(super) fn revoked(&self, id: &str) {
+        lock(&self.0).forget(id, |b| matches!(b, Became::Given(_)));
     }
 
     /// Until when nothing is asked for a plugin, by the plugins whose requests the user refused lately.
     pub(super) fn refused_until(&self) -> BTreeMap<String, u64> {
-        let (now, now_ms) = (Instant::now(), mostik_yandex::clock::now_ms());
+        let now = Instant::now();
         let inner = lock(&self.0);
-        let left = inner.refusals.iter().filter(|(_, (_, until))| *until > now);
-        left.map(|(id, (_, until))| (id.clone(), now_ms + until.duration_since(now).as_millis() as u64))
-            .collect()
+        let left = inner.refusals.iter().filter(|(_, r)| r.until > now);
+        left.map(|(id, r)| (id.clone(), r.until_ms)).collect()
     }
 }
 
@@ -276,7 +303,7 @@ pub(super) async fn ask(app: &AppHandle, caller: Caller<'_>, request: AccessRequ
         request,
     };
     let key = ask.key();
-    let mut new = false;
+    let (mut new, mut again) = (false, false);
     let mut became = {
         let now = Instant::now();
         let mut inner = lock(&state.plugins.asks.0);
@@ -291,9 +318,11 @@ pub(super) async fn ask(app: &AppHandle, caller: Caller<'_>, request: AccessRequ
                     return Err(pause_text(app, pause));
                 }
                 new = true;
+                again = inner.refusals.contains_key(&ask.id);
                 let (tell, became) = watch::channel(Became::Waits);
                 inner.remembered.push_back(Remembered {
                     key: key.clone(),
+                    id: ask.id.clone(),
                     at: now,
                     tell,
                 });
@@ -310,9 +339,12 @@ pub(super) async fn ask(app: &AppHandle, caller: Caller<'_>, request: AccessRequ
     };
     if new {
         changed(app);
-        // The window is the app's, which may be hidden.
-        let shown = app.clone();
-        let _ = app.run_on_main_thread(move || crate::show_main(&shown));
+        // The window is the app's, which may be hidden. After a refusal it is not brought up over what the
+        // user does.
+        if !again {
+            let shown = app.clone();
+            let _ = app.run_on_main_thread(move || crate::show_main(&shown));
+        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(WAITS + Duration::from_secs(1)).await;
@@ -566,6 +598,7 @@ mod tests {
         let (tell, became) = watch::channel(Became::Waits);
         inner.remembered.push_back(Remembered {
             key: ask.key(),
+            id: ask.id.clone(),
             at: now,
             tell,
         });
@@ -625,10 +658,34 @@ mod tests {
         for _ in 0..20 {
             inner.refused("p", then);
         }
-        assert!(inner.refusals["p"].1 <= then + LONGEST_PAUSE);
+        assert!(inner.refusals["p"].until <= then + LONGEST_PAUSE);
         // It is forgotten long after.
         inner.purge(then + LONGEST_PAUSE * 3, "late");
         assert!(inner.refusals.is_empty());
+    }
+
+    #[test]
+    fn what_was_answered_is_asked_anew_once_the_user_says_otherwise() {
+        let asks = Asks::default();
+        let now = Instant::now();
+        let left = || -> Vec<String> { lock(&asks.0).remembered.iter().map(|r| r.id.clone()).collect() };
+        for (id, what) in [
+            ("p", Became::Refused),
+            ("p", Became::Given(vec![])),
+            ("q", Became::Refused),
+        ] {
+            let mut inner = lock(&asks.0);
+            let ask = ask(id, 1, &format!("{what:?}"));
+            put(&mut inner, ask.clone(), now);
+            inner.became(&ask.key(), what);
+        }
+        lock(&asks.0).refused("p", now);
+        asks.may_ask("p");
+        assert_eq!(left(), ["p", "q"]);
+        assert!(asks.refused_until().is_empty());
+        asks.revoked("q");
+        asks.revoked("p");
+        assert_eq!(left(), ["q"]);
     }
 
     #[test]

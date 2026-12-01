@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use leptos::leptos_dom::helpers::TimeoutHandle;
 use leptos::{ev, prelude::*};
 use mostik_core::Snapshot;
 
@@ -16,10 +17,45 @@ use super::avatar::place_title;
 use super::scoped_window_listener;
 use super::state::{Ctx, Phase, ctx};
 
-/// How long the buttons do nothing after a message shows.
+/// How long the buttons do nothing after a dialog of an agent shows.
 const STILL: Duration = Duration::from_millis(900);
 /// How much of the message a thread is under shows.
 const PARENT_SHOWN: usize = 160;
+
+/// Whether the buttons of a dialog of an agent do something: not at once after it shows, after what `covered`
+/// it goes, or after the window comes back to the front (from a window of the system, whose button may have
+/// been where the dialog's is). A click or a key was on its way to something else then.
+pub(super) fn settled(covered: impl Fn() -> bool + Send + Sync + 'static) -> RwSignal<bool> {
+    let ready = RwSignal::new(false);
+    let covered = Memo::new(move |_| covered());
+    let timer = StoredValue::new(None::<TimeoutHandle>);
+    let stop = move || {
+        if let Some(Some(timer)) = timer.try_update_value(Option::take) {
+            timer.clear();
+        }
+        ready.try_set(false);
+    };
+    let wait = move || {
+        stop();
+        if covered.try_get_untracked() != Some(false) {
+            return;
+        }
+        let started = set_timeout_with_handle(
+            move || {
+                ready.try_set(true);
+            },
+            STILL,
+        );
+        timer.try_set_value(started.ok());
+    };
+    Effect::new(move |_| {
+        covered.track();
+        wait();
+    });
+    scoped_window_listener(ev::focus, move |_| wait());
+    on_cleanup(stop);
+    ready
+}
 
 /// The message that waits first, when one does.
 pub(super) fn first(c: Ctx) -> Option<Outgoing> {
@@ -32,16 +68,8 @@ pub(super) fn first(c: Ctx) -> Option<Outgoing> {
 #[component]
 pub(super) fn OutgoingDialog(message: Outgoing) -> impl IntoView {
     let c = ctx();
-    let ready = RwSignal::new(false);
+    let ready = settled(|| false);
     let busy = RwSignal::new(false);
-    if let Ok(timer) = set_timeout_with_handle(
-        move || {
-            ready.try_set(true);
-        },
-        STILL,
-    ) {
-        on_cleanup(move || timer.clear());
-    }
     let answer = {
         let message = message.clone();
         move |answer: OutgoingAnswer| {

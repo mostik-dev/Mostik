@@ -537,6 +537,14 @@ pub struct NumberArgs {
     pub number: u64,
 }
 
+/// The user's word on the agent that waits to be let in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LetInArgs {
+    pub number: u64,
+    pub allow: bool,
+}
+
 /// Turns a plugin on (the backend asks the user first) or off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -838,6 +846,7 @@ commands! {
     SetPluginPrefix = "set_plugin_prefix", PluginPrefixArgs => crate::plugins::PluginsState;
     AnswerOutgoing = "answer_outgoing", OutgoingArgs => crate::plugins::PluginsState;
     RefuseAccess = "refuse_access", NumberArgs => crate::plugins::PluginsState;
+    AnswerAgent = "answer_agent", LetInArgs => crate::plugins::PluginsState;
     SetPluginTools = "set_plugin_tools", PluginToolsArgs => crate::plugins::PluginsState;
     DisconnectAgents = "disconnect_agents", PluginIdArgs => crate::plugins::PluginsState;
     AllowAgents = "allow_agents", PluginIdArgs => crate::plugins::PluginsState;

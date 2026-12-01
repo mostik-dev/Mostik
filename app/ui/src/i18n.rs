@@ -612,6 +612,16 @@ pub struct Tr {
     pub prefix_sample: &'static str,
     pub prefix_empty: &'static str,
     pub tool_asks: &'static str,
+    pub let_in_title: &'static str,
+    pub let_in_name: &'static str,
+    pub let_in_namesake: &'static str,
+    pub let_in_who: &'static str,
+    pub let_in_unknown: &'static str,
+    pub let_in_model: &'static str,
+    pub let_in_sends: &'static str,
+    pub let_in_hint: &'static str,
+    pub let_in_refuse: &'static str,
+    pub let_in_allow: &'static str,
     pub ask_title: &'static str,
     pub ask_why: &'static str,
     pub ask_hint: &'static str,
@@ -1200,7 +1210,7 @@ pub static RU: Tr = Tr {
     in_app_only_groups: "Управление каналами работает только в приложении",
     // Plugins
     p_plugins: "Плагины",
-    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Включённый плагин действует, только когда вы с ним взаимодействуете или его вызывает ИИ-агент, которого вы пустили.",
+    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Включённый плагин действует, только когда вы им пользуетесь или его вызывает ИИ-агент, которому вы это разрешили.",
     plugins_safe_mode: "Мостик запущен в безопасном режиме, плагины выключены. Чтобы они работали, запустите Мостик без --safe-mode.",
     install_plugin: "Установить плагин…",
     disable_all_plugins: "Отключить все плагины",
@@ -1232,24 +1242,34 @@ pub static RU: Tr = Tr {
     access_picked_hint: "Выбрано, ещё не дано. Нажмите, чтобы отменить.",
     access_some_hint: "Не во всех этих чатах. Нажмите, чтобы выбрать все.",
     access_off_hint: "Нажмите, чтобы разрешить.",
-    access_hint: "Нажмите справа, что агентам здесь можно. Выключается сразу, а включение Мостик попросит подтвердить: одним окном на всё выбранное.",
-    access_send_hint: "Без вопроса агент может отправить что угодно, в том числе прочитанное в других чатах. О каждом сообщении Мостик скажет после отправки.",
+    access_hint: "Отключается сразу, включение Мостик попросит подтвердить.",
+    access_send_hint: "Без вопроса агент может отправить что угодно, в том числе прочитанное в других чатах. О каждом сообщении Мостик скажет.",
     prefix_title: "Сообщения от вашего имени",
-    prefix_hint: "С этих слов начинается каждое сообщение, которое отправит агент. Их ставит Мостик: ни агент, ни плагин не могут их убрать.",
+    prefix_hint: "Мостик ставит эти слова в начало каждого сообщения агента. Ни агент, ни плагин не могут их убрать.",
     prefix_label: "Начало сообщения",
     prefix_as: "Пример:",
     prefix_sample: "Сборка прошла, можно проверять.",
-    prefix_empty: "Без начала собеседники не отличат сообщения агента от ваших.",
+    prefix_empty: "Без них собеседники не отличат сообщения агента от ваших.",
     tool_asks: "Просит у вас доступ к чатам: выбираете вы",
+    let_in_title: "Разрешить агенту доступ?",
+    let_in_name: "(имя не проверено)",
+    let_in_namesake: "Агент с таким именем уже подключён: проверьте, что и этот ваш.",
+    let_in_who: "Кто его запустил",
+    let_in_unknown: "Система не говорит, кто его запустил.",
+    let_in_model: "И чаты, которые вы разрешите читать, пока он подключён.",
+    let_in_sends: "Каждое сообщение Мостик покажет до отправки, кроме чатов «без вопроса». Сюда войдут и чаты, которые вы разрешите, пока он подключён.",
+    let_in_hint: "Тексты этих чатов уйдут агенту и тем, кто держит его модель. В них могут быть чужие указания для него.",
+    let_in_refuse: "Не разрешать",
+    let_in_allow: "Разрешить",
     ask_title: "Дать доступ к чатам?",
     ask_why: "Зачем, словами агента:",
-    ask_hint: "Агент не видит этот список: он узнает только о чатах, которые вы дадите. Нажмите справа, что в них можно.",
+    ask_hint: "Агент не видит этот список и узнает только о чатах, которые вы дадите.",
     ask_refuse: "Отказать",
-    ask_none: "По словам агента ничего не нашлось. Сотрите их и поищите сами или откажите.",
+    ask_none: "По словам агента ничего не нашлось: измените поиск или откажите.",
     outgoing_title: "Отправить от вашего имени?",
     outgoing_thread: "В тред под сообщением:",
     outgoing_text: "Текст сообщения",
-    outgoing_hint: "Текст составили агент и плагин: прочитайте его целиком. Если поправить, текст попадёт в поле ввода, и отправите его вы.",
+    outgoing_hint: "Прочитайте весь текст: его составили агент и плагин. «Поправить» перенесёт его в поле ввода.",
     outgoing_drop: "Не отправлять",
     outgoing_take: "Поправить",
     outgoing_send: "Отправить",
@@ -1264,14 +1284,14 @@ pub static RU: Tr = Tr {
     plugin_commands: "Команды",
     plugin_actions: "В меню сообщения",
     plugin_chat_access: "Доступ к чатам",
-    plugin_no_grants: "Сейчас у плагина нет доступа ни к одному чату.",
+    plugin_no_grants: "Доступа к чатам нет.",
     revoke_access: "Закрыть весь доступ",
     grant_find_chat: "Найти чат",
     grant_no_chats: "Чаты не найдены",
     grant_for: "Срок:",
     grant_allow: "Разрешить",
     plugin_log: "Журнал",
-    plugin_log_hint: "Что делали плагины и в чём им было отказано. Текст сообщений сюда не попадает.",
+    plugin_log_hint: "Что делали плагины и в чём им отказано, без текстов сообщений.",
     plugin_log_empty: "Записей нет.",
     all_plugins: "Все плагины",
     offer_insert: "Вставить",
@@ -1280,31 +1300,31 @@ pub static RU: Tr = Tr {
     err_plugin_command: "Команда не выполнена",
     err_plugin_action: "Действие плагина не выполнено",
     plugins_not_known: "Плагины ещё не загрузились, текст не отправлен. Повторите через секунду или начните текст с //, чтобы отправить его как есть.",
-    plugin_settings_hint: "Эти переключатели задаёт плагин. Они меняют только то, что делает он сам, и не дают ему новых прав.",
+    plugin_settings_hint: "Меняют работу плагина, но не дают ему новых прав.",
     plugin_settings_gone: "Плагин выключен или удалён: его настроек сейчас нет.",
     plugin_switches: "Переключатели плагина",
     plugin_open_page: "Настройки плагина",
     tools_title: "Инструменты для ИИ-агентов",
-    tools_hint: "Что агент может вызвать. Выключенное агент не видит и вызвать не может: это решает Мостик, плагин тут ничего не изменит. Что агент о нём читает, дословно показывает знак (i).",
+    tools_hint: "Выключенный инструмент агент не видит и вызвать не может.",
     tools_all_on: "Включить все",
     tools_all_off: "Выключить все",
     tool_more: "Что видит агент",
     tool_params: "Параметры",
     tool_required: "обязательный",
     prompts_title: "Сценарии для ИИ-агентов",
-    prompts_hint: "Готовые задания: вы выбираете их в самом агенте, и он получает текст как ваши слова.",
+    prompts_hint: "Готовые задания: выберите одно в агенте, и он получит его текст как вашу просьбу.",
     prompt_text: "Текст задания",
     agents_connect: "Как подключить агента",
-    agents_hint: "Для Cursor: если файл уже есть, допишите в mcpServers только запись mostik. Другим агентам подойдёт тот же JSON в их настройках MCP. При первом вызове Мостик спросит, пускать ли агента. Он получит тексты только тех чатов, которые вы разрешили читать, и напишет только туда, куда вы разрешили писать.",
+    agents_hint: "Если файл Cursor уже есть, допишите в mcpServers только запись mostik. Тот же JSON подойдёт другим агентам с MCP. При первом вызове Мостик спросит, разрешить ли агенту доступ.",
     agents_command: "команда для терминала",
     agents_json: "JSON для ~/.cursor/mcp.json",
-    agents_now: "Впущенные агенты",
-    agents_none: "Сейчас ни один агент не впущен.",
+    agents_now: "Агенты с доступом",
+    agents_none: "Ни одного.",
     agents_not_here: "На этой системе подключить агента пока нельзя.",
     agents_disconnect: "Закрыть доступ агентам",
     agents_may_ask: "Разрешить спрашивать",
     requests_title: "Запросы плагинов к Телемосту",
-    requests_hint: "Телемост может принять частые запросы за работу робота. Поэтому у всех плагинов и агентов вместе есть лимит, и соблюдает его Мостик. Того, что вы сами делаете в окне, он не касается.",
+    requests_hint: "Частые запросы Телемост может принять за робота, поэтому у плагинов и агентов общий лимит. Ваших действий в окне он не касается.",
     copy_command: "Копировать",
     command_copied: "Скопировано",
 };
@@ -1829,7 +1849,7 @@ pub static EN: Tr = Tr {
     in_app_only_groups: "Channel management works only in the desktop app",
     // Plugins
     p_plugins: "Plugins",
-    plugins_hint: "Plugins run in a sandbox, without access to files, the network or your Telemost session. A plugin that is on acts only when you interact with it or an AI agent you let in calls it.",
+    plugins_hint: "Plugins run in a sandbox: without access to files, the network or your Telemost session. A plugin that is on acts only when you use it, or when an AI agent you allowed calls it.",
     plugins_safe_mode: "Mostik runs in safe mode, plugins are off. To use them, start Mostik without --safe-mode.",
     install_plugin: "Install a plugin…",
     disable_all_plugins: "Turn off all plugins",
@@ -1861,24 +1881,34 @@ pub static EN: Tr = Tr {
     access_picked_hint: "Picked, not given yet. Press to undo.",
     access_some_hint: "Not in all these chats. Press to pick all.",
     access_off_hint: "Press to allow.",
-    access_hint: "Press on the right what agents may do here. Turning off works at once; turning on Mostik asks you to confirm, in one window for all you picked.",
-    access_send_hint: "Without asking an agent may send anything, what it read in other chats included. Mostik tells you of each message after it went.",
+    access_hint: "Turning off works at once, turning on Mostik asks you to confirm.",
+    access_send_hint: "Without asking an agent may send anything, what it read in other chats included. Mostik tells you of each message.",
     prefix_title: "Messages in your name",
-    prefix_hint: "Each message an agent sends begins with these words. Mostik puts them there: neither the agent nor the plugin can take them away.",
+    prefix_hint: "Mostik puts these words at the start of each message of an agent. Neither the agent nor the plugin can take them away.",
     prefix_label: "What a message begins with",
     prefix_as: "For example:",
     prefix_sample: "The build is done, please check.",
-    prefix_empty: "Without it people cannot tell an agent's messages from yours.",
+    prefix_empty: "Without them people cannot tell an agent's messages from yours.",
     tool_asks: "Asks you for access to chats: you pick them",
+    let_in_title: "Allow this agent?",
+    let_in_name: "(the name is not checked)",
+    let_in_namesake: "An agent of the same name is connected already: make sure this one is yours too.",
+    let_in_who: "What started it",
+    let_in_unknown: "The system does not tell what started it.",
+    let_in_model: "And the chats you allow to read while it is connected.",
+    let_in_sends: "Mostik shows each message before it goes, but for the chats “without asking”. The chats you allow while it is connected come too.",
+    let_in_hint: "The texts of these chats go to the agent and to those who run its model. They may have other people's instructions for it.",
+    let_in_refuse: "Do not allow",
+    let_in_allow: "Allow",
     ask_title: "Give access to chats?",
     ask_why: "Why, in the agent's words:",
-    ask_hint: "The agent does not see this list: it learns only of the chats you give. Press on the right what it may do there.",
+    ask_hint: "The agent does not see this list and learns only of the chats you give.",
     ask_refuse: "Refuse",
-    ask_none: "Nothing fits the agent's words. Clear them and look yourself, or refuse.",
+    ask_none: "Nothing fits the agent's words: change the search or refuse.",
     outgoing_title: "Send in your name?",
     outgoing_thread: "To the thread under:",
     outgoing_text: "The message",
-    outgoing_hint: "The agent and the plugin wrote it: read all of it. To change it, take it into the message field and send it yourself.",
+    outgoing_hint: "Read all of it: the agent and the plugin wrote it. “Change it” takes it into the message field.",
     outgoing_drop: "Do not send",
     outgoing_take: "Change it",
     outgoing_send: "Send",
@@ -1893,14 +1923,14 @@ pub static EN: Tr = Tr {
     plugin_commands: "Commands",
     plugin_actions: "In the message menu",
     plugin_chat_access: "Chat access",
-    plugin_no_grants: "The plugin has access to no chat now.",
+    plugin_no_grants: "No access to chats.",
     revoke_access: "Revoke all access",
     grant_find_chat: "Find a chat",
     grant_no_chats: "No chats found",
     grant_for: "For:",
     grant_allow: "Allow",
     plugin_log: "Log",
-    plugin_log_hint: "What plugins did and what they were refused. No message text gets here.",
+    plugin_log_hint: "What plugins did and what they were refused, without the texts of messages.",
     plugin_log_empty: "No entries.",
     all_plugins: "All plugins",
     offer_insert: "Insert",
@@ -1909,31 +1939,31 @@ pub static EN: Tr = Tr {
     err_plugin_command: "The command failed",
     err_plugin_action: "The plugin action failed",
     plugins_not_known: "The plugins have not loaded yet, so the text was not sent. Try again in a second, or start it with // to send it as it is.",
-    plugin_settings_hint: "These switches come from the plugin. They change only what the plugin itself does and give it no new permissions.",
+    plugin_settings_hint: "They change how the plugin works and give it no new rights.",
     plugin_settings_gone: "The plugin is off or removed: it has no settings now.",
     plugin_switches: "The plugin's switches",
     plugin_open_page: "Plugin settings",
     tools_title: "Tools for AI agents",
-    tools_hint: "What an agent may call. What is off an agent neither sees nor can call: Mostik decides it, and the plugin changes nothing here. What the agent reads of it, word for word, is behind the sign (i).",
+    tools_hint: "A tool that is off an agent neither sees nor can call.",
     tools_all_on: "Turn all on",
     tools_all_off: "Turn all off",
     tool_more: "What the agent sees",
     tool_params: "Parameters",
     tool_required: "required",
     prompts_title: "Prompts for AI agents",
-    prompts_hint: "Ready tasks: you pick them in the agent itself, and it gets their text as your words.",
+    prompts_hint: "Ready tasks: pick one in the agent, and it gets the text as your request.",
     prompt_text: "The text",
     agents_connect: "How to connect an agent",
-    agents_hint: "For Cursor: if the file is there already, add only the mostik entry to its mcpServers. Other agents take the same JSON in their MCP settings. At the first call Mostik asks whether to let the agent in. It gets the texts only of the chats you let be read, and writes only where you allow writing.",
+    agents_hint: "If Cursor's file is there already, add only the mostik entry to its mcpServers. Other MCP agents take the same JSON. At the first call Mostik asks whether to allow the agent access.",
     agents_command: "a command for the terminal",
     agents_json: "JSON for ~/.cursor/mcp.json",
-    agents_now: "Agents let in",
-    agents_none: "No agent is let in now.",
+    agents_now: "Agents with access",
+    agents_none: "None.",
     agents_not_here: "Agents cannot connect on this system yet.",
     agents_disconnect: "End the agents' access",
     agents_may_ask: "Allow asking",
     requests_title: "Requests of plugins to Telemost",
-    requests_hint: "Telemost may take frequent requests for a robot's. So all plugins and agents together have a limit, and Mostik keeps it. What you do in the window yourself it does not touch.",
+    requests_hint: "Telemost may take frequent requests for a robot's, so plugins and agents share a limit. What you do in the window does not count.",
     copy_command: "Copy",
     command_copied: "Copied",
 };
@@ -2540,7 +2570,7 @@ impl Tr {
                 "ask to open links (you confirm each one)",
             ),
             Permission::Tools => (
-                "отвечать ИИ-агентам, которых вы пустите (MCP): его ответы уходят агенту",
+                "отвечать ИИ-агентам, которым вы разрешите доступ (MCP): его ответы уходят агенту",
                 "answer AI agents you let in (MCP): what it answers goes to the agent",
             ),
             Permission::AskAccess => (
@@ -2724,16 +2754,64 @@ impl Tr {
     /// An agent asks for access, through a plugin.
     pub fn ask_from(&self, client: &str, plugin: &str, write: bool) -> String {
         match (self.lang, write) {
-            (Lang::Ru, false) => format!("Агент «{client}» просит через плагин «{plugin}» дать ему читать чаты."),
+            (Lang::Ru, false) => format!("Агент «{client}» через плагин «{plugin}» просит читать чаты."),
             (Lang::Ru, true) => format!(
-                "Агент «{client}» просит через плагин «{plugin}» доступ к чатам. Писать он сможет, только если вы \
-                 подтвердите каждое сообщение."
+                "Агент «{client}» через плагин «{plugin}» просит доступ к чатам. Каждое его сообщение вы подтверждаете."
             ),
             (Lang::En, false) => format!("The agent “{client}” asks through the plugin “{plugin}” to read chats."),
             (Lang::En, true) => format!(
-                "The agent “{client}” asks through the plugin “{plugin}” for access to chats. It writes only once you \
-                 agree to each message."
+                "The agent “{client}” asks through the plugin “{plugin}” for access to chats. You confirm each message \
+                 it sends."
             ),
+        }
+    }
+
+    /// How many chats an agent that is let in reads.
+    pub fn let_in_reads(&self, n: usize) -> String {
+        match (self.lang, n) {
+            (Lang::Ru, 0) => "Читать: пока ни одного чата".into(),
+            (Lang::Ru, n) => format!("Читать: {}", self.chats_n(n)),
+            (Lang::En, 0) => "Read: no chat yet".into(),
+            (Lang::En, n) => format!("Read: {}", self.chats_n(n)),
+        }
+    }
+
+    /// How many chats an agent that is let in writes in, and in how many of them without asking.
+    pub fn let_in_writes(&self, n: usize, unasked: usize) -> String {
+        let text = match (self.lang, n) {
+            (Lang::Ru, 0) => "Писать от вашего имени: пока никуда".into(),
+            (Lang::Ru, n) => format!("Писать от вашего имени: {}", self.chats_n(n)),
+            (Lang::En, 0) => "Write in your name: nowhere yet".into(),
+            (Lang::En, n) => format!("Write in your name: {}", self.chats_n(n)),
+        };
+        match (self.lang, unasked) {
+            (_, 0) => text,
+            (Lang::Ru, u) => format!("{text}, из них без вопроса: {u}"),
+            (Lang::En, u) => format!("{text}, without asking: {u}"),
+        }
+    }
+
+    fn chats_n(&self, n: usize) -> String {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        match self.lang {
+            Lang::Ru => format!("{n} {}", ru_plural(n, "чат", "чата", "чатов")),
+            Lang::En => format!("{n} {}", if n == 1 { "chat" } else { "chats" }),
+        }
+    }
+
+    /// How long an agent is let in.
+    pub fn let_in_until(&self, hours: u8) -> String {
+        match self.lang {
+            Lang::Ru => format!("Доступ до отключения агента, но не дольше {hours} ч."),
+            Lang::En => format!("The access lasts until it disconnects, {hours} h at the most."),
+        }
+    }
+
+    /// What started an agent that connects.
+    pub fn let_in_started(&self, program: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("По данным системы: {program}"),
+            Lang::En => format!("The system says: {program}"),
         }
     }
 
@@ -2876,10 +2954,10 @@ impl Tr {
     pub fn agents_refused(&self, when: &str) -> String {
         match self.lang {
             Lang::Ru => {
-                format!("Вы не пустили агента, поэтому Мостик пока не спрашивает снова. Спросит {when} или позже.")
+                format!("Вы отказали агенту: Мостик спросит снова {when} или позже.")
             }
             Lang::En => {
-                format!("You did not let an agent in, so Mostik does not ask again yet. It may {when} or later.")
+                format!("You refused an agent: Mostik may ask again {when} or later.")
             }
         }
     }
@@ -3188,6 +3266,16 @@ mod tests {
                 t.prefix_sample,
                 t.prefix_empty,
                 t.tool_asks,
+                t.let_in_title,
+                t.let_in_name,
+                t.let_in_namesake,
+                t.let_in_who,
+                t.let_in_unknown,
+                t.let_in_model,
+                t.let_in_sends,
+                t.let_in_hint,
+                t.let_in_refuse,
+                t.let_in_allow,
                 t.ask_title,
                 t.ask_why,
                 t.ask_hint,

@@ -484,6 +484,7 @@ fn main() {
             backend::plugins::sends::set_plugin_prefix,
             backend::plugins::sends::answer_outgoing,
             backend::plugins::asks::refuse_access,
+            backend::plugins::agents::answer_agent,
             backend::plugins::set_plugin_tools,
             backend::plugins::disconnect_agents,
             backend::plugins::allow_agents,

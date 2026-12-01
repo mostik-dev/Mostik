@@ -237,13 +237,19 @@ pub async fn typing(chat_id: &str) -> Result<(), String> {
     call::<cmd::Typing>(chat_args(chat_id)).await
 }
 
-/// Downloads an attachment to "Downloads" and shows it in its folder; returns the path.
-pub async fn save_file(file_id: &str, name: &str) -> Result<String, String> {
-    let args = cmd::FileArgs {
+/// Downloads an attachment to "Downloads", as download `download`; returns the path.
+pub async fn save_file(file_id: &str, name: &str, download: u64) -> Result<String, String> {
+    let args = cmd::SaveArgs {
         file_id: file_id.into(),
         name: name.into(),
+        download,
     };
     call::<cmd::SaveFile>(args).await
+}
+
+/// Stops [`save_file`] `download`, also one that has not begun yet.
+pub async fn cancel_download(download: u64) -> Result<(), String> {
+    call::<cmd::CancelDownload>(cmd::DownloadArgs { download }).await
 }
 
 /// Shows attachment `file_id` named `name`, saved by [`save_file`], in the file manager.

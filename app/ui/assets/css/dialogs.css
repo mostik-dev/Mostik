@@ -421,7 +421,8 @@
 .downloads {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  /* Above a message field under the cards (--dl-lift, app/downloads.rs), clear of its send button. */
+  bottom: max(16px, calc(var(--dl-lift, 0px) + 8px));
   z-index: 45;
   width: min(400px, calc(100vw - 32px));
   display: flex;
@@ -461,6 +462,7 @@
 .dl-name { color: var(--text-strong); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-kind, .dl-failed { font-size: 13px; color: var(--text-muted); }
 .dl-failed { color: #e5484d; }
+.dl-why { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .dl-show { align-self: flex-start; margin-top: 2px; font-size: 14px; }
 .dl-bar { height: 6px; margin-top: 10px; overflow: hidden; border-radius: 3px; background: rgba(127, 127, 127, 0.25); }
 .dl-fill { height: 100%; border-radius: 3px; background: #1d9bd1; transition: width 0.15s linear; }

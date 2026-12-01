@@ -273,7 +273,9 @@ pub(super) fn VoiceCard(voice: Voice) -> impl IntoView {
             play(c, id.clone(), length, (share * length as f64) as u64);
         }
     };
-    let played = move || (at() as usize * BARS) / length() as usize;
+    // In `u64`: on wasm32 `usize` is 32 bits, and a length of 2^32 ms cut to it was 0, a division
+    // by zero that left the interface dead for anyone opening the chat.
+    let played = move || played_bars(at(), length());
     let time = move || match mine.with(|m| m.is_some()) {
         true => clock(at()),
         false => clock(length()),
@@ -317,8 +319,25 @@ pub(super) fn VoiceCard(voice: Voice) -> impl IntoView {
     }
 }
 
+/// How many of the [`BARS`] are played at `at` of `length` milliseconds (`length` at least 1).
+fn played_bars(at: u64, length: u64) -> usize {
+    let bars = u128::from(at) * BARS as u128 / u128::from(length.max(1));
+    usize::try_from(bars).unwrap_or(BARS).min(BARS)
+}
+
 #[cfg(test)]
 mod tests {
+    /// A length past 32 bits (Telemost does not send it, a hand-made message may) does not divide
+    /// by zero on wasm32, and a time past the end shows all the bars.
+    #[test]
+    fn played_bars_hold_any_length() {
+        assert_eq!(played_bars(0, 1 << 32), 0);
+        assert_eq!(played_bars(1 << 31, 1 << 32), BARS / 2);
+        assert_eq!(played_bars(5, 0), BARS);
+        assert_eq!(played_bars(u64::MAX, u64::MAX), BARS);
+        assert_eq!(played_bars(2000, 1000), BARS);
+    }
+
     use super::*;
 
     #[test]

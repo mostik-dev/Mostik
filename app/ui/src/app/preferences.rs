@@ -260,6 +260,15 @@ fn PrefLanguage() -> impl IntoView {
             <option value="en" selected=move || c.settings.with(|s| s.lang == Lang::En)>"English"</option>
         </select>
         <p class="pref-hint">{tr().p_language_hint}</p>
+        // The calendar of "Jump to a date": Monday unless chosen otherwise, whatever the language.
+        <h3 class="pref-h">{tr().p_week_start}</h3>
+        <select class="pref-select" on:change=move |e| {
+            let sunday = event_target_value(&e) == "sunday";
+            c.settings.update(|s| s.week_from_sunday = sunday);
+        }>
+            <option value="monday" selected=move || c.settings.with(|s| !s.week_from_sunday)>{tr().p_monday}</option>
+            <option value="sunday" selected=move || c.settings.with(|s| s.week_from_sunday)>{tr().p_sunday}</option>
+        </select>
         // As in Slack's "Language & region".
         <h3 class="pref-h">{tr().p_spelling}</h3>
         {checkbox(c, tr().p_spell_check, |s| s.spell_check, |s, v| s.spell_check = v)}

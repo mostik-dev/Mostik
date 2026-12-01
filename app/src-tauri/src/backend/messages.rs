@@ -527,15 +527,8 @@ pub async fn forward_message(
     } = args;
     let live = live(&state).await?;
     let source = target_chat(&from_chat, thread)?;
-    let mut plain = json!({
-        "ChatId": to_chat,
-        "PayloadId": request_id(),
-        "ForwardedMessageRefs": [{ "ChatId": source, "Timestamp": ts }],
-    });
-    if !text.trim().is_empty() {
-        plain["Text"] = json!({ "MessageText": text.trim() });
-    }
-    sent_from_reply(&push(&live, json!({ "Plain": plain })).await?)
+    let msg = wire::forward(&to_chat, &request_id(), &source, ts, &text);
+    sent_from_reply(&push(&live, msg).await?)
 }
 
 #[cfg(test)]

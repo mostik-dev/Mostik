@@ -338,6 +338,29 @@ impl Shortcut {
         held == [self.ctrl, self.alt, self.shift, self.meta] && is_key(key, code, &self.code)
     }
 
+    /// Whether `e` is these keys by the key's place alone (see [`Shortcut::matches_place_parts`]).
+    fn matches_place(&self, e: &KeyboardEvent) -> bool {
+        // AltGr comes as Ctrl+Alt on Windows: the sign it types (`{` on AltGr+7 in German) is not
+        // a shortcut on that key's place.
+        !e.get_modifier_state("AltGraph")
+            && self.matches_place_parts(
+                &e.key(),
+                &e.code(),
+                [e.ctrl_key(), e.alt_key(), e.shift_key(), e.meta_key()],
+            )
+    }
+
+    /// Whether a key that types `key` in its place `code` is these keys by its place: a key with no
+    /// letter set in one layout that types another sign in the layout now on, as `/` set in
+    /// English is `.` in Russian, and Shift+2 (`@`) is `"` (#81). Never a key that types a Latin
+    /// letter: that one goes by the letter, so a shortcut does not take copy or paste away (#75).
+    fn matches_place_parts(&self, key: &str, code: &str, held: [bool; 4]) -> bool {
+        held == [self.ctrl, self.alt, self.shift, self.meta]
+            && code == self.code
+            && !self.code.starts_with("Key")
+            && letter(key, code).is_none()
+    }
+
     fn from_parts(code: String, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Option<Self> {
         if code.is_empty() || code.contains('+') || MODIFIER_CODES.contains(&code.as_str()) {
             return None;
@@ -585,20 +608,23 @@ pub fn set_custom(custom: &BTreeMap<String, String>) {
 }
 
 /// The keys of `action` are pressed: the user's own, or the standard ones unless they are the
-/// user's keys of another action.
+/// user's keys of another action. The user's own on a sign key also by the key's place, when the
+/// key is no action's keys by what it types (see [`Shortcut::matches_place_parts`]).
 pub fn pressed(e: &KeyboardEvent, action: Action) -> bool {
     CUSTOM.with(|custom| {
         let custom = custom.borrow();
         let own = |a: Action| custom.get(a.id()).and_then(|spec| Shortcut::parse(spec));
-        match own(action) {
+        let exactly = |a: Action| match own(a) {
             Some(keys) => keys.matches(e),
             None => {
-                action.standard_pressed(e)
+                a.standard_pressed(e)
                     && !Action::ALL
                         .into_iter()
                         .any(|other| own(other).is_some_and(|keys| keys.matches(e)))
             }
-        }
+        };
+        exactly(action)
+            || (own(action).is_some_and(|keys| keys.matches_place(e)) && !Action::ALL.into_iter().any(exactly))
     })
 }
 
@@ -807,6 +833,30 @@ mod tests {
         assert!(preferences.iter().any(|k| k.matches_parts(",", "KeyW", ctrl)));
         let search = keys(&format!("Ctrl+{}", shortcut_code("w", "Comma")));
         assert_eq!(check_on(&search, Action::Search, &none, false, true), Ok(()));
+    }
+
+    /// A key of the user's set on a sign or a digit in one layout works in another (#81).
+    #[test]
+    fn own_keys_on_signs_and_digits_work_in_another_layout() {
+        let ctrl = [true, false, false, false];
+        let ctrl_shift = [true, false, true, false];
+        // Shift+2 types `@` in English, saved by its place, and `"` in Russian: by its place, as a
+        // fallback, while the saving of keys stays as it was.
+        assert_eq!(shortcut_code("@", "Digit2"), "Digit2");
+        assert_eq!(shortcut_code("\"", "Digit2"), "Quote");
+        let two = keys("Ctrl+Shift+Digit2");
+        assert!(!two.matches_parts("\"", "Digit2", ctrl_shift));
+        assert!(two.matches_place_parts("\"", "Digit2", ctrl_shift));
+        assert!(keys("Ctrl+Shift+Digit7").matches_place_parts("?", "Digit7", ctrl_shift));
+        // `/` set in English is the key that types `.` in Russian: by its place, as a fallback.
+        let slash = keys("Ctrl+Slash");
+        assert!(!slash.matches_parts(".", "Slash", ctrl));
+        assert!(slash.matches_place_parts(".", "Slash", ctrl));
+        assert!(!slash.matches_place_parts(".", "Slash", ctrl_shift));
+        // Never a key that types a Latin letter: Ctrl+Q set where QWERTY has it is not Ctrl+' on
+        // Dvorak, nor Ctrl+, set on QWERTY the W of Dvorak's `,` place.
+        assert!(!keys("Ctrl+KeyQ").matches_place_parts("'", "KeyQ", ctrl));
+        assert!(!keys("Ctrl+Comma").matches_place_parts("w", "Comma", ctrl));
     }
 
     /// New keys are saved by the letter, so they are written as the key is labelled and cannot take

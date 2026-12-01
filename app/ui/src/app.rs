@@ -91,7 +91,7 @@ pub fn App() -> impl IntoView {
         snap,
         current: RwSignal::new(ChatId(String::new())),
         thread: RwSignal::new(None),
-        collapsed: RwSignal::new(HashSet::new()),
+        collapsed: RwSignal::new(crate::opened::load_collapsed()),
         sb_query: RwSignal::new(String::new()),
         about: RwSignal::new(false),
         bug_report: RwSignal::new(false),
@@ -119,6 +119,7 @@ pub fn App() -> impl IntoView {
         error: RwSignal::new(None),
         notice: RwSignal::new(None),
         downloads: RwSignal::new(Vec::new()),
+        fields: RwSignal::new(0),
         lightbox: RwSignal::new(None),
         me_menu: RwSignal::new(false),
         org,
@@ -226,6 +227,14 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| c.chat_order.with(order::save));
     Effect::new(move |_| c.hidden.with(hidden::save));
     Effect::new(move |_| c.kept.with(hidden::save_kept));
+    // What is open goes on at the next start: the chat and its thread, the sections collapsed.
+    Effect::new(move |_| c.collapsed.with(crate::opened::save_collapsed));
+    Effect::new(move |_| {
+        let (chat, thread) = (c.current.get(), c.thread.get());
+        if !chat.0.is_empty() && !crate::opened::restoring() {
+            crate::opened::save_open(&crate::opened::Open { chat, thread });
+        }
+    });
     // An edit opened in the thread pane ends when the pane closes or shows another thread: its
     // editor is gone, and an invisible edit would keep Esc from cancelling a reply. Its text stays
     // in the drafts, as when another editor opens.
@@ -348,18 +357,21 @@ pub fn App() -> impl IntoView {
         );
     });
 
-    // Errors are shown as a toast for 6 seconds.
-    Effect::new(move |_| {
-        if c.error.get().is_some() {
-            set_timeout(move || c.error.set(None), Duration::from_secs(6));
-        }
-    });
-
-    Effect::new(move |_| {
-        if c.notice.get().is_some() {
-            set_timeout(move || c.notice.set(None), Duration::from_secs(5));
-        }
-    });
+    // Errors are shown as a toast for 6 seconds, notices for 5, each counted from when it came: the
+    // timer of an earlier toast is cleared, or it would take a new one away early.
+    let toast_timer = move |toast: RwSignal<Option<String>>, shown: Duration| {
+        Effect::new(move |earlier: Option<Option<TimeoutHandle>>| {
+            if let Some(Some(timer)) = earlier {
+                timer.clear();
+            }
+            toast
+                .with(Option::is_some)
+                .then(|| set_timeout_with_handle(move || toast.set(None), shown).ok())
+                .flatten()
+        });
+    };
+    toast_timer(c.error, Duration::from_secs(6));
+    toast_timer(c.notice, Duration::from_secs(5));
 
     // Dragging the sidebar and thread borders.
     let drag_to = move |x: f64| {

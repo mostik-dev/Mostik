@@ -50,39 +50,37 @@ pub(super) fn DatePickerDialog(initial: Timestamp) -> impl IntoView {
             (*y, *m) = (n.div_euclid(12), n.rem_euclid(12));
         })
     };
-    let weekdays = {
+    // Monday first unless the user chose Sunday in "Language & region", whatever the language.
+    let from_sunday = move || c.settings.with(|s| s.week_from_sunday);
+    let weekdays = move || {
         let mut w = tr().weekdays_short.to_vec();
-        if tr().week_from_sunday {
+        if from_sunday() {
             w.rotate_right(1);
         }
         w
     };
     let days = move || {
         let (y, m) = month.get();
-        time::month_cells(
-            time::first_weekday(y, m),
-            time::days_in_month(y, m),
-            tr().week_from_sunday,
-        )
-        .into_iter()
-        .map(|cell| {
-            let Some(d) = cell else {
-                return view! { <span></span> }.into_any();
-            };
-            let date = (y, m, d);
-            view! {
-                <button class="cal-day" class:today={date == today} class:marked={date == marked}
-                    disabled={date > today}
-                    on:click=move |_| {
-                        close();
-                        ops::jump_to_date(c, c.current.get_untracked(), Some(time::local_midnight(y, m, d)));
-                    }>
-                    {d}
-                </button>
-            }
-            .into_any()
-        })
-        .collect_view()
+        time::month_cells(time::first_weekday(y, m), time::days_in_month(y, m), from_sunday())
+            .into_iter()
+            .map(|cell| {
+                let Some(d) = cell else {
+                    return view! { <span></span> }.into_any();
+                };
+                let date = (y, m, d);
+                view! {
+                    <button class="cal-day" class:today={date == today} class:marked={date == marked}
+                        disabled={date > today}
+                        on:click=move |_| {
+                            close();
+                            ops::jump_to_date(c, c.current.get_untracked(), Some(time::local_midnight(y, m, d)));
+                        }>
+                        {d}
+                    </button>
+                }
+                .into_any()
+            })
+            .collect_view()
     };
     view! {
         <Modal class="date-picker" on_close=Callback::new(move |_| close())>
@@ -109,7 +107,7 @@ pub(super) fn DatePickerDialog(initial: Timestamp) -> impl IntoView {
                 </button>
             </div>
             <div class="cal-grid">
-                {weekdays.into_iter().map(|w| view! { <span class="cal-weekday">{w}</span> }).collect_view()}
+                {move || weekdays().into_iter().map(|w| view! { <span class="cal-weekday">{w}</span> }).collect_view()}
                 {days}
             </div>
         </Modal>

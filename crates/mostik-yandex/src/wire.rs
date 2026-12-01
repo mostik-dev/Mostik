@@ -149,20 +149,31 @@ pub fn thread_list(min_timestamp: u64) -> Value {
     json!({ "RequestId": request_id(), "Threads": true, "Limit": 0, "ChatDataFilter": {}, "MinTimestamp": min_timestamp })
 }
 
-/// New text message. `payload_id` is a client UUID that deduplicates retries. The people
-/// mentioned as `@<guid>` go into `MentionedUserIds`, as the web client sends them: Telemost
-/// notifies them and returns their names in `MentionedUsers`.
+/// New text message. `payload_id` is a client UUID that deduplicates retries.
 pub fn plain_text(chat_id: &str, payload_id: &str, text: &str) -> Value {
     let mut plain = json!({
         "ChatId": chat_id,
         "PayloadId": payload_id,
         "Text": { "MessageText": text },
     });
-    let mentioned = mostik_core::markup::mentioned_ids(text);
-    if !mentioned.is_empty() {
-        plain["MentionedUserIds"] = json!(mentioned);
-    }
+    mention(&mut plain, text);
     json!({ "Plain": plain })
+}
+
+/// The people mentioned as `@<guid>` in `text` go into `MentionedUserIds` of `plain`, as the web
+/// client sends them: Telemost notifies them, counts the mention and returns their names in
+/// `MentionedUsers`. A list left from an earlier text goes when nobody is mentioned now.
+fn mention(plain: &mut Value, text: &str) {
+    let mentioned = mostik_core::markup::mentioned_ids(text);
+    match plain.as_object_mut() {
+        Some(o) if mentioned.is_empty() => {
+            o.remove("MentionedUserIds");
+        }
+        Some(o) => {
+            o.insert("MentionedUserIds".into(), json!(mentioned));
+        }
+        None => {}
+    }
 }
 
 pub use mostik_core::split::{MESSAGE_LIMIT, TEXT_MAX};
@@ -212,6 +223,21 @@ pub fn reply(
     msg
 }
 
+/// Message `source_ts` of chat `source_chat` forwarded with a comment, which may be empty.
+pub fn forward(chat_id: &str, payload_id: &str, source_chat: &str, source_ts: u64, text: &str) -> Value {
+    let mut plain = json!({
+        "ChatId": chat_id,
+        "PayloadId": payload_id,
+        "ForwardedMessageRefs": [{ "ChatId": source_chat, "Timestamp": source_ts }],
+    });
+    let text = text.trim();
+    if !text.is_empty() {
+        plain["Text"] = json!({ "MessageText": text });
+        mention(&mut plain, text);
+    }
+    json!({ "Plain": plain })
+}
+
 /// Edit: the same `Plain`, but with the `Timestamp` of the original message.
 pub fn edit_text(chat_id: &str, ts: u64, payload_id: &str, text: &str) -> Value {
     let mut msg = plain_text(chat_id, payload_id, text);
@@ -234,16 +260,7 @@ pub fn edit_whole(original: &Value, chat_id: &str, ts: u64, text: &str) -> Value
     } else {
         plain["Text"] = json!({ "MessageText": text });
     }
-    let mentioned = mostik_core::markup::mentioned_ids(text);
-    match plain.as_object_mut() {
-        Some(o) if mentioned.is_empty() => {
-            o.remove("MentionedUserIds");
-        }
-        Some(o) => {
-            o.insert("MentionedUserIds".into(), json!(mentioned));
-        }
-        None => {}
-    }
+    mention(&mut plain, text);
     json!({ "Plain": plain })
 }
 
@@ -263,9 +280,11 @@ pub fn gallery_image(width: u64, height: u64, info: Value) -> Value {
 }
 
 /// Images (from [`gallery_image`]) with a caption, as one message. `payload_id` is the one
-/// the images were uploaded with.
+/// the images were uploaded with. People mentioned in the caption are notified as in a text.
 pub fn gallery(chat_id: &str, payload_id: &str, items: Vec<Value>, text: &str) -> Value {
-    json!({ "Plain": { "ChatId": chat_id, "PayloadId": payload_id, "Gallery": { "Items": items, "Text": text } } })
+    let mut plain = json!({ "ChatId": chat_id, "PayloadId": payload_id, "Gallery": { "Items": items, "Text": text } });
+    mention(&mut plain, text);
+    json!({ "Plain": plain })
 }
 
 /// Delete: `Plain` with only `ChatId` and `Timestamp`.
@@ -385,6 +404,31 @@ mod tests {
         assert!(edit["Plain"].get("MentionedUserIds").is_none());
         assert_eq!(edit_text("c", 42, "p", &text)["Plain"]["MentionedUserIds"], json!([id]));
         assert_eq!(delete("c", 42), json!({"Plain": {"ChatId": "c", "Timestamp": 42}}));
+    }
+
+    /// A mention in a picture's caption notifies as in a text: the official client counts it by
+    /// `MentionedUserIds`, not by the text.
+    #[test]
+    fn a_gallery_caption_names_the_people_it_mentions() {
+        let id = "aaaa0001-0000-4000-8000-000000000001";
+        let item = gallery_image(1, 1, file_info("f", "a.png", 1));
+        let sent = gallery("c", "p", vec![item.clone()], &format!("look @{id}"));
+        assert_eq!(sent["Plain"]["MentionedUserIds"], json!([id]));
+        assert_eq!(sent["Plain"]["Gallery"]["Text"], json!(format!("look @{id}")));
+        assert!(
+            gallery("c", "p", vec![item], "look")["Plain"]
+                .get("MentionedUserIds")
+                .is_none()
+        );
+        // So does the comment of a forward.
+        let fwd = forward("c", "p", "src", 7, &format!(" fyi @{id} "));
+        assert_eq!(
+            fwd,
+            json!({"Plain": {"ChatId": "c", "PayloadId": "p",
+                "ForwardedMessageRefs": [{"ChatId": "src", "Timestamp": 7}],
+                "Text": {"MessageText": format!("fyi @{id}")}, "MentionedUserIds": [id]}})
+        );
+        assert!(forward("c", "p", "src", 7, " ")["Plain"].get("Text").is_none());
     }
 
     #[test]

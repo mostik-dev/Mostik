@@ -10,6 +10,7 @@ mod people;
 mod session;
 mod sidebar;
 mod snapshot;
+mod thread_check;
 mod threads;
 
 use leptos::prelude::*;
@@ -22,7 +23,7 @@ use crate::bridge;
 pub use calls::{call_request, call_user, leave_call, start_call};
 pub use chats::{
     history_loaded, jump_to_message, leave_chat, load_older, mark_chat_read, navigate, open_chat, pinned_message,
-    read_in_sight, recount_soon, stop_older, view_pinned,
+    read_in_sight, recount_soon, stop_older,
 };
 pub use dates::{jump_to_date, jump_to_recent, load_newer};
 pub use links::{message_link, open_url};
@@ -35,6 +36,7 @@ pub use people::{expire_presence, message_user, open_profile, refresh_me, refres
 pub use session::{apply_boot, install_update, sign_out, subscribe};
 pub use sidebar::{change_folders, hide_chat, is_starred, keep_in_sidebar, set_notify_level, toggle_star};
 pub use snapshot::add_channel;
+pub use thread_check::check_thread;
 // Only the demo (`app::show_demo`) loads the followed threads from outside.
 #[cfg(feature = "demo")]
 pub use threads::load_threads;
@@ -56,6 +58,12 @@ pub fn failed(c: Ctx, what: &str, e: impl std::fmt::Display) {
 pub fn in_own_words(why: &str) -> String {
     if why == mostik_ipc::cmd::MESSAGE_TOO_LONG {
         return crate::i18n::tr().message_too_long.to_owned();
+    }
+    if why == mostik_ipc::cmd::DOWNLOADS_BUSY {
+        return crate::i18n::tr().err_downloads_busy.to_owned();
+    }
+    if why == mostik_ipc::cmd::CALL_BUSY {
+        return crate::i18n::tr().err_call_busy.to_owned();
     }
     why.to_owned()
 }

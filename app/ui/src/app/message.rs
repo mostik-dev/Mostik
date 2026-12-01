@@ -76,6 +76,15 @@ pub(super) fn MessageRow(
     };
     let can = move |right: Right| role.get().is_none_or(|r| r.can(right));
     let thread = Memo::new(move |_| msg.with(|m| m.thread.clone().filter(|t| !in_thread && t.reply_count > 0)));
+    // A small thread's count may hold deleted replies only: asked for once (see `thread_check`).
+    {
+        let chat = chat_id.clone();
+        Effect::new(move |_| {
+            if let Some(t) = thread.get() {
+                ops::check_thread(c, chat.clone(), ts, &t);
+            }
+        });
+    }
     let mentions_me = {
         let (me_id, me_name) = (me_id.clone(), me_name.clone());
         Memo::new(move |_| {
@@ -529,6 +538,8 @@ fn MediaView(media: Media) -> impl IntoView {
     match media {
         Media::Voice(v) => view! { <super::voice::VoiceCard voice=v/> }.into_any(),
         Media::Sticker(s) => view! { <StickerView sticker=s/> }.into_any(),
+        // Its text says so.
+        Media::Unsupported => ().into_any(),
     }
 }
 
@@ -552,6 +563,7 @@ fn media_line(media: &Media) -> String {
     match media {
         Media::Voice(v) => super::voice::voice_line(v),
         Media::Sticker(_) => tr().sticker.to_owned(),
+        Media::Unsupported => mostik_core::UNSUPPORTED_TEXT.to_owned(),
     }
 }
 

@@ -33,7 +33,7 @@ pub const CALL_EVENT: &str = "mostik://call";
 pub const ACTION_EVENT: &str = "mostik://call-action";
 
 /// Refusal to open a second call while one is open.
-pub const BUSY: &str = "another call is already open, leave it first";
+pub const BUSY: &str = mostik_ipc::cmd::CALL_BUSY;
 
 /// Hosts of the Telemost meeting pages.
 const MEETING_HOSTS: [&str; 2] = ["telemost.360.yandex.ru", "telemost.yandex.ru"];
@@ -52,6 +52,8 @@ use mostik_ipc::{CallAction, CallRequest};
 struct Active {
     info: CallInfo,
     url: String,
+    /// The meeting of a call with a person, ended for both when the user leaves it.
+    ends: Option<String>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     generation: u64,
     handle: imp::Handle,
@@ -65,7 +67,13 @@ pub struct CallState {
     active: StdMutex<Option<Active>>,
     /// Calls opened so far, in the window or in the default browser: the latest call's number.
     generation: AtomicU64,
+    /// Calls with a person that ended while no window had them (the latest few): one declined
+    /// while its window was still opening closes as soon as it opens.
+    ended: StdMutex<Vec<String>>,
 }
+
+/// How many calls ended elsewhere [`CallState::ended`] keeps.
+const ENDED_KEPT: usize = 8;
 
 fn is_meeting_host(u: &Url) -> bool {
     u.host_str().is_some_and(|h| MEETING_HOSTS.contains(&h))
@@ -161,7 +169,15 @@ pub async fn open(app: &AppHandle, url: &str, info: CallInfo, jar: &CookieJar) -
         imp::focus(app, &handle).await;
         return if current.url == url { Ok(()) } else { Err(BUSY.into()) };
     }
-    open_locked(app, url, info, jar).await
+    open_locked(app, url, info, jar, None).await
+}
+
+/// What a chat call opens with: its link, the session cookies and, for a call with a person, the
+/// meeting to end when the user leaves it.
+pub struct Prepared {
+    pub url: String,
+    pub jar: CookieJar,
+    pub ends: Option<String>,
 }
 
 /// Opens the call of a chat. `prepare` asks Telemost for its link (`create_meeting`, which also
@@ -173,7 +189,7 @@ pub async fn open(app: &AppHandle, url: &str, info: CallInfo, jar: &CookieJar) -
 pub async fn open_chat_call<F, Fut>(app: &AppHandle, info: CallInfo, prepare: F) -> Result<(), String>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(String, CookieJar), String>>,
+    Fut: Future<Output = Result<Prepared, String>>,
 {
     let state = app.state::<CallState>();
     let _opening = state.opening.lock().await;
@@ -185,14 +201,25 @@ where
             Err(BUSY.into())
         };
     }
-    let (url, jar) = prepare().await?;
-    open_locked(app, &url, info, &jar).await
+    let Prepared { url, jar, ends } = prepare().await?;
+    let opened = open_locked(app, &url, info, &jar, ends.clone()).await;
+    // The person was rung for a call that did not open: they stop ringing.
+    if let (Err(_), Some(id)) = (&opened, ends) {
+        crate::backend::calls::end_personal_meeting(app, id);
+    }
+    opened
 }
 
 /// The opening itself; the caller holds `CallState::opening` and has seen no open call. Only a
 /// Telemost meeting opens: the window gets the camera, the microphone and the session cookies,
 /// and without it the system would open any address it is given (`file://`, another app).
-async fn open_locked(app: &AppHandle, url: &str, info: CallInfo, jar: &CookieJar) -> Result<(), String> {
+async fn open_locked(
+    app: &AppHandle,
+    url: &str,
+    info: CallInfo,
+    jar: &CookieJar,
+    ends: Option<String>,
+) -> Result<(), String> {
     if !is_meeting_url(url) {
         return Err(format!("not a Telemost meeting link: {url}"));
     }
@@ -211,12 +238,18 @@ async fn open_locked(app: &AppHandle, url: &str, info: CallInfo, jar: &CookieJar
                 *a = Some(Active {
                     info: info.clone(),
                     url: url.to_owned(),
+                    ends,
                     #[cfg(any(target_os = "linux", target_os = "windows"))]
                     generation,
                     handle,
                 });
             }
             let _ = app.emit(CALL_EVENT, Some(&info));
+            // Declined while the window was opening: the push came before the call had a window.
+            let gone = state.ended.lock().is_ok_and(|e| e.iter().any(|e| same_meeting(e, url)));
+            if gone {
+                ended_elsewhere(app, url);
+            }
             Ok(())
         }
         None => crate::backend::open_external(url),
@@ -244,6 +277,7 @@ pub fn shutdown(app: &AppHandle) {
     if let Some(active) = active {
         imp::shutdown(app, &active.handle);
         let _ = app.emit(CALL_EVENT, None::<CallInfo>);
+        left(app, active.ends);
     }
     imp::cleanup(app);
 }
@@ -255,6 +289,52 @@ pub fn close(app: &AppHandle) {
         imp::close(app, &active.handle);
         let _ = app.emit(CALL_EVENT, None::<CallInfo>);
         crate::backend::clear_meeting_status_later(app.clone());
+        left(app, active.ends);
+    }
+}
+
+/// Telemost says the call with a person at `url` has ended: declined, not answered or hung up on
+/// the other side. Its window closes, as there is no one left to talk to; nothing goes back.
+pub fn ended_elsewhere(app: &AppHandle, url: &str) {
+    let state = app.state::<CallState>();
+    let active = state.active.lock().ok().and_then(|mut a| {
+        let ours = a
+            .as_ref()
+            .is_some_and(|a| a.ends.is_some() && same_meeting(&a.url, url));
+        if ours { a.take() } else { None }
+    });
+    let Some(active) = active else {
+        // Maybe the call whose window is opening now: it closes once it opens.
+        if let Ok(mut ended) = state.ended.lock() {
+            if ended.len() >= ENDED_KEPT {
+                ended.remove(0);
+            }
+            ended.push(url.to_owned());
+        }
+        return;
+    };
+    eprintln!("call: the call has ended on the other side, closing the window");
+    imp::close(app, &active.handle);
+    let _ = app.emit(CALL_EVENT, None::<CallInfo>);
+    crate::backend::clear_meeting_status_later(app.clone());
+}
+
+/// Whether two links are of the same meeting: the same number, whichever Telemost host.
+fn same_meeting(a: &str, b: &str) -> bool {
+    let key = |url: &str| {
+        let u = Url::parse(url).ok().filter(|_| is_meeting_url(url))?;
+        let id = ["/j/", "/private-join/"]
+            .iter()
+            .find_map(|p| u.path().strip_prefix(p))?;
+        Some(id.trim_end_matches('/').to_owned()).filter(|id| !id.is_empty())
+    };
+    key(a).is_some_and(|k| key(b) == Some(k))
+}
+
+/// The user has left the call: a call with a person ends for them too.
+fn left(app: &AppHandle, ends: Option<String>) {
+    if let Some(id) = ends {
+        crate::backend::calls::end_personal_meeting(app, id);
     }
 }
 
@@ -301,10 +381,11 @@ fn ended(app: &AppHandle, generation: u64) {
     let state = app.state::<CallState>();
     let Ok(mut active) = state.active.lock() else { return };
     if active.as_ref().is_some_and(|a| a.generation == generation) {
-        *active = None;
+        let ends = active.take().and_then(|a| a.ends);
         drop(active);
         let _ = app.emit(CALL_EVENT, None::<CallInfo>);
         crate::backend::clear_meeting_status_later(app.clone());
+        left(app, ends);
     }
 }
 
@@ -1749,6 +1830,31 @@ mod tests {
         assert!(elsewhere("https://yandex.ru.evil.example/"), "not a Yandex host");
         assert!(!elsewhere("file:///etc/passwd"));
         assert!(!elsewhere("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn the_same_meeting_on_either_host() {
+        assert!(same_meeting(
+            "https://telemost.360.yandex.ru/j/123",
+            "https://telemost.yandex.ru/j/123/"
+        ));
+        assert!(!same_meeting(
+            "https://telemost.yandex.ru/j/123",
+            "https://telemost.yandex.ru/j/1234"
+        ));
+        assert!(!same_meeting(
+            "https://telemost.yandex.ru/j/",
+            "https://telemost.yandex.ru/j/"
+        ));
+        assert!(!same_meeting("not a link", "not a link"));
+        assert!(!same_meeting(
+            "https://telemost.yandex.ru/j/123",
+            "https://example.com/j/123"
+        ));
+        assert!(!same_meeting(
+            "http://telemost.yandex.ru/j/123",
+            "http://telemost.yandex.ru/j/123"
+        ));
     }
 
     #[test]

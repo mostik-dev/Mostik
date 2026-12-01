@@ -113,6 +113,10 @@ pub(crate) fn Viewer() -> impl IntoView {
     let pan = RwSignal::new((0.0_f64, 0.0_f64));
     // The picture's own size: the attachment's until the image has loaded and tells its own.
     let natural = RwSignal::new(None::<(f64, f64)>);
+    // The file whose full picture the image shows. Until the next one has loaded, its thumbnail
+    // stands in: the same `<img>` would show the previous picture, stretched to the next one's
+    // size, under the next one's name (#79).
+    let ready = RwSignal::new(None::<String>);
     let area = RwSignal::new((0.0_f64, 0.0_f64));
     let current = Memo::new(move |_| c.lightbox.with(|g| g.as_ref().and_then(|g| g.current().cloned())));
     let has_prev = move || c.lightbox.with(|g| g.as_ref().is_some_and(Gallery::has_prev));
@@ -264,6 +268,10 @@ pub(crate) fn Viewer() -> impl IntoView {
         pan.set(clamp_pan((px + dx, py + dy), shown_size(), area.get_untracked()));
     };
     let pointerup = move |_: ev::PointerEvent| drag.set_value(None);
+    // A drag also ends on a release outside the picture: the thumbnail standing in may go mid-drag,
+    // taking the pointer capture with it, and the picture would then follow the pointer unpressed.
+    scoped_window_listener(ev::pointerup, move |_| drag.set_value(None));
+    scoped_window_listener(ev::pointercancel, move |_| drag.set_value(None));
     let dragging = move || {
         let (w, h) = shown_size();
         let (aw, ah) = area.get();
@@ -272,6 +280,12 @@ pub(crate) fn Viewer() -> impl IntoView {
 
     let image = move || {
         current.get().map(|s| {
+            let id = s.file.file_id.clone();
+            // Offline (the demo) no file loads, and there is no thumbnail to stand in.
+            let shows = {
+                let id = id.clone();
+                move || !c.live || ready.with(|r| r.as_ref() == Some(&id))
+            };
             let style = move || {
                 let Some((w, h)) = natural.get() else { return "visibility:hidden".to_owned() };
                 let k = fit();
@@ -285,23 +299,51 @@ pub(crate) fn Viewer() -> impl IntoView {
                 )
             };
             let img = NodeRef::<html::Img>::new();
-            let loaded = move |_| {
-                if let Some(el) = img.get_untracked()
+            let loaded = {
+                let id = id.clone();
+                move |_| {
+                    // `complete`: a late `load` of the previous picture tells nothing of this one.
+                    if let Some(el) = img.get_untracked()
+                        && el.complete()
+                        && el.natural_width() > 0
+                    {
+                        natural.set(Some((f64::from(el.natural_width()), f64::from(el.natural_height()))));
+                        ready.set(Some(id.clone()));
+                    }
+                }
+            };
+            let full_style = {
+                let shows = shows.clone();
+                move || if shows() { style() } else { format!("{};visibility:hidden", style()) }
+            };
+            let thumb = bridge::file_url(&id, Some("middle"));
+            // A thumbnail of a picture whose size the message does not give tells its proportions.
+            let thumb_img = NodeRef::<html::Img>::new();
+            let thumb_loaded = move |_| {
+                if natural.get_untracked().is_none()
+                    && let Some(el) = thumb_img.get_untracked()
+                    && el.complete()
                     && el.natural_width() > 0
                 {
                     natural.set(Some((f64::from(el.natural_width()), f64::from(el.natural_height()))));
                 }
             };
+            // The thumbnail standing in takes clicks and drags as the picture does.
+            let click = move |e: ev::MouseEvent| {
+                e.stop_propagation();
+                // A click on a fitted picture zooms it in; a zoomed one only moves.
+                if !moved.get_value() && zoom.get_untracked() <= 1.0 {
+                    set_zoom(2.0);
+                }
+            };
             view! {
-                <img node_ref=img class="viewer-img" class:grab=dragging src=bridge::file_url(&s.file.file_id, None)
-                    alt=s.file.name.clone() draggable="false" style=style on:load=loaded
-                    on:click=move |e| {
-                        e.stop_propagation();
-                        // A click on a fitted picture zooms it in; a zoomed one only moves.
-                        if !moved.get_value() && zoom.get_untracked() <= 1.0 {
-                            set_zoom(2.0);
-                        }
-                    }
+                <Show when=move || !shows()>
+                    <img node_ref=thumb_img class="viewer-img viewer-thumb" class:grab=dragging src=thumb.clone() alt=""
+                        draggable="false" style=style on:load=thumb_loaded on:click=click
+                        on:pointerdown=pointerdown on:pointermove=pointermove on:pointerup=pointerup on:pointercancel=pointerup/>
+                </Show>
+                <img node_ref=img class="viewer-img" class:grab=dragging src=bridge::file_url(&id, None)
+                    alt=s.file.name.clone() draggable="false" style=full_style on:load=loaded on:click=click
                     on:pointerdown=pointerdown on:pointermove=pointermove on:pointerup=pointerup on:pointercancel=pointerup/>
             }
         })

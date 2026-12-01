@@ -12,6 +12,7 @@ mod i18n;
 mod icons;
 mod keys;
 mod modal;
+mod opened;
 mod ops;
 mod order;
 mod ring;

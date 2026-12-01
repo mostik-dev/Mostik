@@ -1,7 +1,7 @@
 //! Calls from a chat, like Slack huddles: starting or joining one, and the call window from the
 //! sidebar.
 
-use mostik_core::ChatId;
+use mostik_core::{ChatId, ChatKind, UserId};
 use mostik_ipc::cmd::{self, Args, Out, StartCallArgs};
 use mostik_yandex::convert;
 use serde_json::{Value, json};
@@ -11,7 +11,8 @@ use super::{AppState, live, rpc};
 use crate::call;
 
 /// A call from a chat, like a Slack huddle: the meeting bound to the chat (`create_meeting`) opens
-/// in the call window (`call.rs`). `meeting_id` is the meeting link itself. `label` is what the
+/// in the call window (`call.rs`). In a direct chat it is a call to the person, as in the web
+/// client: `create_personal_meeting` rings them. `meeting_id` is the meeting link itself. `label` is what the
 /// window title and the sidebar show: `#dev` or the person's name. `url` is the link of a call
 /// already going on in the chat: joining it needs no `create_meeting`.
 #[tauri::command]
@@ -44,23 +45,55 @@ pub(crate) async fn open_call(
     // call comes to the front even without a connection.
     let prepare = || async {
         let live = live(&state).await?;
+        let peer = match convert::chat_kind(&chat_id, Some(&live.me), false) {
+            ChatKind::Direct { peer } => Some(peer),
+            _ => None,
+        };
         if let Some(url) = url {
             // Free to open: the ringing stops now, not after the call window starts (seconds of
             // the ringtone after "Accept").
             crate::ring::accept(app, &url);
-            return Ok((url, live.web.jar().clone()));
+            // A call with a person ends for both when either leaves, as in the web client.
+            let ends = peer.is_some().then(|| url.clone());
+            return Ok(call::Prepared {
+                url,
+                jar: live.web.jar().clone(),
+                ends,
+            });
         }
+        let Some(UserId(peer)) = peer else {
+            let v = rpc(
+                &live,
+                "create_meeting",
+                json!({ "chat_id": chat_id, "supported_features": [] }),
+            )
+            .await?;
+            let id = v
+                .pointer("/data/meeting_id")
+                .and_then(Value::as_str)
+                .ok_or("Telemost did not return the meeting link")?;
+            return Ok(call::Prepared {
+                url: convert::meeting_url(id),
+                jar: live.web.jar().clone(),
+                ends: None,
+            });
+        };
+        // `create_meeting` in a direct chat opens a meeting the person never hears of.
         let v = rpc(
             &live,
-            "create_meeting",
-            json!({ "chat_id": chat_id, "supported_features": [] }),
+            "create_personal_meeting",
+            json!({ "call_type": "audio", "user_guid": peer, "supported_features": ["end_action"] }),
         )
         .await?;
         let id = v
-            .pointer("/data/meeting_id")
+            .pointer("/data/meeting_info/meeting_id")
             .and_then(Value::as_str)
             .ok_or("Telemost did not return the meeting link")?;
-        Ok((convert::meeting_url(id), live.web.jar().clone()))
+        Ok(call::Prepared {
+            url: convert::meeting_url(id),
+            jar: live.web.jar().clone(),
+            ends: Some(id.to_owned()),
+        })
     };
     let opened = call::open_chat_call(app, info, prepare).await;
     // The ringing stops as answered once the call can open (above), or if it was open already: a
@@ -99,4 +132,19 @@ pub async fn copy_call_link(app: AppHandle, args: Args<cmd::CopyCallLink>) -> Re
         return Err("the call of this link is not open".into());
     }
     crate::clipboard::write_text(&app, &args.url).await
+}
+
+/// The user left a call with a person (`meeting_id`, see [`open_call`]): it ends for the other
+/// side too, which otherwise goes on ringing or waits alone in the meeting. Supported by
+/// `end_action` in `create_personal_meeting`, as the web client does on hanging up.
+pub(crate) fn end_personal_meeting(app: &AppHandle, meeting_id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let Ok(live) = live(&state).await else { return };
+        let params = json!({ "meeting_id": meeting_id, "action": "user" });
+        if let Err(e) = rpc(&live, "end_personal_meeting", params).await {
+            eprintln!("call: could not end the call with the person: {e}");
+        }
+    });
 }

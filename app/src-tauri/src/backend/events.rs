@@ -102,7 +102,10 @@ pub(super) fn handle_incoming(
                         };
                         crate::ring::incoming(app, ring);
                     }
-                    (Some(CallNote::Ended { url, .. }), _) => crate::ring::call_ended(app, url),
+                    (Some(CallNote::Ended { url, .. }), _) => {
+                        crate::ring::call_ended(app, url);
+                        crate::call::ended_elsewhere(app, url);
+                    }
                     _ => {}
                 }
             }

@@ -22,6 +22,14 @@ use super::sidebar::unread_count;
 use super::state::{CtxMenu, CtxTarget, ViewMode, ctx};
 use super::text::render_text;
 
+/// What of the user's own is in the open thread: the thread, its last reply (and whether it is
+/// the user's) and the sendings on their way.
+type Mine = (Option<Timestamp>, Option<(Timestamp, bool)>, Vec<String>);
+
+/// How recent a reply of the user's is to count as just sent: the time of the server, which the
+/// clock here may be off from.
+const JUST_SENT_MCS: Timestamp = 60_000_000;
+
 #[component]
 pub(super) fn ThreadPane() -> impl IntoView {
     let c = ctx();
@@ -42,6 +50,53 @@ pub(super) fn ThreadPane() -> impl IntoView {
             .map(|(id, parent)| c.snap.with(|s| s.thread_replies(&id, parent)))
             .unwrap_or_default()
     });
+    let (pane, body) = (NodeRef::<leptos::html::Div>::new(), NodeRef::<leptos::html::Div>::new());
+    let stick = follow_the_bottom(pane, body);
+    // A thread opens where it did; it follows new replies once the user is at its bottom (a short
+    // thread is there already).
+    Effect::new(move |_| {
+        open.track();
+        request_animation_frame(move || {
+            if let Some(el) = pane.try_get_untracked().flatten() {
+                stick.try_set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 2);
+            }
+        });
+    });
+    // The user's own reply, sent or with files on the way, takes the pane to the bottom, as in
+    // the chat feed. Not the replies of a thread as it loads: a thread with no replies yet is
+    // short and follows anyway.
+    let mine = Memo::new(move |_| {
+        let me = c.snap.with_untracked(|s| s.me.clone());
+        let thread = open.get().map(|(_, ts)| ts);
+        let newest = replies.with(|r| r.last().map(|m| (m.ts, m.author == me)));
+        let sending = c.outbox.with(|o| {
+            o.iter()
+                .filter(|m| thread.is_some() && m.thread == thread)
+                .map(|m| m.id.clone())
+                .collect::<Vec<_>>()
+        });
+        (thread, newest, sending)
+    });
+    Effect::new(move |seen: Option<Mine>| {
+        let now = mine.get();
+        // A reply of the user's that has just gone, the first of the thread too; not an older one
+        // that a page of the thread brings.
+        let replied = |before: &Option<(Timestamp, bool)>| match now.1 {
+            Some((ts, true)) => {
+                before.is_none_or(|(before, _)| ts > before) && ops::now_mcs().saturating_sub(ts) < JUST_SENT_MCS
+            }
+            _ => false,
+        };
+        if let Some((thread, newest, sending)) = &seen
+            && *thread == now.0
+            && (replied(newest) || now.2.iter().any(|id| !sending.contains(id)))
+        {
+            stick.set_value(true);
+            let thread = now.0;
+            to_bottom(pane, move || mine.try_with_untracked(|m| m.0) == Some(thread));
+        }
+        now
+    });
     view! {
         <aside class="thread-pane">
             <header class="tp-header">
@@ -53,7 +108,12 @@ pub(super) fn ThreadPane() -> impl IntoView {
                     <Icon icon=I::X/>
                 </button>
             </header>
-            <div class="tp-scroll">
+            <div class="tp-scroll" node_ref=pane on:scroll=move |_| {
+                if let Some(el) = pane.get_untracked() {
+                    stick.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 2);
+                }
+            }>
+                <div node_ref=body>
                 // Built once per thread; the parent and the replies follow their changes.
                 {move || {
                     open.track();
@@ -70,10 +130,71 @@ pub(super) fn ThreadPane() -> impl IntoView {
                         <Outbox in_thread=true/>
                     })
                 }}
+                </div>
             </div>
             <Composer thread=true/>
         </aside>
     }
+}
+
+/// Keeps the scrolled `pane` at its bottom while its content `body` grows (a new reply, a picture
+/// that has loaded), if it was at the bottom before, and returns that flag: the pane's scroll
+/// events and the caller set it.
+fn follow_the_bottom(pane: NodeRef<leptos::html::Div>, body: NodeRef<leptos::html::Div>) -> StoredValue<bool> {
+    let stick = StoredValue::new(false);
+    type Observer = (
+        web_sys::ResizeObserver,
+        wasm_bindgen::closure::Closure<dyn Fn(js_sys::Array)>,
+    );
+    let observer = std::rc::Rc::new(std::cell::RefCell::new(None::<Observer>));
+    // The pane goes with its thread: the observer and its callback go too.
+    on_cleanup({
+        let observer = leptos::__reexports::send_wrapper::SendWrapper::new(observer.clone());
+        move || {
+            if let Some((o, _)) = observer.take().borrow_mut().take() {
+                o.disconnect();
+            }
+        }
+    });
+    let observer = leptos::__reexports::send_wrapper::SendWrapper::new(observer);
+    Effect::new(move |attached: Option<bool>| {
+        if attached == Some(true) {
+            return true;
+        }
+        let Some(el) = body.get() else { return false };
+        let on_resize = wasm_bindgen::closure::Closure::<dyn Fn(js_sys::Array)>::new(move |_: js_sys::Array| {
+            let Some(pane_el) = pane.try_get_untracked().flatten() else {
+                return;
+            };
+            if stick.try_get_value() == Some(true) {
+                pane_el.set_scroll_top(pane_el.scroll_height());
+            }
+            // A thread that fits is at its bottom: it follows from its first reply on.
+            let below = pane_el.scroll_height() - pane_el.scroll_top() - pane_el.client_height();
+            stick.try_set_value(below < 2);
+        });
+        if let Ok(o) = web_sys::ResizeObserver::new(wasm_bindgen::JsCast::unchecked_ref(on_resize.as_ref())) {
+            o.observe(&el);
+            *observer.borrow_mut() = Some((o, on_resize));
+        }
+        true
+    });
+    stick
+}
+
+/// Scrolls `pane` to its bottom now and once more in the next frame, when what has just been
+/// added to it is laid out, if it `still` shows the same thread then.
+fn to_bottom(pane: NodeRef<leptos::html::Div>, still: impl Fn() -> bool + 'static) {
+    if let Some(el) = pane.get_untracked() {
+        el.set_scroll_top(el.scroll_height());
+    }
+    request_animation_frame(move || {
+        if let Some(el) = pane.try_get_untracked().flatten()
+            && still()
+        {
+            el.set_scroll_top(el.scroll_height());
+        }
+    });
 }
 
 /// The "DMs" view in the rail: all direct conversations with their last message, like DMs in Slack.

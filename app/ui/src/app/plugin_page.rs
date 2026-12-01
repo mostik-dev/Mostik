@@ -16,25 +16,38 @@ use super::plugin_access::PluginAccess;
 use super::plugins::{PluginFacts, act, has_chats, has_page, icon_of, plugin_icon};
 use super::state::{Ctx, ctx};
 
-/// A command line to start `program` with, for the user to run: each part in quotes when a shell
-/// would read it otherwise.
-fn shell(parts: &[String]) -> String {
+/// Whether agents start `program` on Windows: its path begins with a drive or a share.
+fn on_windows(program: &[String]) -> bool {
+    let path = program.first().map_or("", String::as_str);
+    path.starts_with(r"\\") || path.get(1..3) == Some(r":\")
+}
+
+/// Whether both shells of Windows read `path` in double quotes as it is written: PowerShell puts values in
+/// place of `$…` and takes what looks like a quote for one; cmd puts them in place of `%…%` and `!…!`, and ends a
+/// command at `&`, which PowerShell may hand it without the quotes.
+fn as_written(path: &str) -> bool {
+    path.chars()
+        .all(|c| c.is_alphanumeric() || r" \:._-()+=@,~#'[]".contains(c))
+}
+
+/// A command line of `parts`, for the user to run: each in quotes when a shell would read it otherwise. On
+/// Windows as both of its shells read it: PowerShell keeps a bare `--` from what npm installs.
+fn shell(parts: &[String], windows: bool) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+=".contains(c);
     parts
         .iter()
-        .map(|p| {
-            if !p.is_empty() && p.chars().all(plain) {
-                p.clone()
-            } else {
-                format!("'{}'", p.replace('\'', "'\\''"))
-            }
+        .map(|p| match windows {
+            true if p != "--" && !p.is_empty() && p.chars().all(|c| plain(c) && c != '%') => p.clone(),
+            true => format!("\"{p}\""),
+            false if !p.is_empty() && p.chars().all(plain) => p.clone(),
+            false => format!("'{}'", p.replace('\'', "'\\''")),
         })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 /// A way to connect an agent.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Way {
     Claude,
     Codex,
@@ -51,10 +64,13 @@ impl Way {
     }
 
     /// What is to copy.
-    fn what(self) -> &'static str {
+    fn what(self, windows: bool) -> String {
         match self {
-            Way::Claude | Way::Codex => tr().agents_command,
-            Way::Cursor => tr().agents_json,
+            Way::Claude | Way::Codex => tr().agents_command.to_owned(),
+            Way::Cursor => tr().agents_json(match windows {
+                true => r"%USERPROFILE%\.cursor\mcp.json",
+                false => "~/.cursor/mcp.json",
+            }),
         }
     }
 }
@@ -62,19 +78,22 @@ impl Way {
 /// How agents are told to start `program`: the command of each client to connect it, and what
 /// others have in their settings. Cursor has no command to add a server. No `agent mcp enable mostik`:
 /// it starts the user's own servers without it, and in a project with a server of that name it would
-/// approve that one.
-fn connect_lines(program: &[String]) -> [(Way, String); 3] {
-    let line = shell(program);
+/// approve that one. Without a command both shells of Windows would read alike there is the JSON alone.
+fn connect_lines(program: &[String]) -> Vec<(Way, String)> {
+    let windows = on_windows(program);
+    let line = |words: &str| {
+        let words = words.split(' ').map(str::to_owned);
+        shell(&words.chain(program.iter().cloned()).collect::<Vec<_>>(), windows)
+    };
     let (first, rest) = program.split_first().map_or(("", &[][..]), |(f, r)| (f.as_str(), r));
     let json = serde_json::json!({ "mcpServers": { "mostik": { "command": first, "args": rest } } });
-    [
-        (
-            Way::Claude,
-            format!("claude mcp add --scope user --transport stdio mostik -- {line}"),
-        ),
-        (Way::Codex, format!("codex mcp add mostik -- {line}")),
-        (Way::Cursor, json.to_string()),
-    ]
+    let mut lines = vec![(Way::Cursor, json.to_string())];
+    if !windows || program.iter().all(|p| as_written(p)) {
+        lines.insert(0, (Way::Codex, line("codex mcp add mostik --")));
+        let claude = line("claude mcp add --scope user --transport stdio mostik --");
+        lines.insert(0, (Way::Claude, claude));
+    }
+    lines
 }
 
 /// What the page is made of, apart from what changes in place: a switch flipped does not make the
@@ -416,7 +435,7 @@ fn connecting(page: Page) -> impl IntoView {
             copied.try_set(Some((way, done)));
         });
     };
-    let row = move |(way, line): (Way, String)| {
+    let row = move |windows: bool, (way, line): (Way, String)| {
         let text = line.clone();
         let label = move || match copied.get() {
             Some((w, true)) if w == way => tr().command_copied,
@@ -425,22 +444,27 @@ fn connecting(page: Page) -> impl IntoView {
         };
         view! {
             <div class="plugin-connect">
-                <span><b>{way.name()}</b>{format!(" ({})", way.what())}</span>
+                <span><b>{way.name()}</b>{format!(" ({})", way.what(windows))}</span>
                 <code>{line}</code>
                 <button class="btn small" on:click=move |_| copy(way, text.clone())>{label}</button>
             </div>
         }
     };
+    let problem = Memo::new(move |_| c.plugins.with(|s| s.agent_problem.clone()));
     let lines = move || match program.get() {
+        // What keeps them from connecting is said above.
+        None if problem.with(Option::is_some) => ().into_any(),
         None => view! { <p class="pref-hint flush">{tr().agents_not_here}</p> }.into_any(),
-        Some(program) => connect_lines(&program).into_iter().map(row).collect_view().into_any(),
+        Some(program) => {
+            let windows = on_windows(&program);
+            let rows = connect_lines(&program).into_iter().map(|l| row(windows, l));
+            rows.collect_view().into_any()
+        }
     };
     view! {
         <h3 class="pref-h">{tr().agents_connect}</h3>
         <p class="pref-hint flush">{tr().agents_hint}</p>
-        {move || c.plugins.with(|s| s.agent_problem.clone()).map(|why| view! {
-            <p class="plugin-banner">{tr().agents_problem(&why)}</p>
-        })}
+        {move || problem.get().map(|why| view! { <p class="plugin-banner">{tr().agents_problem(&why)}</p> })}
         {lines}
     }
 }
@@ -453,20 +477,53 @@ mod tests {
     fn a_program_is_quoted_for_a_shell() {
         let parts = |p: &[&str]| p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            shell(&parts(&["/usr/bin/mostik", "--mcp-stdio"])),
+            shell(&parts(&["/usr/bin/mostik", "--mcp-stdio"]), false),
             "/usr/bin/mostik --mcp-stdio"
         );
         assert_eq!(
-            shell(&parts(&["/home/a b/it's; rm $X", ""])),
+            shell(&parts(&["/home/a b/it's; rm $X", ""]), false),
             "'/home/a b/it'\\''s; rm $X' ''"
         );
-        let [claude, codex, json] = connect_lines(&parts(&["/a \"b\"", "--mcp-stdio"]));
+        let three = |p: &[&str]| <[(Way, String); 3]>::try_from(connect_lines(&parts(p))).ok().unwrap();
+        let [claude, codex, json] = three(&["/a \"b\"", "--mcp-stdio"]);
         assert!(claude.1.ends_with("mostik -- '/a \"b\"' --mcp-stdio"));
         assert!(codex.1.ends_with("mostik -- '/a \"b\"' --mcp-stdio"));
         assert_eq!(
             json.1,
             r#"{"mcpServers":{"mostik":{"args":["--mcp-stdio"],"command":"/a \"b\""}}}"#
         );
+    }
+
+    #[test]
+    fn on_windows_both_shells_take_the_line() {
+        let parts = |p: &[&str]| p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let path = r"C:\Program Files\Mostik\mostik.exe";
+        let three = <[(Way, String); 3]>::try_from(connect_lines(&parts(&[path, "--mcp-stdio"])));
+        let [claude, codex, json] = three.ok().unwrap();
+        assert_eq!(
+            claude.1,
+            format!("claude mcp add --scope user --transport stdio mostik \"--\" \"{path}\" --mcp-stdio")
+        );
+        assert_eq!(codex.1, format!("codex mcp add mostik \"--\" \"{path}\" --mcp-stdio"));
+        assert!(
+            json.1.contains(r#""command":"C:\\Program Files\\Mostik\\mostik.exe""#),
+            "{}",
+            json.1
+        );
+        assert!(on_windows(&parts(&[r"\\server\share\mostik.exe"])) && !on_windows(&parts(&["/opt/mostik"])));
+        // A path one of them would read otherwise is for the JSON alone.
+        for odd in [
+            r"C:\$(calc)\m.exe",
+            r"C:\a`b\m.exe",
+            r"C:\%TEMP%\m.exe",
+            r"C:\!TEMP!\m.exe",
+            r"C:\R&D\m.exe",
+            "C:\\a“b\\m.exe",
+        ] {
+            let lines = connect_lines(&parts(&[odd, "--mcp-stdio"]));
+            assert!(lines.len() == 1 && lines[0].0 == Way::Cursor, "{odd}");
+        }
+        assert!(!on_windows(&[]) && !on_windows(&parts(&["я:"])));
     }
 
     #[test]

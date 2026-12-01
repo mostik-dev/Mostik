@@ -440,7 +440,7 @@ pub struct AuditEntry {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginEvent {
     /// The plugins changed: installed, removed, turned on or off, a grant given or ended.
-    Changed { state: PluginsState },
+    Changed { state: Box<PluginsState> },
     /// A plugin offers `text` for the message field of a chat or thread: the user inserts it or not.
     #[serde(rename_all = "camelCase")]
     Draft {

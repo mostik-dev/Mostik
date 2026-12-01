@@ -35,6 +35,14 @@ pub(super) fn programs(pid: i32) -> Option<String> {
 }
 
 /// Whether process `pid` runs this Mostik's own file.
+#[cfg(windows)]
+fn own(_: i32, path: &Path) -> bool {
+    let same = |a: &Path, b: &Path| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
+    std::env::current_exe().is_ok_and(|mine| same(&mine, path))
+}
+
+/// Whether process `pid` runs this Mostik's own file.
+#[cfg(unix)]
 fn own(pid: i32, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let file = |p: PathBuf| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
@@ -47,8 +55,30 @@ fn own(pid: i32, path: &Path) -> bool {
     theirs.is_some() && theirs == mine
 }
 
+/// A shell of the system's, or what stands between a program and its console: in a directory only the
+/// system's administrator writes to, so nothing of the user's passes for one.
+#[cfg(windows)]
+fn shell(path: &Path) -> bool {
+    let lower = |s: std::ffi::OsString| s.to_string_lossy().to_lowercase();
+    let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+        return false;
+    };
+    let dir = lower(dir.as_os_str().to_owned());
+    let of_system = std::env::var_os("SystemRoot").map(lower).is_some_and(|root| {
+        ["system32", "syswow64", "system32\\windowspowershell\\v1.0"]
+            .iter()
+            .any(|d| dir == format!("{root}\\{d}"))
+    });
+    let of_programs = std::env::var_os("ProgramFiles")
+        .map(lower)
+        .is_some_and(|p| dir.starts_with(&format!("{p}\\powershell\\")));
+    (of_system || of_programs)
+        && ["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"].contains(&lower(name.to_owned()).as_str())
+}
+
 /// A shell of the system's: in a directory only the system's administrator writes to, so nothing of
 /// the user's passes for one.
+#[cfg(unix)]
 fn shell(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let dir = path.parent().unwrap_or(Path::new(""));
@@ -62,7 +92,7 @@ fn shown(path: &Path) -> String {
     let text: String = text
         .chars()
         .map(|c| {
-            if c.is_alphanumeric() || "/ ._-+@()".contains(c) {
+            if c.is_alphanumeric() || "/ ._-+@()".contains(c) || (cfg!(windows) && "\\:".contains(c)) {
                 c
             } else {
                 '?'
@@ -113,20 +143,22 @@ fn parent(pid: i32) -> Option<i32> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn program(_: i32) -> Option<PathBuf> {
-    None
+#[cfg(windows)]
+fn program(pid: i32) -> Option<PathBuf> {
+    crate::mcp::pipe::program(u32::try_from(pid).ok()?)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn parent(_: i32) -> Option<i32> {
-    None
+#[cfg(windows)]
+fn parent(pid: i32) -> Option<i32> {
+    let parent = crate::mcp::pipe::parent(u32::try_from(pid).ok()?)?;
+    i32::try_from(parent).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_path_shows_as_a_path_only() {
         assert_eq!(shown(Path::new("/usr/bin/node")), "/usr/bin/node");
@@ -136,6 +168,24 @@ mod tests {
         assert_eq!(long.chars().count(), MAX_PATH + 1);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_the_system_s_shells_are_left_out() {
+        let root = std::env::var("SystemRoot").unwrap();
+        for path in [
+            r"System32\cmd.exe",
+            r"system32\WindowsPowerShell\v1.0\powershell.exe",
+            r"System32\conhost.exe",
+        ] {
+            assert!(shell(Path::new(&format!(r"{root}\{path}"))), "{path}");
+        }
+        for path in [r"C:\Temp\cmd.exe", r"C:\Users\a\node.exe", "cmd.exe", ""] {
+            assert!(!shell(Path::new(path)), "{path}");
+        }
+        assert!(!shell(Path::new(&format!(r"{root}\System32\notepad.exe"))));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn only_the_system_s_shells_are_left_out() {
         for path in [

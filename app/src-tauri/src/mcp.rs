@@ -6,7 +6,8 @@
 //!
 //! Without a running Mostik the agent gets no tools, and is told when there are some.
 
-#[cfg(unix)]
+#[cfg(windows)]
+pub mod pipe;
 pub mod wire;
 
 /// The argument the bridge is started with.
@@ -20,13 +21,6 @@ pub fn child_main() -> Option<i32> {
     Some(bridge())
 }
 
-#[cfg(not(unix))]
-fn bridge() -> i32 {
-    eprintln!("AI agents cannot connect to Mostik on this system yet");
-    1
-}
-
-#[cfg(unix)]
 fn bridge() -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(r) => r,
@@ -47,10 +41,8 @@ fn bridge() -> i32 {
     code
 }
 
-#[cfg(unix)]
 mod imp {
     use std::collections::BTreeMap;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex as StdMutex};
     use std::time::{Duration, Instant};
@@ -65,7 +57,6 @@ mod imp {
     use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
     use serde_json::{Map, Value};
     use tokio::io::{AsyncWriteExt, BufReader};
-    use tokio::net::UnixStream;
     use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
     use super::wire::{self, Op, Request, Response};
@@ -220,23 +211,33 @@ mod imp {
         Refused(Option<String>),
     }
 
-    /// Connects to the socket of the running Mostik and says hello. Only a socket of the user's own,
-    /// answered by a process of the user's.
-    async fn connect(client: &str, changes: watch::Sender<u64>) -> Result<Link, Failed> {
+    /// The socket of the running Mostik. Only one of the user's own, answered by a process of the user's.
+    #[cfg(unix)]
+    async fn open() -> Option<tokio::net::UnixStream> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
         // SAFETY: a plain call without arguments.
         let uid = unsafe { libc::geteuid() };
-        let mut stream = None;
-        for path in wire::socket_paths(&wire::data_dir().ok_or(Failed::NoMostik)?) {
+        for path in wire::socket_paths(&wire::data_dir()?) {
             let own = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid);
             if own
-                && let Ok(s) = UnixStream::connect(&path).await
+                && let Ok(s) = tokio::net::UnixStream::connect(&path).await
                 && s.peer_cred().is_ok_and(|c| c.uid() == uid)
             {
-                stream = Some(s);
-                break;
+                return Some(s);
             }
         }
-        let (read, mut write) = stream.ok_or(Failed::NoMostik)?.into_split();
+        None
+    }
+
+    /// The pipe of the running Mostik. Only one a process of the user's has.
+    #[cfg(windows)]
+    async fn open() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
+        super::pipe::connect(&super::pipe::name(&wire::data_dir()?)).await
+    }
+
+    /// Connects to the running Mostik and says hello.
+    async fn connect(client: &str, changes: watch::Sender<u64>) -> Result<Link, Failed> {
+        let (read, mut write) = tokio::io::split(open().await.ok_or(Failed::NoMostik)?);
         let mut read = BufReader::new(read);
         let (out, mut lines) = mpsc::channel::<Vec<u8>>(16);
         let waiting = Waiting::default();

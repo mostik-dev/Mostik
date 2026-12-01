@@ -96,6 +96,7 @@ pub(super) fn AgentDialog(number: u64) -> impl IntoView {
                 " "<small>{tr().let_in_name}</small>" → "
                 {move || of(|a| a.plugin.clone())}
             </p>
+            <p class="let-in-program">{started}</p>
             {move || ask.with(|a| a.as_ref().is_some_and(|a| a.namesake)).then(|| view! {
                 <p class="access-warn">{tr().let_in_namesake}</p>
             })}
@@ -113,9 +114,6 @@ pub(super) fn AgentDialog(number: u64) -> impl IntoView {
                         <p>{tr().let_in_sends}</p>
                     </Fold>
                 </Show>
-                <Fold line=tr().let_in_who warn=false>
-                    <p class="let-in-program">{started}</p>
-                </Fold>
             </div>
             <p class="muted">{tr().let_in_hint}" "{move || tr().let_in_until(ask.with(|a| a.as_ref().map_or(0, |a| a.hours)))}</p>
             {move || error.get().map(|e| view! { <p class="access-warn">{e}</p> })}

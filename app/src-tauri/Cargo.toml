@@ -42,6 +42,9 @@ mostik-ipc.workspace = true
 mostik-plugin-api.workspace = true
 mostik-plugin-host.workspace = true
 mostik-yandex.workspace = true
+# The bridge AI agents start to reach plugins' tools over MCP (see mcp.rs): the protocol's official
+# SDK, both generations of it. Its majors come often, so a minor is taken on purpose.
+rmcp = { version = "~3.12", default-features = false, features = ["server", "transport-io"] }
 # Notification sounds, played here rather than in the webview: WebKitGTK plays audio through
 # GStreamer, which the AppImage does not carry, and may hold back audio of a hidden window.
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav"] }
@@ -81,11 +84,17 @@ webview2-com = "0.39"
 windows-core = "0.62"
 # ShellExecuteW for links and saved files: `cmd /C start` would parse `&` in a link as a command separator.
 # The registry for the Windows version in a bug report. The clipboard for the call link (see clipboard.rs).
+# The pipe agents' bridges connect to, and whose processes they are (see mcp/pipe.rs); the time zone.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Security_Authorization",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Memory",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -99,9 +108,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # fd setup for the DevTools pipe of the call browser; close-on-exec flags before the restart after an
 # update (Linux); plugin files opened without blocking on a pipe or following a link (see plugins.rs).
 libc = "0.2"
-# The bridge AI agents start to reach plugins' tools over MCP (see mcp.rs): the protocol's official
-# SDK, both generations of it. Its majors come often, so a minor is taken on purpose.
-rmcp = { version = "~3.12", default-features = false, features = ["server", "transport-io"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same version as wry uses: needed to customise the WebKitGTK context menu.

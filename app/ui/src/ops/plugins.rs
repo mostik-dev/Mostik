@@ -58,7 +58,7 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
         PluginEvent::Changed { state } => {
             CHANGES.with(|n| n.set(n.get() + 1));
             c.offers.update(|list| keep_current(list, &state));
-            set_plugins(c, state);
+            set_plugins(c, *state);
         }
         // What a plugin turned off, removed or approved anew sent before the page heard of it is
         // not shown, nor what comes when no session is (a run that ended with a sign-out).

@@ -785,9 +785,9 @@ pub async fn refuse_access(number: u64) -> Result<PluginsState, String> {
     call::<cmd::RefuseAccess>(cmd::NumberArgs { number }).await
 }
 
-/// Puts away the hint at more chats for plugin `id`; returns the plugins.
-pub async fn dismiss_hint(id: &str) -> Result<PluginsState, String> {
-    call::<cmd::DismissHint>(cmd::PluginIdArgs { id: id.into() }).await
+/// Puts away hint `number` at more chats for plugin `id`, about `chats`; returns the plugins.
+pub async fn dismiss_hint(id: String, number: u64, chats: Vec<ChatId>) -> Result<PluginsState, String> {
+    call::<cmd::DismissHint>(cmd::HintArgs { id, number, chats }).await
 }
 
 /// Lets the agent of question `number` in, or does not; returns the plugins.

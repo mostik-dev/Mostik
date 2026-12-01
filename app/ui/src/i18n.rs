@@ -615,7 +615,6 @@ pub struct Tr {
     pub let_in_title: &'static str,
     pub let_in_name: &'static str,
     pub let_in_namesake: &'static str,
-    pub let_in_who: &'static str,
     pub let_in_unknown: &'static str,
     pub let_in_model: &'static str,
     pub let_in_sends: &'static str,
@@ -683,7 +682,6 @@ pub struct Tr {
     pub agents_connect: &'static str,
     pub agents_hint: &'static str,
     pub agents_command: &'static str,
-    pub agents_json: &'static str,
     pub agents_now: &'static str,
     pub agents_none: &'static str,
     pub agents_not_here: &'static str,
@@ -1259,7 +1257,6 @@ pub static RU: Tr = Tr {
     let_in_title: "Разрешить агенту доступ?",
     let_in_name: "(имя не проверено)",
     let_in_namesake: "Агент с таким именем уже подключён: проверьте, что и этот ваш.",
-    let_in_who: "Кто его запустил",
     let_in_unknown: "Система не говорит, кто его запустил.",
     let_in_model: "И чаты, которые вы разрешите читать, пока он подключён.",
     let_in_sends: "Каждое сообщение Мостик покажет до отправки, кроме чатов «без вопроса». Сюда войдут и чаты, которые вы разрешите, пока он подключён.",
@@ -1315,7 +1312,7 @@ pub static RU: Tr = Tr {
     plugin_switches: "Переключатели плагина",
     plugin_open_page: "Настройки плагина",
     tools_title: "Инструменты для ИИ-агентов",
-    tools_hint: "Выключенный инструмент агент не видит и вызвать не может.",
+    tools_hint: "Выключенный инструмент агент не видит и вызвать не может",
     tools_all_on: "Включить все",
     tools_all_off: "Выключить все",
     tool_more: "Что видит агент",
@@ -1327,7 +1324,6 @@ pub static RU: Tr = Tr {
     agents_connect: "Как подключить агента",
     agents_hint: "Если файл Cursor уже есть, допишите в mcpServers только запись mostik. Тот же JSON подойдёт другим агентам с MCP. При первом вызове Мостик спросит, разрешить ли агенту доступ.",
     agents_command: "команда для терминала",
-    agents_json: "JSON для ~/.cursor/mcp.json",
     agents_now: "Агенты с доступом",
     agents_none: "Ни одного.",
     agents_not_here: "На этой системе подключить агента пока нельзя.",
@@ -1903,7 +1899,6 @@ pub static EN: Tr = Tr {
     let_in_title: "Allow this agent?",
     let_in_name: "(the name is not checked)",
     let_in_namesake: "An agent of the same name is connected already: make sure this one is yours too.",
-    let_in_who: "What started it",
     let_in_unknown: "The system does not tell what started it.",
     let_in_model: "And the chats you allow to read while it is connected.",
     let_in_sends: "Mostik shows each message before it goes, but for the chats “without asking”. The chats you allow while it is connected come too.",
@@ -1971,7 +1966,6 @@ pub static EN: Tr = Tr {
     agents_connect: "How to connect an agent",
     agents_hint: "If Cursor's file is there already, add only the mostik entry to its mcpServers. Other MCP agents take the same JSON. At the first call Mostik asks whether to allow the agent access.",
     agents_command: "a command for the terminal",
-    agents_json: "JSON for ~/.cursor/mcp.json",
     agents_now: "Agents with access",
     agents_none: "None.",
     agents_not_here: "Agents cannot connect on this system yet.",
@@ -2820,6 +2814,14 @@ impl Tr {
         }
     }
 
+    /// The settings of an agent, for the file at `place`.
+    pub fn agents_json(&self, place: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("JSON для {place}"),
+            Lang::En => format!("JSON for {place}"),
+        }
+    }
+
     /// How many chats an agent that is let in reads.
     pub fn let_in_reads(&self, n: usize) -> String {
         match (self.lang, n) {
@@ -2864,8 +2866,8 @@ impl Tr {
     /// What started an agent that connects.
     pub fn let_in_started(&self, program: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("По данным системы: {program}"),
-            Lang::En => format!("The system says: {program}"),
+            Lang::Ru => format!("Запустила программа: {program}"),
+            Lang::En => format!("Started by: {program}"),
         }
     }
 
@@ -3323,7 +3325,6 @@ mod tests {
                 t.let_in_title,
                 t.let_in_name,
                 t.let_in_namesake,
-                t.let_in_who,
                 t.let_in_unknown,
                 t.let_in_model,
                 t.let_in_sends,
@@ -3357,7 +3358,6 @@ mod tests {
                 t.agents_connect,
                 t.agents_hint,
                 t.agents_command,
-                t.agents_json,
                 t.agents_none,
                 t.agents_not_here,
                 t.agents_disconnect,

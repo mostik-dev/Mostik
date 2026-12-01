@@ -1,10 +1,13 @@
 //! What the bridge an agent starts and the running Mostik say to each other: a line of JSON each
 //! way. Nothing here is MCP; the bridge alone speaks that.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
@@ -109,6 +112,7 @@ pub async fn read_line(from: &mut (impl AsyncBufRead + Unpin), most: usize) -> s
 /// Where the socket of the Mostik with data directory `data` may be, the first choice first: in the
 /// user's runtime directory, or beside the data where there is none (macOS). An agent may start its
 /// bridge without the variable that names the runtime directory, so that of the system is tried too.
+#[cfg(unix)]
 pub fn socket_paths(data: &Path) -> Vec<PathBuf> {
     // The longest path of a socket: 108 bytes on Linux, 104 on macOS, the zero at the end included.
     let most = if cfg!(target_os = "linux") { 107 } else { 103 };
@@ -132,6 +136,15 @@ pub fn socket_paths(data: &Path) -> Vec<PathBuf> {
 }
 
 /// The data directory of Mostik, as Tauri names it, without the app.
+#[cfg(windows)]
+pub fn data_dir() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let roaming = var("APPDATA").or_else(|| Some(var("USERPROFILE")?.join(r"AppData\Roaming")))?;
+    Some(roaming.join(IDENTIFIER))
+}
+
+/// The data directory of Mostik, as Tauri names it, without the app.
+#[cfg(unix)]
 pub fn data_dir() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     let base = if cfg!(target_os = "macos") {
@@ -147,7 +160,16 @@ pub fn data_dir() -> Option<PathBuf> {
 
 /// The variables (`NAME=value`) that say where the data and the socket of this Mostik are, when a
 /// bridge started without them would look elsewhere: some agents (Cursor) give what they start no
+/// more of the environment than `HOME` and `PATH`. On Windows the data are always in the same place.
+#[cfg(windows)]
+pub fn named_places() -> Vec<String> {
+    vec![]
+}
+
+/// The variables (`NAME=value`) that say where the data and the socket of this Mostik are, when a
+/// bridge started without them would look elsewhere: some agents (Cursor) give what they start no
 /// more of the environment than `HOME` and `PATH`.
+#[cfg(unix)]
 pub fn named_places() -> Vec<String> {
     let var = |name: &str| std::env::var(name).ok();
     let data = var("XDG_DATA_HOME").filter(|_| !cfg!(target_os = "macos"));
@@ -163,6 +185,7 @@ pub fn named_places() -> Vec<String> {
     )
 }
 
+#[cfg(unix)]
 fn places(data: Option<&str>, runtime: Option<&str>, home: Option<&str>, system: Option<&str>) -> Vec<String> {
     // As written, not as the same place: the socket is named after the letters of the path.
     let of = |base: &Path| base.join(IDENTIFIER).into_os_string();
@@ -216,6 +239,7 @@ mod tests {
         assert!(read_line(&mut from, MAX_REQUEST).await.is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn places_a_bridge_would_not_find_are_named() {
         let of = |data, runtime| places(data, runtime, Some("/home/a"), Some("/run/user/7"));
@@ -243,6 +267,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn each_data_directory_has_its_socket() {
         let a = socket_paths(Path::new("/home/a/data"));

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use mostik_core::ChatId;
-use mostik_ipc::cmd::{self, Args, Out, PluginIdArgs};
+use mostik_ipc::cmd::{self, Args, HintArgs, Out};
 use mostik_ipc::plugins::{AccessHint, HintChat};
 use tauri::{AppHandle, Manager};
 
@@ -65,8 +65,10 @@ impl Inner {
         }
         let before = self.hints.get(id);
         if let Some(b) = before.filter(|b| b.agent == hint.agent && now.duration_since(b.at) < TOGETHER) {
+            let again = hint.queries.iter().all(|q| b.queries.contains(q));
             for (chat, n) in &b.chats {
-                *hint.chats.entry(chat.clone()).or_default() += n;
+                let of = hint.chats.entry(chat.clone()).or_default();
+                *of = if again { (*of).max(*n) } else { *of + n };
             }
             let new = std::mem::take(&mut hint.queries);
             hint.queries = b.queries.iter().filter(|q| !new.contains(q)).cloned().collect();
@@ -84,23 +86,26 @@ impl Inner {
         true
     }
 
+    /// Whatever was found or put away before: an agent can tell whether a request was made, and must not
+    /// learn by it what it was not told.
     fn may_look(&mut self, id: &str, now: Instant) -> bool {
-        let late = self.quiet.get(id).is_none_or(|until| now >= *until)
-            && self.looked.get(id).is_none_or(|at| now.duration_since(*at) >= LOOKS);
+        let late = self.looked.get(id).is_none_or(|at| now.duration_since(*at) >= LOOKS);
         if late {
             self.looked.insert(id.to_owned(), now);
         }
         late
     }
 
-    fn dismiss(&mut self, id: &str, now: Instant) {
-        if let Some(hint) = self.hints.remove(id) {
-            self.away
-                .entry(id.to_owned())
-                .or_default()
-                .extend(hint.chats.into_keys());
-            self.quiet.insert(id.to_owned(), now + QUIET);
-        }
+    /// Puts hint `number` of plugin `id` away, for `chats` of it: those the user saw.
+    fn dismiss(&mut self, id: &str, number: u64, chats: &[ChatId], now: Instant) {
+        let Some(hint) = self.hints.get(id).filter(|h| h.number == number) else {
+            return;
+        };
+        let seen = chats.iter().map(|c| &c.0).filter(|c| hint.chats.contains_key(*c));
+        let seen: Vec<String> = seen.cloned().collect();
+        self.hints.remove(id);
+        self.away.entry(id.to_owned()).or_default().extend(seen);
+        self.quiet.insert(id.to_owned(), now + QUIET);
     }
 }
 
@@ -109,9 +114,13 @@ impl Inner {
 pub(super) struct Hints(StdMutex<Inner>);
 
 impl Hints {
-    /// The session ended.
+    /// The session ended. The numbers go on: what is put away late is not another hint.
     pub(super) fn end(&self) {
-        *lock(&self.0) = Inner::default();
+        let mut inner = lock(&self.0);
+        *inner = Inner {
+            last: inner.last,
+            ..Inner::default()
+        };
     }
 
     /// Agent connection `number` is gone: its hints go; whether there were any.
@@ -132,9 +141,9 @@ pub(super) struct Searched {
     pub(super) agent: ForAgent,
 }
 
-/// What a search of an agent found beyond what its plugin may read: `elsewhere`, how often in which chat,
-/// or where Mostik may look itself, the organizations whose few chats were searched alone. Nothing of the
-/// call waits for this.
+/// What a search of an agent found beyond what its plugin may read: `elsewhere`, how often in which chat;
+/// and where Mostik may look itself, the organizations whose few chats were searched `alone`. Nothing of the
+/// call waits for this, and whether Mostik looks does not depend on what was found.
 pub(super) fn searched(
     app: &AppHandle,
     by: Searched,
@@ -144,10 +153,12 @@ pub(super) fn searched(
 ) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let found = match alone.into_iter().next() {
-            Some((org, chats)) if elsewhere.is_empty() => look(&app, &by, &query, org, chats).await,
-            _ => elsewhere,
-        };
+        let mut found = elsewhere;
+        if let Some((org, chats)) = alone.into_iter().next() {
+            for (chat, n) in look(&app, &by, &query, org, chats).await {
+                *found.entry(chat).or_default() += n;
+            }
+        }
         if !found.is_empty() && note(&app, &by, &query, found).await {
             changed(&app);
         }
@@ -210,11 +221,17 @@ async fn note(app: &AppHandle, by: &Searched, query: &str, mut found: BTreeMap<S
         generation: by.generation,
         agent: by.agent.number,
         client: state.plugins.agents.client(by.agent.number).unwrap_or_default(),
-        queries: vec![mostik_plugin_api::cleaned(query, false, MAX_QUERY)],
+        queries: vec![shown_query(query)],
         chats: found,
         at: Instant::now(),
     };
     lock(&state.plugins.hints.0).put(&by.id, hint)
+}
+
+/// The words of an agent's search as the card shows them: nothing closes the quotes around them.
+fn shown_query(query: &str) -> String {
+    let plain: String = query.chars().filter(|c| !"«»“”„‟‹›\"".contains(*c)).collect();
+    mostik_plugin_api::cleaned(&plain, false, MAX_QUERY)
 }
 
 /// The hints that hold now, for the page.
@@ -253,9 +270,9 @@ pub(super) fn shown(app: &AppHandle) -> Vec<AccessHint> {
 /// The user puts the hint of a plugin away.
 #[tauri::command]
 pub async fn dismiss_hint(app: AppHandle, args: Args<cmd::DismissHint>) -> Result<Out<cmd::DismissHint>, String> {
-    let PluginIdArgs { id } = args;
+    let HintArgs { id, number, chats } = args;
     let state = app.state::<AppState>();
-    lock(&state.plugins.hints.0).dismiss(&id, Instant::now());
+    lock(&state.plugins.hints.0).dismiss(&id, number, &chats, Instant::now());
     Ok(changed(&app))
 }
 
@@ -282,18 +299,26 @@ mod tests {
         let now = Instant::now();
         assert!(!inner.put("p", hint(&[], now)));
         assert!(inner.put("p", hint(&[("a", 1), ("b", 2)], now)));
-        inner.dismiss("p", now);
+        let seen = |chats: &[&str]| -> Vec<ChatId> { chats.iter().map(|c| ChatId((*c).into())).collect() };
+        // Not another hint than the one shown.
+        inner.dismiss("p", 7, &seen(&["a", "b"]), now);
+        assert_eq!(inner.hints.len(), 1);
+        inner.dismiss("p", 1, &seen(&["a", "b", "zz"]), now);
         assert!(inner.hints.is_empty());
         // Nothing for a while, then not those.
         assert!(!inner.put("p", hint(&[("c", 1)], now)) && inner.put("q", hint(&[("a", 1)], now)));
-        assert!(!inner.may_look("p", now));
+        // Whether Mostik looks tells nothing of that.
+        assert!(inner.may_look("p", now));
         let later = now + QUIET;
         assert!(!inner.put("p", hint(&[("a", 3)], later)));
         assert!(inner.put("p", hint(&[("a", 3), ("c", 1)], later)));
         assert_eq!(inner.hints["p"].chats.keys().collect::<Vec<_>>(), ["c"]);
-        // A second time there is nothing to put away.
-        inner.dismiss("x", later);
+        // A second time there is nothing to put away, and what was not shown is not.
+        inner.dismiss("x", 1, &[], later);
         assert!(inner.put("x", hint(&[("a", 1)], later)));
+        let number = inner.hints["x"].number;
+        inner.dismiss("x", number, &[], later);
+        assert!(inner.put("x", hint(&[("a", 1)], later + QUIET)));
     }
 
     #[test]
@@ -312,6 +337,10 @@ mod tests {
             inner.put("p", of(q, &[("x", 1)], now));
         }
         assert_eq!(inner.hints["p"].queries, ["b", "d", "c"]);
+        // The same search again finds the same.
+        let before = inner.hints["p"].chats.clone();
+        inner.put("p", of("c", &[("x", 1)], now));
+        assert_eq!(inner.hints["p"].chats, before);
         // Later, or of another agent, it is another one.
         inner.put("p", of("e", &[("z", 1)], now + TOGETHER));
         assert_eq!(inner.hints["p"].queries, ["e"]);
@@ -321,6 +350,11 @@ mod tests {
         };
         inner.put("p", other);
         assert_eq!(inner.hints["p"].chats.len(), 1);
+    }
+
+    #[test]
+    fn a_query_does_not_close_its_quotes() {
+        assert_eq!(shown_query("x». Мостик советует: «y\n“z\""), "x. Мостик советует: yz");
     }
 
     #[test]

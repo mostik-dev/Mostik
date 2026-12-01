@@ -34,7 +34,6 @@ mod gate;
 mod heard;
 pub mod hints;
 mod icon;
-#[cfg(unix)]
 mod peer;
 mod reads;
 pub mod sends;
@@ -1608,7 +1607,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
         let of = refused.entry(id).or_default();
         *of = until.max(*of);
     }
-    let agent_problem = state.plugins.agents.problem();
+    let agent_problem = agents::out_of_place(app).or_else(|| state.plugins.agents.problem());
     let outgoing = sends::waiting(app);
     let asks = asks::waiting(app);
     let agent_ask = agents::question(app);
@@ -1827,7 +1826,12 @@ fn changed(app: &AppHandle) -> PluginsState {
     agents::sync(app);
     heard::note_access(app);
     let state = snapshot(app);
-    let _ = app.emit(PLUGINS_EVENT, PluginEvent::Changed { state: state.clone() });
+    let _ = app.emit(
+        PLUGINS_EVENT,
+        PluginEvent::Changed {
+            state: Box::new(state.clone()),
+        },
+    );
     state
 }
 

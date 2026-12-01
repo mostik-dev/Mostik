@@ -54,8 +54,10 @@ speaks no MCP and opens no connection.
    and prompt with a switch; the sign (i) beside it shows what the agent is told of it, word for word. A
    tool that is off is neither listed to agents nor callable; the plugin cannot change that.
 2. *How to connect an agent* has the commands for Claude Code and Codex and the JSON for Cursor, which other
-   clients take too. They are the same for all plugins. For Cursor the JSON goes to `~/.cursor/mcp.json` (to a
-   file that is there already, only the `mostik` entry of `mcpServers`). Cursor starts the servers of
+   clients take too. They are the same for all plugins. For Cursor the JSON goes to `~/.cursor/mcp.json`, on
+   Windows `%USERPROFILE%\.cursor\mcp.json` (to a file that is there already, only the `mostik` entry of
+   `mcpServers`). The commands are for the shells of the system: on Windows for PowerShell and cmd alike, and
+   only the JSON where Mostik is at a path the two would read otherwise (with `$`, `%`, `!`, `&` or a backtick). Cursor starts the servers of
    that file without asking, except when the project is the home folder itself; Mostik still asks at the
    first call. Check with `agent mcp list-tools mostik`: there are no tools while Mostik is not running. If
    it says the server has not been approved, the project has a server of that name in its own
@@ -63,8 +65,8 @@ speaks no MCP and opens no connection.
 3. Give the plugin access to the chats in question (see [Chat access](#chat-access)), or let the agent ask
    for them (see [Requests for access](#requests-for-access)).
 4. At the agent's first call Mostik asks whether to allow it, in a dialog that names the agent (by the name
-   it gives itself) and says how many chats it reads and writes in, and whether it does without asking; which
-   ones they are and what programs started it unfold. The dialog's buttons come alive a moment after it shows,
+   it gives itself) and the programs that started it, and says how many chats it reads and writes in, and
+   whether it writes without asking; which ones they are unfolds. The dialog's buttons come alive a moment after it shows,
    after what was over it goes and after the window comes back to the front; neither Enter, Esc nor a click
    beside it answers. One question at a time; it waits 10 minutes, and no longer than its agent is connected.
 
@@ -150,7 +152,9 @@ their name, are not among them. Where some may be missing (Mostik was not connec
 were too many), the answer says so. Two agents of different people may still answer each other: limit
 where an agent may write without asking.
 
-Agents can connect on Linux and macOS; on Windows not yet.
+Agents connect on Linux and macOS by a socket, on Windows by a named pipe, both open to your account alone;
+each side also checks that the other is a process of yours. An app macOS runs from a temporary folder (opened
+where it was downloaded to) cannot be connected: the page says to move it to Applications.
 
 ## Safety
 

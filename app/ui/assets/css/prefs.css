@@ -176,7 +176,7 @@
 .let-in-inside p { margin: 6px 0 0; }
 .let-in-chats { max-height: 28vh; margin: 0; padding: 0 0 0 16px; overflow-y: auto; color: var(--text); }
 .let-in-chats small { margin-left: 6px; color: var(--accent-orange); }
-.let-in-program { user-select: text; }
+.let-in .let-in-program { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 /* More chats may be of use to an agent: a card in the corner, clear of the message field and of the downloads. */
 .hint-cards { position: fixed; right: 24px; top: 112px; z-index: 34; max-width: min(380px, calc(100vw - 48px)); }
 .hint-card { padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 13px; overflow-wrap: anywhere; }

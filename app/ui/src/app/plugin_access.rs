@@ -905,6 +905,12 @@ fn access(
             picks.set(left);
         }
     });
+    // Nothing more to show there.
+    Effect::new(move |_| {
+        if filter.get() == Filter::Hinted && hints.with(BTreeMap::is_empty) && picks.with(Picks::is_empty) {
+            filter.set(Filter::All);
+        }
+    });
     // Those it has something in are open at first, or all where there are few chats.
     let begun = StoredValue::new(false);
     Effect::new(move |_| {
@@ -1007,12 +1013,6 @@ pub(super) fn PluginAccess(
             request_animation_frame(move || el.scroll_into_view());
         }
     });
-    // Nothing more to show there.
-    Effect::new(move |_| {
-        if a.filter.get() == Filter::Hinted && a.hints.with(BTreeMap::is_empty) && a.picks.with(Picks::is_empty) {
-            a.filter.set(Filter::All);
-        }
-    });
     view! {
         <h3 class="pref-h">{tr().plugin_chat_access}</h3>
         <p class="pref-hint flush">{tr().access_hint}</p>
@@ -1073,9 +1073,11 @@ pub(super) fn AskDialog(ask: AccessAsk) -> impl IntoView {
             <div class="access ask-access" inert=still>
                 <List a=a/>
             </div>
-            <Show when=move || !a.picks.with(Picks::is_empty)>
-                <Bar a=a/>
-            </Show>
+            <div inert=still>
+                <Show when=move || !a.picks.with(Picks::is_empty)>
+                    <Bar a=a/>
+                </Show>
+            </div>
             {move || error.get().filter(|_| a.picks.with(Picks::is_empty)).map(|e| view! { <p class="access-warn">{e}</p> })}
             <div class="modal-actions" on:keydown=|e: ev::KeyboardEvent| if e.key() == "Enter" { e.prevent_default() }>
                 <button class="btn" disabled=move || still() || busy.get() on:click=refuse>{tr().ask_refuse}</button>

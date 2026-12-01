@@ -2,6 +2,7 @@
 //! plugin may not read. It is for the user alone: the agent learns nothing of it.
 
 use leptos::prelude::*;
+use mostik_core::ChatId;
 
 use crate::bridge::{self, AccessHint};
 use crate::i18n::tr;
@@ -25,8 +26,8 @@ fn first(c: Ctx) -> Option<AccessHint> {
     })
 }
 
-/// The chats of a hint the page knows, of the organization shown, in words.
-fn named(c: Ctx, hint: &AccessHint) -> Option<String> {
+/// The chats of a hint the page knows, of the organization shown: which they are, and in words.
+fn named(c: Ctx, hint: &AccessHint) -> Option<(Vec<ChatId>, String)> {
     c.snap.with(|s| {
         let mut chats: Vec<_> = hint
             .chats
@@ -39,7 +40,8 @@ fn named(c: Ctx, hint: &AccessHint) -> Option<String> {
         let titles: Vec<String> = titles
             .map(|(_, ch)| bridge::cleaned(&place_title(s, ch), false, 60))
             .collect();
-        (!titles.is_empty()).then(|| tr().hint_chats(&titles, chats.len() - titles.len()))
+        let ids = chats.iter().map(|(_, ch)| ch.id.clone()).collect();
+        (!titles.is_empty()).then(|| (ids, tr().hint_chats(&titles, chats.len() - titles.len())))
     })
 }
 
@@ -49,12 +51,12 @@ pub(super) fn HintCard() -> impl IntoView {
     let hint = Memo::new(move |_| first(c));
     let card = move || {
         let hint = hint.get()?;
-        let chats = named(c, &hint)?;
+        let (ids, chats) = named(c, &hint)?;
         let (to_dismiss, to_pick) = (hint.plugin_id.clone(), hint.plugin_id.clone());
         let dismiss = move |_| {
-            let id = to_dismiss.clone();
+            let (id, ids) = (to_dismiss.clone(), ids.clone());
             leptos::task::spawn_local(async move {
-                match bridge::dismiss_hint(&id).await {
+                match bridge::dismiss_hint(id, hint.number, ids).await {
                     Ok(state) => ops::set_plugins(c, state),
                     Err(e) => c.notice.set(Some(e)),
                 }

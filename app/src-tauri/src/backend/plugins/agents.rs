@@ -138,7 +138,6 @@ struct Inner {
     told: Option<Value>,
     /// Why the socket did not open.
     problem: Option<String>,
-    #[cfg(unix)]
     listener: Option<socket::Listener>,
 }
 
@@ -224,7 +223,7 @@ impl Inner {
 
 /// See the module.
 #[derive(Default)]
-pub(super) struct Agents(StdMutex<Inner>, #[cfg(unix)] socket::Places);
+pub(super) struct Agents(StdMutex<Inner>, socket::Places);
 
 /// An agent let in to a plugin, for Preferences.
 pub(super) struct Shown {
@@ -360,10 +359,10 @@ impl Agents {
 
 /// The program an agent starts, with its arguments, where this system has it.
 pub(super) fn command() -> Option<Vec<String>> {
-    if !cfg!(unix) {
+    let own = std::env::current_exe().ok()?;
+    if translocated(&own) {
         return None;
     }
-    let own = std::env::current_exe().ok()?;
     // An AppImage is started by its file: what it is mounted at goes with it. Of this Mostik, not of
     // an AppImage whose terminal started it.
     let under = |dir: &std::ffi::OsStr| !dir.is_empty() && own.starts_with(dir);
@@ -374,11 +373,25 @@ pub(super) fn command() -> Option<Vec<String>> {
     let program = program.to_str()?;
     // How Linux names a file replaced since (by an update): the new one is at its place.
     let program = program.strip_suffix(" (deleted)").unwrap_or(program);
-    #[cfg(unix)]
-    let named = crate::mcp::wire::named_places();
-    #[cfg(not(unix))]
-    let named = Vec::new();
-    Some(started(program, named))
+    Some(started(program, crate::mcp::wire::named_places()))
+}
+
+/// Whether macOS runs the app from a place of its own, another each time: it does so with an app opened
+/// where it was downloaded to.
+fn translocated(program: &std::path::Path) -> bool {
+    cfg!(target_os = "macos") && program.components().any(|c| c.as_os_str() == "AppTranslocation")
+}
+
+/// Why agents cannot be connected to this Mostik, though its socket is open.
+pub(super) fn out_of_place(app: &AppHandle) -> Option<String> {
+    let own = std::env::current_exe().ok()?;
+    translocated(&own).then(|| {
+        t(
+            app,
+            "macOS запускает Мостик из временной папки. Перенесите его в «Программы» и откройте оттуда.".into(),
+            "macOS runs Mostik from a temporary folder. Move it to Applications and open it from there.".into(),
+        )
+    })
 }
 
 /// `program` as an agent starts it, with the variables `named` (`NAME=value`) set. By absolute paths:
@@ -406,24 +419,18 @@ pub(super) fn sync(app: &AppHandle) {
         let any = |e: &super::Entry| !tools_of(e).is_empty() || !prompts_of(e).is_empty();
         inner.plugins.iter().any(any)
     } && still_held(app);
-    #[cfg(unix)]
     if wanted {
         socket::open(app);
     } else {
         socket::close(app);
     }
-    #[cfg(not(unix))]
-    let _ = wanted;
     let list = list(app);
     state.plugins.agents.tell(&list);
 }
 
 /// At exit: the socket goes.
 pub(super) fn release(app: &AppHandle) {
-    #[cfg(unix)]
     socket::close(app);
-    #[cfg(not(unix))]
-    let _ = app;
 }
 
 /// The user ends the access of every agent to plugin `id`: those connected may ask anew only on a
@@ -1091,27 +1098,38 @@ fn utc_offset_min() -> i32 {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn utc_offset_min() -> i32 {
-    0
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    // SAFETY: the call fills the struct, this function's own.
+    let now = unsafe { GetTimeZoneInformation(&raw mut zone) };
+    // 1: standard time, 2: daylight time. Minutes to add to the local time for UTC.
+    let more = match now {
+        1 => zone.StandardBias,
+        2 => zone.DaylightBias,
+        _ => 0,
+    };
+    -(zone.Bias + more)
 }
 
-/// The socket agents' bridges connect to, and the connections on it.
 #[cfg(unix)]
+#[path = "agents_unix.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "agents_windows.rs"]
+mod sys;
+
+/// The socket agents' bridges connect to (on Windows a named pipe), and the connections on it.
 mod socket {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-    use std::path::{Path, PathBuf};
-
     use tokio::io::{AsyncWriteExt, BufReader};
-    use tokio::net::{UnixListener, UnixStream};
 
+    use super::sys::{self, Door, Own};
     use super::*;
     use crate::mcp::wire::{self, Op, Request, Response};
 
     /// How long a new connection may take to say what it is.
     const HELLO_WAIT: Duration = Duration::from_secs(5);
-    /// How long a socket found in place may take to answer.
-    const PROBE_WAIT: Duration = Duration::from_secs(2);
     /// The most connections, those that have not said what they are included. Past it they end at
     /// once, so whatever a program of the user's opens takes neither files nor memory of Mostik's.
     const MAX_STREAMS: usize = MAX_CONNECTIONS + 16;
@@ -1131,14 +1149,6 @@ mod socket {
         own: Arc<StdMutex<Own>>,
     }
 
-    /// The socket made, and its inode: removed only while it is still ours. Closed, none is left
-    /// that was being made.
-    #[derive(Default)]
-    struct Own {
-        closed: bool,
-        made: Option<(PathBuf, u64)>,
-    }
-
     /// Opens the socket unless it is open. One that did not open is tried again the next time.
     pub(super) fn open(app: &AppHandle) {
         let state = app.state::<AppState>();
@@ -1149,14 +1159,10 @@ mod socket {
         let own: Arc<StdMutex<Own>> = Arc::default();
         let (handle, made) = (app.clone(), own.clone());
         let task = tauri::async_runtime::spawn(async move {
-            let bound = match bind(&handle).await {
-                Ok(path) => listen(&path, &made),
-                Err(e) => Err(e),
-            };
-            match bound {
-                Ok(Some(listener)) => {
+            match sys::open(&handle, &made).await {
+                Ok(Some(door)) => {
                     lock(&handle.state::<AppState>().plugins.agents.0).problem = None;
-                    accept(&handle, listener).await;
+                    accept(&handle, door).await;
                 }
                 // Closed meanwhile.
                 Ok(None) => {}
@@ -1164,7 +1170,7 @@ mod socket {
                     eprintln!("agents' socket: {e}");
                     let state = handle.state::<AppState>();
                     let mut inner = lock(&state.plugins.agents.0);
-                    if !lock(&made).closed {
+                    if !lock(&made).is_closed() {
                         inner.listener = None;
                         inner.problem = Some(e);
                     }
@@ -1174,7 +1180,7 @@ mod socket {
                         &handle,
                         crate::backend::plugins::PLUGINS_EVENT,
                         mostik_ipc::plugins::PluginEvent::Changed {
-                            state: crate::backend::plugins::snapshot(&handle),
+                            state: Box::new(crate::backend::plugins::snapshot(&handle)),
                         },
                     );
                 }
@@ -1194,88 +1200,20 @@ mod socket {
         drop(connections);
         let Some(Listener { task, own }) = listener else { return };
         task.abort();
-        let mut own = lock(&own);
-        own.closed = true;
-        if let Some((path, ino)) = own.made.take()
-            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.ino() == ino)
-        {
-            let _ = std::fs::remove_file(path);
-        }
+        lock(&own).close();
     }
 
-    /// Where to make the socket: in a directory of the user's alone. What is in its place goes only
-    /// when it is a socket of the user's that no one answers on.
-    async fn bind(app: &AppHandle) -> Result<PathBuf, String> {
-        let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let path = wire::socket_paths(&data)
-            .into_iter()
-            .find(|p| p.parent().is_some_and(private))
-            .ok_or("no directory of the user's own for it, or its path is too long")?;
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            if !meta.file_type().is_socket() || meta.uid() != uid() {
-                return Err(format!("{} is not a socket of this user", path.display()));
-            }
-            // Not waited for without end: whatever listens there may take no connections.
-            let probe = tokio::time::timeout(PROBE_WAIT, UnixStream::connect(&path)).await;
-            let dead = |e: &std::io::Error| {
-                matches!(
-                    e.kind(),
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                )
-            };
-            if !matches!(&probe, Ok(Err(e)) if dead(e)) {
-                return Err(format!("another Mostik answers on {}", path.display()));
-            }
-            match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("{}: {e}", path.display()));
-                }
-                _ => {}
-            }
-        }
-        Ok(path)
-    }
-
-    /// Makes the socket, unless it is closed already.
-    fn listen(path: &Path, own: &StdMutex<Own>) -> Result<Option<UnixListener>, String> {
-        let mut own = lock(own);
-        if own.closed {
-            return Ok(None);
-        }
-        let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let ino = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?.ino();
-        own.made = Some((path.to_owned(), ino));
-        // The directory lets no one else in; this is for the socket by itself.
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        Ok(Some(listener))
-    }
-
-    /// Whether `dir` is, or was made, a real directory only the user can enter.
-    fn private(dir: &Path) -> bool {
-        use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
-        std::fs::symlink_metadata(dir)
-            .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.permissions().mode() & 0o077 == 0)
-    }
-
-    fn uid() -> u32 {
-        // SAFETY: a plain call without arguments.
-        unsafe { libc::geteuid() }
-    }
-
-    async fn accept(app: &AppHandle, listener: UnixListener) {
+    async fn accept(app: &AppHandle, mut door: Door) {
         let places = app.state::<AppState>().plugins.agents.1.0.clone();
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
+            let (stream, pid) = match door.next().await {
+                Ok(Some(next)) => next,
+                Ok(None) => continue,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
             };
-            // Only the user's own processes: the directory lets no others in, and this does not
-            // depend on it.
-            let Ok(peer) = stream.peer_cred() else { continue };
-            if peer.uid() != uid() {
-                continue;
-            }
             let Ok(place) = places.clone().try_acquire_owned() else {
                 // Not at once again: whatever opens them one after another takes no time of Mostik's.
                 drop(stream);
@@ -1283,11 +1221,11 @@ mod socket {
                 continue;
             };
             // Now, while the process is as surely as can be the one that connected.
-            let program = peer.pid().and_then(crate::backend::plugins::peer::programs);
+            let program = pid.and_then(crate::backend::plugins::peer::programs);
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let _place = place;
-                serve(&app, stream, peer.pid(), program).await;
+                serve(&app, stream, pid, program).await;
             });
         }
     }
@@ -1322,8 +1260,8 @@ mod socket {
         Some((number, heard))
     }
 
-    async fn serve(app: &AppHandle, stream: UnixStream, pid: Option<i32>, program: Option<String>) {
-        let (read, mut write) = stream.into_split();
+    async fn serve(app: &AppHandle, stream: sys::Stream, pid: Option<i32>, program: Option<String>) {
+        let (read, mut write) = tokio::io::split(stream);
         let mut read = BufReader::new(read);
         let hello = tokio::time::timeout(HELLO_WAIT, wire::read_line(&mut read, wire::MAX_HELLO)).await;
         let Ok(Ok(Some(line))) = hello else { return };

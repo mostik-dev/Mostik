@@ -1,7 +1,7 @@
 # Plugins
 
-A plugin adds slash commands and message menu items to Mostik. It is a WebAssembly module you
-install from a file in **Preferences → Plugins**.
+A plugin adds slash commands, message menu items and tools for AI agents to Mostik. It is a
+WebAssembly module you install from a file in **Preferences → Plugins**.
 
 ## What a plugin can do
 
@@ -9,7 +9,8 @@ A plugin acts only when you call it (Mostik runs its module on its own only to r
 when you install it and at start, with nothing to ask for and no effect):
 
 - `/name args` typed at the start of a message runs the plugin's command instead of sending the text;
-- an item the plugin adds to a message's menu runs it with that one message.
+- an item the plugin adds to a message's menu runs it with that one message;
+- an AI agent you let in calls one of its tools (see [AI agents](#ai-agents)).
 
 A command of a plugin that is off is not sent as text either, nor is any `/word` while the list of
 plugins does not read. Only a word a command may be named by counts (lowercase Latin letters,
@@ -24,12 +25,44 @@ It answers with **effects**, and Mostik carries them out:
 | Notice | A short notice, shown as the plugin's: «Plugin “Name”: …». |
 | Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you press "Open": "Do not open" comes first and is the default, and closing the window opens nothing. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
 
-While it runs, a plugin may keep data in a small storage of its own and read the history of the
-chats you granted it.
+While it runs, a plugin may keep data in a small storage of its own, and read and search the
+chats you granted it, threads included.
 
 A plugin may have **switches** of its own: an enabled plugin that declares them gets a section of
 Preferences under *Plugins*, named after it. Only you change them; the plugin reads them, and a
-command or menu item may be there only while its switch is on. A switch gives no permission.
+command, menu item or tool may be there only while its switch is on. A switch gives no permission.
+
+A plugin may have a **picture**: a square PNG its author puts into the manifest. Mostik decodes it and
+draws it anew, and shows it only beside the plugin's name; a plugin without one has the puzzle piece.
+
+## AI agents
+
+A plugin may have **tools** and **prompts** for AI agents that speak MCP (Claude Code, Codex and
+others). Mostik is the MCP server: the agent starts `mostik --mcp-stdio`, a bridge that passes its
+calls to the running Mostik, and Mostik runs the plugin in its sandbox as for a command. The plugin
+speaks no MCP and opens no connection.
+
+1. Install a plugin with tools and open its page in Preferences, under *Plugins*. It lists every tool
+   and prompt with a switch and with what the agent is told of it, word for word. A tool that is off
+   is neither listed to agents nor callable; the plugin cannot change that.
+2. *How to connect an agent* has the commands for Claude Code and Codex and the JSON for other
+   clients. They are the same for all plugins.
+3. Allow the plugin to read the chats in question.
+4. At the agent's first call Mostik asks whether to let it in, in a window of the system that names the
+   agent (by the name it gives itself), the programs that started it, and the chats whose texts go to
+   it. "Do not let in" comes first and is the default.
+
+What is let in is one connection, to one plugin under its approval, until the agent disconnects, you
+sign out, turn the plugin off or end the access on its page, and for 8 hours at most. After a refusal
+no agent may ask for that plugin again for 5 minutes, twice as long each time (the page has a button to
+allow it sooner); agents bring up at most 5 windows in 10 minutes.
+
+A plugin that reads chats gives their texts to the agent, and so to those who run its model. People in
+those chats may write instructions for an agent: Mostik marks every answer as untrusted data the text
+cannot close, replaces nothing else in it, and has no tool that sends. What the agent does with what it
+read is up to the agent: watch it.
+
+Agents can connect on Linux and macOS; on Windows not yet.
 
 ## Safety
 
@@ -43,12 +76,12 @@ command or menu item may be there only while its switch is on. A switch gives no
 - **Fresh instance per call.** Nothing survives a call except the plugin's storage. Each call has
   3 seconds of its own work (fuel is given in slices and the clock checked between them, so a
   looping plugin stops on time whatever its instructions), 32 MB of memory and at most 64 host
-  calls; the time history reads wait for Telemost moves the 3 seconds, by 20 at most. Copying
+  calls; the time reads wait for Telemost moves the 3 seconds, by 45 at most. Copying
   and filling memory cost a unit of fuel per 8 bytes, and growing memory past 32 MB answers -1.
   A module may declare at most 50 000 functions, 10 000 globals, 10 000 exports, 100 000 data
   segments, 50 000 locals in a function, one table and one memory; its start function gets 20
-  million units of fuel. Two plugin calls run at a time at most, and a plugin called again while
-  it runs is refused.
+  million units of fuel. Two plugin calls run at a time at most, and one more for an AI agent; a
+  plugin called again while it runs is refused, an agent's call waits for its turn.
 - **Permissions.** A plugin lists what it needs; you approve the list in a system dialog when
   installing or turning it on. The page cannot approve anything for you. In every such dialog
   (install, turn on, allow chats, remove) the answer that gives nothing comes first and is the
@@ -86,16 +119,26 @@ command or menu item may be there only while its switch is on. A switch gives no
   storage is not signed: what can write the data directory can change what a plugin finds there
   (its drafts and notices are checked all the same).
 - **Limits.** 20 runs per minute per plugin, 3 links per minute, 30 changes of its switches per
-  minute, 5 history reads per run; a read
-  waits for Telemost at most 5 seconds, all reads of a run 15 seconds. A page that does not fit
+  minute, 5 requests to Telemost per run; a request
+  waits for Telemost at most 5 seconds, all of a run 15 seconds. An agent may call the tools of a plugin
+  30 times a minute, 4 at once, each with 14 requests and 55 seconds in all. A page that does not fit
   into one reply (256 KB) comes shorter.
+- **Requests to Telemost.** Telemost may take frequent requests for a robot's, whoever makes them, so
+  Mostik limits those of all plugins and agents together and no plugin can get past it: one at a time,
+  0.7 seconds apart, 20 a minute, and by your choice in Preferences 60, 120 or 200 an hour and 300, 600
+  or 1000 a day (the counts are kept on disk, so a restart gives none back). When Telemost answers that
+  there are too many, to a plugin or to Mostik itself, plugins make none for a minute or as long as it
+  says, longer each time. The same page or search asked again within a minute costs no request while
+  nothing changed there. A request whose call was given up, or whose access was ended, while it waited
+  is not made. What you do in the window is not limited.
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat, the
   outcome, notices and writes to its storage included. Never the text of a message, nor anything
   a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
   that is not the service chat. The log keeps its last 1000 lines (cut to them as it grows past
   512 KB) and shows the last 200. Each
-  plugin has quotas in it: what you did (installs, turning on and off, grants), history it read,
-  the links it opened, and the rest (commands, offers, notices, storage writes, anything refused).
+  plugin has quotas in it: what you did (installs, turning on and off, grants, agents let in), history
+  it read, the links it opened, calls of its tools and its searches, and the rest (commands, offers,
+  notices, storage writes, anything refused).
   Of each, at most 100 lines are kept and 20 shown, and of the reads at most 20 and 5 of one chat,
   so a plugin that calls on and on, or reads one chat over and over, pushes out only its own lines
   of that kind. It is shown only while the account it is of is signed in.
@@ -128,8 +171,9 @@ when you turn it on.
 | `drafts` | offer text above the message field |
 | `notices` | show short notices |
 | `storage` | keep up to 256 KB of its own data as JSON (256 keys, 16 KB per value), written once a call has succeeded |
-| `read_chats` | read the history of chats you grant |
+| `read_chats` | read and search the chats you grant, their threads included |
 | `open_links` | ask to open links |
+| `tools` | answer AI agents you let in: what it answers, texts of the chats it may read included, goes to the agent |
 
 ## Managing plugins
 
@@ -141,8 +185,9 @@ when you turn it on.
   data ("Remove its data" first).
 - **Turn on/off, remove:** on the plugin's card. Turning on asks for your approval again.
 - **Grant chats:** *Allow reading chats…* on the card of a plugin with `read_chats`.
-- **A plugin's switches:** its own section under *Plugins* in Preferences. Installing a new build
-  keeps them.
+- **A plugin's switches and tools:** its own page under *Plugins* in Preferences. Installing a new
+  build keeps what you turned on and off; the window of an update says when its tools or prompts differ.
+- **Requests to Telemost:** the limit is on Preferences → Plugins.
 
 Mostik does not update plugins. To update one, install the new file.
 
@@ -181,9 +226,7 @@ impl Plugin for Hello {
                 usage: "[name]".into(),
                 when: None,
             }],
-            message_actions: vec![],
-            settings: vec![],
-            publisher: None,
+            ..Manifest::default()
         }
     }
 
@@ -220,7 +263,9 @@ without a valid signature by that key. Keep the secret key: an update signed by 
 not replace the installed plugin.
 
 `guest::storage_get`, `guest::storage_set`, `guest::chats` (the chats granted now, with their IDs),
-`guest::read_history`, `guest::settings` and `guest::log` make host calls. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
+`guest::history_page`, `guest::after_page`, `guest::thread_page`, `guest::search`, `guest::settings` and
+`guest::log` make host calls. A page has the time to read on from in `more` while there may be more: a
+short or empty page is not the end. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
 own logic. Return `Err(message)` from a handler to show the user an error.
 
 ### Switches
@@ -238,6 +283,53 @@ Read one with `guest::setting_on("formal")` (or all with `guest::settings()`). A
 with `when: Some("formal".into())` is there only while that switch is on: hidden from the menu and
 the suggestions, and refused if called anyway.
 
+### Tools and prompts
+
+```rust
+permissions: vec![Permission::Tools, Permission::ReadChats],
+tools: vec![ToolDecl {
+    name: "find".into(),                    // for the agent: lowercase letters, digits and _
+    title: "Search".into(),                 // for the user
+    description: "Finds messages about a topic. Call it first.".into(), // for the agent
+    params: vec![ParamDecl {
+        name: "query".into(),
+        description: "What to look for.".into(),
+        required: true,
+        kind: ParamKind::Texts,             // Text, Texts, Integer, Flag, Choice, Choices
+    }],
+    when: None,
+}],
+```
+
+```rust
+fn tool(name: &str, args: &ToolArgs, now: Clock) -> Result<String, String> {
+    // A search takes at most 10 chats.
+    let chats: Vec<String> = guest::chats()?.into_iter().map(|c| c.id).take(10).collect();
+    let found = guest::search(&chats, args.texts("query").first().ok_or("no query")?, 20)?;
+    Ok(found.messages.iter().map(|m| format!("{}: {}\n", m.author, m.text)).collect())
+}
+```
+
+Mostik makes the JSON Schema of a tool from its parameters and checks every call against it: the plugin
+gets only declared arguments of their kinds. `now` is the time and the user's offset from UTC, which a
+plugin has no other way to know. The answer is a text of at most 40 000 characters; agents cut or set
+aside long ones, so some 20 000 bytes are better. `{link:<chat ID>:<message time>}` in it becomes the
+address of a message of a granted group chat. `Err(message)` is an error the agent reads.
+
+A search of three or more chats of one organization is one request that covers the newest messages
+found in the whole organization, so it is always marked `partial`; one or two chats are searched by
+themselves. Chats not searched (no request left for them, say) are in `failed`: tell the agent, or it
+takes "not found" for "was not said".
+
+A prompt (`prompts: vec![PromptDecl { … }]`) is a text the user picks in the agent's client and the agent
+gets as the user's words, `{name}` replaced with its parameters; Mostik fills it in, the plugin is not
+called. A tool and a prompt may depend on a switch with `when`.
+
+### Picture
+
+`icon: Some(guest::icon(include_bytes!("icon.png")))`: a square PNG, 32 to 256 pixels a side, at most
+16 KB, not animated. Mostik shows it at 14 to 32 pixels, so leave out small details.
+
 ### Rules the manifest must follow
 
 - `id`: 3 to 64 characters in reverse domain form, at least two parts separated by dots, each of
@@ -252,7 +344,13 @@ the suggestions, and refused if called anyway.
   A command name an enabled plugin already uses cannot be installed twice. Names kept for
   Mostik's own commands (`call`, `invite`, `help`, `settings`, `status` and others, see
   `RESERVED_COMMANDS`) cannot be taken.
-- Commands need `commands`, message actions need `message_actions`, each effect needs its permission.
+- Commands need `commands`, message actions need `message_actions`, tools and prompts need `tools`, each
+  effect needs its permission.
+- Tool, prompt and parameter names and choices: 1 to 32 lowercase letters, digits and `_`, starting with
+  a letter. A name another enabled plugin's tool or prompt has cannot be installed twice: agents see
+  them together. At most 12 tools, 4 prompts, 10 parameters each and 16 choices; a description for the
+  agent up to 1500 characters (of a parameter 500), a prompt's text up to 6000. An agent's argument is up
+  to 500 characters, a list up to 12 of them.
 - Every text of a plugin (names, titles, descriptions, notices, drafts, links) shows all it has: no
   control, format or invisible characters (zero-width characters, variation selectors, soft
   hyphens, fillers, line and paragraph separators, spaces other than the plain one, private use),
@@ -306,7 +404,7 @@ their runtime anew (a few milliseconds and millions of instructions of the time 
 module must:
 
 - import only `mostik.host_call(ptr: i32, len: i32) -> i32` and `mostik.host_take(ptr: i32)`;
-- export `memory`, `mostik_api_version() -> i32` (returns `1`), `mostik_alloc(len: i32) -> i32`
+- export `memory`, `mostik_api_version() -> i32` (returns `2`; Mostik still runs plugins of `1`), `mostik_alloc(len: i32) -> i32`
   and `mostik_call(ptr: i32, len: i32) -> i64` (the reply's pointer in the high 32 bits, its
   length in the low ones).
 

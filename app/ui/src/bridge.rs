@@ -5,8 +5,8 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    ActionDecl, AuditEntry, ChatGrant, Permission, PluginEvent, PluginInfo, PluginTool, PluginToolParam, PluginsState,
-    RequestsLimit, cleaned, slug_ok,
+    ActionDecl, AuditEntry, ChatGrant, ChatRight, Outgoing, OutgoingAnswer, Permission, PluginEvent, PluginInfo,
+    PluginTool, PluginToolParam, PluginsState, RequestsLimit, SectionGrant, SectionRef, Writes, cleaned, slug_ok,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -724,20 +724,65 @@ pub async fn remove_plugin(id: &str) -> Result<PluginsState, String> {
     call::<cmd::RemovePlugin>(cmd::PluginIdArgs { id: id.into() }).await
 }
 
-/// Lets plugin `id` read `chats` for `hours`, once the user agrees; returns the plugins.
-pub async fn grant_plugin_chats(id: &str, chats: Vec<ChatId>, hours: Option<u8>) -> Result<PluginsState, String> {
+/// Gives plugin `id` `rights` in `chats` and `sections` for `hours`, once the user agrees; returns the
+/// plugins.
+pub async fn grant_plugin_chats(
+    id: &str,
+    chats: Vec<ChatId>,
+    sections: Vec<SectionRef>,
+    rights: Vec<ChatRight>,
+    hours: Option<u8>,
+) -> Result<PluginsState, String> {
     let args = cmd::PluginGrantArgs {
         id: id.into(),
         chats,
+        sections,
+        rights,
         hours,
     };
     call::<cmd::GrantPluginChats>(args).await
 }
 
-/// Ends the grants of `chats` to plugin `id`, or all of its grants when none is named; returns the
+/// Ends the access of plugin `id` to `chats` and `sections`, or all of it when none is named: reading or
+/// writing alone where `writes` says; returns the plugins.
+pub async fn revoke_plugin_chats(
+    id: &str,
+    chats: Vec<ChatId>,
+    sections: Vec<SectionRef>,
+    writes: Option<bool>,
+) -> Result<PluginsState, String> {
+    let args = cmd::PluginRevokeArgs {
+        id: id.into(),
+        chats,
+        sections,
+        writes,
+    };
+    call::<cmd::RevokePluginChats>(args).await
+}
+
+/// Lets plugin `id` into the new chats of `section`, once the user agrees, or leaves them out; returns the
 /// plugins.
-pub async fn revoke_plugin_chats(id: &str, chats: Vec<ChatId>) -> Result<PluginsState, String> {
-    call::<cmd::RevokePluginChats>(cmd::PluginRevokeArgs { id: id.into(), chats }).await
+pub async fn answer_plugin_section(id: &str, section: SectionRef, allow: bool) -> Result<PluginsState, String> {
+    let args = cmd::PluginSectionArgs {
+        id: id.into(),
+        section,
+        allow,
+    };
+    call::<cmd::AnswerPluginSection>(args).await
+}
+
+/// Sets what goes before the messages of plugin `id`; returns the plugins.
+pub async fn set_plugin_prefix(id: &str, prefix: &str) -> Result<PluginsState, String> {
+    let args = cmd::PluginPrefixArgs {
+        id: id.into(),
+        prefix: prefix.into(),
+    };
+    call::<cmd::SetPluginPrefix>(args).await
+}
+
+/// The user's word about message `number` an agent wrote; returns the plugins.
+pub async fn answer_outgoing(number: u64, answer: OutgoingAnswer) -> Result<PluginsState, String> {
+    call::<cmd::AnswerOutgoing>(cmd::OutgoingArgs { number, answer }).await
 }
 
 /// Ends the access of the AI agents let in to plugin `id`; returns the plugins.

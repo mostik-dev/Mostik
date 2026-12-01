@@ -6,12 +6,13 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::bridge::{self, Permission, PluginInfo, PluginTool, PluginToolParam};
+use crate::bridge::{self, PluginInfo, PluginTool, PluginToolParam, Writes};
 use crate::i18n::tr;
 use crate::time;
 
 use super::info_sign::InfoSign;
-use super::plugins::{PluginFacts, PluginGrants, act, has_page, icon_of, plugin_icon};
+use super::plugin_access::PluginAccess;
+use super::plugins::{PluginFacts, act, has_chats, has_page, icon_of, plugin_icon};
 use super::state::{Ctx, ctx};
 
 /// A command line to start `program` with, for the user to run: each part in quotes when a shell
@@ -76,7 +77,7 @@ struct Shape {
     icon: Option<(String, bool)>,
     switches: Vec<(String, String, String)>,
     tools: Vec<PluginTool>,
-    reads: bool,
+    chats: bool,
 }
 
 impl Shape {
@@ -99,7 +100,7 @@ impl Shape {
                     ..t.clone()
                 })
                 .collect(),
-            reads: p.permissions.contains(&Permission::ReadChats),
+            chats: has_chats(p),
         }
     }
 }
@@ -184,7 +185,7 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
         {tools}
         {prompts}
         {for_agents.then(|| agents_now(page))}
-        {shape.reads.then(|| view! { <PluginGrants id=page.id() info=page.info busy=page.busy error=page.error/> })}
+        {shape.chats.then(|| view! { <PluginAccess id=page.id() info=page.info busy=page.busy error=page.error/> })}
         {for_agents.then(|| connecting(page))}
     }
 }
@@ -275,6 +276,10 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
         page.set_tools(vec![key.clone()], !was);
     };
     let title = tool.title.clone();
+    let writes = tool.writes.map(|w| match w {
+        Writes::Message => tr().tool_sends,
+        Writes::Draft => tr().tool_drafts,
+    });
     let told = StoredValue::new((tool.description, tool.params, tool.text));
     view! {
         <div class="tool-row" class:off=move || !on()>
@@ -283,6 +288,7 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
                     <input type="checkbox" prop:checked=on on:change=toggle/>
                     <span>{title}</span>
                     <code>{name}</code>
+                    {writes.map(|w| view! { <span class="tool-writes">{w}</span> })}
                 </label>
                 <InfoSign label=tr().tool_more>{move || told.with_value(|(d, p, t)| agent_sees(d, p, t.as_deref()))}</InfoSign>
             </div>

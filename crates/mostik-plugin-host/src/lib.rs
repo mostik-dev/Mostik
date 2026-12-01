@@ -16,7 +16,8 @@ mod storage;
 
 use mostik_plugin_api::limits::{self, MAX_MESSAGE_BYTES};
 use mostik_plugin_api::{
-    API_VERSION, Effect, HostCall, HostReply, Lang, MIN_API_VERSION, Manifest, Permission, PluginCall, PluginReply, abi,
+    API_VERSION, Effect, HostCall, HostReply, Lang, MIN_API_VERSION, Manifest, Permission, PluginCall, PluginReply,
+    ToolDecl, Writes, abi,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -848,24 +849,7 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
         .map(|effect| match effect {
             Effect::Draft { text } => {
                 need(manifest, Permission::Drafts)?;
-                let text: String = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
-                if text.trim().is_empty() || text.chars().count() > limits::MAX_DRAFT {
-                    return Err("bad draft".into());
-                }
-                if let Some(problem) = mostik_plugin_api::draft_problem(&text) {
-                    return Err(format!("bad draft: {problem}"));
-                }
-                // No link markup at all, in code or not: a caption hides the address, a title in
-                // quotes hides a text, and Mostik's editor, its feed and other clients do not all
-                // read code blocks the same way. A draft writes addresses as they are.
-                if text.contains("](") {
-                    return Err("bad draft: a link written as [caption](address); write the address itself".into());
-                }
-                // A tab takes the spaces before it up to its stop: which of the ways is written
-                // shows the same, in code too.
-                if text.contains('\t') {
-                    return Err("bad draft: a tab; indent with spaces".into());
-                }
+                let text = checked_own_words(&text, limits::MAX_DRAFT).map_err(|e| format!("bad draft: {e}"))?;
                 Ok(Effect::Draft { text })
             }
             Effect::Notice { text } => {
@@ -885,6 +869,40 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
             }
         })
         .collect()
+}
+
+/// The text of a message a tool writes, as a draft is checked: `tool` of `manifest` says it writes, and
+/// the plugin may.
+pub fn checked_message(manifest: &Manifest, tool: &ToolDecl, text: &str) -> Result<String, String> {
+    match tool.writes {
+        Some(Writes::Message) => need(manifest, Permission::SendMessages)?,
+        Some(Writes::Draft) => need(manifest, Permission::Drafts)?,
+        None => return Err(format!("the tool {} does not say it writes", tool.name)),
+    }
+    checked_own_words(text, limits::MAX_OUTGOING).map_err(|e| format!("the text: {e}"))
+}
+
+/// A text that may go out as the user's own words, without the spaces at the ends of its lines.
+fn checked_own_words(text: &str, most: usize) -> Result<String, String> {
+    let text: String = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    if text.trim().is_empty() || text.chars().count() > most {
+        return Err(format!("empty, or over {most} characters"));
+    }
+    if let Some(problem) = mostik_plugin_api::draft_problem(&text) {
+        return Err(problem);
+    }
+    // No link markup at all, in code or not: a caption hides the address, a title in quotes hides a
+    // text, and Mostik's editor, its feed and other clients do not all read code blocks the same way.
+    // Addresses are written as they are.
+    if text.contains("](") {
+        return Err("a link written as [caption](address); write the address itself".into());
+    }
+    // A tab takes the spaces before it up to its stop: which of the ways is written shows the same, in
+    // code too.
+    if text.contains('\t') {
+        return Err("a tab; indent with spaces".into());
+    }
+    Ok(text)
 }
 
 /// The text of a tool's answer as the agent gets it: cleaned of hidden characters, within its

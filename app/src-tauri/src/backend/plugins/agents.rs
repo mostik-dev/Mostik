@@ -23,9 +23,9 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use super::{
-    ForAgent, MAX_GRANT_HOURS, Patience, READS_PER_TOOL, Ran, TOOLS_PER_MINUTE, account_known, alive, audit_in,
-    changed, confirm, ensure_loaded, execute, lock, prompts_of, refuse_in_safe_mode, run_error, save_storage, short,
-    still_held, t, tools_of, within_rate,
+    ForAgent, MAX_GRANT_HOURS, Patience, READS_PER_TOOL, Ran, TOOLS_PER_MINUTE, account_known, audit_in, changed,
+    confirm, ensure_loaded, execute, lock, prompts_of, refuse_in_safe_mode, run_error, save_storage, still_held, t,
+    tools_of, within_rate,
 };
 use crate::backend::AppState;
 
@@ -40,6 +40,8 @@ const LET_IN_FOR: Duration = Duration::from_secs(MAX_GRANT_HOURS as u64 * 3600);
 /// minute some agents wait. The window waits for the answer longer; the next call finds it.
 const CALL_TIME: Duration = Duration::from_secs(55);
 const ANSWER_WAIT: Duration = Duration::from_secs(35);
+/// What is left of a call after a wait for messages, for the plugin to answer.
+const AFTER_WAIT: Duration = Duration::from_secs(6);
 /// How many windows agents may bring up in [`WINDOWS_TIME`], all of them together.
 const WINDOWS: usize = 5;
 const WINDOWS_TIME: Duration = Duration::from_secs(600);
@@ -94,6 +96,8 @@ struct Connection {
     asking: BTreeMap<String, watch::Receiver<Asking>>,
     /// Its calls going on, those made before it was let in, and its lists and prompts.
     calls: Arc<Semaphore>,
+    /// Its one wait for messages.
+    waits: Arc<Semaphore>,
     knocks: VecDeque<Instant>,
     lists: VecDeque<Instant>,
     /// It is told of a change again later: a list was refused it.
@@ -207,6 +211,11 @@ impl Agents {
             .filter(|c| c.approved.get(id).is_some_and(|a| a.holds(install, generation)))
             .map(|c| c.client.clone())
             .collect()
+    }
+
+    /// What agent connection `number` calls itself.
+    pub(super) fn client(&self, number: u64) -> Option<String> {
+        lock(&self.0).connections.get(&number).map(|c| c.client.clone())
     }
 
     /// Whether connection `number` is let in to plugin `id`.
@@ -402,7 +411,9 @@ fn list(app: &AppHandle) -> Value {
                 "title": t.title,
                 "description": t.description,
                 "inputSchema": t.input_schema(),
-                "keeps": keeps,
+                // A bridge of an older Mostik knows only this.
+                "keeps": keeps || t.writes.is_some(),
+                "writes": t.writes,
             })
         })
         .take_while(&mut fits)
@@ -444,10 +455,10 @@ async fn call(
     let state = app.state::<AppState>();
     let generation = state.session.current();
     let agents = &state.plugins.agents;
-    let calls = lock(&agents.0)
+    let (calls, waits) = lock(&agents.0)
         .connections
         .get(&number)
-        .map(|c| c.calls.clone())
+        .map(|c| (c.calls.clone(), c.waits.clone()))
         .ok_or("the connection ended")?;
     let _call = calls
         .try_acquire_owned()
@@ -471,6 +482,7 @@ async fn call(
         ));
     };
     let arguments = decl.checked(arguments)?;
+    let given = arguments.clone();
     let unavailable = || {
         t(
             app,
@@ -517,32 +529,73 @@ async fn call(
     let call = PluginCall::Tool {
         name: tool.to_owned(),
         arguments,
-        now: Clock {
-            ts: clock::now_mcs(),
-            utc_offset_min: utc_offset_min(),
-        },
+        now: now(),
         lang: super::lang(app),
     };
     let patience = Patience {
         reads: READS_PER_TOOL,
         until,
     };
-    let agent = ForAgent {
+    let mut agent = ForAgent {
         number,
         cancelled,
         tool: tool.to_owned(),
         epoch,
+        told: vec![],
     };
     let Ran {
-        reply,
-        manifest,
-        storage,
-        turn,
+        mut reply,
+        mut manifest,
+        mut storage,
+        mut turn,
+        reads,
     } = execute(app, &id, install, generation, call, patience, Some(agent.clone())).await?;
     let failed = |why: String| {
         audit_in(app, generation, &id, "tool", None, "failed");
         Err(why)
     };
+    let mut heard_already = false;
+    let mut wanted = None;
+    if let Ok(PluginReply::Await { wait }) = &reply {
+        let may = manifest.has(Permission::ReadChats);
+        if !may || storage.is_some() {
+            return failed(format!(
+                "{}: a wait without the right to read, or that keeps data",
+                manifest.name
+            ));
+        }
+        // Nothing of the plugin goes on meanwhile, and the agent's other calls have their places.
+        drop((turn, _call));
+        let Ok(_wait) = waits.try_acquire_owned() else {
+            return failed("this agent waits for messages already: one wait at a time".into());
+        };
+        let end = until.checked_sub(AFTER_WAIT).unwrap_or(until);
+        let heard = match super::heard::wait(app, &id, install, generation, &agent, wait, end).await {
+            Ok((heard, by)) => {
+                // From here on the call goes on only with the rights these were read by.
+                agent.told = by;
+                heard
+            }
+            Err(why) => return failed(why),
+        };
+        heard_already = true;
+        // What is left of the call's requests.
+        let patience = Patience { reads, ..patience };
+        let call = PluginCall::Heard {
+            name: tool.to_owned(),
+            arguments: given,
+            heard,
+            now: now(),
+            lang: super::lang(app),
+        };
+        Ran {
+            reply,
+            manifest,
+            storage,
+            turn,
+            ..
+        } = execute(app, &id, install, generation, call, patience, Some(agent.clone())).await?;
+    }
     let text = match reply {
         Ok(PluginReply::Tool { text }) => match mostik_plugin_host::checked_tool_text(&manifest, &text) {
             Ok(text) => text,
@@ -550,6 +603,10 @@ async fn call(
         },
         Ok(PluginReply::Error { message }) => {
             return failed(wrapped(&mostik_plugin_api::cleaned(&message, true, 2000)));
+        }
+        Ok(PluginReply::Message { chat, thread, text }) if decl.writes.is_some() && !heard_already => {
+            wanted = Some(super::sends::Wanted { chat, thread, text });
+            String::new()
         }
         Ok(_) => return failed(format!("{}: not an answer to the call", manifest.name)),
         Err(e) => return failed(format!("{}: {}", manifest.name, run_error(app, e))),
@@ -565,6 +622,27 @@ async fn call(
         }
     }
     drop(turn);
+    if let Some(wanted) = wanted {
+        let caller = super::sends::Caller {
+            id: &id,
+            install,
+            generation,
+            agent: &agent,
+            manifest: &manifest,
+            tool: &decl,
+            until,
+        };
+        let said = super::sends::carry_out(app, caller, wanted).await;
+        audit_in(
+            app,
+            generation,
+            &id,
+            "tool",
+            None,
+            if said.is_ok() { "ok" } else { "failed" },
+        );
+        return said;
+    }
     // The links are to chats granted now; the answer goes only to an agent still let in, of a tool
     // still on, in the session and under the approval it was asked in.
     let text = with_links(&text, |seen| granted_chat(app, &id, install, generation, seen));
@@ -578,6 +656,13 @@ async fn call(
     }
     audit_in(app, generation, &id, "tool", None, "ok");
     Ok(wrapped(&text))
+}
+
+fn now() -> Clock {
+    Clock {
+        ts: clock::now_mcs(),
+        utc_offset_min: utc_offset_min(),
+    }
 }
 
 fn not_let_in(app: &AppHandle) -> String {
@@ -676,20 +761,17 @@ async fn let_in(app: &AppHandle, number: u64, id: &str, install: u64, generation
     }
 }
 
-/// Without a chat to read there is nothing to let an agent in to: it is told what to ask the user
-/// for, and no window comes up.
+/// Without a chat there is nothing to let an agent in to: it is told what to ask the user for, and no
+/// window comes up.
 fn no_chats(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<(), String> {
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.inner);
     let e = inner
         .current(id, install)
         .ok_or("the plugin was turned off, removed or changed")?;
-    let now = Instant::now();
-    let any = inner
-        .grants
-        .get(id)
-        .is_some_and(|g| g.iter().any(|g| alive(g, now, generation, install)));
-    if any || !e.record.permissions.contains(&Permission::ReadChats) {
+    let may = |p: Permission| e.record.permissions.contains(&p);
+    let any = inner.held(id, generation, install).next().is_some();
+    if any || !(may(Permission::ReadChats) || may(Permission::SendMessages)) {
         return Ok(());
     }
     let name = e.record.name_in(super::lang(app)).to_owned();
@@ -698,11 +780,11 @@ fn no_chats(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<
         app,
         format!(
             "Плагину «{name}» не разрешён ни один чат. Попросите пользователя открыть «Настройки → Плагины», у \
-             «{name}» нажать «Разрешить чтение чатов…» и выбрать нужные чаты, затем повторите вызов."
+             «{name}» нажать «Добавить чаты и разделы…» и выбрать нужные, затем повторите вызов."
         ),
         format!(
-            "The plugin “{name}” may read no chat now. Ask the user to open Preferences → Plugins, press “Allow \
-             reading chats…” at “{name}” and pick the chats, then call again."
+            "The plugin “{name}” has no chat now. Ask the user to open Preferences → Plugins, press “Add chats and \
+             sections…” at “{name}” and pick them, then call again."
         ),
     ))
 }
@@ -716,22 +798,17 @@ async fn ask(app: &AppHandle, number: u64, id: &str, install: u64, generation: u
     let Ok(_one) = state.plugins.lifecycle.try_lock() else {
         return Asking::Busy;
     };
-    let (name, reads, chats) = {
+    let (name, reads, (chats, writes)) = {
         let inner = lock(&state.plugins.inner);
         let Some(e) = inner.current(id, install) else {
             return Asking::Answered;
         };
-        let now = Instant::now();
-        let chats: Vec<String> = inner
-            .grants
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|g| alive(g, now, generation, install))
-            .map(|g| format!("• «{}»", short(&g.title, 64)))
-            .collect();
         let reads = e.record.permissions.contains(&Permission::ReadChats);
-        (e.record.name_in(super::lang(app)).to_owned(), reads, chats)
+        (
+            e.record.name_in(super::lang(app)).to_owned(),
+            reads,
+            super::access::listed(app, &inner, id, generation, install),
+        )
     };
     let (client, program, namesake, again) = {
         let mut inner = lock(&state.plugins.agents.0);
@@ -747,7 +824,15 @@ async fn ask(app: &AppHandle, number: u64, id: &str, install: u64, generation: u
         }
         (client, program, namesake, inner.refusals.contains_key(id))
     };
-    let message = question(app, &name, &client, program.as_deref(), namesake, reads, &chats);
+    let message = question(
+        app,
+        &name,
+        &client,
+        program.as_deref(),
+        namesake,
+        reads.then_some(&chats[..]),
+        &writes,
+    );
     let title = t(app, "Пустить ИИ-агента?".into(), "Let an AI agent in?".into());
     let keep = t(app, "Не пускать".into(), "Do not let in".into());
     let ok = t(app, "Пустить".into(), "Let in".into());
@@ -792,6 +877,17 @@ async fn ask(app: &AppHandle, number: u64, id: &str, install: u64, generation: u
     Asking::Answered
 }
 
+/// The first of `lines`, and how many more there are.
+fn some_of(app: &AppHandle, lines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = lines.iter().take(CHATS_SHOWN).cloned().collect();
+    match lines.len().saturating_sub(CHATS_SHOWN) {
+        0 if lines.is_empty() => out.push(t(app, "ни одного".into(), "none".into())),
+        0 => {}
+        more => out.push(t(app, format!("и ещё {more}"), format!("and {more} more"))),
+    }
+    out
+}
+
 /// The text of the window: who connects, what goes to it, what to mind.
 fn question(
     app: &AppHandle,
@@ -799,8 +895,8 @@ fn question(
     client: &str,
     program: Option<&str>,
     namesake: bool,
-    reads: bool,
-    chats: &[String],
+    reads: Option<&[String]>,
+    writes: &[String],
 ) -> String {
     let mut parts = vec![t(
         app,
@@ -829,7 +925,7 @@ fn question(
         ));
     }
     parts.push(String::new());
-    if reads {
+    if let Some(chats) = reads {
         parts.push(t(
             app,
             "Ему и тем, кто держит его модель, уйдут тексты чатов, которые вы разрешили плагину и разрешите, пока \
@@ -839,14 +935,20 @@ fn question(
              to it and to those who run its model. Now these are:"
                 .into(),
         ));
-        parts.extend(chats.iter().take(CHATS_SHOWN).cloned());
-        let more = chats.len().saturating_sub(CHATS_SHOWN);
-        if more > 0 {
-            parts.push(t(app, format!("и ещё {more}"), format!("and {more} more")));
-        }
-        if chats.is_empty() {
-            parts.push(t(app, "ни одного".into(), "none".into()));
-        }
+        parts.extend(some_of(app, chats));
+        parts.push(String::new());
+    }
+    if !writes.is_empty() {
+        parts.push(t(
+            app,
+            "⚠ Он сможет писать от вашего имени (каждое сообщение вы подтверждаете, кроме чатов «без вопроса») туда, \
+             где вы разрешили и разрешите, пока агент подключён. Сейчас это:"
+                .into(),
+            "⚠ It will be able to write in your name (you agree to each message, but for the chats “without asking”) \
+             where you allowed it, and where you allow it while the agent is connected. Now these are:"
+                .into(),
+        ));
+        parts.extend(some_of(app, writes));
         parts.push(String::new());
     }
     let hours = MAX_GRANT_HOURS;
@@ -868,12 +970,9 @@ fn question(
 fn granted_chat(app: &AppHandle, id: &str, install: u64, generation: u64, seen: &str) -> Option<String> {
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.inner);
-    let now = Instant::now();
     inner
-        .grants
-        .get(id)?
-        .iter()
-        .find(|g| !seen.is_empty() && g.seen_as == seen && alive(g, now, generation, install))
+        .held(id, generation, install)
+        .find(|g| !seen.is_empty() && g.seen_as == seen)
         .map(|g| g.chat.clone())
 }
 
@@ -1187,6 +1286,7 @@ mod socket {
                 refused: BTreeMap::new(),
                 asking: BTreeMap::new(),
                 calls: Arc::new(Semaphore::new(MAX_CALLS)),
+                waits: Arc::new(Semaphore::new(1)),
                 knocks: VecDeque::new(),
                 lists: VecDeque::new(),
                 later: false,
@@ -1282,14 +1382,15 @@ mod socket {
             cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
             task.abort();
         }
-        let was = {
+        let (was, waited) = {
             let state = app.state::<AppState>();
-            lock(&state.plugins.agents.0).connections.remove(&number)
+            let was = lock(&state.plugins.agents.0).connections.remove(&number);
+            (was, state.plugins.sends.agent_gone(number))
         };
         reader.abort();
         writer.abort();
         // Preferences show who is let in.
-        if was.is_some_and(|c| !c.approved.is_empty()) {
+        if waited || was.is_some_and(|c| !c.approved.is_empty()) {
             changed(app);
         }
     }
@@ -1388,6 +1489,7 @@ mod tests {
             refused: BTreeMap::new(),
             asking: BTreeMap::new(),
             calls: Arc::new(Semaphore::new(MAX_CALLS)),
+            waits: Arc::new(Semaphore::new(1)),
             knocks: VecDeque::new(),
             lists: VecDeque::new(),
             later: false,

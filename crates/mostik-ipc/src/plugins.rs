@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use mostik_core::{ChatId, Timestamp};
-pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, cleaned, slug_ok};
+pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, Writes, cleaned, slug_ok};
 
 /// The installed plugins, for Preferences → Plugins, the composer's commands and the message menu.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,7 +29,44 @@ pub struct PluginsState {
     /// Why agents cannot reach Mostik now, though there are tools for them.
     #[serde(default)]
     pub agent_problem: Option<String>,
+    /// The messages agents wrote that wait for the user's word, the first one first.
+    #[serde(default)]
+    pub outgoing: Vec<Outgoing>,
 }
+
+/// A message an agent wrote through a plugin, for the user to send or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outgoing {
+    pub number: u64,
+    pub plugin_id: String,
+    pub plugin: String,
+    /// The approval of the plugin it came under ([`PluginInfo::install`]).
+    pub install: u64,
+    /// What the agent calls itself.
+    pub client: String,
+    pub chat_id: ChatId,
+    pub title: String,
+    /// The message whose thread it goes to.
+    pub thread: Option<Timestamp>,
+    /// As it goes, the words the user set before it included; and what of it the agent wrote.
+    pub text: String,
+    pub body: String,
+}
+
+/// What the user does with a message an agent wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutgoingAnswer {
+    Send,
+    /// The user takes it into the message field, to change it and send it themselves.
+    Take,
+    Drop,
+}
+
+/// How many messages plugins may send in an hour and a day, all of them together.
+pub const SENDS_PER_HOUR: u32 = 30;
+pub const SENDS_PER_DAY: u32 = 100;
 
 /// The requests plugins made to Telemost in this hour and day, of those all of them together may
 /// make ([`RequestsLimit`]), and until when they make none (ms since the epoch) after Telemost
@@ -41,6 +78,11 @@ pub struct RequestsInfo {
     pub limit: RequestsLimit,
     pub hour: u32,
     pub day: u32,
+    /// Of them, messages sent.
+    #[serde(default)]
+    pub sent_hour: u32,
+    #[serde(default)]
+    pub sent_day: u32,
     #[serde(default)]
     pub closed_until_ms: Option<u64>,
 }
@@ -135,8 +177,14 @@ pub struct PluginInfo {
     pub commands: Vec<CommandDecl>,
     pub message_actions: Vec<ActionDecl>,
     pub enabled: bool,
-    /// The chats the plugin may read now, until when.
+    /// The chats the plugin may read or write in now, until when: one for each right.
     pub grants: Vec<ChatGrant>,
+    /// The sections it has access to as such.
+    #[serde(default)]
+    pub sections: Vec<SectionGrant>,
+    /// What Mostik puts before each message it sends.
+    #[serde(default)]
+    pub prefix: String,
     /// Why the plugin is off: its file changed or no longer loads.
     pub problem: Option<String>,
     /// The switches of its section of Preferences, as the user set them.
@@ -175,6 +223,9 @@ pub struct PluginTool {
     pub text: Option<String>,
     /// The user did not turn it off.
     pub on: bool,
+    /// It may send messages in the user's name, or offer drafts.
+    #[serde(default)]
+    pub writes: Option<Writes>,
     /// The title of the plugin's own switch it waits for, when that is off.
     #[serde(default)]
     pub waits_for: Option<String>,
@@ -232,14 +283,62 @@ pub struct PluginSetting {
     pub on: bool,
 }
 
-/// A chat a plugin may read until `until_ms` (ms since the epoch) or until the session ends, or
-/// without an end until the user revokes it.
+/// What a plugin may do in a chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRight {
+    #[default]
+    Read,
+    /// Write in it, each message once the user agrees.
+    Ask,
+    /// Write in it without asking.
+    Send,
+}
+
+impl ChatRight {
+    pub const fn writes(self) -> bool {
+        matches!(self, Self::Ask | Self::Send)
+    }
+
+    pub fn is_read(&self) -> bool {
+        *self == Self::Read
+    }
+}
+
+/// A section of the sidebar the user made: a folder of an organization.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionRef {
+    pub org: String,
+    pub folder: String,
+}
+
+/// A right a plugin has in a chat until `until_ms` (ms since the epoch) or until the session ends, or
+/// forever: until the user revokes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatGrant {
     pub chat_id: ChatId,
     pub title: String,
     pub until_ms: Option<u64>,
+    #[serde(default)]
+    pub right: ChatRight,
+    /// The section the chat has it by; none for one given to the chat itself.
+    #[serde(default)]
+    pub section: Option<SectionRef>,
+}
+
+/// A right a plugin has in the chats of a section the user agreed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionGrant {
+    pub section: SectionRef,
+    pub title: String,
+    pub right: ChatRight,
+    pub until_ms: Option<u64>,
+    /// The chats in it the user did not decide about: they came there since.
+    #[serde(default)]
+    pub pending: Vec<ChatId>,
 }
 
 /// A line of the plugins' log: what a plugin did or was refused, never any text of a message.
@@ -271,6 +370,13 @@ pub enum PluginEvent {
         chat_id: ChatId,
         thread: Option<Timestamp>,
         text: String,
+    },
+    /// A message an agent wrote went out without asking.
+    #[serde(rename_all = "camelCase")]
+    Sent {
+        plugin: String,
+        client: String,
+        title: String,
     },
     /// A short notice of a plugin, shown with its name.
     #[serde(rename_all = "camelCase")]

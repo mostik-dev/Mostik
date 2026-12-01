@@ -27,6 +27,7 @@ use mostik_core::{
     Chat, ChatFolder, ChatId, ChatMember, Message, NotifyLevel, PresenceInfo, Timestamp, UnreadBadge, UserId,
 };
 
+use crate::plugins::{ChatRight, OutgoingAnswer, SectionRef};
 use crate::{Boot, CallInfo, FoundMessages, HistoryPage, PendingFile, Ring, Sent, Threads};
 
 /// The name of the one parameter of every command that takes arguments.
@@ -561,23 +562,59 @@ pub struct RequestsLimitArgs {
     pub limit: crate::plugins::RequestsLimit,
 }
 
-/// Lets a plugin read `chats` for `hours` (the backend asks the user first).
+/// Gives a plugin `rights` (reading, one way of writing, or both) in `chats` and in the chats of
+/// `sections` for `hours` (the backend asks the user first).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginGrantArgs {
     pub id: String,
+    #[serde(default)]
     pub chats: Vec<ChatId>,
-    /// None for without an end, until the user revokes it.
+    #[serde(default)]
+    pub sections: Vec<SectionRef>,
+    pub rights: Vec<ChatRight>,
+    /// None for forever, until the user revokes it.
     pub hours: Option<u8>,
 }
 
-/// Ends a plugin's access to `chats`, or to all of them when none is named.
+/// Ends a plugin's access to `chats` and `sections`, or all of it when none is named: of reading or of
+/// writing alone where `writes` says. A chat that has it by a section is left out of the section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginRevokeArgs {
     pub id: String,
     #[serde(default)]
     pub chats: Vec<ChatId>,
+    #[serde(default)]
+    pub sections: Vec<SectionRef>,
+    #[serde(default)]
+    pub writes: Option<bool>,
+}
+
+/// Lets a plugin into the chats that came to a section from another device (the backend asks the user
+/// first), or leaves them out of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSectionArgs {
+    pub id: String,
+    pub section: SectionRef,
+    pub allow: bool,
+}
+
+/// What Mostik is to put before each message a plugin sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPrefixArgs {
+    pub id: String,
+    pub prefix: String,
+}
+
+/// What the user does with the message an agent wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingArgs {
+    pub number: u64,
+    pub answer: OutgoingAnswer,
 }
 
 /// A slash command typed in a chat or thread: `/name args`.
@@ -779,6 +816,9 @@ commands! {
     RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;
     GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
     RevokePluginChats = "revoke_plugin_chats", PluginRevokeArgs => crate::plugins::PluginsState;
+    AnswerPluginSection = "answer_plugin_section", PluginSectionArgs => crate::plugins::PluginsState;
+    SetPluginPrefix = "set_plugin_prefix", PluginPrefixArgs => crate::plugins::PluginsState;
+    AnswerOutgoing = "answer_outgoing", OutgoingArgs => crate::plugins::PluginsState;
     SetPluginTools = "set_plugin_tools", PluginToolsArgs => crate::plugins::PluginsState;
     DisconnectAgents = "disconnect_agents", PluginIdArgs => crate::plugins::PluginsState;
     AllowAgents = "allow_agents", PluginIdArgs => crate::plugins::PluginsState;

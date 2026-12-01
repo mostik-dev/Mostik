@@ -90,6 +90,9 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
             )
         }),
         PluginEvent::Notice { plugin, text, .. } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
+        PluginEvent::Sent { plugin, client, title } => {
+            c.notice.set(Some(tr().agent_wrote(&client, &plugin, &title)));
+        }
     }
 }
 
@@ -112,6 +115,24 @@ fn current(state: &bridge::PluginsState, id: &str, install: u64) -> bool {
 /// Keeps only the offers of plugins that are still on under the approval they came under.
 fn keep_current(list: &mut Vec<Offer>, state: &bridge::PluginsState) {
     list.retain(|o| current(state, &o.plugin_id, o.install));
+}
+
+/// The user takes the message an agent wrote into the field of its chat or thread, to change it and send
+/// it themselves: what they send is theirs, so without the words put before an agent's.
+pub fn take_outgoing(c: Ctx, m: bridge::Outgoing) {
+    crate::ops::open_chat(c, m.chat_id.clone());
+    if let Some(parent) = m.thread {
+        crate::ops::open_thread(c, parent);
+    }
+    let new = Offer {
+        plugin: m.plugin,
+        plugin_id: m.plugin_id,
+        install: m.install,
+        chat: m.chat_id,
+        thread: m.thread,
+        text: m.body,
+    };
+    c.offers.update(|list| offer(list, new));
 }
 
 /// Takes away `offer`.

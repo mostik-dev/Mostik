@@ -1,0 +1,127 @@
+//! A message an AI agent wrote in the user's name, for them to send or not: all of it as it would go, and
+//! where. Nothing goes by a key or a click that was on its way to something else: the buttons come alive
+//! a moment after the message shows, and Enter does nothing.
+
+use std::time::Duration;
+
+use leptos::{ev, prelude::*};
+use mostik_core::Snapshot;
+
+use crate::bridge::{self, Outgoing, OutgoingAnswer};
+use crate::i18n::tr;
+use crate::modal::Modal;
+use crate::{ops, time};
+
+use super::avatar::place_title;
+use super::scoped_window_listener;
+use super::state::{Ctx, Phase, ctx};
+
+/// How long the buttons do nothing after a message shows.
+const STILL: Duration = Duration::from_millis(900);
+/// How much of the message a thread is under shows.
+const PARENT_SHOWN: usize = 160;
+
+/// The message that waits first, when one does.
+pub(super) fn first(c: Ctx) -> Option<Outgoing> {
+    if c.phase.get() != Phase::Ready {
+        return None;
+    }
+    c.plugins.with(|s| s.outgoing.first().cloned())
+}
+
+#[component]
+pub(super) fn OutgoingDialog(message: Outgoing) -> impl IntoView {
+    let c = ctx();
+    let ready = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    if let Ok(timer) = set_timeout_with_handle(
+        move || {
+            ready.try_set(true);
+        },
+        STILL,
+    ) {
+        on_cleanup(move || timer.clear());
+    }
+    let answer = {
+        let message = message.clone();
+        move |answer: OutgoingAnswer| {
+            if busy.get_untracked() || !ready.get_untracked() {
+                return;
+            }
+            busy.set(true);
+            let message = message.clone();
+            leptos::task::spawn_local(async move {
+                match bridge::answer_outgoing(message.number, answer).await {
+                    Ok(state) => {
+                        ops::set_plugins(c, state);
+                        if answer == OutgoingAnswer::Take {
+                            ops::take_outgoing(c, message);
+                        }
+                    }
+                    Err(e) => c.notice.set(Some(e)),
+                }
+                busy.try_set(false);
+            });
+        }
+    };
+    let (send, take, drop) = (answer.clone(), answer.clone(), answer);
+    let place = c.snap.with_untracked(|s| {
+        let title = s.chat(&message.chat_id).map(|ch| place_title(s, ch));
+        title.unwrap_or_else(|| message.title.clone())
+    });
+    let parent = message.thread.map(|at| {
+        let text = c.snap.with_untracked(|s| parent_of(s, &message));
+        text.unwrap_or_else(|| tr().outgoing_unseen(&time::relative(at)))
+    });
+    let rest = move || c.plugins.with(|s| s.outgoing.len().saturating_sub(1));
+    let off = move || busy.get() || !ready.get();
+    // All of it was in sight: what is below the first screen of it is not sent unseen.
+    let seen = RwSignal::new(false);
+    let text = NodeRef::<leptos::html::Div>::new();
+    let look = move || {
+        if let Some(el) = text.get_untracked() {
+            let end = el.scroll_top() + el.client_height() >= el.scroll_height() - 4;
+            if end {
+                seen.set(true);
+            }
+        }
+    };
+    Effect::new(move |_| {
+        if text.get().is_some() {
+            request_animation_frame(look);
+        }
+    });
+    // In a larger window all of it may be in sight.
+    scoped_window_listener(ev::resize, move |_| look());
+    view! {
+        <Modal class="outgoing-modal" backdrop_class="ring-backdrop" alert=tr().outgoing_title>
+            <header><h2>{tr().outgoing_title}</h2></header>
+            <p class="outgoing-from">{tr().outgoing_from(&message.client, &message.plugin)}</p>
+            <div class="outgoing-place">{bridge::cleaned(&place, false, 80)}</div>
+            {parent.map(|text| view! {
+                <div class="outgoing-thread">{tr().outgoing_thread}<blockquote class="quote">{text}</blockquote></div>
+            })}
+            <div class="outgoing-text" node_ref=text tabindex="0" role="group" aria-label=tr().outgoing_text on:scroll=move |_| look()>
+                {message.text.clone()}
+            </div>
+            {move || (!seen.get()).then(|| view! { <p class="muted">{tr().outgoing_scroll}</p> })}
+            <p class="muted">{tr().outgoing_hint}</p>
+            {move || (rest() > 0).then(|| view! { <p class="muted">{tr().outgoing_more(rest())}</p> })}
+            <div class="modal-actions" on:keydown=|e: ev::KeyboardEvent| if e.key() == "Enter" { e.prevent_default() }>
+                <button class="btn" disabled=off on:click=move |_| drop(OutgoingAnswer::Drop)>{tr().outgoing_drop}</button>
+                <button class="btn" disabled=off on:click=move |_| take(OutgoingAnswer::Take)>{tr().outgoing_take}</button>
+                <button class="btn primary" disabled=move || off() || !seen.get() on:click=move |_| send(OutgoingAnswer::Send)>{tr().outgoing_send}</button>
+            </div>
+        </Modal>
+    }
+}
+
+/// The start of the message the thread is under, when the page has it.
+fn parent_of(s: &Snapshot, m: &Outgoing) -> Option<String> {
+    let parent = s
+        .messages
+        .iter()
+        .find(|p| p.chat_id == m.chat_id && Some(p.ts) == m.thread && p.thread_parent.is_none())?;
+    let text = bridge::cleaned(&parent.text, false, PARENT_SHOWN);
+    (!text.trim().is_empty()).then_some(text)
+}

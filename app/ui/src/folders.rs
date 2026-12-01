@@ -35,6 +35,11 @@ pub fn is_folder(section_id: &str) -> bool {
     section_id.starts_with(PREFIX)
 }
 
+/// The Telemost folder of section `id`.
+pub fn telemost_id(id: &str) -> &str {
+    id.strip_prefix(PREFIX).unwrap_or(id)
+}
+
 /// The section of a Telemost folder.
 pub fn from_telemost(f: &ChatFolder) -> Folder {
     let (emoji, name) = split_chat_icon(&f.name);
@@ -50,7 +55,7 @@ pub fn from_telemost(f: &ChatFolder) -> Folder {
 pub fn to_telemost(f: &Folder, org: &str) -> ChatFolder {
     let name = f.name.trim();
     ChatFolder {
-        id: f.id.strip_prefix(PREFIX).unwrap_or(&f.id).to_owned(),
+        id: telemost_id(&f.id).to_owned(),
         org: org.to_owned(),
         name: match &f.emoji {
             Some(e) => format!("{e}|{name}"),

@@ -119,6 +119,7 @@ mod tests {
         let chat = ChatView {
             id: "c".into(),
             title: "#dev".into(),
+            ..ChatView::default()
         };
         let effects = Hello::command("hello", " Anna ", &chat).unwrap();
         assert_eq!(
@@ -154,6 +155,7 @@ mod tests {
         let chat = ChatView {
             id: "c".into(),
             title: "#dev".into(),
+            ..ChatView::default()
         };
         assert_eq!(
             Hello::message_action("count-words", &chat, &message).unwrap(),

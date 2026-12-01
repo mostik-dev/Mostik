@@ -12,7 +12,9 @@
 //! (the user inserts it), a short notice, a link opened once the user agrees. One with
 //! [`Permission::Tools`] also answers the tools it declares ([`ToolDecl`]) when an AI agent the
 //! user connected and let in calls them over MCP ([`PluginCall::Tool`]): Mostik speaks MCP, the
-//! plugin only gets the checked arguments and answers with a text. While it runs it
+//! plugin only gets the checked arguments and answers with a text, or, of a tool that may write
+//! ([`Writes`]), with a message for a chat ([`PluginReply::Message`]): Mostik sends it, or offers it
+//! as a draft, by what the user allowed there. While it runs it
 //! may ask the host for its storage and for the history of the chats the user granted it
 //! ([`HostCall`]). Every ability needs a [`Permission`] the manifest declares and the user
 //! approves when installing the plugin. A plugin may also have switches of its own
@@ -38,7 +40,7 @@ pub use text::{
     MAX_EMOJI_JOINERS, NAME_SIGNS, cleaned, combining, draft_problem, first_hidden, hidden, mixed_script_word,
     mixed_scripts, name_problem, names_alike, one_script, reads_as_latin, reserved_name, text_problem,
 };
-pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, tool_name_ok};
+pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes, tool_name_ok};
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
 /// a newer Mostik or a rebuild.
@@ -50,7 +52,10 @@ pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, 
 ///
 /// 2: tools and prompts for AI agents, threads, search and the messages after a time; a plugin's
 /// own picture.
-pub const API_VERSION: u32 = 2;
+///
+/// 3: messages a tool writes, the rights of a chat, the people in it, waiting for new messages, longer
+/// arguments.
+pub const API_VERSION: u32 = 3;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
 /// [`API_VERSION`] loads. Raised only when a change leaves older plugins unable to work.
@@ -118,7 +123,7 @@ pub mod limits {
     pub const MAX_FOUND: u16 = 20;
     pub const MAX_QUERY: usize = 200;
     /// How many tools, prompts and parameters of each a plugin may declare.
-    pub const MAX_TOOLS: usize = 12;
+    pub const MAX_TOOLS: usize = 16;
     pub const MAX_PROMPTS: usize = 4;
     pub const MAX_PARAMS: usize = 10;
     /// The most values a parameter may choose from.
@@ -131,6 +136,17 @@ pub mod limits {
     /// The longest argument of a call, and the most items of a list, in characters.
     pub const MAX_ARGUMENT: usize = 500;
     pub const MAX_ARGUMENT_ITEMS: usize = 12;
+    /// The longest argument of kind [`ParamKind::LongText`](crate::ParamKind::LongText), and message
+    /// a tool writes, in characters.
+    pub const MAX_OUTGOING: usize = 3500;
+    /// How long a tool may wait for new messages, in seconds, and the most it gets at once (see
+    /// [`Await`](crate::Await)).
+    pub const MAX_AWAIT: u16 = 45;
+    pub const MAX_HEARD: usize = 20;
+    /// The most words a wait may look for.
+    pub const MAX_AWAIT_WORDS: usize = 60;
+    /// The most people of a chat one [`HostCall::Members`](crate::HostCall::Members) returns.
+    pub const MAX_MEMBERS: usize = 200;
     /// The largest picture of a plugin (the PNG file), and its sides.
     pub const MAX_ICON_BYTES: usize = 16 * 1024;
     pub const MIN_ICON_SIDE: u32 = 32;
@@ -220,10 +236,14 @@ pub enum Permission {
     /// Answering the tools it declares when an AI agent the user let in calls them over MCP:
     /// what it answers, texts of the chats it may read included, goes to the agent.
     Tools,
+    /// Writing messages in the user's name, by its tools that say so ([`Writes::Message`]), and only
+    /// in chats the user lets it write in: each one once the user agrees, unless they let it write
+    /// there without asking. The user's own words ([the mark](PluginReply::Message)) come first in each.
+    SendMessages,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 8] = [
+    pub const ALL: [Permission; 9] = [
         Permission::Commands,
         Permission::MessageActions,
         Permission::Drafts,
@@ -232,6 +252,7 @@ impl Permission {
         Permission::ReadChats,
         Permission::OpenLinks,
         Permission::Tools,
+        Permission::SendMessages,
     ];
 }
 
@@ -398,6 +419,14 @@ impl Manifest {
             }
             names.push(&t.name);
             text_ok("tool title", &t.title, MAX_NAME, false)?;
+            let (needs, what) = match t.writes {
+                Some(Writes::Message) => (Some(Permission::SendMessages), "send_messages"),
+                Some(Writes::Draft) => (Some(Permission::Drafts), "drafts"),
+                None => (None, ""),
+            };
+            if needs.is_some_and(|p| !self.has(p)) {
+                return Err(format!("the tool {:?} needs the {what} permission", t.name));
+            }
             agent_text("tool description", &t.description, MAX_TOOL_DESCRIPTION)?;
             if t.params.len() > MAX_PARAMS {
                 return Err(format!("the tool {:?} has too many parameters", t.name));
@@ -591,10 +620,79 @@ pub enum PluginCall {
         #[serde(default)]
         lang: Lang,
     },
+    /// What came of a wait the tool asked for ([`PluginReply::Await`]): answered with
+    /// [`PluginReply::Tool`]. The arguments are those of the call.
+    Heard {
+        name: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        heard: Heard,
+        now: Clock,
+        #[serde(default)]
+        lang: Lang,
+    },
 }
 
-/// The chat a call comes from, or one the plugin may read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a tool waits for: new messages of chats it may read. Nothing is asked of Telemost: these are the
+/// messages Mostik gets as they are written, while it runs and is connected.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Await {
+    /// By the plugin's IDs for them; all it may read for none.
+    #[serde(default)]
+    pub chats: Vec<String>,
+    /// Only the replies in the thread under this message (then `chats` has its chat alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u64>,
+    /// [`Heard::cursor`] of the wait before: the messages since then. Those from now on for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// How long, at most [`limits::MAX_AWAIT`].
+    #[serde(default)]
+    pub seconds: u16,
+    /// Only messages to the user: see [`HeardView::to_me`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub to_me: bool,
+    /// Only of authors whose name has this, and with any of these in the text, case set aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub any_of: Vec<String>,
+}
+
+/// What came of a wait.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Heard {
+    /// Oldest first; none when nothing came in time. The user's own, and so those of agents that write
+    /// in their name, are not among them.
+    pub messages: Vec<HeardView>,
+    /// Where to go on from.
+    pub cursor: String,
+    /// There are more already.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
+    /// Some may be missing, and why: `reconnected` (Mostik was not connected for a while), `expired` (there
+    /// were too many to keep), `restarted` (the cursor is of another run of Mostik or another session),
+    /// `budget` (the user's limit of messages for a chat is spent).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<String>,
+}
+
+/// A message heard.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeardView {
+    pub message: MessageView,
+    /// It is to the user: mentions them, quotes a message of theirs, is in a direct chat, or in a thread
+    /// they follow.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub to_me: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub direct: bool,
+}
+
+/// The chat a call comes from, or one the plugin may read or write in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatView {
     /// The chat's ID for this plugin: stable while the plugin is installed and its data kept, the
@@ -602,6 +700,18 @@ pub struct ChatView {
     /// people). [`HostCall::ReadHistory`] takes it.
     pub id: String,
     pub title: String,
+    // The rest comes with the chats of [`HostCall::Chats`].
+    /// The user lets the plugin read it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read: bool,
+    /// The user lets the plugin write in it, and whether without asking each time.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub write: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unasked: bool,
+    /// It is the user's chat with one person, or their notes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub direct: bool,
 }
 
 /// A message as a plugin sees it: its text and file names cleaned of hidden characters, a link
@@ -641,6 +751,12 @@ pub struct MessageView {
     /// empty one otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwarded: Vec<QuoteView>,
+    /// The user wrote it, or an agent in their name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mine: bool,
+    /// It mentions the user, by name or as everyone in the chat.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mentions_me: bool,
     /// What it is when not a text: `voice`, `sticker`, `call`, `system` (a note about the chat),
     /// `other`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -671,6 +787,19 @@ pub struct QuoteView {
     pub text: String,
 }
 
+/// Someone in a chat: a name is their own to set, and two people may have the same one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberView {
+    pub name: String,
+    /// An admin or owner of the chat.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub admin: bool,
+    /// The user.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub me: bool,
+}
+
 /// A plugin's answer to a [`PluginCall`].
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,6 +817,23 @@ pub enum PluginReply {
     /// for the plugin and a message's time, Mostik puts the message's address.
     Tool {
         text: String,
+    },
+    /// The answer to [`PluginCall::Tool`] of a tool that writes ([`ToolDecl::writes`]): one message for
+    /// chat `chat` (by its ID for the plugin), in the thread under message `thread` when given, at most
+    /// [`limits::MAX_OUTGOING`] characters. The plugin does not see what becomes of it: Mostik checks the
+    /// text as a draft's and the user's right for that chat, puts the words the user set before it
+    /// (not before a draft), asks the user where they want that, and tells the agent itself.
+    Message {
+        chat: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<u64>,
+        text: String,
+    },
+    /// The answer to [`PluginCall::Tool`] of a tool that waits for new messages: Mostik waits, without the
+    /// plugin, and calls it again with what came ([`PluginCall::Heard`]). Needs
+    /// [`Permission::ReadChats`]; a call that waits writes nothing to the storage.
+    Await {
+        wait: Await,
     },
     /// The call failed: the user (of a tool, the agent) sees the message.
     Error {
@@ -719,8 +865,11 @@ pub enum HostCall {
     StorageSet { key: String, value: Option<String> },
     /// The keys of its storage ([`Permission::Storage`]).
     StorageKeys,
-    /// The chats the user granted it now ([`Permission::ReadChats`]).
+    /// The chats the user granted it now, to read or to write in ([`Permission::ReadChats`] or
+    /// [`Permission::SendMessages`]).
     Chats,
+    /// The names of the people in a chat it may read ([`Permission::ReadChats`]).
+    Members { chat: String },
     /// Up to `limit` messages of a chat the user granted it, newest first, older than `before`
     /// when given; with `after` instead, the first ones after that time ([`Permission::ReadChats`]).
     /// Replies of threads are not among them.
@@ -784,6 +933,13 @@ pub enum HostReply {
     Chats {
         chats: Vec<ChatView>,
     },
+    /// The people in a chat by their names, and whether there are more than
+    /// [`limits::MAX_MEMBERS`].
+    Members {
+        members: Vec<MemberView>,
+        #[serde(default)]
+        more: bool,
+    },
     Settings {
         values: BTreeMap<String, bool>,
     },
@@ -841,6 +997,7 @@ mod tests {
                     values: vec!["new".into(), "old".into()],
                 },
             }],
+            writes: None,
             when: Some("greet".into()),
         });
         m.prompts.push(PromptDecl {
@@ -868,6 +1025,11 @@ mod tests {
                 m.tools.clear();
             },
             |m| m.tools.push(m.tools[0].clone()),
+            |m| m.tools[0].writes = Some(Writes::Message),
+            |m| {
+                m.tools[0].writes = Some(Writes::Draft);
+                m.permissions.retain(|p| *p != Permission::Drafts);
+            },
             |m| m.tools[0].name = "find-it".into(),
             |m| m.tools[0].title = "Two\nlines".into(),
             |m| m.tools[0].description = String::new(),
@@ -909,6 +1071,24 @@ mod tests {
             })
             .unwrap(),
             json!({"call": "tool", "name": "find_it", "arguments": {}, "now": {"ts": 5, "utcOffsetMin": 180}, "lang": "ru"})
+        );
+        assert_eq!(
+            serde_json::to_value(PluginReply::Message {
+                chat: "c".into(),
+                thread: None,
+                text: "t".into()
+            })
+            .unwrap(),
+            json!({"reply": "message", "chat": "c", "text": "t"})
+        );
+        let writing = ToolDecl {
+            writes: Some(Writes::Message),
+            ..with_tools().tools.remove(0)
+        };
+        assert_eq!(serde_json::to_value(&writing).unwrap()["writes"], json!("message"));
+        assert_eq!(
+            serde_json::to_value(HostCall::Members { chat: "c".into() }).unwrap(),
+            json!({"call": "members", "chat": "c"})
         );
         assert_eq!(
             serde_json::to_value(PluginReply::Tool { text: "t".into() }).unwrap(),
@@ -1116,7 +1296,8 @@ mod tests {
                 args: "Anna".into(),
                 chat: ChatView {
                     id: "c".into(),
-                    title: "#dev".into()
+                    title: "#dev".into(),
+                    ..ChatView::default()
                 },
                 lang: Lang::Ru,
             })

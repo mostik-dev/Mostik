@@ -110,6 +110,8 @@ async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live)
         }
         *slot = Some(live.clone());
     }
+    super::plugins::note_connected(app);
+    super::chats::learn_folders(app, generation, &live);
     // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
     // expired session keeps them for the same account signing in again). Apart from connecting:
     // the password store this may need can take its time (an unlock prompt), and no plugin runs
@@ -652,6 +654,13 @@ async fn connect_inner(
     match web.buckets().await {
         Ok(b) => {
             convert::apply_buckets(&mut snapshot, &b);
+            // An answer without them says nothing of them.
+            if convert::has_folders(&b)
+                && let Ok(mut sh) = shared.lock()
+                && sh.folders.is_none()
+            {
+                sh.folders = Some(snapshot.folders.clone());
+            }
             probe["buckets"] = json!(b.get("status"));
         }
         Err(e) => probe["buckets"] = err_json(e),

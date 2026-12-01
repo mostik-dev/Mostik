@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
-use mostik_ipc::plugins::{RequestsInfo, RequestsLimit};
+use mostik_ipc::plugins::{RequestsInfo, RequestsLimit, SENDS_PER_DAY, SENDS_PER_HOUR};
 use serde::{Deserialize, Serialize};
 
 use super::{lock, missing, read_bounded, write_whole};
@@ -31,6 +31,9 @@ const CLOSED_FOR_FAILURES: Duration = Duration::from_secs(60);
 /// The longest a file is believed the gate is closed for: as long as a server's word is.
 const MOST_KEPT: Duration = Duration::from_secs(6 * 3600);
 
+/// How many messages plugins may send a minute.
+const SENDS_PER_MINUTE: usize = 5;
+
 const HOUR_MS: u64 = 3600 * 1000;
 const DAY_MS: u64 = 24 * HOUR_MS;
 
@@ -44,6 +47,9 @@ struct Kept {
     in_hour: u32,
     day: u64,
     in_day: u32,
+    /// Of the requests, messages sent.
+    sent_hour: u32,
+    sent_day: u32,
     closed_until_ms: u64,
     many: u32,
     many_ms: u64,
@@ -57,10 +63,10 @@ impl Kept {
     fn roll(&mut self, wall_ms: u64) {
         let (hour, day) = (wall_ms / HOUR_MS, wall_ms / DAY_MS);
         if hour > self.hour {
-            self.in_hour = 0;
+            (self.in_hour, self.sent_hour) = (0, 0);
         }
         if day > self.day {
-            self.in_day = 0;
+            (self.in_day, self.sent_day) = (0, 0);
         }
         self.hour = hour;
         self.day = day;
@@ -75,6 +81,8 @@ impl Kept {
             in_hour: limit.per_hour(),
             day: wall_ms / DAY_MS,
             in_day: limit.per_hour(),
+            sent_hour: SENDS_PER_HOUR,
+            sent_day: SENDS_PER_HOUR,
             limit,
             ..Self::default()
         }
@@ -97,8 +105,9 @@ struct State {
     /// The counts were read from disk.
     read: bool,
     kept: Kept,
-    /// The requests of the last minute.
+    /// The requests of the last minute, and the messages among them.
     minute: VecDeque<Instant>,
+    sent: VecDeque<Instant>,
     /// Not before then.
     next: Option<Instant>,
     /// Closed until then.
@@ -135,7 +144,7 @@ impl State {
 
     /// Takes one request from the budgets: how long to wait before making it, or how long it is
     /// until one may be made. `patience` is the longest wait taken.
-    fn take(&mut self, now: Instant, wall_ms: u64, patience: Duration) -> Result<Duration, Duration> {
+    fn take(&mut self, now: Instant, wall_ms: u64, patience: Duration, message: bool) -> Result<Duration, Duration> {
         if let Some(left) = self.closed_for(now) {
             return Err(left);
         }
@@ -161,6 +170,9 @@ impl State {
         {
             return Err((*first + Duration::from_secs(60)).saturating_duration_since(now));
         }
+        if message {
+            self.room_to_send(now, wall_ms)?;
+        }
         let wait = self
             .next
             .and_then(|t| t.checked_duration_since(now))
@@ -172,7 +184,34 @@ impl State {
         self.next = Some(now + wait + GAP);
         self.kept.in_hour += 1;
         self.kept.in_day += 1;
+        if message {
+            self.sent.push_back(now + wait);
+            self.kept.sent_hour += 1;
+            self.kept.sent_day += 1;
+        }
         Ok(wait)
+    }
+
+    /// Whether one more message may be sent, or how long it is until one may.
+    fn room_to_send(&mut self, now: Instant, wall_ms: u64) -> Result<(), Duration> {
+        if self.kept.sent_day >= SENDS_PER_DAY {
+            return Err(Duration::from_millis(DAY_MS - wall_ms % DAY_MS));
+        }
+        if self.kept.sent_hour >= SENDS_PER_HOUR {
+            return Err(Duration::from_millis(HOUR_MS - wall_ms % HOUR_MS));
+        }
+        let minute = Duration::from_secs(60);
+        while self
+            .sent
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= minute)
+        {
+            self.sent.pop_front();
+        }
+        match self.sent.front() {
+            Some(first) if self.sent.len() >= SENDS_PER_MINUTE => Err((*first + minute).saturating_duration_since(now)),
+            _ => Ok(()),
+        }
     }
 
     /// Whether the gate closed.
@@ -252,6 +291,30 @@ impl Gate {
         goes_on: impl Fn() -> bool,
         request: impl Future<Output = (Ended, T)>,
     ) -> Result<T, Refused> {
+        self.pass_as(dir, patience, throttled, goes_on, request, false).await
+    }
+
+    /// [`Self::pass`] for a request that sends a message: there are fewer of those.
+    pub(super) async fn pass_message<T>(
+        &self,
+        dir: &Path,
+        patience: Duration,
+        throttled: impl Fn() -> Option<Duration>,
+        goes_on: impl Fn() -> bool,
+        request: impl Future<Output = (Ended, T)>,
+    ) -> Result<T, Refused> {
+        self.pass_as(dir, patience, throttled, goes_on, request, true).await
+    }
+
+    async fn pass_as<T>(
+        &self,
+        dir: &Path,
+        patience: Duration,
+        throttled: impl Fn() -> Option<Duration>,
+        goes_on: impl Fn() -> bool,
+        request: impl Future<Output = (Ended, T)>,
+        message: bool,
+    ) -> Result<T, Refused> {
         let asked = Instant::now();
         let over = async {
             while goes_on() {
@@ -271,7 +334,7 @@ impl Gate {
             state.ready(dir, now, wall_ms);
             let closed = throttled().map(|left| state.close(now, wall_ms, left)).is_some();
             let left = patience.saturating_sub(asked.elapsed());
-            let taken = state.take(now, wall_ms, left);
+            let taken = state.take(now, wall_ms, left, message);
             // The close too: a restart gives nothing back.
             if taken.is_ok() || closed {
                 write(dir, &state.kept);
@@ -325,6 +388,8 @@ impl Gate {
             limit: state.kept.limit,
             hour: state.kept.in_hour,
             day: state.kept.in_day,
+            sent_hour: state.kept.sent_hour,
+            sent_day: state.kept.sent_day,
             closed_until_ms: closed.filter(|d| !d.is_zero()).map(|d| now_ms + d.as_millis() as u64),
         }
     }
@@ -388,20 +453,20 @@ mod tests {
         let start = Instant::now();
         let mut state = State::default();
         let (now, wall) = at(start, 0);
-        assert_eq!(state.take(now, wall, LONG), Ok(Duration::ZERO));
-        assert_eq!(state.take(now, wall, LONG), Ok(GAP));
+        assert_eq!(state.take(now, wall, LONG, false), Ok(Duration::ZERO));
+        assert_eq!(state.take(now, wall, LONG, false), Ok(GAP));
         // No longer than one is ready to wait, and what is refused takes nothing.
         let before = state.kept;
-        assert_eq!(state.take(now, wall, GAP), Err(GAP * 2));
+        assert_eq!(state.take(now, wall, GAP, false), Err(GAP * 2));
         assert_eq!(state.kept, before);
         for i in 2..NORMAL.per_minute() {
             let (now, wall) = at(start, i as u64);
-            assert!(state.take(now, wall, LONG).is_ok(), "{i}");
+            assert!(state.take(now, wall, LONG, false).is_ok(), "{i}");
         }
         let (now, wall) = at(start, 30);
-        assert_eq!(state.take(now, wall, LONG), Err(Duration::from_secs(30)));
+        assert_eq!(state.take(now, wall, LONG, false), Err(Duration::from_secs(30)));
         let (now, wall) = at(start, 60);
-        assert!(state.take(now, wall, LONG).is_ok());
+        assert!(state.take(now, wall, LONG, false).is_ok());
     }
 
     #[test]
@@ -414,16 +479,16 @@ mod tests {
             // One request in 10 s: an hour lets only its budget through.
             for s in (0..3600).step_by(10) {
                 let (now, wall) = at(start, s);
-                made += u32::from(state.take(now, wall, LONG).is_ok());
+                made += u32::from(state.take(now, wall, LONG, false).is_ok());
             }
             // The start is inside an hour: two parts of hours at most.
             assert!((limit.per_hour()..=2 * limit.per_hour()).contains(&made), "{made}");
             state.kept.in_day = limit.per_day();
             let (now, wall) = at(start, 7200);
-            let left = state.take(now, wall, LONG).unwrap_err();
+            let left = state.take(now, wall, LONG, false).unwrap_err();
             assert!(left <= Duration::from_secs(24 * 3600) && left > LONG, "{left:?}");
             let (now, wall) = at(start, 7200 + 24 * 3600);
-            assert!(state.take(now, wall, LONG).is_ok());
+            assert!(state.take(now, wall, LONG, false).is_ok());
         }
     }
 
@@ -450,22 +515,22 @@ mod tests {
         let (now, wall) = at(start, 0);
         let mut state = State::default();
         assert!(state.ended(now, wall, Ended::TooMany(None)));
-        assert_eq!(state.take(now, wall, LONG), Err(CLOSED_FOR_MANY));
+        assert_eq!(state.take(now, wall, LONG, false), Err(CLOSED_FOR_MANY));
         // Longer each time, also with an answer of another kind between, and as long as Telemost says.
         state.ended(now, wall, Ended::Answered);
         state.ended(now, wall, Ended::TooMany(None));
-        assert_eq!(state.take(now, wall, LONG), Err(CLOSED_FOR_MANY * 2));
+        assert_eq!(state.take(now, wall, LONG, false), Err(CLOSED_FOR_MANY * 2));
         state.ended(now, wall, Ended::TooMany(Some(LONG * 2)));
-        assert_eq!(state.take(now, wall, LONG), Err(LONG * 2));
+        assert_eq!(state.take(now, wall, LONG, false), Err(LONG * 2));
         for _ in 0..20 {
             state.ended(now, wall, Ended::TooMany(None));
         }
         let (later, wall) = at(start, 7200);
-        assert!(state.take(later, wall, LONG).is_ok());
+        assert!(state.take(later, wall, LONG, false).is_ok());
         // Long after, it starts over.
         let (late, wall) = at(start, 7200 + MANY_TIME.as_secs());
         state.ended(late, wall, Ended::TooMany(None));
-        assert_eq!(state.take(late, wall, LONG), Err(CLOSED_FOR_MANY));
+        assert_eq!(state.take(late, wall, LONG, false), Err(CLOSED_FOR_MANY));
     }
 
     #[test]
@@ -476,12 +541,12 @@ mod tests {
         for _ in 1..FAILURES_IN_ROW {
             assert!(!state.ended(now, wall, Ended::Failed));
         }
-        assert!(state.take(now, wall, LONG).is_ok());
+        assert!(state.take(now, wall, LONG, false).is_ok());
         state.ended(now, wall, Ended::Answered);
         for _ in 0..FAILURES_IN_ROW {
             state.ended(now, wall, Ended::Failed);
         }
-        assert_eq!(state.take(now, wall, LONG), Err(CLOSED_FOR_FAILURES));
+        assert_eq!(state.take(now, wall, LONG, false), Err(CLOSED_FOR_FAILURES));
     }
 
     #[tokio::test]

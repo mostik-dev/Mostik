@@ -110,6 +110,8 @@ struct Shared {
     orgs: Vec<u64>,
     /// The organizations of the group chats, as far as known.
     chat_orgs: BTreeMap<String, Vec<u64>>,
+    /// The user's sidebar sections (Telemost folders), once they are known.
+    folders: Option<Vec<mostik_core::ChatFolder>>,
     /// Messages that came while the connection before this one was down (see
     /// [`notify::missed`]): they notify once this connection is in place.
     missed: Vec<(Message, mostik_core::event::Alert)>,

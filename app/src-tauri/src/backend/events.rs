@@ -86,6 +86,16 @@ pub(super) fn handle_incoming(
             if let LiveEvent::ChatRemoved { chat_id } = &ev {
                 super::plugins::forget_chat(app, &chat_id.0);
             }
+            if let LiveEvent::Upsert { message, author, .. } = &ev {
+                super::plugins::note_message(app, shared, generation, message, author.as_ref());
+            } else if let LiveEvent::Deleted {
+                chat_id,
+                ts,
+                thread_parent,
+            } = &ev
+            {
+                super::plugins::note_deleted(app, &chat_id.0, *ts, *thread_parent);
+            }
             // A call rings with a dialog in the main window and a ringtone instead of a notification.
             if let LiveEvent::Upsert { message, author, .. } = &ev {
                 match (&message.call, &ringing) {
@@ -240,6 +250,11 @@ fn sync_shared(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) 
             sh.paused = *pause;
             true
         }
+        LiveEvent::Folders { folders } => {
+            let before = sh.folders.replace(folders.clone());
+            super::plugins::note_folders(app, before.as_deref(), folders);
+            true
+        }
         _ => true,
     }
 }
@@ -343,6 +358,8 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
         }
         held
     };
+    // It may be in a section a plugin has access to.
+    super::plugins::note_chat(&app);
     for ev in held {
         if let LiveEvent::Upsert {
             message,

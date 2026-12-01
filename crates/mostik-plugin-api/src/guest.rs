@@ -24,7 +24,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use crate::{
-    ChatView, Clock, Effect, HostCall, HostReply, Lang, Manifest, MessageView, PluginCall, PluginReply, ToolArgs,
+    Await, ChatView, Clock, Effect, Heard, HostCall, HostReply, Lang, Manifest, MemberView, MessageView, PluginCall,
+    PluginReply, ToolArgs,
 };
 
 /// What a plugin implements. The defaults answer that the plugin has no such command, action or
@@ -50,6 +51,31 @@ pub trait Plugin {
         let _ = (args, now);
         Err(format!("no tool {name}"))
     }
+
+    /// The same for a plugin with tools that write (see [`ToolDecl::writes`](crate::ToolDecl::writes)).
+    fn act(name: &str, args: &ToolArgs, now: Clock) -> Result<Answer, String> {
+        Self::tool(name, args, now).map(Answer::Text)
+    }
+
+    /// What came of a wait the tool answered with ([`Answer::Await`]): the text the agent gets.
+    fn heard(name: &str, args: &ToolArgs, heard: &Heard, now: Clock) -> Result<String, String> {
+        let _ = (args, heard, now);
+        Err(format!("no tool {name}"))
+    }
+}
+
+/// What a tool answers with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Text(String),
+    /// See [`PluginReply::Message`].
+    Message {
+        chat: String,
+        thread: Option<u64>,
+        text: String,
+    },
+    /// See [`PluginReply::Await`].
+    Await(Await),
 }
 
 thread_local! {
@@ -84,7 +110,8 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         PluginCall::Manifest { lang }
         | PluginCall::Command { lang, .. }
         | PluginCall::MessageAction { lang, .. }
-        | PluginCall::Tool { lang, .. } => *lang,
+        | PluginCall::Tool { lang, .. }
+        | PluginCall::Heard { lang, .. } => *lang,
     });
     let result = match call {
         PluginCall::Manifest { .. } => {
@@ -99,7 +126,21 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         PluginCall::Tool {
             name, arguments, now, ..
         } => {
-            return match P::tool(&name, &ToolArgs(arguments), now) {
+            return match P::act(&name, &ToolArgs(arguments), now) {
+                Ok(Answer::Text(text)) => PluginReply::Tool { text },
+                Ok(Answer::Message { chat, thread, text }) => PluginReply::Message { chat, thread, text },
+                Ok(Answer::Await(wait)) => PluginReply::Await { wait },
+                Err(message) => PluginReply::Error { message },
+            };
+        }
+        PluginCall::Heard {
+            name,
+            arguments,
+            heard,
+            now,
+            ..
+        } => {
+            return match P::heard(&name, &ToolArgs(arguments), &heard, now) {
                 Ok(text) => PluginReply::Tool { text },
                 Err(message) => PluginReply::Error { message },
             };
@@ -145,7 +186,16 @@ pub fn storage_set(key: &str, value: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// The chats the user granted the plugin now, with their IDs for [`read_history`].
+/// The people in a granted chat, and whether there are more.
+pub fn members(chat: &str) -> Result<(Vec<MemberView>, bool), String> {
+    match call(&HostCall::Members { chat: chat.into() }) {
+        HostReply::Members { members, more } => Ok((members, more)),
+        other => Err(reason(other)),
+    }
+}
+
+/// The chats the user granted the plugin now, with their IDs for [`read_history`] and what it may do
+/// in each.
 pub fn chats() -> Result<Vec<ChatView>, String> {
     match call(&HostCall::Chats) {
         HostReply::Chats { chats } => Ok(chats),

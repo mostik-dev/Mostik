@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::limits::{MAX_ARGUMENT, MAX_ARGUMENT_ITEMS, MAX_FILLED};
+use crate::limits::{MAX_ARGUMENT, MAX_ARGUMENT_ITEMS, MAX_FILLED, MAX_OUTGOING};
 
 /// A tool an AI agent may call. It answers with a text ([`PluginReply::Tool`](crate::PluginReply)).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,10 +19,25 @@ pub struct ToolDecl {
     pub description: String,
     #[serde(default)]
     pub params: Vec<ParamDecl>,
+    /// What it may answer with instead of a text ([`PluginReply::Message`](crate::PluginReply)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writes: Option<Writes>,
     /// The ID of a switch of [`Manifest::settings`](crate::Manifest::settings): the tool is there
     /// only while it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
+}
+
+/// What becomes of the message a tool answers with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Writes {
+    /// It is sent in the user's name. Needs
+    /// [`Permission::SendMessages`](crate::Permission::SendMessages).
+    Message,
+    /// It is offered above the message field of its chat; nothing is sent. Needs
+    /// [`Permission::Drafts`](crate::Permission::Drafts).
+    Draft,
 }
 
 /// A parameter of a tool.
@@ -42,6 +57,9 @@ pub struct ParamDecl {
 pub enum ParamKind {
     /// A string.
     Text,
+    /// A string of up to [`MAX_OUTGOING`] characters with line breaks, as it is written: one with
+    /// anything hidden in it is refused, not cleaned.
+    LongText,
     /// A list of strings.
     Texts,
     /// A whole number from `min` to `max`.
@@ -153,6 +171,7 @@ impl ParamDecl {
     fn schema(&self) -> Value {
         let mut schema = match &self.kind {
             ParamKind::Text => json!({ "type": "string", "maxLength": MAX_ARGUMENT }),
+            ParamKind::LongText => json!({ "type": "string", "maxLength": MAX_OUTGOING }),
             ParamKind::Texts => json!({
                 "type": "array",
                 "items": { "type": "string", "maxLength": MAX_ARGUMENT },
@@ -200,6 +219,17 @@ impl ParamDecl {
         };
         match &self.kind {
             ParamKind::Text => text(&value).map(Value::String),
+            ParamKind::LongText => {
+                let s = value.as_str().ok_or(format!("{name:?} must be a string"))?;
+                let s = s.replace("\r\n", "\n");
+                if s.chars().count() > MAX_OUTGOING {
+                    return Err(format!("{name:?} is over {MAX_OUTGOING} characters"));
+                }
+                match crate::text_problem(&s, true) {
+                    Some(problem) => Err(format!("{name:?}: {problem}")),
+                    None => Ok(Value::String(s)),
+                }
+            }
             ParamKind::Texts => list(&value).map(|v| json!(v)),
             ParamKind::Integer { min, max } => {
                 // A whole number also when the agent wrote it as `5.0` or `"5"`.
@@ -359,13 +389,26 @@ mod tests {
                         values: vec!["a".into(), "b".into()],
                     },
                 ),
+                param("text", false, ParamKind::LongText),
             ],
+            writes: None,
             when: None,
         }
     }
 
     fn args(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn a_long_text_is_taken_as_it_is_written_or_not_at_all() {
+        let checked = |s: String| tool().checked(args(json!({ "query": "q", "text": s })));
+        let text = "One\r\n  two  spaces\n```\ncode\n```";
+        assert_eq!(checked(text.into()).unwrap()["text"], json!(text.replace('\r', "")));
+        assert!(checked("x".repeat(MAX_OUTGOING)).is_ok());
+        assert!(checked("x".repeat(MAX_OUTGOING + 1)).is_err());
+        assert!(checked("hid\u{200B}den".into()).is_err());
+        assert!(tool().checked(args(json!({ "query": "q", "text": ["a"] }))).is_err());
     }
 
     #[test]

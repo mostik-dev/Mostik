@@ -106,11 +106,40 @@
 .plugin-until { margin-left: 8px; color: var(--text-muted); }
 /* The chats a plugin may read, by parts, and the parts of the picker. */
 .plugin-part { margin-top: 10px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
-.plugin-lines.granted { padding-left: 0; list-style: none; }
-.plugin-lines.granted li { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.plugin-chat { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.granted .plugin-until { flex: none; margin-left: 0; }
+.plugin-part small { font-weight: 400; }
 .plugin-revoke { flex: none; width: 24px; height: 24px; }
+/* The chats and sections a plugin has rights in: a table by the sections of the sidebar. */
+.access-list { margin-top: 8px; font-size: 13px; }
+.access-head, .access-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px 24px; align-items: center; gap: 4px 8px; }
+.access-list.both .access-head, .access-list.both .access-row { grid-template-columns: minmax(0, 1fr) 104px 138px 24px; }
+.access-head { color: var(--text-muted); font-size: 12px; }
+.access-row { min-height: 32px; border-bottom: 1px solid var(--border-soft); }
+.access-row.nested { padding-left: 20px; }
+.access-group { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-weight: 700; color: var(--text-muted); }
+.access-group-own { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.access-group-own .access-row { flex: 1; min-width: 0; }
+.access-row.section .access-title { font-weight: 700; }
+.access-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; overflow-wrap: anywhere; }
+.access-name small { flex: 0 0 auto; color: var(--text-muted); }
+.access-title { min-width: 0; }
+.access-icon { display: inline-flex; flex: none; align-self: center; color: var(--text-muted); }
+.access-cell { width: 100%; min-width: 0; height: 26px; padding: 0 4px; border: 1px solid var(--border-soft); border-radius: 6px; background: var(--bg-input); color: var(--text-muted); font: inherit; font-size: 12px; text-overflow: ellipsis; }
+.access-cell.given { color: var(--text); }
+.access-cell.unasked { border-color: var(--accent-orange); }
+.access-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.access-pending span { flex: 1 1 160px; }
+.access-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.access-kinds .btn[aria-pressed="true"] { border-color: var(--accent-blue); color: var(--accent-blue); }
+.access-choice { display: flex; align-items: center; gap: 6px; }
+.access-count { flex: 0 0 100%; color: var(--text-muted); }
+.access-prefix { display: flex; gap: 8px; max-width: 320px; margin-top: 8px; }
+.access-prefix .text-input { margin: 0; }
+.access-sample { color: var(--text); }
+/* A message an agent wrote, for the user to send or not. */
+.outgoing-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+.outgoing-place { margin-top: 8px; font-weight: 700; color: var(--text-strong); overflow-wrap: anywhere; }
+.outgoing-thread { margin-top: 8px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.outgoing-text { flex: 0 1 auto; min-height: 60px; margin-top: 10px; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .plugin-part-chats { padding-left: 26px; }
 .plugin-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 10px; font-size: 13px; }
 .plugin-connect code { flex: 0 0 100%; order: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border-soft); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
@@ -130,6 +159,7 @@
 .tool-params { margin: 4px 0 0; padding-left: 0; list-style: none; }
 .tool-params li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 6px; }
 .tool-params .tool-text { flex: 0 0 100%; min-width: 0; margin-top: 0; }
+.tool-writes { padding: 0 6px; border: 1px solid var(--accent-orange); border-radius: 8px; font-size: 11px; color: var(--accent-orange); }
 .tool-required { font-size: 12px; color: var(--text-muted); }
 .tool-prompt { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 6px; font: inherit; font-size: 12px; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; user-select: text; }
 .plugin-picker { margin-top: 10px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; }
@@ -138,6 +168,7 @@
 .plugin-chats .pref-check span { overflow-wrap: anywhere; }
 .plugin-picker-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; font-size: 13px; }
 .plugin-picker-foot .pref-select { min-width: 0; height: 30px; margin-top: 0; }
+.plugin-picker-foot .pref-check { margin-top: 0; }
 .plugin-log-toggle { display: inline-flex; align-items: center; gap: 6px; color: inherit; font: inherit; }
 .plugin-log-wrap { margin-top: 8px; overflow-x: auto; }
 .plugin-log { width: 100%; border-collapse: collapse; font-size: 12px; }

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use mostik_core::{Media, Message, User};
-use mostik_plugin_api::{MessageView, QuoteView, ReactionView, limits};
+use mostik_plugin_api::{MemberView, MessageView, QuoteView, ReactionView, limits};
 use mostik_yandex::convert;
 use mostik_yandex::web::{WebClient, WebError};
 use mostik_yandex::wire::HistoryRequest;
@@ -512,6 +512,65 @@ async fn through<T>(
     answer
 }
 
+/// The people in group `chat`: one request, whatever it brings.
+pub(super) async fn members(
+    app: &AppHandle,
+    budget: &mut Budget,
+    chat: &str,
+) -> Result<(Vec<MemberView>, bool), String> {
+    if let Some(why) = budget.spent() {
+        return Err(why.to_owned());
+    }
+    let live = live(&app.state::<AppState>()).await?;
+    let request = async {
+        let params = json!({ "chat_id": chat, "limit": limits::MAX_MEMBERS + 1 });
+        let mut web = live.web.clone_light();
+        let v = match tokio::time::timeout(READ_TIMEOUT, web.rpc_unrepeated("get_chat_members", params)).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => return failure(e),
+            Err(_) => return (Ended::Failed, Err("Telemost did not answer in time".to_owned())),
+        };
+        if let Err(e) = rpc_ok(&v) {
+            let code = v.pointer("/data/code").and_then(Value::as_str).unwrap_or_default();
+            return (search_error(code), Err(e));
+        }
+        (Ended::Answered, Ok(convert::members(&v)))
+    };
+    let dir = dir(app)?;
+    let gate = &app.state::<AppState>().plugins.gate;
+    let wait = budget.left().saturating_sub(LEAST_LEFT);
+    let found = gate
+        .pass(
+            &dir,
+            wait,
+            WebClient::throttled,
+            || (budget.goes_on)(Some(chat)),
+            request,
+        )
+        .await
+        .map_err(|refused| refused.to_string())?;
+    budget.requests -= 1;
+    let found = found?;
+    let more = found.len() > limits::MAX_MEMBERS;
+    let names = live.shared.lock().map(|sh| sh.names.clone()).unwrap_or_default();
+    let members = found
+        .into_iter()
+        .take(limits::MAX_MEMBERS)
+        .map(|m| {
+            let name = match m.profile.display_name.trim() {
+                "" => names.get(&m.profile.id.0).map_or("", String::as_str),
+                name => name,
+            };
+            MemberView {
+                name: one_line(name, 128),
+                admin: matches!(m.role.as_str(), "admin" | "owner"),
+                me: m.profile.id == live.me,
+            }
+        })
+        .collect();
+    Ok((members, more))
+}
+
 /// How a request whose token Telemost did not take ended.
 const STALE: &str = "Telemost did not take the request's token: try again";
 
@@ -663,7 +722,7 @@ fn search_error(code: &str) -> Ended {
 
 /// The messages as plugins see them. Only real names: a user without one has their Telemost ID in
 /// its place.
-fn read(live: &Live, messages: &[Message], users: &[User]) -> Vec<Read> {
+pub(super) fn read(live: &Live, messages: &[Message], users: &[User]) -> Vec<Read> {
     let names: BTreeMap<&str, &str> = users
         .iter()
         .filter(|u| u.has_name())
@@ -687,6 +746,11 @@ fn read(live: &Live, messages: &[Message], users: &[User]) -> Vec<Read> {
                 })
                 .collect();
             view.edited = m.edited;
+            view.mine = m.author == live.me;
+            view.mentions_me = live
+                .shared
+                .lock()
+                .is_ok_and(|sh| crate::backend::notify::mentions_me(&sh, m));
             view.important = m.important;
             view.kind = kind(m).map(str::to_owned);
             let inside = |f: &mostik_core::Forwarded| {

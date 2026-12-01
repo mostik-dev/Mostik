@@ -50,6 +50,7 @@ fn command() -> PluginCall {
         chat: ChatView {
             id: "c".into(),
             title: "t".into(),
+            ..ChatView::default()
         },
         lang: mostik_plugin_api::Lang::En,
     }
@@ -627,6 +628,7 @@ fn the_example_plugin_runs() {
         chat: ChatView {
             id: "c".into(),
             title: "#dev".into(),
+            ..ChatView::default()
         },
         lang: mostik_plugin_api::Lang::En,
     };
@@ -679,6 +681,7 @@ fn samples_load_and_answer() {
                     chat: ChatView {
                         id: "c".into(),
                         title: "t".into(),
+                        ..ChatView::default()
                     },
                     lang: mostik_plugin_api::Lang::En,
                 };

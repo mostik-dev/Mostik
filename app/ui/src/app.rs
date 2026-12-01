@@ -15,6 +15,8 @@ mod info_sign;
 mod menus;
 mod message;
 mod org;
+mod outgoing;
+mod plugin_access;
 mod plugin_page;
 mod plugins;
 mod preferences;
@@ -585,6 +587,10 @@ pub fn App() -> impl IntoView {
         {move || c.confirm_leave.get().map(|id| view! { <LeaveDialog id=id/> })}
         {move || c.folder_edit.get().map(|edit| view! { <FolderDialog edit=edit/> })}
         {move || c.adding_emoji.get().then(|| view! { <AddEmojiDialog/> })}
+        {
+            let waits = Memo::new(move |_| outgoing::first(c));
+            move || waits.get().map(|m| view! { <outgoing::OutgoingDialog message=m/> })
+        }
         <Show when=move || c.ring.with(Option::is_some)>
             <crate::ring::RingDialog ring=c.ring/>
         </Show>

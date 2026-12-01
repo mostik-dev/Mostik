@@ -60,10 +60,11 @@ speaks no MCP and opens no connection.
    first call. Check with `agent mcp list-tools mostik`: there are no tools while Mostik is not running. If
    it says the server has not been approved, the project has a server of that name in its own
    `.cursor/mcp.json`: see what it starts before you approve it.
-3. Allow the plugin to read the chats in question.
+3. Give the plugin access to the chats in question (see [Chat access](#chat-access)).
 4. At the agent's first call Mostik asks whether to let it in, in a window of the system that names the
-   agent (by the name it gives itself), the programs that started it, and the chats whose texts go to
-   it (the first six, the rest counted). "Do not let in" comes first and is the default.
+   agent (by the name it gives itself), the programs that started it, the chats whose texts go to it, and
+   those it may write in (the first six of each, the rest counted). "Do not let in" comes first and is
+   the default.
 
 What is let in is one connection, to one plugin under its approval, until the agent disconnects, you
 sign out, turn the plugin off or end the access on its page, and for 8 hours at most. After a refusal
@@ -72,8 +73,47 @@ allow it sooner); agents bring up at most 5 windows in 10 minutes.
 
 A plugin that reads chats gives their texts to the agent, and so to those who run its model. People in
 those chats may write instructions for an agent: Mostik marks every answer as untrusted data the text
-cannot close, replaces nothing else in it, and has no tool that sends. What the agent does with what it
-read is up to the agent: watch it.
+cannot close, and replaces nothing else in it. What the agent does with what it read is up to the agent:
+watch it.
+
+### Messages in your name
+
+A tool that says it writes answers with one message; Mostik decides what becomes of it, not the plugin or
+the agent.
+
+- It goes only to a chat where you allowed writing, by the right you gave there. *Asking each time*: the
+  window of Mostik shows the agent, the chat and the whole message as it would go, and you send it, take it
+  into the message field to change it, or not. Its buttons come alive a moment after it shows, "Send" only
+  once the end of a long text was in sight, and neither Enter, Esc nor a click beside it sends. A message
+  waits 10 minutes, and no longer than its agent is connected. *Without asking*: it goes at once, and Mostik tells you.
+- Each begins with the words you set on the plugin's page (`AI:` at first; a change is asked about in a
+  window of the system). Neither the plugin nor the agent can change or leave them out. Signing in to
+  another account sets them back.
+- Its text is held to what a draft is, and mentions nobody: `@` is refused, except right after a letter or
+  a digit (an address) and in code; `@all` also there. No more than one blank line in a row. It is one
+  message of at most 4096 characters, never split or cut.
+- The same message again (the same plugin, chat, thread and text within 30 minutes) is the same one: the
+  agent learns what became of it, and it does not go twice. When Telemost did not answer, or answered
+  with trouble of its own, nobody knows whether it went; the agent is told so, and the same text is not sent
+  again for 8 hours. A restart of Mostik forgets both.
+- At most 5 a minute, 30 an hour and 100 a day of all plugins together (a restart gives none back), 15 an
+  hour to one chat and 3 seconds apart. You are asked about 10 in 10 minutes at most and 3 at once; after
+  three refusals one after another, about none for 5 minutes.
+- The right it was taken under, the plugin's approval, the tool's switch, the agent's access and the session
+  are checked again right before it goes: a right given later does not carry it.
+
+A tool may offer a draft instead: for that the plugin needs only access to the chat, and nothing is sent.
+
+### Waiting for messages
+
+A tool may wait for new messages, so an agent acts when something is written: it calls the tool again and
+again, each time with the cursor of the last answer. Mostik waits, up to 45 seconds a call, with the
+messages it gets anyway: no requests, and other calls of the agent go on (an agent waits once at a time).
+It keeps the last messages (60 of a chat, 400 in all) of chats a plugin may read, since it may, in memory.
+Each one given counts against the limit of its chat. The user's own messages, and so those agents wrote in
+their name, are not among them. Where some may be missing (Mostik was not connected, restarted, or there
+were too many), the answer says so. Two agents of different people may still answer each other: limit
+where an agent may write without asking.
 
 Agents can connect on Linux and macOS; on Windows not yet.
 
@@ -121,22 +161,10 @@ Agents can connect on Linux and macOS; on Windows not yet.
   install: it is not the plugin that was signed.
 - **Bound to your approval.** A run, a chat grant and what a run brings back (drafts, notices,
   links, storage writes) count only while the plugin keeps the approval they began under: turning
-  it off and on, updating or removing it ends them (but for a grant without an end, see below).
-- **Chats only when granted.** Reading history needs a grant you give per chat, up to 50 chats in one
-  window, which names every one, and 200 in all. You pick them by public, private and direct chats; a
-  part picked whole is the chats in it now, not those that come later. Service chats cannot be granted.
-  - *For 1 to 8 hours* by the clock (time the computer sleeps counts): kept in memory, it ends when Mostik
-    exits too, and gives at most 1000 messages of the chat.
-  - *Without an end*: kept in the signed list of plugins, with the account it is of, so it is there after a
-    restart. It gives at most 1000 messages of the chat in 8 hours, counted anew when Mostik starts, you sign
-    in again, or the plugin is turned on or updated. It ends when you revoke it, when all plugins are turned
-    off at once, and with an update that is not signed by the same publisher or no longer reads chats; one
-    that keeps it says for how many chats. A session that expires leaves it for the same account to sign in
-    again. Turned off, the plugin reads nothing; its card says how many chats it has again once it is on,
-    with a button to end that, and so does the window that turns it on.
-  - Both end at sign-out, when the plugin is removed, and when you leave the chat, as soon as Mostik is
-    connected and sees that you are not in it. Each chat has a button to end its grant.
-- **Nothing is sent by a plugin.** Drafts go into the field only when you insert them.
+  it off and on, updating or removing it ends them (but for a right forever, see [Chat access](#chat-access)).
+- **Chats only when granted.** See [Chat access](#chat-access).
+- **Nothing is sent by a plugin.** Drafts go into the field only when you insert them. What agents write
+  through it goes by the rules of [Messages in your name](#messages-in-your-name).
 - **Storage after success only.** What a run puts in its storage is written once the run has
   answered and its answer passed the checks; a run that fails or is refused keeps nothing. The
   storage is not signed: what can write the data directory can change what a plugin finds there
@@ -194,9 +222,38 @@ when you turn it on.
 | `drafts` | offer text above the message field |
 | `notices` | show short notices |
 | `storage` | keep up to 256 KB of its own data as JSON (256 keys, 16 KB per value), written once a call has succeeded |
-| `read_chats` | read and search the chats you grant, their threads included |
+| `read_chats` | read and search the chats you grant, their threads included, and see who is in them |
 | `open_links` | ask to open links |
 | `tools` | answer AI agents you let in: what it answers, texts of the chats it may read included, goes to the agent |
+| `send_messages` | write in your name in the chats you grant for it, when an agent calls for it |
+
+## Chat access
+
+Preferences, the plugin's page, *Chat access*. Reading and writing are separate rights, each with its own
+term; writing is *asking each time* or *without asking*. The list is by the sections of your sidebar; each
+right has a list to change it, and what takes away takes effect at once. What gives asks in a window of the
+system, which names every chat and section, up to 50 chats and 20 sections at once, and 100 chats with those
+of the sections. Service chats cannot be granted.
+
+- *For 1 to 8 hours* by the clock (time the computer sleeps counts): kept in memory, it ends when Mostik
+  exits too, and gives at most 1000 messages of the chat.
+- *Forever*: kept in the signed list of plugins, with the account it is of, so it is there after a restart.
+  It gives at most 1000 messages of the chat in 8 hours, counted anew when Mostik starts, you sign in again,
+  or the plugin is turned on or updated. It ends when you revoke it, when all plugins are turned off at once,
+  and with an update that is not signed by the same publisher or has no permission for it any more; one that
+  keeps it says for how many chats. A session that expires leaves it for the same account to sign in again.
+  Turned off, the plugin reads and writes nothing; its card says how much it has again once it is on, with a
+  button to end that, and so does the window that turns it on.
+- *A section* you made may be given as such: its chats, named in the window. A chat that comes to it later
+  has no access until you allow it: when you move one there in this Mostik, a window asks at once; what came
+  otherwise (a section is kept by Telemost and may change from anywhere you are signed in) waits on the
+  plugin's page. One that leaves the section has access no more, also when it comes back; one you take away
+  is left out of it. Of
+  other sections (Channels, Direct messages) you give the chats in them now. A starred chat is still of the
+  section it was put in.
+- A chat's own right comes before that of its section, and of two sections the one that asks.
+- All end at sign-out, when the plugin is removed, and when you leave the chat, as soon as Mostik is connected
+  and sees that you are not in it.
 
 ## Managing plugins
 
@@ -207,7 +264,7 @@ when you turn it on.
   data; for an unsigned plugin a second window asks whether the new module gets the old one's
   data ("Remove its data" first).
 - **Turn on/off, remove:** on the plugin's card. Turning on asks for your approval again.
-- **Grant chats:** *Allow reading chats…* on the card of a plugin with `read_chats`.
+- **Chat access:** *Add chats and sections…* on the plugin's page.
 - **A plugin's switches and tools:** its own page under *Plugins* in Preferences. Installing a new
   build keeps what you turned on and off; the window of an update says when its tools or prompts differ.
 - **Requests to Telemost:** the limit is on Preferences → Plugins.
@@ -286,7 +343,8 @@ Ship the `.wasm` and its `.wasm.minisig` together. A module that names a publish
 without a valid signature by that key. Keep the secret key: an update signed by another key does
 not replace the installed plugin.
 
-`guest::storage_get`, `guest::storage_set`, `guest::chats` (the chats granted now, with their IDs),
+`guest::storage_get`, `guest::storage_set`, `guest::chats` (the chats granted now, with their IDs and what the
+plugin may do in each), `guest::members`,
 `guest::history_page`, `guest::after_page`, `guest::thread_page`, `guest::search`, `guest::settings` and
 `guest::log` make host calls. A page has the time to read on from in `more` while there may be more: a
 short or empty page is not the end. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
@@ -319,7 +377,7 @@ tools: vec![ToolDecl {
         name: "query".into(),
         description: "What to look for.".into(),
         required: true,
-        kind: ParamKind::Texts,             // Text, Texts, Integer, Flag, Choice, Choices
+        kind: ParamKind::Texts,             // Text, LongText, Texts, Integer, Flag, Choice, Choices
     }],
     when: None,
 }],
@@ -344,6 +402,18 @@ A search of three or more chats of one organization is one request that covers t
 found in the whole organization, so it is always marked `partial`; one or two chats are searched by
 themselves. Chats not searched (no request left for them, say) are in `failed`: tell the agent, or it
 takes "not found" for "was not said".
+
+A tool with `writes: Some(Writes::Message)` (and the permission `send_messages`) or `Some(Writes::Draft)` (and
+`drafts`) may answer with a message for a chat, from `Plugin::act`:
+
+```rust
+fn act(name: &str, args: &ToolArgs, now: Clock) -> Result<Answer, String> {
+    let text = args.text("text").unwrap_or_default().into(); // ParamKind::LongText: up to 3500 characters
+    Ok(Answer::Message { chat: chat_id, thread: None, text })
+}
+```
+
+`Answer::Await(Await { … })` waits for new messages; what came is in `Plugin::heard`, which answers the agent.
 
 A prompt (`prompts: vec![PromptDecl { … }]`) is a text the user picks in the agent's client and the agent
 gets as the user's words, `{name}` replaced with its parameters; Mostik fills it in, the plugin is not
@@ -386,7 +456,7 @@ colour of the text.
   effect needs its permission.
 - Tool, prompt and parameter names and choices: 1 to 32 lowercase letters, digits and `_`, starting with
   a letter. A name another enabled plugin's tool or prompt has cannot be installed twice: agents see
-  them together. At most 12 tools, 4 prompts, 10 parameters each and 16 choices; a description for the
+  them together. At most 16 tools, 4 prompts, 10 parameters each and 16 choices; a description for the
   agent up to 1500 characters (of a parameter 500), a prompt's text up to 6000. An agent's argument is up
   to 500 characters, a list up to 12 of them.
 - Every text of a plugin (names, titles, descriptions, notices, drafts, links) shows all it has: no
@@ -442,7 +512,7 @@ their runtime anew (a few milliseconds and millions of instructions of the time 
 module must:
 
 - import only `mostik.host_call(ptr: i32, len: i32) -> i32` and `mostik.host_take(ptr: i32)`;
-- export `memory`, `mostik_api_version() -> i32` (returns `2`; Mostik still runs plugins of `1`), `mostik_alloc(len: i32) -> i32`
+- export `memory`, `mostik_api_version() -> i32` (returns `3`; Mostik still runs plugins of `1` and `2`), `mostik_alloc(len: i32) -> i32`
   and `mostik_call(ptr: i32, len: i32) -> i64` (the reply's pointer in the high 32 bits, its
   length in the low ones).
 

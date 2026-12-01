@@ -584,9 +584,39 @@ pub struct Tr {
     pub chats_public: &'static str,
     pub chats_private: &'static str,
     pub chats_direct: &'static str,
-    pub grant_no_end: &'static str,
-    pub grant_lasting: &'static str,
     pub grant_lasting_hint: &'static str,
+    pub chats_all: &'static str,
+    pub access_rest: &'static str,
+    pub access_reads: &'static str,
+    pub access_writes: &'static str,
+    pub access_writes_colon: &'static str,
+    pub access_none: &'static str,
+    pub access_take: &'static str,
+    pub access_ask: &'static str,
+    pub access_send: &'static str,
+    pub access_forever: &'static str,
+    pub access_forever_short: &'static str,
+    pub access_by_section: &'static str,
+    pub access_with_new: &'static str,
+    pub access_leave_out: &'static str,
+    pub access_hint: &'static str,
+    pub access_send_hint: &'static str,
+    pub prefix_title: &'static str,
+    pub prefix_hint: &'static str,
+    pub prefix_label: &'static str,
+    pub prefix_as: &'static str,
+    pub prefix_sample: &'static str,
+    pub prefix_empty: &'static str,
+    pub outgoing_title: &'static str,
+    pub outgoing_thread: &'static str,
+    pub outgoing_text: &'static str,
+    pub outgoing_hint: &'static str,
+    pub outgoing_drop: &'static str,
+    pub outgoing_take: &'static str,
+    pub outgoing_send: &'static str,
+    pub tool_sends: &'static str,
+    pub tool_drafts: &'static str,
+    pub outgoing_scroll: &'static str,
     pub plugin_unsigned: &'static str,
     pub plugins_unknown_commands: &'static str,
     pub plugins_changed_outside: &'static str,
@@ -1173,9 +1203,39 @@ pub static RU: Tr = Tr {
     chats_public: "Публичные чаты",
     chats_private: "Приватные чаты",
     chats_direct: "Личные чаты",
-    grant_no_end: "без срока",
-    grant_lasting: "Без срока",
     grant_lasting_hint: "Доступ останется и после перезапуска, пока вы его не отзовёте.",
+    chats_all: "Все",
+    access_rest: "Остальные",
+    access_reads: "Читать",
+    access_writes: "Писать",
+    access_writes_colon: "Писать:",
+    access_none: "Нет",
+    access_take: "Убрать",
+    access_ask: "С подтверждением",
+    access_send: "Без вопроса",
+    access_forever: "Навсегда",
+    access_forever_short: "навсегда",
+    access_by_section: "Через раздел",
+    access_with_new: "о новых чатах в нём Мостик спросит",
+    access_leave_out: "Не давать",
+    access_hint: "Чтение и отправка разрешаются отдельно. С подтверждением: каждое сообщение агента сначала покажет Мостик. Раздел можно дать целиком: о чатах, которые в нём появятся, Мостик спросит.",
+    access_send_hint: "Без вопроса агент может отправить что угодно, в том числе прочитанное в других чатах. О каждом сообщении Мостик скажет после отправки.",
+    prefix_title: "Сообщения от вашего имени",
+    prefix_hint: "С этих слов начинается каждое сообщение, которое отправит агент. Их ставит Мостик: ни агент, ни плагин не могут их убрать.",
+    prefix_label: "Начало сообщения",
+    prefix_as: "Пример:",
+    prefix_sample: "Сборка прошла, можно проверять.",
+    prefix_empty: "Без начала собеседники не отличат сообщения агента от ваших.",
+    outgoing_title: "Отправить от вашего имени?",
+    outgoing_thread: "В тред под сообщением:",
+    outgoing_text: "Текст сообщения",
+    outgoing_hint: "Текст составили агент и плагин: прочитайте его целиком. Если поправить, текст попадёт в поле ввода, и отправите его вы.",
+    outgoing_drop: "Не отправлять",
+    outgoing_take: "Поправить",
+    outgoing_send: "Отправить",
+    tool_sends: "пишет от вашего имени",
+    tool_drafts: "предлагает черновик",
+    outgoing_scroll: "Прокрутите текст до конца, чтобы отправить.",
     plugin_unsigned: "Не подписан: издатель не проверен",
     plugins_unknown_commands: "Список плагинов не читается, поэтому неизвестно, команда ли это. Чтобы отправить текст с / в начале, начните его с //",
     plugins_changed_outside: "Список установленных плагинов изменён не Мостиком: удалён, очищен или заменён. Плагины выключены, а команды вида /слово не отправляются текстом, пока вы не примете список как есть.",
@@ -1184,9 +1244,9 @@ pub static RU: Tr = Tr {
     plugin_commands: "Команды",
     plugin_actions: "В меню сообщения",
     plugin_chat_access: "Доступ к чатам",
-    plugin_no_grants: "Сейчас плагин не может читать ни один чат.",
-    revoke_access: "Отозвать весь доступ",
-    grant_chats: "Разрешить чтение чатов…",
+    plugin_no_grants: "Сейчас у плагина нет доступа ни к одному чату.",
+    revoke_access: "Закрыть весь доступ",
+    grant_chats: "Добавить чаты и разделы…",
     grant_find_chat: "Найти чат",
     grant_no_chats: "Чаты не найдены",
     grant_for: "Срок:",
@@ -1762,9 +1822,39 @@ pub static EN: Tr = Tr {
     chats_public: "Public chats",
     chats_private: "Private chats",
     chats_direct: "Direct chats",
-    grant_no_end: "without an end",
-    grant_lasting: "Without an end",
     grant_lasting_hint: "The access stays after a restart too, until you revoke it.",
+    chats_all: "All",
+    access_rest: "Others",
+    access_reads: "Read",
+    access_writes: "Write",
+    access_writes_colon: "Write:",
+    access_none: "No",
+    access_take: "Take away",
+    access_ask: "Asking each time",
+    access_send: "Without asking",
+    access_forever: "Forever",
+    access_forever_short: "forever",
+    access_by_section: "By its section",
+    access_with_new: "Mostik asks about new chats in it",
+    access_leave_out: "Leave out",
+    access_hint: "Reading and writing are allowed separately. Asking each time: Mostik shows you each message of an agent first. A section may be given whole: Mostik asks about chats that come to it.",
+    access_send_hint: "Without asking an agent may send anything, what it read in other chats included. Mostik tells you of each message after it went.",
+    prefix_title: "Messages in your name",
+    prefix_hint: "Each message an agent sends begins with these words. Mostik puts them there: neither the agent nor the plugin can take them away.",
+    prefix_label: "What a message begins with",
+    prefix_as: "For example:",
+    prefix_sample: "The build is done, please check.",
+    prefix_empty: "Without it people cannot tell an agent's messages from yours.",
+    outgoing_title: "Send in your name?",
+    outgoing_thread: "To the thread under:",
+    outgoing_text: "The message",
+    outgoing_hint: "The agent and the plugin wrote it: read all of it. To change it, take it into the message field and send it yourself.",
+    outgoing_drop: "Do not send",
+    outgoing_take: "Change it",
+    outgoing_send: "Send",
+    tool_sends: "writes in your name",
+    tool_drafts: "offers a draft",
+    outgoing_scroll: "Scroll the text to its end to send it.",
     plugin_unsigned: "Not signed: the publisher is not verified",
     plugins_unknown_commands: "The list of plugins does not read, so it is not known whether this is a command. To send a text that starts with /, start it with //",
     plugins_changed_outside: "The list of installed plugins was changed outside Mostik: removed, emptied or replaced. Plugins are off, and /word commands are not sent as text until you accept the list as it is.",
@@ -1773,9 +1863,9 @@ pub static EN: Tr = Tr {
     plugin_commands: "Commands",
     plugin_actions: "In the message menu",
     plugin_chat_access: "Chat access",
-    plugin_no_grants: "The plugin cannot read any chat now.",
+    plugin_no_grants: "The plugin has access to no chat now.",
     revoke_access: "Revoke all access",
-    grant_chats: "Allow reading chats…",
+    grant_chats: "Add chats and sections…",
     grant_find_chat: "Find a chat",
     grant_no_chats: "No chats found",
     grant_for: "For:",
@@ -2412,8 +2502,8 @@ impl Tr {
             Permission::Notices => ("показывать короткие уведомления", "show short notices"),
             Permission::Storage => ("хранить свои данные", "keep data of its own"),
             Permission::ReadChats => (
-                "читать историю чатов, которые вы разрешите, на срок или без срока",
-                "read the history of chats you allow, for a while or without an end",
+                "читать чаты, которые вы разрешите, и видеть, кто в них есть",
+                "read the chats you allow and see who is in them",
             ),
             Permission::OpenLinks => (
                 "просить открыть ссылку (каждую вы подтверждаете)",
@@ -2422,6 +2512,10 @@ impl Tr {
             Permission::Tools => (
                 "отвечать ИИ-агентам, которых вы пустите (MCP): его ответы уходят агенту",
                 "answer AI agents you let in (MCP): what it answers goes to the agent",
+            ),
+            Permission::SendMessages => (
+                "писать от вашего имени туда, где вы разрешите, по вызову ИИ-агента",
+                "write in your name where you allow it, when an AI agent calls for it",
             ),
         };
         match self.lang {
@@ -2489,11 +2583,105 @@ impl Tr {
         }
     }
 
-    /// When a plugin's access to a chat ends: `when` is "сегодня в 15:30", "today at 15:30".
+    /// When an agent's access ends: `when` is "сегодня в 15:30", "today at 15:30".
     pub fn grant_expires(&self, when: &str) -> String {
         match self.lang {
             Lang::Ru => format!("истекает {when}"),
             Lang::En => format!("expires {when}"),
+        }
+    }
+
+    /// When a right of a plugin ends: `when` is "сегодня в 15:30", "today at 15:30".
+    pub fn access_until(&self, when: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("до: {when}"),
+            Lang::En => format!("until {when}"),
+        }
+    }
+
+    pub fn access_ask_short(&self, term: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("с подтверждением, {term}"),
+            Lang::En => format!("asking, {term}"),
+        }
+    }
+
+    pub fn access_send_short(&self, term: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("без вопроса, {term}"),
+            Lang::En => format!("without asking, {term}"),
+        }
+    }
+
+    pub fn access_read_of(&self, name: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Чтение: «{name}»"),
+            Lang::En => format!("Reading: “{name}”"),
+        }
+    }
+
+    pub fn access_write_of(&self, name: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Отправка: «{name}»"),
+            Lang::En => format!("Writing: “{name}”"),
+        }
+    }
+
+    /// How many chats of a section have its rights.
+    pub fn access_section_chats(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("весь раздел, чатов: {n}"),
+            Lang::En => format!("the whole section, chats: {n}"),
+        }
+    }
+
+    /// The message a thread is under is not loaded; `at` is when it was written.
+    pub fn outgoing_unseen(&self, at: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("сообщение ({at}), его текст сейчас не загружен"),
+            Lang::En => format!("a message ({at}), its text is not loaded now"),
+        }
+    }
+
+    /// The chats that came to a section since it was given.
+    pub fn access_pending(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("Новые чаты в разделе, доступа пока нет: {n}"),
+            Lang::En => format!("New chats in the section, no access yet: {n}"),
+        }
+    }
+
+    /// An agent sent a message without asking.
+    pub fn agent_wrote(&self, client: &str, plugin: &str, chat: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Агент «{client}» написал от вашего имени в «{chat}» («{plugin}»)"),
+            Lang::En => format!("The agent “{client}” wrote in your name in “{chat}” (“{plugin}”)"),
+        }
+    }
+
+    /// Which agent wrote a message, and through which plugin.
+    pub fn outgoing_from(&self, client: &str, plugin: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Агент «{client}» через плагин «{plugin}» просит отправить:"),
+            Lang::En => format!("The agent “{client}” asks through the plugin “{plugin}” to send:"),
+        }
+    }
+
+    /// How many more messages wait.
+    pub fn outgoing_more(&self, n: usize) -> String {
+        match self.lang {
+            Lang::Ru => format!("Ждут ответа ещё: {n}."),
+            Lang::En => format!("More that wait: {n}."),
+        }
+    }
+
+    /// The messages agents sent, of those they may send.
+    pub fn sends_made(&self, r: &mostik_ipc::plugins::RequestsInfo) -> String {
+        use mostik_ipc::plugins::{SENDS_PER_DAY, SENDS_PER_HOUR};
+        let (h, d) = (r.sent_hour, r.sent_day);
+        match self.lang {
+            Lang::Ru => format!("Отправлено: за этот час {h} из {SENDS_PER_HOUR}, за сутки {d} из {SENDS_PER_DAY}."),
+            Lang::En => format!("Sent: {h} of {SENDS_PER_HOUR} this hour, {d} of {SENDS_PER_DAY} today."),
         }
     }
 
@@ -2505,27 +2693,33 @@ impl Tr {
         }
     }
 
-    /// The chats a plugin that is off has again once it is on.
+    /// The chats and sections a plugin that is off has again once it is on.
     pub fn chats_once_on(&self, n: usize) -> String {
         match self.lang {
-            Lang::Ru => format!("Чаты без срока, доступ вернётся при включении: {n}."),
-            Lang::En => format!("Chats without an end, read again once it is on: {n}."),
+            Lang::Ru => format!("Доступ навсегда, вернётся при включении: {n}."),
+            Lang::En => format!("Access forever, back once it is on: {n}."),
         }
     }
 
-    /// The chats a plugin may read, for its card: `lasting` of them without an end, `timed` for a
-    /// while.
-    pub fn chats_summary(&self, lasting: usize, timed: usize) -> String {
-        match (self.lang, lasting, timed) {
+    /// The chats a plugin reads and writes in, for its card, and whether some wait for the user's word.
+    pub fn chats_summary(&self, read: usize, write: usize, pending: bool) -> String {
+        let mut text = match (self.lang, read, write) {
             (Lang::Ru, 0, 0) => "Чаты: доступ не дан.".to_owned(),
             (Lang::En, 0, 0) => "Chats: no access given.".to_owned(),
-            (Lang::Ru, n, 0) => format!("Чаты без срока: {n}."),
-            (Lang::En, n, 0) => format!("Chats without an end: {n}."),
-            (Lang::Ru, 0, n) => format!("Чаты на срок: {n}."),
-            (Lang::En, 0, n) => format!("Chats for a while: {n}."),
-            (Lang::Ru, l, n) => format!("Чаты без срока: {l}, на срок: {n}."),
-            (Lang::En, l, n) => format!("Chats without an end: {l}, for a while: {n}."),
+            (Lang::Ru, n, 0) => format!("Чаты: читает {n}."),
+            (Lang::En, n, 0) => format!("Chats: reads {n}."),
+            (Lang::Ru, 0, n) => format!("Чаты: пишет в {n}."),
+            (Lang::En, 0, n) => format!("Chats: writes in {n}."),
+            (Lang::Ru, r, w) => format!("Чаты: читает {r}, пишет в {w}."),
+            (Lang::En, r, w) => format!("Chats: reads {r}, writes in {w}."),
+        };
+        if pending {
+            text += match self.lang {
+                Lang::Ru => " Есть новые чаты в разделах: откройте настройки плагина.",
+                Lang::En => " There are new chats in its sections: open the plugin's settings.",
+            };
         }
+        text
     }
 
     /// The requests plugins made to Telemost, of those they may make.
@@ -2612,11 +2806,16 @@ impl Tr {
         }
     }
 
-    /// How many chats are picked for a plugin to read, of the most it may get at once.
-    pub fn grant_selected(&self, n: usize, max: usize) -> String {
-        match self.lang {
-            Lang::Ru => format!("Выбрано: {n} из {max}"),
-            Lang::En => format!("Selected: {n} of {max}"),
+    /// How many chats are picked for a plugin, of the most it may get at once, and how many sections.
+    pub fn grant_selected(&self, n: usize, max: usize, sections: usize) -> String {
+        let chats = match self.lang {
+            Lang::Ru => format!("Чатов: {n} из {max}"),
+            Lang::En => format!("Chats: {n} of {max}"),
+        };
+        match (self.lang, sections) {
+            (_, 0) => chats,
+            (Lang::Ru, s) => format!("{chats}, разделов: {s}"),
+            (Lang::En, s) => format!("{chats}, sections: {s}"),
         }
     }
 
@@ -2880,9 +3079,39 @@ mod tests {
                 t.chats_public,
                 t.chats_private,
                 t.chats_direct,
-                t.grant_no_end,
-                t.grant_lasting,
                 t.grant_lasting_hint,
+                t.chats_all,
+                t.access_rest,
+                t.access_reads,
+                t.access_writes,
+                t.access_writes_colon,
+                t.access_none,
+                t.access_take,
+                t.access_ask,
+                t.access_send,
+                t.access_forever,
+                t.access_forever_short,
+                t.access_by_section,
+                t.access_with_new,
+                t.access_leave_out,
+                t.access_hint,
+                t.access_send_hint,
+                t.prefix_title,
+                t.prefix_hint,
+                t.prefix_label,
+                t.prefix_as,
+                t.prefix_sample,
+                t.prefix_empty,
+                t.outgoing_title,
+                t.outgoing_thread,
+                t.outgoing_text,
+                t.outgoing_hint,
+                t.outgoing_drop,
+                t.outgoing_take,
+                t.outgoing_send,
+                t.tool_sends,
+                t.tool_drafts,
+                t.outgoing_scroll,
                 t.plugin_log_hint,
                 t.plugins_not_known,
                 t.plugin_settings_hint,

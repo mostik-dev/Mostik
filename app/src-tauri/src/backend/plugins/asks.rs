@@ -497,39 +497,38 @@ pub(super) fn failed(state: &AppState, Reserved(ask): Reserved, why: &str) {
     lock(&state.plugins.asks.0).became(&ask.key(), Became::Not(why.to_owned()));
 }
 
+/// A chat given by a request: the rights, each with how long it is for, in words.
+pub(super) struct GivenChat {
+    pub(super) chat: String,
+    pub(super) title: String,
+    pub(super) rights: Vec<(ChatRight, String)>,
+}
+
 /// What is given by the request.
-pub(super) fn given(
-    app: &AppHandle,
-    state: &AppState,
-    Reserved(ask): Reserved,
-    key: &str,
-    until: Option<String>,
-    chats: &[(String, String, Vec<ChatRight>)],
-) {
+pub(super) fn given(app: &AppHandle, state: &AppState, Reserved(ask): Reserved, key: &str, chats: &[GivenChat]) {
     let mut inner = lock(&state.plugins.asks.0);
     inner.refusals.remove(&ask.id);
     let mut lines: Vec<String> = chats
         .iter()
         .take(MOST_TOLD)
-        .map(|(chat, title, rights)| {
-            let rights: Vec<String> = rights
+        .map(|c| {
+            let rights: Vec<String> = c
+                .rights
                 .iter()
-                .map(|r| match r.writes() {
-                    false => t(app, "читать".into(), "read".into()),
-                    true => t(
-                        app,
-                        "писать с подтверждением".into(),
-                        "write, the user confirms each message".into(),
-                    ),
+                .map(|(r, term)| {
+                    let right = match r.writes() {
+                        false => t(app, "читать".into(), "read".into()),
+                        true => t(
+                            app,
+                            "писать с подтверждением".into(),
+                            "write, the user confirms each message".into(),
+                        ),
+                    };
+                    format!("{right} ({term})")
                 })
                 .collect();
-            let until = until.as_deref().map(|u| format!(", {u}")).unwrap_or_default();
-            format!(
-                "{} «{}»: {}{until}",
-                seen_as(key, chat),
-                short(title, 64),
-                rights.join(", ")
-            )
+            let title = short(&c.title, 64);
+            format!("{} «{title}»: {}", seen_as(key, &c.chat), rights.join(", "))
         })
         .collect();
     if chats.len() > MOST_TOLD {

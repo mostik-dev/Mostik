@@ -54,11 +54,16 @@ pub(super) struct Held {
 }
 
 impl Held {
-    /// A chat's own right comes before that of its section, and of two sections the one that asks.
+    /// What is read for longest shows, by the chat or by its section: any of them is enough to read. To write
+    /// a chat's own right comes before that of its section, and of two sections the one that asks.
     pub(super) fn of(grants: &[ChatGrant], sections: &[SectionGrant], now: f64) -> Self {
         let mut out = Held::default();
         let mut grants: Vec<&ChatGrant> = grants.iter().filter(|g| there(g.until_ms, now)).collect();
-        grants.sort_by_key(|g| (g.section.is_some(), g.right == ChatRight::Send));
+        let lasts = |g: &ChatGrant| std::cmp::Reverse(g.until_ms.unwrap_or(u64::MAX));
+        grants.sort_by_key(|g| match g.right.writes() {
+            false => (lasts(g), g.section.is_some(), false),
+            true => (std::cmp::Reverse(0), g.section.is_some(), g.right == ChatRight::Send),
+        });
         for g in grants {
             let cell = &mut out.chats.entry(g.chat_id.clone()).or_default()[Side::of(g.right) as usize];
             cell.get_or_insert(Cell {
@@ -104,7 +109,7 @@ impl Held {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stand {
     Off,
-    /// Of a section: in some chats of it, or in all but not as a section.
+    /// Of a section: in some chats of it.
     Some,
     /// Picked, and given once the user agrees.
     Picked,
@@ -154,14 +159,34 @@ pub(super) struct Boxes {
     pub take: bool,
 }
 
+/// A right picked, and for how many hours; none for no end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Pick {
+    pub right: ChatRight,
+    pub hours: Option<u8>,
+}
+
+type Picked = [Option<Pick>; 2];
+
 /// What is picked to be given.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Picks {
-    chats: BTreeMap<ChatId, [bool; 2]>,
-    sections: BTreeMap<SectionRef, [bool; 2]>,
+    chats: BTreeMap<ChatId, Picked>,
+    sections: BTreeMap<SectionRef, Picked>,
+    /// What is picked next is for this long, and written without asking.
+    hours: Option<u8>,
+    unasked: bool,
 }
 
 impl Picks {
+    /// Nothing, and what is picked is for `hours` at first.
+    pub(super) fn lasting(hours: Option<u8>) -> Self {
+        Picks {
+            hours,
+            ..Picks::default()
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.chats.is_empty() && self.sections.is_empty()
     }
@@ -171,74 +196,222 @@ impl Picks {
         (self.chats.len(), self.sections.len())
     }
 
+    fn all(&self) -> impl Iterator<Item = &Pick> {
+        let of = self.chats.values().chain(self.sections.values());
+        of.flat_map(|p| p.iter().flatten())
+    }
+
+    /// How long all of it is for, `None` when not the same.
+    pub(super) fn hours(&self) -> Option<Option<u8>> {
+        let first = self.all().next()?.hours;
+        self.all().all(|p| p.hours == first).then_some(first)
+    }
+
+    /// All of it, and what is picked next, is for `hours`.
+    pub(super) fn set_hours(&mut self, hours: Option<u8>) {
+        self.hours = hours;
+        let of = self.chats.values_mut().chain(self.sections.values_mut());
+        of.flat_map(|p| p.iter_mut().flatten()).for_each(|p| p.hours = hours);
+    }
+
     pub(super) fn writes(&self) -> bool {
-        let all = self.chats.values().chain(self.sections.values());
-        all.into_iter().any(|p| p[Side::Write as usize])
+        self.all().any(|p| p.right.writes())
+    }
+
+    /// Whether there is more than one right picked, each with a list of its own.
+    pub(super) fn many(&self) -> bool {
+        self.all().nth(1).is_some()
+    }
+
+    /// How all of it is written, `None` when not the same.
+    pub(super) fn write(&self) -> Option<ChatRight> {
+        let mut of = self.all().map(|p| p.right).filter(|r| r.writes());
+        let first = of.next()?;
+        of.all(|r| r == first).then_some(first)
+    }
+
+    /// All that is written, and what is picked next, is written so.
+    pub(super) fn set_write(&mut self, right: ChatRight) {
+        self.unasked = right == ChatRight::Send;
+        let of = self.chats.values_mut().chain(self.sections.values_mut());
+        let writes = of.filter_map(|p| p[Side::Write as usize].as_mut());
+        writes.for_each(|p| p.right = right);
+    }
+
+    /// What a press picks.
+    fn fresh(&self, side: Side) -> Pick {
+        Pick {
+            right: match side {
+                Side::Read => ChatRight::Read,
+                Side::Write if self.unasked => ChatRight::Send,
+                Side::Write => ChatRight::Ask,
+            },
+            hours: self.hours,
+        }
     }
 
     /// Without what the plugin has by now and what is not there any more.
     pub(super) fn pruned(mut self, held: &Held, sections: &Sections, known: impl Fn(&ChatId) -> bool) -> Self {
         for side in Side::BOTH {
             for (id, picked) in &mut self.chats {
-                picked[side as usize] &= held.chat(id, side).is_none();
+                picked[side as usize].take_if(|_| held.chat(id, side).is_some());
             }
             for (section, picked) in &mut self.sections {
-                picked[side as usize] &= held.section(section, side).is_none();
+                picked[side as usize].take_if(|_| held.section(section, side).is_some());
             }
         }
-        self.chats.retain(|id, picked| known(id) && picked.contains(&true));
+        let some = |picked: &Picked| picked.iter().any(Option::is_some);
+        self.chats.retain(|id, picked| known(id) && some(picked));
         self.sections
-            .retain(|s, picked| sections.contains_key(s) && picked.contains(&true));
+            .retain(|s, picked| sections.contains_key(s) && some(picked));
         self
     }
 
-    /// What is picked, as it is given: writing as `write`.
-    pub(super) fn gives(&self, write: ChatRight) -> Vec<PluginGive> {
-        let mut out: BTreeMap<[bool; 2], PluginGive> = BTreeMap::new();
+    /// What is picked, as it is given: a part of each right and time.
+    pub(super) fn gives(&self) -> Vec<PluginGive> {
+        let mut out: BTreeMap<Pick, PluginGive> = BTreeMap::new();
         for (id, picked) in &self.chats {
-            out.entry(*picked).or_default().chats.push(id.clone());
+            for pick in picked.iter().flatten() {
+                out.entry(*pick).or_default().chats.push(id.clone());
+            }
         }
         for (section, picked) in &self.sections {
-            out.entry(*picked).or_default().sections.push(section.clone());
+            for pick in picked.iter().flatten() {
+                out.entry(*pick).or_default().sections.push(section.clone());
+            }
         }
         out.into_iter()
-            .map(|([read, writes], give)| PluginGive {
-                rights: [read.then_some(ChatRight::Read), writes.then_some(write)]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
+            .map(|(pick, give)| PluginGive {
+                right: pick.right,
+                hours: pick.hours,
                 ..give
             })
             .collect()
     }
 
-    fn set(&mut self, id: &ChatId, side: Side, on: bool) -> bool {
-        if on && !self.chats.contains_key(id) && self.chats.len() >= MAX_CHATS {
+    fn set(&mut self, id: &ChatId, side: Side, pick: Option<Pick>) -> bool {
+        if pick.is_some() && !self.chats.contains_key(id) && self.chats.len() >= MAX_CHATS {
             return false;
         }
         let picked = self.chats.entry(id.clone()).or_default();
-        picked[side as usize] = on;
-        if !picked.contains(&true) {
+        picked[side as usize] = pick;
+        if picked.iter().all(Option::is_none) {
             self.chats.remove(id);
         }
         true
     }
 
-    fn set_section(&mut self, section: &SectionRef, side: Side, on: bool) -> bool {
-        if on && !self.sections.contains_key(section) && self.sections.len() >= MAX_SECTIONS {
+    fn set_section(&mut self, section: &SectionRef, side: Side, pick: Option<Pick>) -> bool {
+        if pick.is_some() && !self.sections.contains_key(section) && self.sections.len() >= MAX_SECTIONS {
             return false;
         }
         let picked = self.sections.entry(section.clone()).or_default();
-        picked[side as usize] = on;
-        if !picked.contains(&true) {
+        picked[side as usize] = pick;
+        if picked.iter().all(Option::is_none) {
             self.sections.remove(section);
         }
         true
     }
 
+    fn section_pick(&self, section: &SectionRef, side: Side) -> Option<Pick> {
+        self.sections.get(section)?[side as usize]
+    }
+
+    /// What is picked of a chat, by itself or with its section.
+    pub(super) fn chat_pick(&self, sections: &Sections, id: &ChatId, side: Side) -> Option<Pick> {
+        let own = self.chats.get(id).and_then(|p| p[side as usize]);
+        // Of two sections, as it is once they are given: read for longest, written in as the one that asks.
+        own.or_else(|| {
+            let by = self.by_sections(sections, id, side);
+            let picks = by.iter().filter_map(|s| self.section_pick(s, side));
+            picks.min_by_key(|p| (p.right, std::cmp::Reverse(p.hours.unwrap_or(u8::MAX))))
+        })
+    }
+
+    /// What is picked of a section: of it as such, or of all its chats when it is the same.
+    pub(super) fn part_pick(&self, sections: &Sections, part: &Part, side: Side) -> Option<Pick> {
+        if let Some(pick) = part.own.as_ref().and_then(|s| self.section_pick(s, side)) {
+            return Some(pick);
+        }
+        let mut picks = part.chats.iter().filter_map(|id| self.chat_pick(sections, id, side));
+        let first = picks.next()?;
+        picks.all(|p| p == first).then_some(first)
+    }
+
+    /// A chat that is picked is given as `pick`. Of a section picked the others stay as they are, by
+    /// themselves: the section would give it the chat too.
+    pub(super) fn set_chat_pick(
+        &mut self,
+        held: &Held,
+        sections: &Sections,
+        id: &ChatId,
+        side: Side,
+        pick: Pick,
+    ) -> Press {
+        self.all_or_nothing(|p| {
+            p.part_from_sections(held, sections, std::slice::from_ref(id), side) && p.set(id, side, Some(pick))
+        })
+    }
+
+    /// Does `f`, which says whether there was room; where there was none all stays as it is.
+    fn all_or_nothing(&mut self, f: impl FnOnce(&mut Self) -> bool) -> Press {
+        let before = self.clone();
+        if f(self) {
+            return Press::Done;
+        }
+        *self = before;
+        Press::Full
+    }
+
+    /// The chats of `part` that are picked.
+    fn picked_of(&self, held: &Held, sections: &Sections, part: &Part, side: Side) -> Vec<ChatId> {
+        let picked = |id: &&ChatId| self.chat_stand(held, sections, id, side) == Stand::Picked;
+        part.chats.iter().filter(picked).cloned().collect()
+    }
+
+    /// What is picked of a section is given as `pick`.
+    pub(super) fn set_part_pick(
+        &mut self,
+        held: &Held,
+        sections: &Sections,
+        part: &Part,
+        side: Side,
+        pick: Pick,
+    ) -> Press {
+        if let Some(own) = part.own.as_ref().filter(|s| self.section_pick(s, side).is_some()) {
+            self.set_section(own, side, Some(pick));
+            return Press::Done;
+        }
+        let picked = self.picked_of(held, sections, part, side);
+        self.all_or_nothing(|p| {
+            p.part_from_sections(held, sections, &picked, side) && picked.iter().all(|id| p.set(id, side, Some(pick)))
+        })
+    }
+
+    /// The sections picked that some of chats `out` are in are picked no more, their other chats by themselves
+    /// instead; whether there was room.
+    fn part_from_sections(&mut self, held: &Held, sections: &Sections, out: &[ChatId], side: Side) -> bool {
+        let by: BTreeSet<SectionRef> = out.iter().flat_map(|id| self.by_sections(sections, id, side)).collect();
+        let chats = by.iter().filter_map(|s| sections.get(s)).flatten();
+        let others: BTreeSet<&ChatId> = chats.filter(|id| !out.contains(id)).collect();
+        // As they are picked now: of two sections that is not the pick of the first.
+        let picks = others.into_iter().filter(|id| held.chat(id, side).is_none());
+        let picks: Vec<(&ChatId, Option<Pick>)> = picks.map(|id| (id, self.chat_pick(sections, id, side))).collect();
+        for section in &by {
+            self.set_section(section, side, None);
+        }
+        let mut room = true;
+        for (id, pick) in picks {
+            if self.chat_pick(sections, id, side) != pick {
+                room &= self.set(id, side, pick);
+            }
+        }
+        room
+    }
+
     /// The sections picked that `id` is in.
     fn by_sections(&self, sections: &Sections, id: &ChatId, side: Side) -> Vec<SectionRef> {
-        let picked = self.sections.iter().filter(|(_, p)| p[side as usize]);
+        let picked = self.sections.iter().filter(|(_, p)| p[side as usize].is_some());
         picked
             .filter(|(s, _)| sections.get(s).is_some_and(|chats| chats.contains(id)))
             .map(|(s, _)| s.clone())
@@ -248,9 +421,7 @@ impl Picks {
     pub(super) fn chat_stand(&self, held: &Held, sections: &Sections, id: &ChatId, side: Side) -> Stand {
         if held.chat(id, side).is_some() {
             Stand::On
-        } else if self.chats.get(id).is_some_and(|p| p[side as usize])
-            || !self.by_sections(sections, id, side).is_empty()
-        {
+        } else if self.chat_pick(sections, id, side).is_some() {
             Stand::Picked
         } else {
             Stand::Off
@@ -262,7 +433,7 @@ impl Picks {
             if held.section(own, side).is_some() {
                 return Stand::On;
             }
-            if self.sections.get(own).is_some_and(|p| p[side as usize]) {
+            if self.section_pick(own, side).is_some() {
                 return Stand::Picked;
             }
         }
@@ -278,7 +449,6 @@ impl Picks {
         match (stands.first(), stands.last()) {
             (None, _) | (_, Some(0)) => Stand::Off,
             (Some(0), _) => Stand::Some,
-            _ if part.own.is_some() => Stand::Some,
             (Some(2), _) => Stand::On,
             _ => Stand::Picked,
         }
@@ -294,20 +464,13 @@ impl Picks {
             }),
             Stand::Picked => {
                 // Of a section picked the others stay picked, by themselves.
-                let mut room = true;
-                let by = self.by_sections(sections, id, side);
-                for section in &by {
-                    self.set_section(section, side, false);
-                }
-                for other in by.iter().filter_map(|s| sections.get(s)).flatten() {
-                    if held.chat(other, side).is_none() {
-                        room &= self.set(other, side, true);
-                    }
-                }
-                self.set(id, side, false);
-                if room { Press::Done } else { Press::Full }
+                self.all_or_nothing(|p| {
+                    // First: its place is for one of the others.
+                    p.set(id, side, None);
+                    p.part_from_sections(held, sections, std::slice::from_ref(id), side)
+                })
             }
-            Stand::Off | Stand::Some => match self.set(id, side, true) {
+            Stand::Off | Stand::Some => match self.set(id, side, Some(self.fresh(side))) {
                 true => Press::Done,
                 false => Press::Full,
             },
@@ -321,20 +484,22 @@ impl Picks {
             Stand::Picked => self.drop_part(held, sections, part, side),
             Stand::Off | Stand::Some => match &part.own {
                 Some(own) => {
-                    // Its chats come with it.
-                    for id in &part.chats {
-                        self.set(id, side, false);
+                    if !self.set_section(own, side, Some(self.fresh(side))) {
+                        return Press::Full;
                     }
-                    match self.set_section(own, side, true) {
-                        true => Press::Done,
-                        false => Press::Full,
+                    // Its chats come with it, those shown elsewhere (starred) too: one picked for less by itself
+                    // would have as much as the section.
+                    let all = sections.get(own).into_iter().flatten().chain(&part.chats);
+                    for id in all {
+                        self.set(id, side, None);
                     }
+                    Press::Done
                 }
                 None => {
                     let mut room = true;
                     for id in &part.chats {
                         if self.chat_stand(held, sections, id, side) == Stand::Off {
-                            room &= self.set(id, side, true);
+                            room &= self.set(id, side, Some(self.fresh(side)));
                         }
                     }
                     if room { Press::Done } else { Press::Full }
@@ -345,18 +510,17 @@ impl Picks {
 
     /// Picks nothing of `part` any more; what comes with a section picked beyond it stays, by itself.
     fn drop_part(&mut self, held: &Held, sections: &Sections, part: &Part, side: Side) -> Press {
-        if let Some(own) = &part.own {
-            self.set_section(own, side, false);
-        }
-        let mut what = Press::Done;
-        for id in &part.chats {
-            if self.chat_stand(held, sections, id, side) == Stand::Picked
-                && self.press_chat(held, sections, id, side) == Press::Full
-            {
-                what = Press::Full;
+        let picked = self.picked_of(held, sections, part, side);
+        self.all_or_nothing(|p| {
+            if let Some(own) = &part.own {
+                p.set_section(own, side, None);
             }
-        }
-        what
+            // First: their places are for the others.
+            for id in &picked {
+                p.set(id, side, None);
+            }
+            p.part_from_sections(held, sections, &picked, side)
+        })
     }
 
     /// Whether a chat may be read or written in, or is picked for that.
@@ -425,7 +589,7 @@ impl Picks {
     /// Whether anything of `part` is picked.
     fn picked_in(&self, held: &Held, sections: &Sections, part: &Part, side: Side) -> bool {
         let own = part.own.as_ref().and_then(|s| self.sections.get(s));
-        own.is_some_and(|p| p[side as usize])
+        own.is_some_and(|p| p[side as usize].is_some())
             || part
                 .chats
                 .iter()
@@ -578,6 +742,14 @@ mod tests {
         assert!(held.chat(&id("a"), Side::Read).is_none());
         let cell = held.chat(&id("a"), Side::Write);
         assert!(cell.is_some_and(|c| c.right == ChatRight::Send && !c.by_section));
+        // What is read for longest shows, by the section too.
+        let an_hour = ChatGrant {
+            until_ms: Some(9),
+            ..grant("a", ChatRight::Read, false)
+        };
+        let held = Held::of(&[an_hour.clone(), grant("a", ChatRight::Read, true)], &[], 0.0);
+        let cell = held.chat(&id("a"), Side::Read);
+        assert!(cell.is_some_and(|c| c.by_section && c.until_ms.is_none()));
         // What is past its time is not there.
         let late = ChatGrant {
             until_ms: Some(5),
@@ -615,32 +787,81 @@ mod tests {
         p.press_chat(&held, &secs, &id("y"), Side::Read);
         p.press_chat(&held, &secs, &id("y"), Side::Write);
         p.press_part(&held, &secs, &own(), Side::Write);
-        let gives = p.gives(ChatRight::Ask);
-        let give = |chats: &[&str], sections: Vec<SectionRef>, rights: &[ChatRight]| PluginGive {
+        let give = |chats: &[&str], sections: Vec<SectionRef>, right: ChatRight, hours: Option<u8>| PluginGive {
             chats: chats.iter().map(|c| id(c)).collect(),
             sections,
-            rights: rights.to_vec(),
+            right,
+            hours,
         };
         assert_eq!(
-            gives,
+            p.gives(),
             [
-                give(&[], vec![section()], &[ChatRight::Ask]),
-                give(&["x"], vec![], &[ChatRight::Read]),
-                give(&["y"], vec![], &[ChatRight::Read, ChatRight::Ask]),
+                give(&["x", "y"], vec![], ChatRight::Read, None),
+                give(&["y"], vec![section()], ChatRight::Ask, None),
             ]
         );
+        // Each for its own time, and written as it is said.
+        let an_hour = |right| Pick { right, hours: Some(1) };
+        p.set_chat_pick(&held, &secs, &id("y"), Side::Read, an_hour(ChatRight::Read));
+        p.set_part_pick(&held, &secs, &own(), Side::Write, an_hour(ChatRight::Send));
+        assert_eq!((p.hours(), p.write()), (None, None));
+        assert!(p.many());
+        let timed = [
+            give(&["x"], vec![], ChatRight::Read, None),
+            give(&["y"], vec![], ChatRight::Read, Some(1)),
+            give(&["y"], vec![], ChatRight::Ask, None),
+            give(&[], vec![section()], ChatRight::Send, Some(1)),
+        ];
+        assert_eq!(p.gives(), timed);
         // What was given is not picked any more; what was not is.
         let held = Held::of(
             &[grant("x", ChatRight::Read, false), grant("y", ChatRight::Read, false)],
             &[],
             0.0,
         );
-        let left = p.clone().pruned(&held, &secs, |_| true);
+        assert_eq!(p.clone().pruned(&held, &secs, |_| true).gives(), timed[2..]);
+        assert!(p.clone().pruned(&held, &Sections::new(), |_| false).is_empty());
+        // Or all alike.
+        p.set_hours(Some(4));
+        p.set_write(ChatRight::Ask);
+        assert_eq!((p.hours(), p.write()), (Some(Some(4)), Some(ChatRight::Ask)));
+        p.press_chat(&held, &secs, &id("z"), Side::Write);
+        let picked = p.chat_pick(&secs, &id("z"), Side::Write);
+        let like_them = Pick {
+            right: ChatRight::Ask,
+            hours: Some(4),
+        };
+        assert_eq!(picked, Some(like_them));
+    }
+
+    #[test]
+    fn a_chat_of_a_section_picked_may_have_a_time_of_its_own() {
+        let (held, secs) = (Held::default(), sections());
+        let mut p = Picks::lasting(Some(8));
+        p.press_part(&held, &secs, &own(), Side::Read);
+        let of = |p: &Picks, c: &str| p.chat_pick(&secs, &id(c), Side::Read).map(|p| p.hours);
+        assert_eq!(of(&p, "b"), Some(Some(8)));
+        let an_hour = Pick {
+            right: ChatRight::Read,
+            hours: Some(1),
+        };
         assert_eq!(
-            left.gives(ChatRight::Send),
-            [give(&["y"], vec![section()], &[ChatRight::Send]),]
+            p.set_chat_pick(&held, &secs, &id("b"), Side::Read, an_hour),
+            Press::Done
         );
-        assert!(p.pruned(&held, &Sections::new(), |_| false).is_empty());
+        // The section would give it longer: the others are by themselves now, as long as before.
+        assert_eq!(p.count(), (3, 0));
+        assert_eq!((of(&p, "a"), of(&p, "b")), (Some(Some(8)), Some(Some(1))));
+        assert_eq!(p.part_stand(&held, &secs, &own(), Side::Read), Stand::Picked);
+        assert_eq!(p.part_pick(&secs, &own(), Side::Read), None);
+        // Of the section at once.
+        let forever = Pick {
+            right: ChatRight::Read,
+            hours: None,
+        };
+        p.set_part_pick(&held, &secs, &own(), Side::Read, forever);
+        assert_eq!(p.part_pick(&secs, &own(), Side::Read), Some(forever));
+        assert_eq!(p.hours(), Some(None));
     }
 
     #[test]
@@ -661,6 +882,143 @@ mod tests {
         assert_eq!(p.chat_stand(&held, &secs, &id("b"), Side::Read), Stand::Off);
         assert_eq!(p.chat_stand(&held, &secs, &id("c"), Side::Read), Stand::Picked);
         assert_eq!(p.part_stand(&held, &secs, &own(), Side::Read), Stand::Some);
+    }
+
+    #[test]
+    fn a_starred_chat_of_a_section_picked_has_no_time_of_its_own() {
+        let (held, secs) = (Held::default(), sections());
+        let mut p = Picks::lasting(Some(1));
+        p.press_chat(&held, &secs, &id("a"), Side::Read);
+        p.set_hours(None);
+        p.press_chat(&held, &secs, &id("a"), Side::Write);
+        // It is shown elsewhere: the section has the others.
+        let shown = Part {
+            chats: vec![id("b"), id("c")],
+            ..own()
+        };
+        p.press_part(&held, &secs, &shown, Side::Read);
+        assert_eq!(p.count(), (1, 1));
+        let picked = p.chat_pick(&secs, &id("a"), Side::Read).map(|p| p.hours);
+        assert_eq!(picked, Some(None));
+        assert!(p.gives().iter().all(|g| g.right.writes() || g.chats.is_empty()));
+    }
+
+    #[test]
+    fn of_two_sections_picked_a_chat_has_what_it_would_be_given() {
+        let other = SectionRef {
+            folder: "g".into(),
+            ..section()
+        };
+        let chats = vec![id("a"), id("b")];
+        let secs: Sections = [(section(), chats.clone()), (other.clone(), chats.clone())].into();
+        let part = |own: SectionRef| Part {
+            own: Some(own),
+            chats: chats.clone(),
+        };
+        let held = Held::default();
+        let mut p = Picks::lasting(Some(1));
+        p.press_part(&held, &secs, &part(section()), Side::Read);
+        p.press_part(&held, &secs, &part(section()), Side::Write);
+        p.set_part_pick(
+            &held,
+            &secs,
+            &part(section()),
+            Side::Write,
+            Pick {
+                right: ChatRight::Send,
+                hours: None,
+            },
+        );
+        for side in Side::BOTH {
+            let pick = Pick {
+                hours: None,
+                ..p.fresh(side)
+            };
+            p.set_section(&other, side, Some(pick));
+        }
+        let of = |side| p.chat_pick(&secs, &id("a"), side).map(|p| (p.right, p.hours));
+        assert_eq!(of(Side::Read), Some((ChatRight::Read, None)));
+        assert_eq!(of(Side::Write), Some((ChatRight::Ask, None)));
+        // Nor does one get more because another of theirs is let go or has its term changed.
+        for side in Side::BOTH {
+            let is = p.chat_pick(&secs, &id("b"), side);
+            let mut gone = p.clone();
+            assert_eq!(gone.press_chat(&held, &secs, &id("a"), side), Press::Done);
+            assert_eq!(gone.chat_pick(&secs, &id("b"), side), is);
+            let mut changed = p.clone();
+            let pick = changed.fresh(side);
+            assert_eq!(changed.set_chat_pick(&held, &secs, &id("a"), side, pick), Press::Done);
+            assert_eq!(changed.chat_pick(&secs, &id("b"), side), is);
+        }
+    }
+
+    #[test]
+    fn what_has_no_room_leaves_all_as_it_is() {
+        let many: Vec<ChatId> = (0..MAX_CHATS + 10).map(|i| id(&format!("{i:03}"))).collect();
+        let secs: Sections = [(section(), many.clone())].into();
+        let all = Part {
+            own: Some(section()),
+            chats: many.clone(),
+        };
+        let held = Held::default();
+        let mut p = Picks::default();
+        p.press_part(&held, &secs, &all, Side::Read);
+        let before = p.clone();
+        let an_hour = Pick {
+            right: ChatRight::Read,
+            hours: Some(1),
+        };
+        assert_eq!(
+            p.set_chat_pick(&held, &secs, &many[59], Side::Read, an_hour),
+            Press::Full
+        );
+        assert_eq!(p, before);
+        assert_eq!(p.press_chat(&held, &secs, &many[59], Side::Read), Press::Full);
+        assert_eq!(p, before);
+        // All of them at once, as the list is filtered: the section goes.
+        let shown = Part {
+            chats: many.clone(),
+            ..Part::default()
+        };
+        assert_eq!(p.clone().press_part(&held, &secs, &shown, Side::Read), Press::Done);
+        // Of one more than there is room for, one may be let go.
+        let secs: Sections = [(section(), many[..=MAX_CHATS].to_vec())].into();
+        assert_eq!(p.press_chat(&held, &secs, &many[0], Side::Read), Press::Done);
+        assert_eq!(p.count(), (MAX_CHATS, 0));
+        // What goes out leaves its place: one by itself and one of a section of one more than there is room for.
+        let alone = ChatId("alone".into());
+        let mut p = Picks::default();
+        p.press_chat(&held, &secs, &alone, Side::Read);
+        assert!(p.set_section(&section(), Side::Read, Some(p.fresh(Side::Read))));
+        let starred = Part {
+            chats: vec![alone, many[0].clone()],
+            ..Part::default()
+        };
+        assert_eq!(p.press_part(&held, &secs, &starred, Side::Read), Press::Done);
+        assert_eq!(p.count(), (MAX_CHATS, 0));
+        // No more sections than there may be: what is picked of its chats stays.
+        let section_of = |i: usize| SectionRef {
+            folder: i.to_string(),
+            ..section()
+        };
+        let secs: Sections = (0..=MAX_SECTIONS)
+            .map(|i| (section_of(i), vec![many[i].clone()]))
+            .collect();
+        let part_of = |i: usize, chats: Vec<ChatId>| Part {
+            own: Some(section_of(i)),
+            chats,
+        };
+        let mut p = Picks::default();
+        for (i, id) in many.iter().enumerate().take(MAX_SECTIONS) {
+            p.press_part(&held, &secs, &part_of(i, vec![id.clone()]), Side::Read);
+        }
+        p.press_chat(&held, &secs, &many[MAX_SECTIONS], Side::Read);
+        let before = p.clone();
+        assert_eq!(
+            p.press_part(&held, &secs, &part_of(MAX_SECTIONS, vec![]), Side::Read),
+            Press::Full
+        );
+        assert_eq!(p, before);
     }
 
     #[test]
@@ -694,6 +1052,30 @@ mod tests {
         assert_eq!(p.count(), (1, 0));
         assert_eq!(p.chat_stand(&held, &secs, &id("c"), Side::Read), Stand::Picked);
         assert_eq!(p.part_stand(&held, &secs, &some, Side::Read), Stand::Picked);
+    }
+
+    #[test]
+    fn a_section_stands_as_its_chats_once_all_of_them_do() {
+        let secs = sections();
+        let all = [grant("a", ChatRight::Read, false), grant("b", ChatRight::Read, false)];
+        let held = Held::of(&all, &[], 0.0);
+        let mut p = Picks::default();
+        assert_eq!(p.part_stand(&held, &secs, &own(), Side::Read), Stand::Some);
+        // Those it has, with the last one picked.
+        p.press_chat(&held, &secs, &id("c"), Side::Read);
+        assert_eq!(p.part_stand(&held, &secs, &own(), Side::Read), Stand::Picked);
+        assert_eq!(p.press_part(&held, &secs, &own(), Side::Read), Press::Done);
+        assert!(p.is_empty());
+        // All of them, each by itself: they go as they came.
+        let every = [&all[..], &[grant("c", ChatRight::Read, false)]].concat();
+        let held = Held::of(&every, &[], 0.0);
+        assert_eq!(p.part_stand(&held, &secs, &own(), Side::Read), Stand::On);
+        let take = Take {
+            chats: vec![id("a"), id("b"), id("c")],
+            sections: vec![],
+            writes: Some(false),
+        };
+        assert_eq!(p.press_part(&held, &secs, &own(), Side::Read), Press::Take(take));
     }
 
     #[test]

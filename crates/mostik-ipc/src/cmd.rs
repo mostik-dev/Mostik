@@ -586,22 +586,19 @@ pub struct RequestsLimitArgs {
     pub limit: crate::plugins::RequestsLimit,
 }
 
-/// Gives a plugin `rights` (reading, one way of writing, or both) in `chats` and in the chats of
-/// `sections` for `hours` (the backend asks the user first).
+/// Gives a plugin rights in chats and sections (the backend asks the user first, about all of it at once).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginGrantArgs {
     pub id: String,
-    /// Each chat and section in one of them.
+    /// Each chat and section has one of reading and one of writing at most.
     pub gives: Vec<PluginGive>,
-    /// None for forever, until the user revokes it.
-    pub hours: Option<u8>,
     /// The request of an agent it answers ([`crate::plugins::AccessAsk::number`]).
     #[serde(default)]
     pub ask: Option<u64>,
 }
 
-/// The rights given in some chats and sections: one to read, one to write, or both.
+/// A right given in `chats` and in the chats of `sections`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginGive {
@@ -609,7 +606,9 @@ pub struct PluginGive {
     pub chats: Vec<ChatId>,
     #[serde(default)]
     pub sections: Vec<SectionRef>,
-    pub rights: Vec<ChatRight>,
+    pub right: ChatRight,
+    /// None for forever, until the user revokes it.
+    pub hours: Option<u8>,
 }
 
 /// Ends a plugin's access to `chats` and `sections`, or all of it when none is named: of reading or of

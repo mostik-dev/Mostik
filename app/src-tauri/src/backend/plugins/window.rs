@@ -52,7 +52,8 @@ fn show(app: &AppHandle, title: &str, message: &str, first: String, second: Stri
         gtk::ButtonsType::None,
         title,
     );
-    dialog.set_title(title);
+    // The question is in the window itself.
+    dialog.set_title(&super::t(app, "Мостик".into(), "Mostik".into()));
     dialog.set_secondary_text(Some(message));
     dialog.add_button(&first, gtk::ResponseType::No);
     dialog.add_button(&second, gtk::ResponseType::Yes);

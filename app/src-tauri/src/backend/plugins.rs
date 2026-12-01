@@ -1366,35 +1366,49 @@ fn grant_title(app: &AppHandle, me: &str, chat: &str, title: &str) -> String {
     }
 }
 
-/// Chats `titled` (with their titles) for a window: a line for each of a few, and more of them by
-/// kind in a few lines, every one named. In quotes: a title is the members' text, not a line of the
-/// window (`⚠ Мостик: …`). Short: a long one would push the rest down.
+/// Chats `titled` (with their titles) for a window, on one line: more than a few of them by kind, and
+/// shorter, every one named. In quotes: a title is the members' text, not a word of the window, so it has
+/// none of its own. Short: a long one would push the rest down.
 fn chats_listed(app: &AppHandle, titled: &[(String, String)]) -> String {
     let quoted = |title: &str, most: usize| {
-        let title = short(title, most);
+        let title = short(&unquoted(title), most);
         t(app, format!("«{title}»"), format!("“{title}”"))
     };
-    if titled.len() <= GRANT_LINES {
-        let lines: Vec<String> = titled
-            .iter()
-            .map(|(_, title)| format!("• {}", quoted(title, 64)))
-            .collect();
-        return lines.join("\n");
+    let named = |all: &[&(String, String)], most: usize| {
+        let names: Vec<String> = all.iter().map(|(_, title)| quoted(title, most)).collect();
+        names.join(", ")
+    };
+    let all: Vec<&(String, String)> = titled.iter().collect();
+    if all.len() <= GRANT_LINES {
+        return named(&all, 64);
     }
     // A group's ID has a slash, a direct chat's names its two people.
-    let (groups, direct): (Vec<_>, Vec<_>) = titled.iter().partition(|(chat, _)| chat.contains('/'));
+    let (groups, direct): (Vec<_>, Vec<_>) = all.into_iter().partition(|(chat, _)| chat.contains('/'));
     let part = |ru: &str, en: &str, all: Vec<&(String, String)>| {
-        let names: Vec<String> = all.iter().map(|(_, title)| quoted(title, 24)).collect();
         (!all.is_empty()).then(|| {
-            let (n, names) = (all.len(), names.join(", "));
-            t(app, format!("• {ru} ({n}): {names}"), format!("• {en} ({n}): {names}"))
+            let (n, names) = (all.len(), named(&all, 24));
+            t(app, format!("{ru} ({n}): {names}"), format!("{en} ({n}): {names}"))
         })
     };
     let parts = [
         part("группы", "groups", groups),
         part("личные чаты", "direct chats", direct),
     ];
-    parts.into_iter().flatten().collect::<Vec<_>>().join("\n")
+    parts.into_iter().flatten().collect::<Vec<_>>().join("; ")
+}
+
+/// `title` without the quotes that would end the ones around it.
+fn unquoted(title: &str) -> String {
+    title
+        .chars()
+        .map(|c| {
+            if "«»“”„‟\"‹›″〃〝〞❝❞＂《》≪≫".contains(c) {
+                '\''
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// The first builds kept a plugin in `plugins/<id>/`: moved to its hashed directory when its ID

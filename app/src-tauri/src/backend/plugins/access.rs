@@ -23,7 +23,7 @@ use tauri::{AppHandle, Manager};
 use super::{
     GRANT_BUDGET_FOR, Inner, MAX_GRANT_CHATS, MAX_GRANT_HOURS, MAX_GRANTS, Record, account_known, audit, audit_in,
     changed, chats_listed, confirm, ensure_loaded, grant_title, lang, lock, one_at_a_time, owner_of, records_with,
-    refuse_in_safe_mode, restore_grants, save_ended, save_records, seen_as, short, snapshot, t,
+    refuse_in_safe_mode, restore_grants, save_ended, save_records, seen_as, short, snapshot, t, unquoted,
 };
 use crate::backend::{AppState, Live, Shared, live};
 
@@ -34,6 +34,8 @@ const GRANT_LOGGED: usize = 5;
 const MAX_SECTIONS: usize = 20;
 /// The most chats one window may name, those of sections included.
 const MAX_WINDOW: usize = 100;
+/// How many parts of it: rights, each for its time.
+const MAX_GIVES: usize = 15;
 
 /// A right in a chat the plugin has forever: until the user revokes it, leaves the chat, signs out,
 /// removes the plugin or turns all plugins off, or an update comes that is not its publisher's. Only
@@ -635,28 +637,31 @@ pub(in crate::backend) fn note_moved(app: &AppHandle, moved: Moved) {
     });
 }
 
-/// What a window that gives rights says of them.
+/// The rights of a line of a window that gives them: one, or reading and one of writing.
 fn rights_text(app: &AppHandle, rights: &[ChatRight]) -> String {
-    let read = t(app, "читать их историю".into(), "read their history".into());
-    let ask = t(
-        app,
-        "писать туда от вашего имени: каждое сообщение уйдёт, только если вы его подтвердите".into(),
-        "write there in your name: each message goes only once you agree to it".into(),
+    let (read, write) = (
+        rights.contains(&ChatRight::Read),
+        rights.iter().find(|r| r.writes()).copied(),
     );
-    let send = t(
-        app,
-        "писать туда от вашего имени БЕЗ ВОПРОСА".into(),
-        "write there in your name WITHOUT ASKING".into(),
-    );
-    rights
-        .iter()
-        .map(|r| match r {
-            ChatRight::Read => format!("• {read}"),
-            ChatRight::Ask => format!("• {ask}"),
-            ChatRight::Send => format!("• {send}"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let Some(write) = write else {
+        return t(app, "Читать".into(), "Read".into());
+    };
+    let head = match read {
+        true => t(
+            app,
+            "Читать и писать от вашего имени".into(),
+            "Read, and write in your name".into(),
+        ),
+        false => t(app, "Писать от вашего имени".into(), "Write in your name".into()),
+    };
+    match write {
+        ChatRight::Send => t(app, format!("{head} БЕЗ ВОПРОСА"), format!("{head} WITHOUT ASKING")),
+        _ => t(
+            app,
+            format!("{head}, каждое сообщение вы подтверждаете"),
+            format!("{head}, you agree to each message"),
+        ),
+    }
 }
 
 fn changed_meanwhile(app: &AppHandle) -> String {
@@ -685,13 +690,7 @@ fn too_many(app: &AppHandle) -> String {
 }
 
 /// What a window that gives access tells of where it goes: to agents, and what may come of it.
-fn warnings(
-    app: &AppHandle,
-    agents: Option<&[String]>,
-    storage: bool,
-    rights: &[ChatRight],
-    name: &str,
-) -> Vec<String> {
+fn warnings(app: &AppHandle, agents: Option<&[String]>, storage: bool, rights: &[ChatRight]) -> Vec<String> {
     let mut lines = vec![];
     let reads = rights.contains(&ChatRight::Read);
     // Every chat of the plugin is read by the agents let in to it: those now, and any later.
@@ -705,12 +704,11 @@ fn warnings(
         lines.push(t(
             app,
             format!(
-                "⚠ Тексты этих чатов уйдут ИИ-агентам с доступом к «{name}», нынешним{who} и будущим, и тем, кто держит \
-                 их модели."
+                "⚠ Тексты уйдут ИИ-агентам с доступом к плагину, нынешним{who} и будущим, и тем, кто держит их модели."
             ),
             format!(
-                "⚠ The texts of these chats go to the AI agents with access to “{name}”, now{who} or later, and to those \
-                 who run their models."
+                "⚠ The texts go to the AI agents with access to the plugin, now{who} or later, and to those who run \
+                 their models."
             ),
         ));
     }
@@ -732,46 +730,69 @@ fn warnings(
             "⚠ What it reads may stay in the plugin's data after the access ends.".into(),
         ));
     }
+    // Apart from what is given.
+    if !lines.is_empty() {
+        lines.insert(0, String::new());
+    }
     lines
 }
 
-/// What the page asks for, with each chat and section once; none when it may not be.
+/// What the page asks for, with each chat and section once for each side; none when it may not be.
 fn checked_gives(mut gives: Vec<PluginGive>) -> Option<Vec<PluginGive>> {
     let (mut chats, mut sections, mut kinds) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for g in &mut gives {
-        g.rights.sort();
-        g.rights.dedup();
-        // What has the same rights is one part of the window, so it has few.
-        if !kinds.insert(g.rights.clone()) {
+        // What is the same right for the same time is one part of the window, so it has few.
+        if !kinds.insert((g.right, g.hours)) || g.hours.is_some_and(|h| !(1..=MAX_GRANT_HOURS).contains(&h)) {
             return None;
         }
         // In the order asked.
         let (mut chats_here, mut sections_here) = (BTreeSet::new(), BTreeSet::new());
         g.chats.retain(|c| chats_here.insert(c.0.clone()));
         g.sections.retain(|s| sections_here.insert(s.clone()));
-        let writes = g.rights.iter().filter(|r| r.writes()).count();
-        let rights = (1..=2).contains(&g.rights.len()) && writes <= 1;
-        // What is in two of them has no rights one could tell.
-        let once =
-            g.chats.iter().all(|c| chats.insert(c.0.clone())) && g.sections.iter().all(|s| sections.insert(s.clone()));
-        if !rights || !once || (g.chats.is_empty() && g.sections.is_empty()) {
+        // What is in two of them with rights of one side has none one could tell.
+        let writes = g.right.writes();
+        let once = g.chats.iter().all(|c| chats.insert((c.0.clone(), writes)))
+            && g.sections.iter().all(|s| sections.insert((s.clone(), writes)));
+        if !once || (g.chats.is_empty() && g.sections.is_empty()) {
             return None;
         }
     }
-    let few = chats.len() <= MAX_GRANT_CHATS && sections.len() <= MAX_SECTIONS;
+    let chats: BTreeSet<&String> = chats.iter().map(|(c, _)| c).collect();
+    let sections: BTreeSet<&SectionRef> = sections.iter().map(|(s, _)| s).collect();
+    let few = chats.len() <= MAX_GRANT_CHATS && sections.len() <= MAX_SECTIONS && gives.len() <= MAX_GIVES;
+    // In the order the window has them.
+    gives.sort_by_key(|g| (g.right, g.hours.unwrap_or(u8::MAX)));
     (!gives.is_empty() && few).then_some(gives)
 }
 
-/// A part of what a window gives: the rights, and the chats and sections by their titles.
+/// A part of what a window gives: the right, how long it is for, and the chats and sections by their titles.
 struct Giving {
-    rights: Vec<ChatRight>,
+    right: ChatRight,
+    hours: Option<u8>,
     chats: Vec<(String, String)>,
     sections: Vec<(SectionRef, String, BTreeSet<String>)>,
 }
 
 impl Giving {
     fn same_kind(&self, r: ChatRight) -> bool {
-        self.rights.iter().any(|g| g.writes() == r.writes())
+        self.right.writes() == r.writes()
+    }
+
+    /// Whether it is in the same chats and sections for the same time.
+    fn same_places(&self, other: &Giving) -> bool {
+        let chats = |g: &Giving| -> BTreeSet<String> { g.chats.iter().map(|(c, _)| c.clone()).collect() };
+        let sections = |g: &Giving| -> BTreeSet<SectionRef> { g.sections.iter().map(|(s, ..)| s.clone()).collect() };
+        self.hours == other.hours && chats(self) == chats(other) && sections(self) == sections(other)
+    }
+
+    /// When what is given now ends, by both clocks.
+    fn until(&self, now: Instant, now_ms: u64) -> Option<(Instant, u64)> {
+        let d = Duration::from_secs(u64::from(self.hours?) * 3600);
+        Some((now + d, now_ms + d.as_millis() as u64))
+    }
+
+    fn term(&self, app: &AppHandle) -> String {
+        term_text(app, self.hours)
     }
 
     /// Whether what it gives takes the place of right `r` in a chat.
@@ -792,31 +813,82 @@ impl Giving {
         self.chats.is_empty() && self.sections.is_empty()
     }
 
-    /// Its part of the window: what it lets the plugin do, and where.
-    fn lines(&self, app: &AppHandle, known: &Known) -> Vec<String> {
-        let mut parts = vec![rights_text(app, &self.rights)];
+    /// Where it is, in words.
+    fn places(&self, app: &AppHandle, known: &Known) -> Vec<String> {
+        let mut places = vec![];
         if !self.chats.is_empty() {
-            parts.push(t(app, "Чаты:".into(), "Chats:".into()));
-            parts.push(chats_listed(app, &self.chats));
+            places.push(chats_listed(app, &self.chats));
         }
         for (_, title, chats) in &self.sections {
+            let title = unquoted(title);
             let titled: Vec<(String, String)> = chats
                 .iter()
                 .filter_map(|c| Some((c.clone(), known.title(c)?)))
                 .collect();
-            parts.push(t(
+            let chats = match titled.is_empty() {
+                true => t(app, "пока пустой".into(), "empty now".into()),
+                false => chats_listed(app, &titled),
+            };
+            places.push(t(
                 app,
-                format!("Раздел «{title}» (о новых чатах в нём Мостик спросит). Сейчас в нём:"),
-                format!("The section “{title}” (Mostik asks about new chats in it). It has now:"),
+                format!("раздел «{title}» ({chats})"),
+                format!("the section “{title}” ({chats})"),
             ));
-            parts.push(if titled.is_empty() {
-                t(app, "ни одного чата".into(), "no chats".into())
-            } else {
-                chats_listed(app, &titled)
-            });
         }
-        parts
+        places
     }
+}
+
+fn term_text(app: &AppHandle, hours: Option<u8>) -> String {
+    match hours {
+        Some(h) => t(app, format!("на {h} ч"), format!("for {h} h")),
+        None => t(app, "навсегда".into(), "forever".into()),
+    }
+}
+
+/// The term of all a window gives, when it is one.
+fn one_term(giving: &[Giving]) -> Option<Option<u8>> {
+    let first = giving.first()?.hours;
+    giving.iter().all(|g| g.hours == first).then_some(first)
+}
+
+/// The lines of a window that gives `giving`: the rights of each, and what they are given in. Reading and
+/// writing in the same chats for the same time are one line.
+fn lines_of(giving: &[Giving]) -> Vec<(Vec<ChatRight>, &Giving)> {
+    let mut lines: Vec<(Vec<ChatRight>, &Giving)> = vec![];
+    for g in giving {
+        let with = |(rights, l): &&mut (Vec<ChatRight>, &Giving)| rights[..] == [ChatRight::Read] && l.same_places(g);
+        match lines.iter_mut().find(|l| g.right.writes() && with(l)) {
+            Some((rights, _)) => rights.push(g.right),
+            None => lines.push((vec![g.right], g)),
+        }
+    }
+    lines
+}
+
+/// What a window gives, a line of each with its term where they differ.
+fn given_lines(app: &AppHandle, giving: &[Giving], known: &Known) -> Vec<String> {
+    let one = one_term(giving).is_some();
+    let mut lines: Vec<String> = lines_of(giving)
+        .into_iter()
+        .map(|(rights, g)| {
+            let term = if one {
+                String::new()
+            } else {
+                format!(" ({})", g.term(app))
+            };
+            let places = g.places(app, known).join(", ");
+            format!("• {}{term}: {places}", rights_text(app, &rights))
+        })
+        .collect();
+    if giving.iter().any(|g| !g.sections.is_empty()) {
+        lines.push(t(
+            app,
+            "О новых чатах раздела Мостик спросит отдельно.".into(),
+            "Mostik asks about new chats of a section by themselves.".into(),
+        ));
+    }
+    lines
 }
 
 /// Gives a plugin rights in chats and sections, for some hours or forever, once the user agrees, in one
@@ -828,16 +900,15 @@ pub async fn grant_plugin_chats(
     state: tauri::State<'_, AppState>,
     args: Args<cmd::GrantPluginChats>,
 ) -> Result<Out<cmd::GrantPluginChats>, String> {
-    let PluginGrantArgs { id, gives, hours, ask } = args;
+    let PluginGrantArgs { id, gives, ask } = args;
     refuse_in_safe_mode(&app)?;
     ensure_loaded(&app).await;
-    let gives = checked_gives(gives).filter(|_| hours.is_none_or(|h| (1..=MAX_GRANT_HOURS).contains(&h)));
-    let Some(gives) = gives else {
+    let Some(gives) = checked_gives(gives) else {
         return Err(format!(
             "1 to {MAX_GRANT_CHATS} chats or to {MAX_SECTIONS} sections, for 1 to {MAX_GRANT_HOURS} hours or forever"
         ));
     };
-    let rights: BTreeSet<ChatRight> = gives.iter().flat_map(|g| g.rights.iter().copied()).collect();
+    let rights: BTreeSet<ChatRight> = gives.iter().map(|g| g.right).collect();
     let rights: Vec<ChatRight> = rights.into_iter().collect();
     let _one = one_at_a_time(&app, &state)?;
     let generation = state.session.current();
@@ -897,7 +968,8 @@ pub async fn grant_plugin_chats(
     let giving: Vec<Giving> = gives
         .into_iter()
         .map(|g| Giving {
-            rights: g.rights,
+            right: g.right,
+            hours: g.hours,
             chats: g
                 .chats
                 .iter()
@@ -919,56 +991,40 @@ pub async fn grant_plugin_chats(
         return Err(no_chats_left(&app));
     }
     // A window that names more would push its buttons out of sight.
-    let named = giving.iter().map(Giving::named).sum::<usize>();
+    let named = lines_of(&giving).iter().map(|(_, g)| g.named()).sum::<usize>();
     if named > MAX_WINDOW {
         return Err(t(
             &app,
-            format!(
-                "За раз можно дать доступ не больше чем к {MAX_WINDOW} чатам, считая чаты разделов: сейчас {named}"
-            ),
-            format!("Access may be given to {MAX_WINDOW} chats at once, those of sections included: there are {named}"),
+            format!("В одном окне помещается не больше {MAX_WINDOW} чатов, считая чаты разделов: сейчас {named}"),
+            format!("One window names {MAX_WINDOW} chats at most, those of sections included: there are {named}"),
         ));
     }
-    let mut parts = warnings(
-        &app,
-        answers
-            .then(|| state.plugins.agents.let_in(&id, install, generation))
-            .as_deref(),
-        storage,
-        &rights,
-        &name,
-    );
-    if !parts.is_empty() {
-        parts.push(String::new());
-    }
-    let term = match hours {
-        Some(h) => t(
+    let agents = answers.then(|| state.plugins.agents.let_in(&id, install, generation));
+    let mut parts = vec![];
+    let term = match one_term(&giving) {
+        Some(Some(h)) => t(
             &app,
-            format!("{h} ч или до выхода из аккаунта"),
-            format!("for {h} h or until you sign out"),
+            format!(", на {h} ч или до выхода из аккаунта"),
+            format!(", for {h} h or until you sign out"),
         ),
-        None => t(
+        Some(None) => t(
             &app,
-            "навсегда, пока вы не отзовёте доступ и не выйдете из чата или аккаунта".into(),
-            "forever, until you revoke the access, leave the chat or sign out".into(),
+            ", навсегда, пока вы не отзовёте доступ и не выйдете из чата или аккаунта".into(),
+            ", forever, until you revoke the access, leave the chat or sign out".into(),
         ),
+        // Each has its own.
+        None => String::new(),
     };
     if let Some(client) = by {
         parts.push(t(
             &app,
-            format!("Просит агент «{client}» (имя Мостик не проверяет)."),
-            format!("The agent “{client}” asks for it (Mostik does not check the name)."),
+            format!("Просит агент «{client}» (имя не проверено)."),
+            format!("The agent “{client}” asks for it (the name is not checked)."),
         ));
     }
-    parts.push(t(
-        &app,
-        format!("«{name}» сможет {term}:"),
-        format!("“{name}” will be able, {term}, to:"),
-    ));
-    for g in &giving {
-        parts.push(String::new());
-        parts.extend(g.lines(&app, &known));
-    }
+    parts.push(format!("{}{term}:", t(&app, format!("«{name}»"), format!("“{name}”"))));
+    parts.extend(given_lines(&app, &giving, &known));
+    parts.extend(warnings(&app, agents.as_deref(), storage, &rights));
     let title = t(&app, "Дать доступ к чатам?".into(), "Give access to chats?".into());
     let ok = t(&app, "Разрешить".into(), "Allow".into());
     let keep = t(&app, "Не разрешать".into(), "Do not allow".into());
@@ -976,7 +1032,6 @@ pub async fn grant_plugin_chats(
         audit_in(&app, generation, &id, "grant", None, "cancelled");
         return Ok(snapshot(&app));
     }
-    let duration = hours.map(|h| Duration::from_secs(u64::from(h) * 3600));
     // Only chats that are still the user's: one left while the window was open (on another
     // device) is not granted, to be read once they join it again.
     let left = lock(&state.plugins.inner).left;
@@ -990,7 +1045,8 @@ pub async fn grant_plugin_chats(
     let giving: Vec<Giving> = giving
         .into_iter()
         .map(|g| Giving {
-            rights: g.rights,
+            right: g.right,
+            hours: g.hours,
             chats: g
                 .chats
                 .into_iter()
@@ -1024,12 +1080,12 @@ pub async fn grant_plugin_chats(
         let replaced = |g: &Grant| g.section.is_none() && giving.iter().any(|x| x.in_place_of(g.right, &g.chat));
         let section_replaced = |s: &SectionRef, r: ChatRight| giving.iter().any(|x| x.in_place_of_section(r, s));
         let others = inner.held(&id, generation, install).filter(|g| !replaced(g)).count();
-        let new: usize = giving.iter().map(|x| x.named() * x.rights.len()).sum();
+        let new: usize = giving.iter().map(Giving::named).sum();
         let sections_now = inner.sections.get(&id).into_iter().flatten();
         let sections_left = sections_now
             .filter(|s| s.alive(now, generation, install) && !section_replaced(&s.section, s.right))
             .count();
-        let new_sections: usize = giving.iter().map(|x| x.sections.len() * x.rights.len()).sum();
+        let new_sections: usize = giving.iter().map(|x| x.sections.len()).sum();
         if others + new > MAX_GRANTS || sections_left + new_sections > MAX_SECTIONS * 2 {
             return Err(too_many(&app));
         }
@@ -1045,25 +1101,23 @@ pub async fn grant_plugin_chats(
             .granted
             .retain(|g| !giving.iter().any(|x| x.in_place_of(g.right, &g.chat)));
         record.sections.retain(|s| !section_replaced(&s.section, s.right));
-        if duration.is_none() {
-            let owner = owner_of(&me);
-            for (g, right) in giving.iter().flat_map(|g| g.rights.iter().map(move |r| (g, *r))) {
-                record.granted.extend(g.chats.iter().map(|(chat, _)| Granted {
-                    chat: chat.clone(),
+        let owner = owner_of(&me);
+        for g in giving.iter().filter(|g| g.hours.is_none()) {
+            record.granted.extend(g.chats.iter().map(|(chat, _)| Granted {
+                chat: chat.clone(),
+                owner: owner.clone(),
+                right: g.right,
+            }));
+            record
+                .sections
+                .extend(g.sections.iter().map(|(section, title, chats)| GrantedSection {
+                    section: section.clone(),
+                    title: title.clone(),
                     owner: owner.clone(),
-                    right,
+                    right: g.right,
+                    chats: chats.clone(),
+                    off: BTreeSet::new(),
                 }));
-                record
-                    .sections
-                    .extend(g.sections.iter().map(|(section, title, chats)| GrantedSection {
-                        section: section.clone(),
-                        title: title.clone(),
-                        owner: owner.clone(),
-                        right,
-                        chats: chats.clone(),
-                        off: BTreeSet::new(),
-                    }));
-            }
         }
         if before != (record.granted.clone(), record.sections.clone()) {
             let saved = inner.problem_refuses(&app).and_then(|()| {
@@ -1084,18 +1138,18 @@ pub async fn grant_plugin_chats(
                 e.record.sections = record.sections;
             }
         }
-        let until = duration.map(|d| (now + d, clock::now_ms() + d.as_millis() as u64));
+        let now_ms = clock::now_ms();
         let grants = inner.grants.entry(id.clone()).or_default();
         grants.retain(|g| !replaced(g));
-        for (g, right) in giving.iter().flat_map(|g| g.rights.iter().map(move |r| (g, *r))) {
+        for g in &giving {
             for (chat, title) in &g.chats {
                 grants.push(Grant {
                     seen_as: seen_as(&key, chat),
                     chat: chat.clone(),
                     title: title.clone(),
-                    right,
+                    right: g.right,
                     section: None,
-                    until,
+                    until: g.until(now, now_ms),
                     generation,
                     install,
                     read: 0,
@@ -1106,13 +1160,13 @@ pub async fn grant_plugin_chats(
         }
         let held = inner.sections.entry(id.clone()).or_default();
         held.retain(|s| !section_replaced(&s.section, s.right));
-        for (g, right) in giving.iter().flat_map(|g| g.rights.iter().map(move |r| (g, *r))) {
+        for g in &giving {
             for (section, title, chats) in &g.sections {
                 held.push(Section {
                     section: section.clone(),
                     title: title.clone(),
-                    right,
-                    until,
+                    right: g.right,
+                    until: g.until(now, now_ms),
                     generation,
                     install,
                     chats: chats.clone(),
@@ -1124,20 +1178,24 @@ pub async fn grant_plugin_chats(
         }
         inner.spread(&id, &key, |c| known.title(c));
         if let Some(reserved) = reserved {
-            let until =
-                until.map(|_| hours.map_or(String::new(), |h| t(&app, format!("на {h} ч"), format!("for {h} h"))));
-            let chats: Vec<(String, String, Vec<ChatRight>)> = giving
-                .iter()
-                .flat_map(|g| {
-                    g.chats
-                        .iter()
-                        .map(|(c, title)| (c.clone(), title.clone(), g.rights.clone()))
-                })
-                .collect();
-            super::asks::given(&app, &state, reserved, &key, until, &chats);
+            let mut chats: Vec<super::asks::GivenChat> = vec![];
+            for g in &giving {
+                let right = (g.right, g.term(&app));
+                for (chat, title) in &g.chats {
+                    match chats.iter_mut().find(|c| &c.chat == chat) {
+                        Some(c) => c.rights.push(right.clone()),
+                        None => chats.push(super::asks::GivenChat {
+                            chat: chat.clone(),
+                            title: title.clone(),
+                            rights: vec![right.clone()],
+                        }),
+                    }
+                }
+            }
+            super::asks::given(&app, &state, reserved, &key, &chats);
         }
     }
-    let granted: Vec<&String> = giving
+    let granted: BTreeSet<&String> = giving
         .iter()
         .flat_map(|g| g.chats.iter().map(|(chat, _)| chat))
         .collect();
@@ -1216,25 +1274,23 @@ async fn answer(
             .iter()
             .filter_map(|c| Some((c.clone(), known.title(c)?)))
             .collect();
-        let mut parts = warnings(
+        let warned = warnings(
             app,
             answers
                 .then(|| state.plugins.agents.let_in(id, install, generation))
                 .as_deref(),
             storage,
             &rights,
-            &name,
         );
-        if !parts.is_empty() {
-            parts.push(String::new());
-        }
-        let (title, rights) = (&first.title, rights_text(app, &rights));
-        parts.push(t(
+        let title = unquoted(&first.title);
+        let mut parts = vec![t(
             app,
-            format!("«{name}» сможет в новых чатах раздела «{title}», как и в остальных:\n{rights}\n\nНовые чаты:"),
-            format!("“{name}” will be able in the new chats of the section “{title}”, as in the others, to:\n{rights}\n\nThe new chats:"),
-        ));
-        parts.push(chats_listed(app, &titled));
+            format!("«{name}», новые чаты раздела «{title}», как и остальные в нём:"),
+            format!("“{name}”, new chats of the section “{title}”, as the others in it:"),
+        )];
+        let chats = chats_listed(app, &titled);
+        parts.push(format!("• {}: {chats}", rights_text(app, &rights)));
+        parts.extend(warned);
         let title = t(
             app,
             "Дать доступ к новым чатам?".into(),
@@ -1466,18 +1522,29 @@ mod tests {
     #[test]
     fn what_is_given_is_told_once_with_rights_one_can_tell() {
         let chats = |list: &[&str]| list.iter().map(|c| ChatId((*c).into())).collect::<Vec<_>>();
-        let give = |list: &[&str], rights: &[ChatRight]| PluginGive {
+        let give = |list: &[&str], right: ChatRight, hours: Option<u8>| PluginGive {
             chats: chats(list),
             sections: vec![],
-            rights: rights.to_vec(),
+            right,
+            hours,
         };
         let (read, ask, send) = (ChatRight::Read, ChatRight::Ask, ChatRight::Send);
-        let good = checked_gives(vec![give(&["b", "a", "b"], &[ask, read, ask]), give(&["c"], &[send])]).unwrap();
-        assert_eq!(good[0].chats, chats(&["b", "a"]));
-        assert_eq!(good[0].rights, [read, ask]);
+        // In the order of the window: the right, then the time.
+        let good = checked_gives(vec![
+            give(&["c"], send, None),
+            give(&["b", "a", "b"], ask, None),
+            give(&["d"], read, None),
+            give(&["a", "b"], read, Some(1)),
+        ])
+        .unwrap();
+        assert_eq!(
+            good.iter().map(|g| (g.right, g.hours)).collect::<Vec<_>>(),
+            [(read, Some(1)), (read, None), (ask, None), (send, None)]
+        );
+        assert_eq!(good[2].chats, chats(&["b", "a"]));
         let of_section = PluginGive {
             sections: vec![section_ref(), section_ref()],
-            ..give(&[], &[read])
+            ..give(&[], read, None)
         };
         assert_eq!(
             checked_gives(vec![of_section.clone()]).unwrap()[0].sections,
@@ -1485,20 +1552,69 @@ mod tests {
         );
         for bad in [
             vec![],
-            vec![give(&[], &[read])],
-            vec![give(&["a"], &[])],
-            vec![give(&["a"], &[ask, send])],
-            vec![give(&["a"], &[read]), give(&["b", "a"], &[send])],
+            vec![give(&[], read, None)],
+            vec![give(&["a"], read, Some(0))],
+            vec![give(&["a"], read, Some(MAX_GRANT_HOURS + 1))],
+            vec![give(&["a"], ask, None), give(&["a"], send, None)],
+            vec![give(&["a"], read, None), give(&["b", "a"], read, Some(1))],
             vec![of_section.clone(), of_section.clone()],
-            vec![give(&["a"], &[read]), give(&[], &[ask])],
-            vec![give(&["a"], &[read, ask]), give(&["b"], &[ask, read])],
+            vec![
+                of_section.clone(),
+                PluginGive {
+                    hours: Some(1),
+                    ..of_section.clone()
+                },
+            ],
+            vec![give(&["a"], read, None), give(&[], ask, None)],
+            vec![give(&["a"], read, None), give(&["b"], read, None)],
         ] {
             assert!(checked_gives(bad.clone()).is_none(), "{bad:?}");
         }
         let many: Vec<String> = (0..=MAX_GRANT_CHATS).map(|i| i.to_string()).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert!(checked_gives(vec![give(&many[1..], &[read])]).is_some());
-        assert!(checked_gives(vec![give(&many[1..], &[read]), give(&many[..1], &[ask])]).is_none());
+        assert!(checked_gives(vec![give(&many[1..], read, None)]).is_some());
+        // One chat with both rights is one chat.
+        assert!(checked_gives(vec![give(&many[1..], read, None), give(&many[1..], ask, None)]).is_some());
+        assert!(checked_gives(vec![give(&many[1..], read, None), give(&many[..1], ask, None)]).is_none());
+        let each: Vec<PluginGive> = [read, ask, send]
+            .into_iter()
+            .flat_map(|r| (1..=8).map(move |h| (r, h)))
+            .enumerate()
+            .map(|(i, (r, h))| give(&[many[i]], r, Some(h)))
+            .collect();
+        assert!(checked_gives(each[..MAX_GIVES].to_vec()).is_some() && checked_gives(each).is_none());
+    }
+
+    #[test]
+    fn reading_and_writing_in_the_same_chats_are_one_line() {
+        let giving = |right, hours, chats: &[&str], sections: usize| Giving {
+            right,
+            hours,
+            chats: chats.iter().map(|c| ((*c).to_owned(), (*c).to_owned())).collect(),
+            sections: (0..sections)
+                .map(|_| (section_ref(), "S".into(), set(&["x", "y"])))
+                .collect(),
+        };
+        let (read, ask, send) = (ChatRight::Read, ChatRight::Ask, ChatRight::Send);
+        let rights = |g: &[Giving]| -> Vec<Vec<ChatRight>> { lines_of(g).into_iter().map(|(r, _)| r).collect() };
+        let same = [giving(read, None, &["a", "b"], 1), giving(ask, None, &["b", "a"], 1)];
+        assert_eq!(rights(&same), [vec![read, ask]]);
+        // Not what is in other places, or for another time; each is read with one of writing.
+        for other in [
+            giving(ask, Some(1), &["a", "b"], 1),
+            giving(ask, None, &["a"], 1),
+            giving(ask, None, &["a", "b"], 0),
+        ] {
+            let of = [giving(read, None, &["a", "b"], 1), other];
+            assert_eq!(rights(&of), [vec![read], vec![ask]]);
+        }
+        let three = [
+            giving(read, None, &["a"], 0),
+            giving(ask, None, &["a"], 0),
+            giving(send, None, &["a"], 0),
+        ];
+        assert_eq!(rights(&three), [vec![read, ask], vec![send]]);
+        assert_eq!(rights(&three[1..]), [vec![ask], vec![send]]);
     }
 
     #[test]

@@ -20,7 +20,7 @@ use super::avatar::{Mark, kind_icon};
 use super::org::{current_org, in_current_org};
 use super::outgoing::settled;
 pub(super) use super::plugin_picks::there;
-use super::plugin_picks::{Boxes, Cell, Held, MAX_CHATS, Part, Picks, Press, Sections, Side, Stand};
+use super::plugin_picks::{Boxes, Cell, Held, MAX_CHATS, Part, Pick, Picks, Press, Sections, Side, Stand};
 use super::plugins::act;
 use super::sidebar::section_icon;
 use super::state::{Ctx, Phase, ctx};
@@ -260,26 +260,6 @@ fn cell_text(cell: &Cell) -> String {
     }
 }
 
-/// What a chat or a section has that is not as most are: for a while, or written in without asking.
-fn unusual(read: Option<&Cell>, write: Option<&Cell>) -> String {
-    let until = |cell: &Cell| {
-        cell.until_ms
-            .map(|until| tr().access_until(&time::ahead(until.saturating_mul(1000))))
-    };
-    let read = read.and_then(until).map(|t| format!("{} {t}", tr().access_reading));
-    let write = write.and_then(|cell| {
-        let parts: Vec<String> = [
-            (cell.right == ChatRight::Send).then(|| tr().access_send.to_lowercase()),
-            until(cell),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        (!parts.is_empty()).then(|| format!("{} {}", tr().access_writing, parts.join(", ")))
-    });
-    read.into_iter().chain(write).collect::<Vec<_>>().join(" · ")
-}
-
 /// What the buttons of a row are of.
 #[derive(Clone, PartialEq)]
 enum Of {
@@ -413,7 +393,11 @@ impl Access {
             return;
         }
         self.full.set(what == Press::Full);
-        self.picks.set(picks);
+        // What is picked next, when nothing is, is picked as at first.
+        self.picks.set(match picks.is_empty() {
+            true => self.nothing(),
+            false => picks,
+        });
         if let Press::Take(take) = what {
             let id = self.id.get_value();
             // All of it goes when nothing is named.
@@ -430,14 +414,72 @@ impl Access {
         }
     }
 
-    fn give(self, gives: Vec<PluginGive>, hours: Option<u8>) {
+    /// Whether some of what is given there ends, and whether some of it is written without asking.
+    fn limits(self, of: &Of, side: Side) -> (bool, bool) {
+        let cells = match (self.cell(of, side), of) {
+            (Some(cell), _) => vec![cell],
+            // Of a section, what its chats have.
+            (None, Of::Place(id)) => {
+                let chats = self.part(id).chats;
+                self.held
+                    .with(|h| chats.iter().filter_map(|c| h.chat(c, side).cloned()).collect())
+            }
+            (None, Of::Chat(_)) => vec![],
+        };
+        (
+            cells.iter().any(|c| c.until_ms.is_some()),
+            cells.iter().any(|c| c.right == ChatRight::Send),
+        )
+    }
+
+    /// What is picked of a row.
+    fn pick(self, of: &Of, side: Side) -> Option<Pick> {
+        let part = match of {
+            Of::Place(id) => Some(self.part(id)),
+            Of::Chat(_) => None,
+        };
+        self.picks.with(|p| {
+            self.sections.with(|sections| match (of, &part) {
+                (Of::Chat(id), _) => p.chat_pick(sections, id, side),
+                (_, Some(part)) => p.part_pick(sections, part, side),
+                _ => None,
+            })
+        })
+    }
+
+    /// What is picked of a row is given as `pick`.
+    fn set_pick(self, of: &Of, side: Side, pick: Pick) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let part = match of {
+            Of::Place(id) => untrack(|| self.part(id)),
+            Of::Chat(_) => Part::default(),
+        };
+        let (held, sections) = (self.held.get_untracked(), self.sections.get_untracked());
+        let mut picks = self.picks.get_untracked();
+        let what = match of {
+            Of::Chat(id) => picks.set_chat_pick(&held, &sections, id, side, pick),
+            Of::Place(_) => picks.set_part_pick(&held, &sections, &part, side, pick),
+        };
+        self.full.set(what == Press::Full);
+        self.picks.set(picks);
+    }
+
+    /// Nothing is picked.
+    fn nothing(self) -> Picks {
+        // What an agent asks for is for a while.
+        Picks::lasting(self.asked().then_some(HOURS[0]))
+    }
+
+    fn give(self, gives: Vec<PluginGive>) {
         let id = self.id.get_value();
         let ask = self.ask.with_value(|a| a.as_ref().map(|a| a.number));
         act(
             self.c,
             self.busy,
             self.error,
-            async move { bridge::grant_plugin_chats(&id, gives, hours, ask).await },
+            async move { bridge::grant_plugin_chats(&id, gives, ask).await },
             |_| {},
         );
     }
@@ -488,8 +530,8 @@ fn check(a: Access, of: Of, label: String) -> impl IntoView {
     }
 }
 
-/// The button of one right: pressed for what is given, with a sign of its own for what is picked; with a
-/// list of how long and how, for what is given.
+/// The button of one right: filled for what is given, framed for what is picked; with a list of how long and
+/// how, for what is given.
 fn right_button(a: Access, of: Of, side: Side, name: String) -> impl IntoView {
     let stand = {
         let of = of.clone();
@@ -516,64 +558,112 @@ fn right_button(a: Access, of: Of, side: Side, name: String) -> impl IntoView {
         Stand::Some => "mixed",
         Stand::Picked | Stand::On => "true",
     };
+    let (press_of, give_of) = (of.clone(), of.clone());
+    let pick = {
+        let of = of.clone();
+        Memo::new(move |_| a.pick(&of, side))
+    };
+    // What is for a while has a clock, given or picked.
+    let limits = {
+        let of = of.clone();
+        Memo::new(move |_| a.limits(&of, side))
+    };
     let sign = move || match stand.get() {
+        Stand::On if limits.get().0 => Some(I::Clock),
         Stand::On => Some(I::Check),
-        Stand::Picked => Some(I::Plus),
+        Stand::Picked => pick.get().and_then(|p| p.hours).map(|_| I::Clock),
         Stand::Off | Stand::Some => None,
     };
-    let (press_of, give_of) = (of.clone(), of);
     let full_label = label.clone();
+    // What is chosen of the list: the first of it is what is, and shows.
+    let chosen = move |e: &ev::Event| {
+        let select = event_target::<web_sys::HtmlSelectElement>(e);
+        let (right, hours) = choice(&select.value())?;
+        Some(Pick { right, hours })
+    };
+    let terms = move |right: ChatRight, now: Memo<Option<Pick>>| {
+        let option = move |hours: Option<u8>, text: String| {
+            let is = move || now.with(|p| *p == Some(Pick { right, hours }));
+            view! { <option value=value(right, hours) prop:selected=is>{text}</option> }
+        };
+        view! {
+            {HOURS.map(|h| option(Some(h), tr().hours(h))).into_iter().collect_view()}
+            {option(None, tr().access_forever.to_owned())}
+        }
+    };
+    let choices = move |now: Memo<Option<Pick>>| match side {
+        Side::Read => terms(ChatRight::Read, now).into_any(),
+        Side::Write if a.asked() => terms(ChatRight::Ask, now).into_any(),
+        Side::Write => view! {
+            <optgroup label=tr().access_ask>{terms(ChatRight::Ask, now)}</optgroup>
+            <optgroup label=tr().access_send>{terms(ChatRight::Send, now)}</optgroup>
+        }
+        .into_any(),
+    };
+    let none = Memo::new(|_| None);
     let more = move || {
-        let cell = cell.get().filter(|_| stand.get() == Stand::On && !a.asked())?;
         let of = give_of.clone();
         let label = tr().access_terms_of(&label);
-        let on_change = move |e: ev::Event| {
-            let select = event_target::<web_sys::HtmlSelectElement>(&e);
-            let chosen = choice(&select.value());
-            // It shows what is, and what is chosen once it is given.
-            select.set_value("now");
-            let Some((right, hours)) = chosen else { return };
-            let mut give = PluginGive {
-                rights: vec![right],
-                ..PluginGive::default()
-            };
-            match &of {
-                Of::Chat(id) => give.chats.push(id.clone()),
-                Of::Place(id) => give.sections.extend(untrack(|| a.part(id)).own),
+        let list = match (stand.get(), cell.get()) {
+            // What comes with the section is as the section has it.
+            (Stand::On, Some(cell)) if !a.asked() && !cell.by_section => {
+                let on_change = move |e: ev::Event| {
+                    let pick = chosen(&e);
+                    // It shows what is, and what is chosen once it is given.
+                    event_target::<web_sys::HtmlSelectElement>(&e).set_value("now");
+                    let Some(Pick { right, hours }) = pick else { return };
+                    let mut give = PluginGive {
+                        right,
+                        hours,
+                        ..PluginGive::default()
+                    };
+                    match &of {
+                        Of::Chat(id) => give.chats.push(id.clone()),
+                        Of::Place(id) => give.sections.extend(untrack(|| a.part(id)).own),
+                    }
+                    if !give.chats.is_empty() || !give.sections.is_empty() {
+                        a.give(vec![give]);
+                    }
+                };
+                view! {
+                    <select aria-label=label.clone() title=label disabled=move || a.busy.get() on:change=on_change>
+                        <option value="now" prop:selected=true>{cell_text(&cell)}</option>
+                        {choices(none)}
+                    </select>
+                }
+                .into_any()
             }
-            if !give.chats.is_empty() || !give.sections.is_empty() {
-                a.give(vec![give], hours);
+            // What is picked is given as this says, with the rest.
+            (Stand::Picked, _) => {
+                let on_change = move |e: ev::Event| {
+                    if let Some(pick) = chosen(&e) {
+                        a.set_pick(&of, side, pick);
+                    }
+                    // It shows what is picked: there may be no room for that.
+                    let now = pick.get_untracked().map(|p| value(p.right, p.hours));
+                    event_target::<web_sys::HtmlSelectElement>(&e).set_value(&now.unwrap_or_default());
+                };
+                view! {
+                    <select aria-label=label.clone() title=label disabled=move || a.busy.get() on:change=on_change>
+                        {move || pick.get().is_none().then(|| view! { <option value="" prop:selected=true>{tr().access_terms_mixed}</option> })}
+                        {choices(pick)}
+                    </select>
+                }
+                .into_any()
             }
+            _ => return None,
         };
-        let terms = |right: ChatRight| {
-            let hours = HOURS.map(|h| view! { <option value=value(right, Some(h))>{tr().hours(h)}</option> });
-            view! {
-                {hours.into_iter().collect_view()}
-                <option value=value(right, None)>{tr().access_forever}</option>
-            }
-        };
-        let choices = match side {
-            Side::Read => terms(ChatRight::Read).into_any(),
-            Side::Write => view! {
-                <optgroup label=tr().access_ask>{terms(ChatRight::Ask)}</optgroup>
-                <optgroup label=tr().access_send>{terms(ChatRight::Send)}</optgroup>
-            }
-            .into_any(),
-        };
-        Some(view! {
-            <span class="right-more">
-                <Icon icon=I::ChevronDown size=12/>
-                <select aria-label=label.clone() title=label on:change=on_change>
-                    <option value="now" selected>{cell_text(&cell)}</option>
-                    {choices}
-                </select>
-            </span>
-        })
+        Some(view! { <span class="right-more"><Icon icon=I::ChevronDown size=12/>{list}</span> })
+    };
+    let unasked = move || match stand.get() {
+        Stand::On => limits.get().1,
+        Stand::Picked => pick.get().is_some_and(|p| p.right == ChatRight::Send),
+        Stand::Off | Stand::Some => false,
     };
     view! {
         <span class="right" class:on=move || stand.get() == Stand::On class:picked=move || stand.get() == Stand::Picked
             class:some=move || stand.get() == Stand::Some
-            class:unasked=move || cell.get().is_some_and(|c| c.right == ChatRight::Send)>
+            class:unasked=move || unasked()>
             <button type="button" class="right-press" aria-label=full_label aria-pressed=pressed title=hint
                 on:click=move |_| a.press(&press_of, Some(side))>
                 {move || sign().map(|icon| view! { <Icon icon=icon size=12/> })}
@@ -593,12 +683,13 @@ fn rights(a: Access, of: Of, name: &str) -> impl IntoView + use<> {
     view! { <span class="rights">{buttons}</span> }
 }
 
-/// What of a row is not as most are.
+/// That it is written in without asking.
 fn note(a: Access, of: Of) -> impl IntoView {
+    let unasked = Memo::new(move |_| a.cell(&of, Side::Write).is_some_and(|c| c.right == ChatRight::Send));
     move || {
-        let (read, write) = (a.cell(&of, Side::Read), a.cell(&of, Side::Write));
-        let text = unusual(read.as_ref(), write.as_ref());
-        (!text.is_empty()).then(|| view! { <small class="access-note">{text}</small> })
+        unasked
+            .get()
+            .then(|| view! { <small class="access-note">{tr().access_unasked}</small> })
     }
 }
 
@@ -740,22 +831,25 @@ fn PlaceView(a: Access, id: String) -> impl IntoView {
     }
 }
 
-/// What is picked, how long it is for and how it is written: in one window all of it.
+/// What is picked, to give it in one window; and where there is more than one, how long all of it is for and
+/// how it is written.
 #[component]
 fn Bar(a: Access) -> impl IntoView {
-    let write = RwSignal::new(ChatRight::Ask);
-    // None: forever, as a button that stays pressed. What an agent asks for is for a while.
-    let hours: RwSignal<Option<u8>> = RwSignal::new(a.asked().then_some(HOURS[0]));
     let writes = Memo::new(move |_| a.picks.with(Picks::writes));
+    // Of all that is picked; none where it is not the same.
+    let hours = Memo::new(move |_| a.picks.with(Picks::hours));
+    let write = Memo::new(move |_| a.picks.with(Picks::write));
     let give = move |_| {
-        let gives = a.picks.with_untracked(|p| p.gives(write.get_untracked()));
         a.full.set(false);
-        a.give(gives, hours.get_untracked());
+        a.give(a.picks.with_untracked(Picks::gives));
     };
     let cancel = move |_| {
         a.full.set(false);
-        a.picks.set(Picks::default());
+        a.picks.set(a.nothing());
     };
+    let many = Memo::new(move |_| a.picks.with(Picks::many));
+    let mixed =
+        |is: bool, text: &'static str| is.then(|| view! { <option value="" prop:selected=true>{text}</option> });
     let picked = move || {
         let (chats, sections) = a.picks.with(Picks::count);
         tr().access_picked(chats, sections)
@@ -763,35 +857,40 @@ fn Bar(a: Access) -> impl IntoView {
     view! {
         <div class="access-bar" role="group" aria-label=tr().access_give>
             <span class="access-count" aria-live="polite">{picked}</span>
-            <label class="access-choice">
-                <span>{tr().grant_for}</span>
-                <select class="pref-select" on:change=move |e| {
-                    hours.set(event_target_value(&e).parse::<u8>().ok().filter(|h| HOURS.contains(h)));
-                }>
-                    <option value="forever" selected=move || hours.get().is_none()>{tr().access_forever}</option>
-                    {HOURS.into_iter().map(|h| view! {
-                        <option value=h.to_string() selected=move || hours.get() == Some(h)>{tr().hours(h)}</option>
-                    }).collect_view()}
-                </select>
-            </label>
-            <Show when=move || writes.get() && !a.asked()>
-                <label class="access-choice">
-                    <span>{tr().access_sending}</span>
-                    <select class="pref-select" on:change=move |e| write.set(match event_target_value(&e).as_str() {
-                        "send" => ChatRight::Send,
-                        _ => ChatRight::Ask,
-                    })>
-                        <option value="ask" selected=move || write.get() == ChatRight::Ask>{tr().access_ask}</option>
-                        <option value="send" selected=move || write.get() == ChatRight::Send>{tr().access_send}</option>
-                    </select>
-                </label>
-            </Show>
             <span class="access-bar-actions">
                 // A request has its own answer for that.
                 {(!a.asked()).then(|| view! { <button class="btn small" on:click=cancel>{tr().cancel}</button> })}
                 <button class="btn primary small" disabled=move || a.busy.get() on:click=give>{tr().access_give}</button>
             </span>
-            {move || (writes.get() && write.get() == ChatRight::Send).then(|| view! { <p class="access-warn">{tr().access_send_hint}</p> })}
+            <Show when=move || many.get()>
+                <div class="access-choice">
+                    <span>{tr().access_all}</span>
+                    <select class="pref-select" aria-label=tr().grant_for disabled=move || a.busy.get() on:change=move |e| {
+                        let value = event_target_value(&e);
+                        let hours = value.parse::<u8>().ok().filter(|h| HOURS.contains(h));
+                        if hours.is_some() || value == "forever" {
+                            a.picks.update(|p| p.set_hours(hours));
+                        }
+                    }>
+                        {move || mixed(hours.get().is_none(), tr().access_terms_mixed)}
+                        <option value="forever" prop:selected=move || hours.get() == Some(None)>{tr().access_forever}</option>
+                        {HOURS.into_iter().map(|h| view! {
+                            <option value=h.to_string() prop:selected=move || hours.get() == Some(Some(h))>{tr().hours(h)}</option>
+                        }).collect_view()}
+                    </select>
+                    <Show when=move || writes.get() && !a.asked()>
+                        <select class="pref-select" aria-label=tr().access_sending disabled=move || a.busy.get() on:change=move |e| match event_target_value(&e).as_str() {
+                            "ask" => a.picks.update(|p| p.set_write(ChatRight::Ask)),
+                            "send" => a.picks.update(|p| p.set_write(ChatRight::Send)),
+                            _ => {}
+                        }>
+                            {move || mixed(write.get().is_none(), tr().access_sending_mixed)}
+                            <option value="ask" prop:selected=move || write.get() == Some(ChatRight::Ask)>{tr().access_ask}</option>
+                            <option value="send" prop:selected=move || write.get() == Some(ChatRight::Send)>{tr().access_send}</option>
+                        </select>
+                    </Show>
+                </div>
+            </Show>
             {move || a.full.get().then(|| view! { <p class="access-warn">{tr().access_full(MAX_CHATS)}</p> })}
             {move || a.error.get().map(|e| view! { <p class="access-warn">{e}</p> })}
         </div>
@@ -823,7 +922,7 @@ fn access(
     let sections = Memo::new(move |_| sections(c));
     let all =
         Memo::new(move |_| held.with(|h| info.with(|p| p.as_ref().map(|p| all_places(c, p, h)).unwrap_or_default())));
-    let picks = RwSignal::new(Picks::default());
+    let picks = RwSignal::new(Picks::lasting(ask.as_ref().map(|_| HOURS[0])));
     let hints = {
         let id = id.clone();
         Memo::new(move |_| {
@@ -902,7 +1001,10 @@ fn access(
             .with(|l| l.iter().flat_map(|p| &p.chats).map(|l| l.id.clone()).collect());
         let left = picks.get_untracked().pruned(&held, &sections, |id| known.contains(id));
         if picks.with_untracked(|p| *p != left) {
-            picks.set(left);
+            picks.set(match left.is_empty() {
+                true => a.nothing(),
+                false => left,
+            });
         }
     });
     // Nothing more to show there.
@@ -1109,10 +1211,7 @@ fn Prefix(a: Access) -> impl IntoView {
             |_| {},
         );
     };
-    let sample = move || {
-        let prefix = typed.get();
-        format!("{} {}", prefix.trim(), tr().prefix_sample).trim().to_owned()
-    };
+    let before = move || typed.with(|t| t.trim().to_owned());
     let sent = move || a.c.plugins.with(|s| tr().sends_made(&s.requests));
     view! {
         <h3 class="pref-h">{tr().prefix_title}</h3>
@@ -1123,7 +1222,7 @@ fn Prefix(a: Access) -> impl IntoView {
                 on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Enter" { save() }/>
             <button class="btn small" disabled=move || a.busy.get() || !changed() on:click=move |_| save()>{tr().save}</button>
         </div>
-        <p class="pref-hint flush">{tr().prefix_as}" "<span class="access-sample">{sample}</span></p>
+        <div class="access-sample" role="note" aria-label=tr().prefix_as><b>{before}</b>" "<i>{tr().prefix_sample}</i></div>
         {move || typed.with(|t| t.trim().is_empty()).then(|| view! { <p class="pref-hint flush">{tr().prefix_empty}</p> })}
         <p class="pref-hint flush">{sent}</p>
     }

@@ -728,16 +728,10 @@ pub async fn remove_plugin(id: &str) -> Result<PluginsState, String> {
 /// Gives plugin `id` `rights` in `chats` and `sections` for `hours`, once the user agrees; returns the
 /// plugins.
 /// `ask`: the request of an agent it answers.
-pub async fn grant_plugin_chats(
-    id: &str,
-    gives: Vec<PluginGive>,
-    hours: Option<u8>,
-    ask: Option<u64>,
-) -> Result<PluginsState, String> {
+pub async fn grant_plugin_chats(id: &str, gives: Vec<PluginGive>, ask: Option<u64>) -> Result<PluginsState, String> {
     let args = cmd::PluginGrantArgs {
         id: id.into(),
         gives,
-        hours,
         ask,
     };
     call::<cmd::GrantPluginChats>(args).await

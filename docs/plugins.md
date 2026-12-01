@@ -271,11 +271,12 @@ when you turn it on.
 
 Preferences, the plugin's page, *Chat access*: all your chats by the sections of the sidebar, each with two
 buttons that stay pressed, *Read* and *Write*, and a box for both. Pressing one that is on takes the right away
-at once. Pressing one that is off picks it, with a dashed frame, and *Give access…* below gives all that is
-picked, for a while or forever, writing *asking each time* or *without asking*, in one window of the system that
-names every chat and section: up to 50 chats and 20 sections at once, and 100 chats with those of the sections.
-The arrow of a right that is on has its term and kind, to change. The buttons of a section are of all its chats,
-or of those the search and the filters show. Service chats cannot be granted.
+at once. Pressing one that is off picks it, with a frame and an arrow: how long it is for, and whether it is written
+*asking each time* or *without asking*, each chat by itself or all alike. *Give access* below gives all that is
+picked in one window of the system that names every chat and section: up to 50 chats and 20 sections at once, and
+100 chats in its lines with those of the sections (reading and writing in the same chats for the same time is one). The arrow of a right that is on has its term and kind, to change, but for one
+that comes by the chat's section; what is for a while has a clock. The buttons of a section are of all its chats,
+or of those the search and the filters show; dashed when some of them have the right or are picked. Service chats cannot be granted.
 
 - *For 1 to 8 hours* by the clock (time the computer sleeps counts): kept in memory, it ends when Mostik
   exits too, and gives at most 1000 messages of the chat.

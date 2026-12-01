@@ -304,11 +304,11 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
         page.set_tools(vec![key.clone()], !was);
     };
     let title = tool.title.clone();
-    // What it does besides answering: a sign, whose tip says it.
+    // What it does besides answering: a sign of its own, whose tip says it.
     let mark = match tool.writes {
-        Some(Writes::Message) => Some((tr().tool_sends, true)),
-        Some(Writes::Draft) => Some((tr().tool_drafts, false)),
-        None => tool.asks_access.then(|| (tr().tool_asks, false)),
+        Some(Writes::Message) => Some((I::Send, tr().tool_sends, true)),
+        Some(Writes::Draft) => Some((I::Pencil, tr().tool_drafts, false)),
+        None => tool.asks_access.then(|| (I::Key, tr().tool_asks, false)),
     };
     let told = StoredValue::new((tool.description, tool.params, tool.text));
     view! {
@@ -318,8 +318,8 @@ fn tool_row(page: Page, tool: PluginTool) -> impl IntoView {
                     <input type="checkbox" prop:checked=on on:change=toggle/>
                     <span class="tool-name"><span>{title}</span><code>{name}</code></span>
                 </label>
-                {mark.map(|(text, sends)| view! {
-                    <span class="tool-mark" class:sends=sends role="img" aria-label=text data-tip=text><Icon icon=I::Alert size=15/></span>
+                {mark.map(|(icon, text, sends)| view! {
+                    <span class="tool-mark" class:sends=sends role="img" aria-label=text data-tip=text><Icon icon=icon size=15/></span>
                 })}
                 <InfoSign label=tr().tool_more>{move || told.with_value(|(d, p, t)| agent_sees(d, p, t.as_deref()))}</InfoSign>
             </div>

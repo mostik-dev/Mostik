@@ -145,6 +145,36 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(base.join(IDENTIFIER))
 }
 
+/// The variables (`NAME=value`) that say where the data and the socket of this Mostik are, when a
+/// bridge started without them would look elsewhere: some agents (Cursor) give what they start no
+/// more of the environment than `HOME` and `PATH`.
+pub fn named_places() -> Vec<String> {
+    let var = |name: &str| std::env::var(name).ok();
+    let data = var("XDG_DATA_HOME").filter(|_| !cfg!(target_os = "macos"));
+    let runtime = var("XDG_RUNTIME_DIR").filter(|d| Path::new(d).is_dir());
+    // SAFETY: a plain call without arguments.
+    let uid = unsafe { libc::geteuid() };
+    let system = cfg!(target_os = "linux").then(|| format!("/run/user/{uid}"));
+    places(
+        data.as_deref(),
+        runtime.as_deref(),
+        var("HOME").as_deref(),
+        system.as_deref(),
+    )
+}
+
+fn places(data: Option<&str>, runtime: Option<&str>, home: Option<&str>, system: Option<&str>) -> Vec<String> {
+    // As written, not as the same place: the socket is named after the letters of the path.
+    let of = |base: &Path| base.join(IDENTIFIER).into_os_string();
+    let usual = |d: &str| home.is_some_and(|h| of(&Path::new(h).join(".local/share")) == of(Path::new(d)));
+    let data = data.filter(|d| Path::new(d).is_absolute() && !usual(d));
+    let runtime = runtime.filter(|d| Path::new(d).is_absolute() && system.is_none_or(|s| Path::new(s) != Path::new(d)));
+    data.map(|d| format!("XDG_DATA_HOME={d}"))
+        .into_iter()
+        .chain(runtime.map(|d| format!("XDG_RUNTIME_DIR={d}")))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +214,33 @@ mod tests {
         let long = vec![b'x'; MAX_REQUEST + 1];
         let mut from = tokio::io::BufReader::new(&long[..]);
         assert!(read_line(&mut from, MAX_REQUEST).await.is_err());
+    }
+
+    #[test]
+    fn places_a_bridge_would_not_find_are_named() {
+        let of = |data, runtime| places(data, runtime, Some("/home/a"), Some("/run/user/7"));
+        for usual in [
+            None,
+            Some(""),
+            Some("rel/data"),
+            Some("/home/a/.local/share"),
+            Some("/home/a/.local/share/"),
+        ] {
+            assert!(of(usual, Some("/run/user/7")).is_empty(), "{usual:?}");
+        }
+        // The same place written otherwise has a socket of another name.
+        for other in ["/mnt/data", "/home/a/.local/./share", "/home/a//.local/share"] {
+            assert_eq!(of(Some(other), None), [format!("XDG_DATA_HOME={other}")]);
+        }
+        assert!(of(None, Some("run")).is_empty());
+        assert_eq!(
+            of(Some("/mnt/data"), Some("/mnt/run")),
+            ["XDG_DATA_HOME=/mnt/data", "XDG_RUNTIME_DIR=/mnt/run"]
+        );
+        assert_eq!(
+            places(None, Some("/tmp/run"), Some("/home/a"), None),
+            ["XDG_RUNTIME_DIR=/tmp/run"]
+        );
     }
 
     #[test]

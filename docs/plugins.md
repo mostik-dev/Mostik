@@ -37,8 +37,8 @@ draws it anew, and shows it only beside the plugin's name; a plugin without one 
 
 ## AI agents
 
-A plugin may have **tools** and **prompts** for AI agents that speak MCP (Claude Code, Codex and
-others). Mostik is the MCP server: the agent starts `mostik --mcp-stdio`, a bridge that passes its
+A plugin may have **tools** and **prompts** for AI agents that speak MCP (Claude Code, Codex, Cursor
+and others). Mostik is the MCP server: the agent starts `mostik --mcp-stdio`, a bridge that passes its
 calls to the running Mostik, and Mostik runs the plugin in its sandbox as for a command. The plugin
 speaks no MCP and opens no connection.
 
@@ -46,7 +46,12 @@ speaks no MCP and opens no connection.
    and prompt with a switch and with what the agent is told of it, word for word. A tool that is off
    is neither listed to agents nor callable; the plugin cannot change that.
 2. *How to connect an agent* has the commands for Claude Code and Codex and the JSON for other
-   clients. They are the same for all plugins.
+   clients. They are the same for all plugins. For Cursor the JSON goes to `~/.cursor/mcp.json` (to a
+   file that is there already, only the `mostik` entry of `mcpServers`). Cursor starts the servers of
+   that file without asking, except when the project is the home folder itself; Mostik still asks at the
+   first call. Check with `agent mcp list-tools mostik`: there are no tools while Mostik is not running. If
+   it says the server has not been approved, the project has a server of that name in its own
+   `.cursor/mcp.json`: see what it starts before you approve it.
 3. Allow the plugin to read the chats in question.
 4. At the agent's first call Mostik asks whether to let it in, in a window of the system that names the
    agent (by the name it gives itself), the programs that started it, and the chats whose texts go to

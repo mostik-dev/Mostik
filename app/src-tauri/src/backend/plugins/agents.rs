@@ -302,7 +302,27 @@ pub(super) fn command() -> Option<Vec<String>> {
     let program = program.to_str()?;
     // How Linux names a file replaced since (by an update): the new one is at its place.
     let program = program.strip_suffix(" (deleted)").unwrap_or(program);
-    Some(vec![program.to_owned(), crate::mcp::CHILD_FLAG.to_owned()])
+    #[cfg(unix)]
+    let named = crate::mcp::wire::named_places();
+    #[cfg(not(unix))]
+    let named = Vec::new();
+    Some(started(program, named))
+}
+
+/// `program` as an agent starts it, with the variables `named` (`NAME=value`) set. By absolute paths:
+/// what the agent's `PATH` finds may be a project's own.
+fn started(program: &str, named: Vec<String>) -> Vec<String> {
+    let mut parts = Vec::new();
+    if !named.is_empty() {
+        parts.push("/usr/bin/env".to_owned());
+        parts.extend(named);
+        if program.contains('=') {
+            // `env` would take it for one more variable.
+            parts.extend(["/bin/sh", "-c", r#"exec "$0" "$@""#].map(str::to_owned));
+        }
+    }
+    parts.extend([program.to_owned(), crate::mcp::CHILD_FLAG.to_owned()]);
+    parts
 }
 
 /// The plugins changed: the socket opens or closes as there are tools or not, and the agents
@@ -1381,6 +1401,25 @@ mod tests {
             until: Instant::now() + left,
             until_ms: clock::now_ms() + left.as_millis() as u64,
         }
+    }
+
+    #[test]
+    fn a_program_is_started_with_what_it_is_told() {
+        assert_eq!(started("/opt/mostik", Vec::new()), ["/opt/mostik", "--mcp-stdio"]);
+        let data = || vec!["XDG_DATA_HOME=/mnt/my data".to_owned()];
+        assert_eq!(
+            started("/opt/mostik", data()),
+            [
+                "/usr/bin/env",
+                "XDG_DATA_HOME=/mnt/my data",
+                "/opt/mostik",
+                "--mcp-stdio"
+            ]
+        );
+        assert_eq!(
+            started("/a=b/mostik", data())[2..],
+            ["/bin/sh", "-c", r#"exec "$0" "$@""#, "/a=b/mostik", "--mcp-stdio"]
+        );
     }
 
     #[test]

@@ -30,19 +30,39 @@ fn shell(parts: &[String]) -> String {
         .join(" ")
 }
 
+/// A way to connect an agent.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Claude,
+    Codex,
+    Json,
+}
+
+impl Way {
+    fn label(self) -> &'static str {
+        match self {
+            Way::Claude => "Claude Code",
+            Way::Codex => "Codex",
+            Way::Json => tr().agents_json,
+        }
+    }
+}
+
 /// How agents are told to start `program`: the command of each client to connect it, and what
-/// others have in their settings.
-fn connect_lines(program: &[String]) -> [(&'static str, String); 3] {
+/// others have in their settings. Cursor has no command to add a server. No `agent mcp enable mostik`:
+/// it starts the user's own servers without it, and in a project with a server of that name it would
+/// approve that one.
+fn connect_lines(program: &[String]) -> [(Way, String); 3] {
     let line = shell(program);
     let (first, rest) = program.split_first().map_or(("", &[][..]), |(f, r)| (f.as_str(), r));
     let json = serde_json::json!({ "mcpServers": { "mostik": { "command": first, "args": rest } } });
     [
         (
-            "Claude Code",
+            Way::Claude,
             format!("claude mcp add --scope user --transport stdio mostik -- {line}"),
         ),
-        ("Codex", format!("codex mcp add mostik -- {line}")),
-        ("JSON", json.to_string()),
+        (Way::Codex, format!("codex mcp add mostik -- {line}")),
+        (Way::Json, json.to_string()),
     ]
 }
 
@@ -359,26 +379,26 @@ fn connecting(page: Page) -> impl IntoView {
     let c = page.c;
     let program = Memo::new(move |_| c.plugins.with(|s| s.agent_command.clone()));
     // The line copied last, and whether it was.
-    let copied: RwSignal<Option<(&'static str, bool)>> = RwSignal::new(None);
-    let copy = move |name: &'static str, text: String| {
+    let copied: RwSignal<Option<(Way, bool)>> = RwSignal::new(None);
+    let copy = move |way: Way, text: String| {
         let write = window().navigator().clipboard().write_text(&text);
         spawn_local(async move {
             let done = wasm_bindgen_futures::JsFuture::from(write).await.is_ok();
-            copied.try_set(Some((name, done)));
+            copied.try_set(Some((way, done)));
         });
     };
-    let row = move |(name, line): (&'static str, String)| {
+    let row = move |(way, line): (Way, String)| {
         let text = line.clone();
         let label = move || match copied.get() {
-            Some((n, true)) if n == name => tr().command_copied,
-            Some((n, false)) if n == name => tr().copy_failed,
+            Some((w, true)) if w == way => tr().command_copied,
+            Some((w, false)) if w == way => tr().copy_failed,
             _ => tr().copy_command,
         };
         view! {
             <div class="plugin-connect">
-                <span>{name}</span>
+                <span>{way.label()}</span>
                 <code>{line}</code>
-                <button class="btn small" on:click=move |_| copy(name, text.clone())>{label}</button>
+                <button class="btn small" on:click=move |_| copy(way, text.clone())>{label}</button>
             </div>
         }
     };

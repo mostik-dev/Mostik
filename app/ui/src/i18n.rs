@@ -2593,6 +2593,10 @@ impl Tr {
                 "писать от вашего имени туда, где вы разрешите, по вызову ИИ-агента",
                 "write in your name where you allow it, when an AI agent calls for it",
             ),
+            Permission::ReadFiles => (
+                "читать текстовые файлы из сообщений чатов, которые вы разрешите",
+                "read text files of messages in the chats you allow",
+            ),
         };
         match self.lang {
             Lang::Ru => ru,
@@ -2616,6 +2620,7 @@ impl Tr {
             "draft" => ("предложен текст", "text offered"),
             "setting" => ("настройка плагина", "plugin setting"),
             "read" => ("чтение истории", "history read"),
+            "file" => ("чтение файла", "file read"),
             "open_link" => ("открытие ссылки", "link opening"),
             "notice" => ("уведомление", "notice"),
             "storage" => ("запись своих данных", "own data written"),

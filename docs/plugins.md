@@ -27,7 +27,7 @@ It answers with **effects**, and Mostik carries them out:
 | Open link | Mostik shows the site (an international name also in ASCII, a plain `http` one with a warning) and the whole address, and opens it in the browser only if you press "Open": "Do not open" comes first and is the default, and closing the window opens nothing. Links to this machine or its network (IP addresses, `localhost`, single-label and `.local`-like names) do not open. |
 
 While it runs, a plugin may keep data in a small storage of its own, and read and search the
-chats you granted it, threads included.
+chats you granted it, threads included, and with `read_files` the text files of their messages.
 
 A plugin may have **switches** of its own: an enabled plugin that declares them gets a section of
 Preferences under *Plugins*, named after it. Only you change them; the plugin reads them, and a
@@ -234,12 +234,12 @@ where it was downloaded to) cannot be connected: the page says to move it to App
   while nothing changed there. A request whose call was given up, or whose access was ended, while it waited
   is not made. What you do in the window is not limited.
 - **Log.** Preferences → Plugins shows what plugins did: when, which plugin, which chat (access given to
-  more than five at once is one line), the outcome, notices and writes to its storage included. Never the text of a message, nor anything
+  more than five at once is one line), the outcome, notices and writes to its storage included. Never the text of a message or a file, nor anything
   a plugin wrote: the chat is always one Mostik knows, and a plugin runs only in a chat of yours
   that is not the service chat. The log keeps its last 1000 lines (cut to them as it grows past
   512 KB) and shows the last 200. Each
   plugin has quotas in it: what you did (installs, turning on and off, grants, agents let in), history
-  it read, the links it opened, calls of its tools and its searches, and the rest (commands, offers,
+  and files it read, the links it opened, calls of its tools and its searches, and the rest (commands, offers,
   notices, storage writes, anything refused).
   Of each, at most 100 lines are kept and 20 shown, and of the reads at most 20 and 5 of one chat,
   so a plugin that calls on and on, or reads one chat over and over, pushes out only its own lines
@@ -278,6 +278,23 @@ when you turn it on.
 | `tools` | answer AI agents you let in: what it answers, texts of the chats it may read included, goes to the agent |
 | `send_messages` | write in your name in the chats you grant for it, when an agent calls for it |
 | `ask_access` | ask you for access to chats when an agent calls for it: you pick them |
+| `read_files` | read the text of files of messages in the chats it may read (with `read_chats`): see [Files](#files) |
+
+### Files
+
+A plugin with `read_files` may read a file of a message of a chat it may read, by the message and the file's
+place in it, part by part. Only a text: UTF-8, or UTF-16 that begins with its mark, of 1 MB at most, without
+the hidden characters a message loses too, with the line ends of any system as one and without the colours of a
+terminal. A picture, and a file whose name says it is a PDF, an office
+document, an archive, a sound, a video, a font or a program, is refused before anything of it is fetched;
+another that is no text, once it was.
+
+- Mostik reads the message again (it is still there, the access holds), as one message of the grant's
+  budget even when its file is not read, and then the file: each a request of [those to Telemost](#safety).
+  The text is kept in memory for 10 minutes, for that plugin as it was approved, so reading on costs no
+  request for the file; it is given only while the access holds and the message is there, and a change in
+  the chat, the end of an access and sign-out take it away.
+- What a plugin with tools reads of a file goes to the agent as the texts of the chats do.
 
 ## Chat access
 
@@ -400,8 +417,8 @@ not replace the installed plugin.
 
 `guest::storage_get`, `guest::storage_set`, `guest::chats` (the chats granted now, with their IDs and what the
 plugin may do in each), `guest::members`,
-`guest::history_page`, `guest::after_page`, `guest::thread_page`, `guest::search`, `guest::settings` and
-`guest::log` make host calls. A page has the time to read on from in `more` while there may be more: a
+`guest::history_page`, `guest::after_page`, `guest::thread_page`, `guest::search`, `guest::file_text`,
+`guest::settings` and `guest::log` make host calls. A page has the time to read on from in `more` while there may be more: a
 short or empty page is not the end. Outside WebAssembly they answer "no host", so `cargo test` works on the plugin's
 own logic. Return `Err(message)` from a handler to show the user an error.
 
@@ -569,7 +586,7 @@ their runtime anew (a few milliseconds and millions of instructions of the time 
 module must:
 
 - import only `mostik.host_call(ptr: i32, len: i32) -> i32` and `mostik.host_take(ptr: i32)`;
-- export `memory`, `mostik_api_version() -> i32` (returns `3`; Mostik still runs plugins of `1` and `2`), `mostik_alloc(len: i32) -> i32`
+- export `memory`, `mostik_api_version() -> i32` (returns `4`; Mostik still runs plugins of `1` to `3`), `mostik_alloc(len: i32) -> i32`
   and `mostik_call(ptr: i32, len: i32) -> i64` (the reply's pointer in the high 32 bits, its
   length in the low ones).
 

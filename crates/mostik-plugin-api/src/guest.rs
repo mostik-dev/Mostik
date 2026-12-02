@@ -286,6 +286,55 @@ fn page(request: &HostCall) -> Result<Page, String> {
     }
 }
 
+/// A part of the text of a file (see [`HostReply::File`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FilePart {
+    pub name: String,
+    /// In bytes.
+    pub size: u64,
+    /// Of all its text, in characters.
+    pub length: u32,
+    pub text: String,
+    /// The character to read on from, while there is more.
+    pub more: Option<u32>,
+}
+
+/// Up to `limit` characters, from character `offset`, of text file `file` (its place in
+/// [`MessageView::files`]) of message `ts` of a granted chat; of a reply, `thread` is the time of the message
+/// its thread is under ([`MessageView::thread`]). Needs [`Permission::ReadFiles`](crate::Permission::ReadFiles).
+pub fn file_text(
+    chat: &str,
+    thread: Option<u64>,
+    ts: u64,
+    file: u16,
+    offset: u32,
+    limit: u32,
+) -> Result<FilePart, String> {
+    match call(&HostCall::ReadFile {
+        chat: chat.into(),
+        thread,
+        ts,
+        file,
+        offset,
+        limit,
+    }) {
+        HostReply::File {
+            name,
+            size,
+            length,
+            text,
+            more,
+        } => Ok(FilePart {
+            name,
+            size,
+            length,
+            text,
+            more,
+        }),
+        other => Err(reason(other)),
+    }
+}
+
 /// The plugin's switches (see [`Manifest::settings`](crate::Manifest::settings)), as the user set
 /// them in Preferences.
 pub fn settings() -> Result<BTreeMap<String, bool>, String> {

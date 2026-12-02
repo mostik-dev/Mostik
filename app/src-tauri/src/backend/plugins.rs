@@ -142,7 +142,7 @@ const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 25] = [
+const AUDIT_EVENTS: [&str; 26] = [
     "install",
     "enable",
     "disable",
@@ -168,6 +168,7 @@ const AUDIT_EVENTS: [&str; 25] = [
     "send",
     "prefix",
     "ask_access",
+    "file",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -2543,6 +2544,10 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
             "просить у вас доступ к чатам по вызову ИИ-агента (выбираете их вы)",
             "ask you for access to chats when an AI agent calls for it (you pick them)",
         ),
+        Permission::ReadFiles => (
+            "читать текстовые файлы из сообщений чатов, которые вы разрешите",
+            "read text files of messages in the chats you allow",
+        ),
     };
     t(app, ru.into(), en.into())
 }
@@ -2651,7 +2656,17 @@ const CONSENT_LIST: usize = 5;
 /// through a draft the user sends or a link they open, and stays in its storage after the grant.
 fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
     let mut lines = vec![];
-    if m.has(Permission::ReadChats) && m.has(Permission::Tools) {
+    if m.has(Permission::ReadChats) && m.has(Permission::Tools) && m.has(Permission::ReadFiles) {
+        lines.push(t(
+            app,
+            "⚠ Тексты чатов, которые вы ему разрешите, и файлов в них уйдут ИИ-агентам с доступом к нему и тем, кто \
+             держит их модели."
+                .into(),
+            "⚠ The texts of chats you allow it, and of the files in them, go to the AI agents with access to it and to \
+             those who run their models."
+                .into(),
+        ));
+    } else if m.has(Permission::ReadChats) && m.has(Permission::Tools) {
         lines.push(t(
             app,
             "⚠ Тексты чатов, которые вы ему разрешите, уйдут ИИ-агентам с доступом к нему и тем, кто держит их модели."
@@ -4136,7 +4151,7 @@ fn quota(e: &AuditEntry) -> (String, u8, Option<String>) {
             | "agent_off",
             _,
         ) => (0, None),
-        ("read", "ok") => (1, e.chat_id.as_ref().map(|c| c.0.clone())),
+        ("read" | "file", "ok") => (1, e.chat_id.as_ref().map(|c| c.0.clone())),
         ("open_link", "ok") => (2, None),
         ("tool" | "search", _) => (4, None),
         ("tools" | "limit" | "prefix", _) => (5, None),
@@ -5394,6 +5409,73 @@ impl PluginHost {
         HostReply::Members { members, more }
     }
 
+    /// A part of the text of file `file` of message `ts` (of the thread under `thread`) of a chat the plugin
+    /// may read. Finding the message again takes one of the grant's budget, given back when nothing is read.
+    fn read_file(
+        &mut self,
+        seen: String,
+        thread: Option<u64>,
+        ts: u64,
+        file: u16,
+        offset: u32,
+        limit: u32,
+    ) -> HostReply {
+        if let Some(denied) = self.spent() {
+            return denied;
+        }
+        let Some(reserved) = self.reserve(&[seen], 1) else {
+            self.log("file", None, "denied");
+            return self.denied("the chat is not granted");
+        };
+        let Some(r) = reserved.first() else {
+            return self.denied("the chat is not granted");
+        };
+        if r.take == 0 {
+            self.log("file", Some(&r.chat), "denied");
+            return self.denied("the grant's message budget is spent");
+        }
+        let (app, budget, install) = (&self.app, &mut self.budget, self.install);
+        let at = reads::FileAt {
+            chat: &r.chat,
+            thread,
+            ts,
+            index: usize::from(file),
+        };
+        let read = tauri::async_runtime::block_on(reads::file(app, budget, install, at));
+        // What was said of the message or its file is said only while the access holds.
+        let (held, _) = self.still(&reserved);
+        if !held.contains(&r.chat) {
+            self.give_back(r.number, r.take);
+            self.log("file", Some(&r.chat), "denied");
+            return self.denied("the chat is not granted");
+        }
+        let read = match read {
+            Ok(read) => read,
+            Err(e) => {
+                // A message read is read, whatever its file: as a page of it would have been.
+                match e.looked {
+                    true => _ = lock(&self.read).insert(r.chat.clone()),
+                    false => self.give_back(r.number, r.take),
+                }
+                self.log("file", Some(&r.chat), "failed");
+                return HostReply::Denied { reason: e.reason };
+            }
+        };
+        lock(&self.read).insert(r.chat.clone());
+        self.log("file", Some(&r.chat), "ok");
+        let (start, limit) = (offset as usize, limit.clamp(1, limits::MAX_FILE_TEXT) as usize);
+        let text: String = read.text.text.chars().skip(start).take(limit).collect();
+        let end = start.saturating_add(text.chars().count());
+        let length = read.text.length;
+        HostReply::File {
+            name: read.name,
+            size: read.size,
+            length: u32::try_from(length).unwrap_or(u32::MAX),
+            text,
+            more: (end < length).then(|| u32::try_from(end).unwrap_or(u32::MAX)),
+        }
+    }
+
     /// Returns `n` messages of the budget of grant `number`, which the plugin did not get.
     fn give_back(&self, number: u64, n: u32) {
         let state = self.app.state::<AppState>();
@@ -5532,6 +5614,19 @@ impl mostik_plugin_host::Host for PluginHost {
                     return self.denied("no read_chats permission");
                 }
                 self.members(chat)
+            }
+            HostCall::ReadFile {
+                chat,
+                thread,
+                ts,
+                file,
+                offset,
+                limit,
+            } => {
+                if !need(Permission::ReadChats) || !need(Permission::ReadFiles) {
+                    return self.denied("no read_files permission");
+                }
+                self.read_file(chat, thread, ts, file, offset, limit)
             }
             HostCall::Log { message } => {
                 if cfg!(debug_assertions) {
@@ -6576,6 +6671,20 @@ mod tests {
         assert_ne!(a, seen_as(&two, dm));
         assert!(a.starts_with('c') && a.len() == 33 && !a.contains("0d6f3a52"));
         assert_eq!(seen_as("", dm), "");
+    }
+
+    #[test]
+    fn a_file_read_is_in_the_log_as_a_read_of_its_chat() {
+        let line = |event: &str| {
+            format!(r#"{{"atMs":1,"plugin":"org.example.files","event":"{event}","chatId":"0/0/a","outcome":"ok"}}"#)
+        };
+        let shown = shown_log(&format!("{}\n", line("file")));
+        assert!(
+            shown.iter().any(|e| e.event == "file" && e.outcome == "ok"),
+            "{shown:?}"
+        );
+        let entry = |event: &str| serde_json::from_str::<AuditEntry>(&line(event)).unwrap();
+        assert_eq!(quota(&entry("file")), quota(&entry("read")));
     }
 
     #[test]

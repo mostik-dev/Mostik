@@ -754,13 +754,14 @@ fn host_call(mut caller: Caller<'_, State>, ptr: i32, len: i32) -> Result<i32, w
     let started = Instant::now();
     let (reply, waits) = match serde_json::from_slice::<HostCall>(&request) {
         Ok(call) => {
-            // Only reading chats waits for the network; the rest is the plugin's own time.
+            // Only reading chats and their files waits for the network; the rest is the plugin's own time.
             let waits = matches!(
                 call,
                 HostCall::ReadHistory { .. }
                     | HostCall::ReadThread { .. }
                     | HostCall::Search { .. }
                     | HostCall::Members { .. }
+                    | HostCall::ReadFile { .. }
             );
             (caller.data_mut().host.call(call), waits)
         }

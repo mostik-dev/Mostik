@@ -55,7 +55,9 @@ pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, 
 ///
 /// 3: messages a tool writes, the rights of a chat, the people in it, waiting for new messages, longer
 /// arguments, requests for access.
-pub const API_VERSION: u32 = 3;
+///
+/// 4: the text of a file of a message.
+pub const API_VERSION: u32 = 4;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
 /// [`API_VERSION`] loads. Raised only when a change leaves older plugins unable to work.
@@ -150,6 +152,10 @@ pub mod limits {
     pub const MAX_WHY: usize = 300;
     /// The most people of a chat one [`HostCall::Members`](crate::HostCall::Members) returns.
     pub const MAX_MEMBERS: usize = 200;
+    /// The largest file [`HostCall::ReadFile`](crate::HostCall::ReadFile) reads, in bytes, and the most of
+    /// its text one call returns, in characters.
+    pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+    pub const MAX_FILE_TEXT: u32 = 30_000;
     /// The largest picture of a plugin (the PNG file), and its sides.
     pub const MAX_ICON_BYTES: usize = 16 * 1024;
     pub const MIN_ICON_SIDE: u32 = 32;
@@ -247,10 +253,13 @@ pub enum Permission {
     /// agent looks for and why. The user picks the chats or refuses; the plugin and the agent learn only
     /// of those given.
     AskAccess,
+    /// Reading the text of a text file of a message, in the chats it may read ([`HostCall::ReadFile`]).
+    /// Needs [`Permission::ReadChats`].
+    ReadFiles,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 10] = [
+    pub const ALL: [Permission; 11] = [
         Permission::Commands,
         Permission::MessageActions,
         Permission::Drafts,
@@ -261,6 +270,7 @@ impl Permission {
         Permission::Tools,
         Permission::SendMessages,
         Permission::AskAccess,
+        Permission::ReadFiles,
     ];
 }
 
@@ -355,6 +365,9 @@ impl Manifest {
         seen.dedup();
         if seen.len() != self.permissions.len() {
             return Err("a permission is listed twice".into());
+        }
+        if self.has(Permission::ReadFiles) && !self.has(Permission::ReadChats) {
+            return Err("read_files needs the read_chats permission".into());
         }
         if self.commands.len() > MAX_COMMANDS
             || self.message_actions.len() > MAX_ACTIONS
@@ -937,6 +950,21 @@ pub enum HostCall {
         query: String,
         limit: u16,
     },
+    /// The text of file `file` (its place in [`MessageView::files`]) of message `ts` of a chat it may read,
+    /// a reply of the thread under message `thread` when given ([`Permission::ReadFiles`]): up to `limit`
+    /// characters (at most [`limits::MAX_FILE_TEXT`]) from character `offset`. Only a text file (UTF-8, or
+    /// UTF-16 that begins with its mark) of at most [`limits::MAX_FILE_BYTES`], cleaned of hidden
+    /// characters as a message is; a picture or another file is refused.
+    ReadFile {
+        chat: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<u64>,
+        ts: u64,
+        file: u16,
+        #[serde(default)]
+        offset: u32,
+        limit: u32,
+    },
     /// A line for the developer log (debug builds print it).
     Log { message: String },
     /// Its switches, as the user set them (no permission needed).
@@ -984,6 +1012,16 @@ pub enum HostReply {
     },
     Settings {
         values: BTreeMap<String, bool>,
+    },
+    /// A part of the text of a file ([`HostCall::ReadFile`]): the file's name and size in bytes, the length of
+    /// its text in characters, and where to read on from (a character's place) while there is more.
+    File {
+        name: String,
+        size: u64,
+        length: u32,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<u32>,
     },
     /// Not allowed or failed; the plugin may go on without it.
     Denied {
@@ -1229,6 +1267,8 @@ mod tests {
             |m| m.description = "line\nbreak".into(),
             |m| m.permissions = vec![Permission::Drafts],
             |m| m.permissions.push(Permission::Drafts),
+            // Files only of the chats it reads.
+            |m| m.permissions.push(Permission::ReadFiles),
             |m| m.commands[0].name = "Hello".into(),
             |m| m.commands[0].name = "-x".into(),
             |m| m.commands[0].name = "invite".into(),
@@ -1415,5 +1455,37 @@ mod tests {
         assert!(serde_json::from_value::<PluginCall>(call).is_ok());
         assert!(serde_json::from_value::<HostReply>(json!({"result": "keys", "keys": [], "more": true})).is_ok());
         assert_eq!(serde_json::to_value(HostCall::Chats).unwrap(), json!({"call": "chats"}));
+        assert_eq!(
+            serde_json::from_value::<HostCall>(
+                json!({"call": "read_file", "chat": "c", "ts": 7, "file": 0, "limit": 100})
+            )
+            .unwrap(),
+            HostCall::ReadFile {
+                chat: "c".into(),
+                thread: None,
+                ts: 7,
+                file: 0,
+                offset: 0,
+                limit: 100
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(HostReply::File {
+                name: "a.log".into(),
+                size: 12,
+                length: 12,
+                text: "hello, world".into(),
+                more: None
+            })
+            .unwrap(),
+            json!({"result": "file", "name": "a.log", "size": 12, "length": 12, "text": "hello, world"})
+        );
+        let mut m = manifest();
+        m.permissions.extend([Permission::ReadChats, Permission::ReadFiles]);
+        assert_eq!(m.validate(), Ok(()));
+        assert_eq!(
+            serde_json::to_value(Permission::ReadFiles).unwrap(),
+            json!("read_files")
+        );
     }
 }

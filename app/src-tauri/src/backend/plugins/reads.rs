@@ -1,13 +1,14 @@
-//! What plugins read of Telemost: pages of a chat and of a thread, and a search in some chats.
-//! Every request goes through the [`Gate`](super::gate::Gate); what came is kept for a short while,
-//! so the same page asked for again (by tools called at once, say) costs no request. The grants are
-//! checked by the caller, before and after: nothing here decides who may read what.
+//! What plugins read of Telemost: pages of a chat and of a thread, a search in some chats, and the
+//! text of a file of a message. Every request goes through the [`Gate`](super::gate::Gate); what came
+//! is kept for a short while, so the same page asked for again (by tools called at once, say) costs no
+//! request. The grants are checked by the caller, before and after: nothing here decides who may read
+//! what.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use mostik_core::{Media, Message, User};
+use mostik_core::{Attachment, AttachmentKind, Media, Message, User};
 use mostik_plugin_api::{MemberView, MessageView, QuoteView, ReactionView, limits};
 use mostik_yandex::convert;
 use mostik_yandex::web::{WebClient, WebError};
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::gate::Ended;
-use super::{READ_TIMEOUT, clean, dir, lock, message_view, one_line};
+use super::{MAX_FILES, READ_TIMEOUT, clean, dir, lock, message_view, one_line};
 use crate::backend::{AppState, Live, live, rpc_ok};
 
 /// How long what was read may be given again without asking Telemost. Short, though what the app
@@ -27,6 +28,11 @@ const KEPT_PAGES: usize = 64;
 const CHANGES: usize = 256;
 /// The most of it, in bytes of its texts.
 const KEPT_BYTES: usize = 4 * 1024 * 1024;
+/// How long the text of a file read is kept, and the most of such texts, in bytes: an agent reads a
+/// long one part by part, a call after another.
+const FILE_KEPT_FOR: Duration = Duration::from_secs(10 * 60);
+const FILE_KEPT_BYTES: usize = 8 * 1024 * 1024;
+const FILES_KEPT: usize = 64;
 
 /// The least time a run has left for a request to be made: one cut short is spent for nothing.
 const LEAST_LEFT: Duration = Duration::from_millis(1500);
@@ -99,7 +105,8 @@ impl Got {
         self.messages
             .iter()
             .map(|m| {
-                let files: usize = m.view.files.iter().map(String::len).sum();
+                let names: usize = m.view.files.iter().map(String::len).sum();
+                let files = names + m.files.iter().map(|a| a.file_id.len() + a.name.len()).sum::<usize>();
                 let quoted: usize = m.quote.iter().chain(&m.forwarded).map(inside).sum();
                 200 + m.view.text.len() + files + quoted
             })
@@ -107,12 +114,14 @@ impl Got {
     }
 }
 
-/// A message as read, its chat by Telemost's ID, and what is inside it by the chats it is of.
+/// A message as read, its chat by Telemost's ID, what is inside it by the chats it is of, and its own
+/// files as [`MessageView::files`] names them, one by one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Read {
     pub(super) view: MessageView,
     quote: Option<(Option<String>, QuoteView)>,
     forwarded: Vec<(Option<String>, QuoteView)>,
+    files: Vec<Attachment>,
 }
 
 impl Read {
@@ -128,6 +137,7 @@ impl Read {
             mut view,
             quote,
             forwarded,
+            files: _,
         } = self;
         let own = std::mem::replace(&mut view.chat, seen.to_owned());
         let may = |origin: &Option<String>| origin.as_deref().is_some_and(|o| of_chat(o, &own) || granted(o));
@@ -156,6 +166,35 @@ pub(super) fn of_chat(origin: &str, chat: &str) -> bool {
             .is_some_and(|thread| thread == origin)
 }
 
+/// The text of a file read for a plugin.
+struct KeptFile {
+    at: Instant,
+    plugin: String,
+    /// Its installation: one approved again, or another plugin by its ID, starts afresh.
+    install: u64,
+    generation: u64,
+    me: String,
+    /// Its chat, by Telemost's ID: a change there takes it away, as it does the pages.
+    chat: String,
+    file_id: String,
+    text: Arc<FileText>,
+}
+
+/// Whose a kept file is: the plugin's installation, in a session and an account.
+struct FileOf<'a> {
+    plugin: &'a str,
+    install: u64,
+    generation: u64,
+    me: &'a str,
+}
+
+/// The text of a file, cleaned as a message's, and how many characters it has.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FileText {
+    pub(super) text: String,
+    pub(super) length: usize,
+}
+
 struct Kept {
     at: Instant,
     /// The plugin it was read for: how fast another gets the same would tell it what this one reads.
@@ -179,6 +218,7 @@ struct Pages {
     /// How many changes were heard of, and the chats of the last ones.
     heard: u64,
     changes: VecDeque<String>,
+    files: VecDeque<KeptFile>,
 }
 
 /// When something was asked for: whether what came of it may be kept.
@@ -195,18 +235,22 @@ impl Cache {
         let mut pages = lock(&self.0);
         pages.epoch += 1;
         pages.kept.clear();
+        pages.files.clear();
     }
 
     /// What was kept too long goes.
     fn purge(&self) {
         let now = Instant::now();
-        lock(&self.0).kept.retain(|k| now.duration_since(k.at) < KEPT_FOR);
+        let mut pages = lock(&self.0);
+        pages.kept.retain(|k| now.duration_since(k.at) < KEPT_FOR);
+        pages.files.retain(|k| now.duration_since(k.at) < FILE_KEPT_FOR);
     }
 
     /// Something in `chat` (by Telemost's ID) is new, edited or gone: what was read of it goes.
     pub(super) fn changed(&self, chat: &str) {
         let mut pages = lock(&self.0);
         pages.kept.retain(|k| !k.asked.chats().contains(&chat));
+        pages.files.retain(|k| k.chat != chat);
         pages.heard += 1;
         pages.changes.push_back(chat.to_owned());
         if pages.changes.len() > CHANGES {
@@ -230,6 +274,58 @@ impl Cache {
             .retain(|k| k.generation == generation && now.duration_since(k.at) < KEPT_FOR);
         let of = |k: &&Kept| k.plugin == plugin && k.me == me && &k.asked == asked;
         pages.kept.iter().find(of).map(|k| k.got.clone())
+    }
+
+    /// The text of file `file_id` of `chat` read for `plugin` a short while ago.
+    fn file(&self, of: &FileOf, chat: &str, file_id: &str) -> Option<Arc<FileText>> {
+        let mut pages = lock(&self.0);
+        let now = Instant::now();
+        pages
+            .files
+            .retain(|k| k.generation == of.generation && now.duration_since(k.at) < FILE_KEPT_FOR);
+        let found = |k: &&KeptFile| {
+            k.plugin == of.plugin && k.install == of.install && k.me == of.me && k.chat == chat && k.file_id == file_id
+        };
+        pages.files.iter().find(found).map(|k| k.text.clone())
+    }
+
+    /// Keeps the text of file `file_id` of `chat` read for a plugin since `mark`, unless the chat changed
+    /// meanwhile. The plugin with the most gives way, by bytes and by count.
+    fn put_file(&self, mark: Mark, of: &FileOf, chat: &str, file_id: &str, text: Arc<FileText>) -> bool {
+        let mut pages = lock(&self.0);
+        let since = usize::try_from(pages.heard - mark.heard).unwrap_or(usize::MAX);
+        if pages.epoch != mark.epoch
+            || since > pages.changes.len()
+            || pages.changes.iter().rev().take(since).any(|c| c == chat)
+        {
+            return false;
+        }
+        let files = &mut pages.files;
+        files.retain(|k| k.plugin != of.plugin || k.chat != chat || k.file_id != file_id);
+        files.push_back(KeptFile {
+            at: Instant::now(),
+            plugin: of.plugin.to_owned(),
+            install: of.install,
+            generation: of.generation,
+            me: of.me.to_owned(),
+            chat: chat.to_owned(),
+            file_id: file_id.to_owned(),
+            text,
+        });
+        let bytes = |files: &VecDeque<KeptFile>| files.iter().map(|k| k.text.text.len()).sum::<usize>();
+        while files.len() > FILES_KEPT || bytes(files) > FILE_KEPT_BYTES {
+            let over = files.len() > FILES_KEPT;
+            let mut held: BTreeMap<&str, usize> = BTreeMap::new();
+            for k in files.iter() {
+                *held.entry(&k.plugin).or_default() += if over { 1 } else { k.text.text.len() };
+            }
+            let most = held.iter().max_by_key(|(_, n)| **n).map(|(p, _)| (*p).to_owned());
+            let Some(at) = files.iter().position(|k| Some(&k.plugin) == most.as_ref()) else {
+                break;
+            };
+            files.remove(at);
+        }
+        true
     }
 
     /// Keeps what was asked for at `mark`; whether it did. Not when it changed on the way.
@@ -631,6 +727,271 @@ pub(super) async fn members(
     Ok((members, more))
 }
 
+/// A file of a message as a plugin reads it: its name and size, and its text.
+pub(super) struct FileRead {
+    pub(super) name: String,
+    pub(super) size: u64,
+    pub(super) text: Arc<FileText>,
+}
+
+/// Which file is read: file `index` of message `ts` of `chat` (by Telemost's ID), of the thread under
+/// message `thread` when given.
+pub(super) struct FileAt<'a> {
+    pub(super) chat: &'a str,
+    pub(super) thread: Option<u64>,
+    pub(super) ts: u64,
+    pub(super) index: usize,
+}
+
+/// Why a file was not read, and whether its message was: what the plugin then learnt of it is a read of
+/// that message.
+#[derive(Debug)]
+pub(super) struct FileError {
+    pub(super) looked: bool,
+    pub(super) reason: String,
+}
+
+/// What a file that is not read is, in Mostik's words.
+pub(super) const NOT_TEXT: &str =
+    "not a text file (only UTF-8 or UTF-16 text is read: no pictures, PDF, office documents or archives)";
+/// What Telemost's refusal of a file (it is gone, or not for this account) is, in Mostik's words.
+const FILE_REFUSED: &str = "Telemost did not give the file";
+
+/// The text of the file `at` for the plugin of `budget` installed as `install`: the message is read again
+/// (it is still there, and its file is that one), then the file, through the gate as any request, unless
+/// it was a short while ago. A picture, a file whose name says it is no text, and one larger than
+/// [`limits::MAX_FILE_BYTES`] are refused before any of it is fetched.
+pub(super) async fn file(
+    app: &AppHandle,
+    budget: &mut Budget,
+    install: u64,
+    at: FileAt<'_>,
+) -> Result<FileRead, FileError> {
+    let unread = |reason: String| FileError { looked: false, reason };
+    let looked = |reason: String| FileError { looked: true, reason };
+    let FileAt {
+        chat,
+        thread,
+        ts,
+        index,
+    } = at;
+    let state = app.state::<AppState>();
+    let mark = state.plugins.kept.mark();
+    let live = live(&state).await.map_err(unread)?;
+    own_chat(&live, chat).map_err(unread)?;
+    let before = Some(ts.saturating_add(1));
+    let page = match thread {
+        Some(parent) if convert::thread_chat_id(chat, parent).is_none() => {
+            return Err(unread("the chat has no threads".into()));
+        }
+        Some(parent) => Page::Thread { parent, before },
+        None => Page::Before(before),
+    };
+    let asked = Asked::Page {
+        chat: chat.to_owned(),
+        page,
+        limit: 1,
+    };
+    let got = ask(app, &live, mark, budget, asked).await.map_err(unread)?;
+    let message = got
+        .messages
+        .iter()
+        .find(|m| m.view.ts == ts && m.view.thread == thread)
+        .ok_or_else(|| {
+            unread("no such message: it was deleted, or it is a reply of a thread (give the thread)".into())
+        })?;
+    let a = message
+        .files
+        .get(index)
+        .ok_or_else(|| looked("the message has no such file".into()))?;
+    let name = one_line(&mostik_core::plain_file_name(&a.name), 128);
+    if a.kind == AttachmentKind::Image || !named_as_text(&a.name) {
+        return Err(looked(NOT_TEXT.into()));
+    }
+    if a.size > limits::MAX_FILE_BYTES {
+        return Err(looked(over()));
+    }
+    // An ID no address may be made of is not asked for: it would only count as a failure.
+    if !mostik_yandex::web::valid_file_id(&a.file_id) {
+        return Err(looked(FILE_REFUSED.into()));
+    }
+    let plugin = budget.id.clone();
+    let of = FileOf {
+        plugin: &plugin,
+        install,
+        generation: budget.generation,
+        me: &live.me.0,
+    };
+    let kept = &state.plugins.kept;
+    let text = match kept.file(&of, chat, &a.file_id) {
+        Some(text) => text,
+        None => {
+            let bytes = fetch(app, &live, budget, chat, &a.file_id).await.map_err(looked)?;
+            let text = text_of(&bytes).ok_or_else(|| looked(NOT_TEXT.into()))?;
+            let length = text.chars().count();
+            let text = Arc::new(FileText { text, length });
+            if state.session.is_current(of.generation) && kept.put_file(mark, &of, chat, &a.file_id, text.clone()) {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(FILE_KEPT_FOR + Duration::from_secs(1)).await;
+                    app.state::<AppState>().plugins.kept.purge();
+                });
+            }
+            text
+        }
+    };
+    Ok(FileRead {
+        name,
+        size: a.size,
+        text,
+    })
+}
+
+/// Why a file too large is not read.
+fn over() -> String {
+    format!("the file is over {} KB", limits::MAX_FILE_BYTES / 1024)
+}
+
+/// File `file_id` of `chat`, fetched through the gate, off the budget.
+async fn fetch(
+    app: &AppHandle,
+    live: &Live,
+    budget: &mut Budget,
+    chat: &str,
+    file_id: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(why) = budget.spent() {
+        return Err(why.to_owned());
+    }
+    let until = budget.until;
+    let request = async {
+        // What is left after the turn was waited for, if that is less than a request may take.
+        let left = until.saturating_duration_since(Instant::now());
+        let fetched = live.web.fetch_file(file_id, None, limits::MAX_FILE_BYTES);
+        match tokio::time::timeout(READ_TIMEOUT.min(left), fetched).await {
+            Ok(Ok((bytes, _))) => (Ended::Answered, Ok(bytes)),
+            Ok(Err(e)) => file_failure(e),
+            Err(_) if left < READ_TIMEOUT => (Ended::CutShort, Err("out of time for reading".to_owned())),
+            Err(_) => (Ended::Failed, Err("Telemost did not answer in time".to_owned())),
+        }
+    };
+    let dir = dir(app)?;
+    let state = app.state::<AppState>();
+    let gate = &state.plugins.gate;
+    let wait = budget.left().saturating_sub(LEAST_LEFT);
+    let answer = gate
+        .pass(
+            &dir,
+            state.plugins.asker(&budget.id),
+            wait,
+            WebClient::throttled,
+            || (budget.goes_on)(Some(chat)),
+            request,
+        )
+        .await
+        .map_err(|refused| refused.to_string())?;
+    budget.requests -= 1;
+    answer
+}
+
+/// How a download of a file ended. A file Telemost answered it does not give (gone, not this account's)
+/// says nothing of Telemost, so it is no failure of the gate; nor is a file larger than its size said.
+fn file_failure<T>(e: WebError) -> (Ended, Result<T, String>) {
+    let http = |e: &WebError| match e {
+        WebError::BadResponse(said) => said
+            .strip_prefix("file: HTTP ")
+            .and_then(|s| s.get(..3)?.parse::<u16>().ok()),
+        _ => None,
+    };
+    match (http(&e), e) {
+        (_, WebError::TooLarge(_)) => (Ended::Answered, Err(over())),
+        (_, WebError::TooMany { wait, .. }) => (Ended::TooMany(wait), Err(TOO_MANY.into())),
+        (Some(429), _) => (Ended::TooMany(None), Err(TOO_MANY.into())),
+        (Some(400..500), _) | (_, WebError::Unauthorized | WebError::BadFileId) => {
+            (Ended::Answered, Err(FILE_REFUSED.into()))
+        }
+        _ => (Ended::Failed, Err(NO_ANSWER.into())),
+    }
+}
+
+/// Whether a file named `name` may be a text: not one whose extension is of a picture, a sound, a video, a
+/// font, a PDF, a document of an office program, an archive or a program. A name that tells nothing may be.
+fn named_as_text(name: &str) -> bool {
+    const NOT_TEXT: [&str; 63] = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff", "ico", "psd", "mp3", "m4a",
+        "ogg", "oga", "opus", "wav", "flac", "aac", "wma", "mp4", "m4v", "mov", "avi", "mkv", "webm", "wmv", "3gp",
+        "ttf", "otf", "woff", "woff2", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+        "pages", "numbers", "zip", "rar", "7z", "gz", "tgz", "bz2", "xz", "zst", "tar", "jar", "apk", "exe", "dll",
+        "so", "dmg", "iso", "wasm",
+    ];
+    let extension = name.rsplit_once('.').map(|(_, e)| e.trim().to_lowercase());
+    !extension.is_some_and(|e| NOT_TEXT.contains(&e.as_str()))
+}
+
+/// The text of a file of `bytes`, when it is one: UTF-8, with or without its mark, or UTF-16 that begins
+/// with its mark; without NUL and with few other control characters, cleaned of hidden characters as
+/// messages are, with the line ends of any system as `\n` and without what a terminal takes for colours or
+/// a title. `None` for anything else.
+fn text_of(bytes: &[u8]) -> Option<String> {
+    let text = match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).ok()?,
+        [0xFF, 0xFE, rest @ ..] | [0xFE, 0xFF, rest @ ..] if rest.len() % 2 == 0 => {
+            let little = bytes[0] == 0xFF;
+            let units = rest.chunks_exact(2).map(|p| match little {
+                true => u16::from_le_bytes([p[0], p[1]]),
+                false => u16::from_be_bytes([p[0], p[1]]),
+            });
+            char::decode_utf16(units).collect::<Result<String, _>>().ok()?
+        }
+        _ => String::from_utf8(bytes.to_vec()).ok()?,
+    };
+    let text = without_terminal(&text).replace("\r\n", "\n").replace('\r', "\n");
+    let control = |c: &char| c.is_control() && !matches!(c, '\n' | '\t' | '\u{0C}');
+    if text.contains('\0') || text.chars().filter(control).count() * 100 > text.chars().count().max(1) {
+        return None;
+    }
+    Some(clean(&text, usize::MAX))
+}
+
+/// `text` without the sequences a terminal takes for colours, moves and a window's title (CSI, `ESC [`
+/// up to its final character, and OSC, `ESC ]` up to BEL or `ESC \`): a log written with them reads as it
+/// was shown. One broken off at a line's end ends there.
+fn without_terminal(text: &str) -> String {
+    const ESC: char = '\u{1B}';
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            (ESC, Some('[')) => {
+                chars.next();
+                while let Some(&c) = chars.peek() {
+                    if !('\u{20}'..='\u{7E}').contains(&c) {
+                        break;
+                    }
+                    chars.next();
+                    if c >= '\u{40}' {
+                        break;
+                    }
+                }
+            }
+            (ESC, Some(']')) => {
+                chars.next();
+                while let Some(&c) = chars.peek() {
+                    if c == '\n' {
+                        break;
+                    }
+                    chars.next();
+                    if c == '\u{07}' || (c == ESC && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// How a request whose token Telemost did not take ended.
 const STALE: &str = "Telemost did not take the request's token: try again";
 /// How others did, in Mostik's words: what the server says may name what the plugin is not to know.
@@ -868,6 +1229,7 @@ pub(super) fn read(live: &Live, messages: &[Message], users: &[User]) -> Vec<Rea
                     .take(MAX_FORWARDED)
                     .map(inside)
                     .collect(),
+                files: m.attachments.iter().take(MAX_FILES).cloned().collect(),
                 view,
             }
         })
@@ -981,6 +1343,7 @@ mod tests {
             },
             quote: None,
             forwarded: vec![],
+            files: vec![],
         }
     }
 
@@ -1065,6 +1428,128 @@ mod tests {
             cache.put(cache.mark(), "p", 1, "me", asked(&format!("long {i}")), long(i));
         }
         assert_eq!(lock(&cache.0).kept.len(), 2);
+    }
+
+    #[test]
+    fn the_text_of_a_file_is_kept_apart_for_a_plugin_while_its_chat_does_not_change() {
+        let cache = Cache::default();
+        let text = |s: &str| {
+            Arc::new(FileText {
+                text: s.into(),
+                length: s.chars().count(),
+            })
+        };
+        let of = |plugin, install, generation, me| FileOf {
+            plugin,
+            install,
+            generation,
+            me,
+        };
+        let p = of("p", 1, 1, "me");
+        let mark = cache.mark();
+        assert!(cache.put_file(mark, &p, "0/0/abc", "f1", text("log")));
+        assert_eq!(cache.file(&p, "0/0/abc", "f1"), Some(text("log")));
+        // Another plugin, installation, account, chat or file has none.
+        assert!(cache.file(&of("q", 1, 1, "me"), "0/0/abc", "f1").is_none());
+        assert!(cache.file(&of("p", 2, 1, "me"), "0/0/abc", "f1").is_none());
+        assert!(cache.file(&of("p", 1, 1, "another"), "0/0/abc", "f1").is_none());
+        assert!(cache.file(&p, "0/0/abd", "f1").is_none());
+        assert!(cache.file(&p, "0/0/abc", "f2").is_none());
+        // A change in its chat takes it away, and one read before it is not kept.
+        cache.changed("0/0/abc");
+        assert!(cache.file(&p, "0/0/abc", "f1").is_none());
+        assert!(!cache.put_file(mark, &p, "0/0/abc", "f1", text("log")));
+        // A change in another is nothing to it.
+        assert!(cache.put_file(cache.mark(), &p, "0/0/abc", "f1", text("log")));
+        cache.changed("0/0/abd");
+        assert!(cache.file(&p, "0/0/abc", "f1").is_some());
+        // Nor is it there for another session, or after access ended.
+        assert!(cache.file(&of("p", 1, 2, "me"), "0/0/abc", "f1").is_none());
+        assert!(cache.put_file(cache.mark(), &p, "0/0/abc", "f1", text("log")));
+        cache.clear();
+        assert!(cache.file(&p, "0/0/abc", "f1").is_none());
+        // The plugin that keeps the most gives way, by bytes and by count.
+        let q = of("q", 1, 1, "me");
+        let long = "x".repeat(FILE_KEPT_BYTES / 3);
+        assert!(cache.put_file(cache.mark(), &q, "0/0/abc", "small", text("log")));
+        for i in 0..4 {
+            cache.put_file(cache.mark(), &p, "0/0/abc", &format!("long {i}"), text(&long));
+        }
+        assert!(cache.file(&q, "0/0/abc", "small").is_some());
+        assert_eq!(lock(&cache.0).files.len(), 3);
+        cache.clear();
+        assert!(cache.put_file(cache.mark(), &q, "0/0/abc", "small", text("log")));
+        for i in 0..FILES_KEPT * 2 {
+            cache.put_file(cache.mark(), &p, "0/0/abc", &format!("short {i}"), text("log"));
+        }
+        assert!(cache.file(&q, "0/0/abc", "small").is_some());
+        assert_eq!(lock(&cache.0).files.len(), FILES_KEPT);
+    }
+
+    #[test]
+    fn only_a_text_is_read_of_a_file() {
+        assert_eq!(
+            text_of("строка 1\r\nline 2\tend\n".as_bytes()).as_deref(),
+            Some("строка 1\nline 2\tend\n")
+        );
+        assert_eq!(text_of(b"\xEF\xBB\xBFwith a mark").as_deref(), Some("with a mark"));
+        let utf16 = |little: bool| {
+            let mut bytes = if little { vec![0xFF, 0xFE] } else { vec![0xFE, 0xFF] };
+            for unit in "Привет".encode_utf16() {
+                bytes.extend(if little { unit.to_le_bytes() } else { unit.to_be_bytes() });
+            }
+            bytes
+        };
+        assert_eq!(text_of(&utf16(true)).as_deref(), Some("Привет"));
+        assert_eq!(text_of(&utf16(false)).as_deref(), Some("Привет"));
+        // Hidden characters go, as in a message.
+        assert_eq!(text_of("a\u{200B}b\u{202E}c".as_bytes()).as_deref(), Some("abc"));
+        assert_eq!(text_of(b"").as_deref(), Some(""));
+        // Not a text: not UTF-8, a NUL, many control characters, UTF-16 without its mark or cut in half.
+        assert!(text_of(b"%PDF-1.7\n\xE2\x28\xA1").is_none());
+        assert!(text_of(b"PK\x03\x04\x14\x00\x00\x00").is_none());
+        assert!(text_of(b"text\0more").is_none());
+        assert!(text_of(&[b'a', 0x01, 0x02, b'b']).is_none());
+        assert!(text_of(&[0x1F, 0x04, 0x40, 0x04]).is_none());
+        assert!(text_of(&[0xFF, 0xFE, 0x41]).is_none());
+        let mut lone = vec![0xFF, 0xFE];
+        lone.extend(0xD800u16.to_le_bytes());
+        assert!(text_of(&lone).is_none());
+        // Line ends of any system, and a log in the colours of a terminal.
+        assert_eq!(text_of(b"one\rtwo\r\rfour").as_deref(), Some("one\ntwo\n\nfour"));
+        let colored = "\u{1B}[1;31mERROR\u{1B}[0m build failed\n\u{1B}]0;make\u{07}\u{1B}[2Kdone\u{1B}]2;t\u{1B}\\!\n";
+        assert_eq!(
+            text_of(colored.as_bytes()).as_deref(),
+            Some("ERROR build failed\ndone!\n")
+        );
+        assert_eq!(text_of("a\u{1B}]broken\nnext".as_bytes()).as_deref(), Some("a\nnext"));
+        // One control character in a long text is not enough to refuse it.
+        let mut long = "x".repeat(500).into_bytes();
+        long.push(0x1B);
+        assert!(text_of(&long).is_some());
+        for name in [
+            "build.log",
+            "spec.md",
+            "data.csv",
+            "app.ts",
+            "notes",
+            "Makefile",
+            "a.json",
+            "README.TXT",
+        ] {
+            assert!(named_as_text(name), "{name}");
+        }
+        for name in [
+            "photo.JPG",
+            "spec.pdf",
+            "spec.docx",
+            "logs.tar.gz",
+            "voice.ogg",
+            "app.exe",
+            "font.woff2",
+        ] {
+            assert!(!named_as_text(name), "{name}");
+        }
     }
 
     #[test]

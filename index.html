@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мостик: клиент Яндекс Телемоста для Linux, Windows и macOS</title>
+<meta name="description" content="Бесплатный неофициальный клиент чатов Яндекс Телемоста для Linux, Windows и macOS: каналы, треды, файлы, поиск, уведомления и созвоны. Открытый код, лицензия MIT.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="img/favicon-32.png">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="preload" as="image" href="img/dark-thread.webp" fetchpriority="high">
+<link rel="stylesheet" href="style.css">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Мостик">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/">
+<meta property="og:title" content="Мостик: клиент Яндекс Телемоста для Linux, Windows и macOS">
+<meta property="og:description" content="Каналы, треды, файлы, поиск по организации, уведомления и созвоны в отдельном приложении. Бесплатно, открытый код.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-ru.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Мостик: окно приложения с каналом #dev">
+<meta name="twitter:card" content="summary_large_image">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Мостик",
+  "alternateName": "Mostik",
+  "description": "Бесплатный неофициальный клиент чатов Яндекс Телемоста для Linux, Windows и macOS с открытым кодом.",
+  "url": "https://mostik-dev.github.io/Mostik/",
+  "inLanguage": "ru",
+  "applicationCategory": "CommunicationApplication",
+  "operatingSystem": "Linux, Windows 10, Windows 11, macOS",
+  "installUrl": "https://mostik-dev.github.io/Mostik/#install",
+  "screenshot": "https://mostik-dev.github.io/Mostik/img/dark-thread.webp",
+  "image": "https://mostik-dev.github.io/Mostik/img/icon-512.png",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
+  "sameAs": ["https://github.com/mostik-dev/Mostik"]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+
+<header class="top">
+  <nav class="nav wrap" aria-label="Разделы">
+    <a class="brand" href="./"><img src="img/logo-96.png" width="36" height="36" alt="">Мостик</a>
+    <ul>
+      <li><a href="#features">Возможности</a></li>
+      <li><a href="#install">Установка</a></li>
+      <li><a href="#faq">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li><a href="en/" hreflang="en" lang="en">English</a></li>
+    </ul>
+  </nav>
+
+  <div class="hero wrap">
+    <p class="eyebrow">Неофициальный клиент · открытый код · бесплатно</p>
+    <h1>Чаты Яндекс Телемоста в отдельном приложении для Linux, Windows и macOS</h1>
+    <p class="lead">Мостик открывает каналы, личные сообщения, треды и чаты встреч Телемоста в своём окне:
+      с уведомлениями, значком в трее, поиском по всей организации и горячими клавишами как в Slack.</p>
+
+    <ul class="downloads">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Скачать для Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Скачать для Windows</strong><span>Windows 10 и 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Скачать для macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul>
+    <p class="hero-note">Все файлы и список изменений в <a href="https://github.com/mostik-dev/Mostik/releases/latest">последнем релизе на GitHub</a>.
+      Мостик не связан с ООО «Яндекс».</p>
+
+    <div class="shot">
+      <img src="img/dark-thread.webp" width="1280" height="860" fetchpriority="high"
+        alt="Мостик в тёмной теме: слева разделы и список чатов, в центре канал #dev, справа открыт тред">
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section id="features">
+    <div class="wrap">
+      <h2>Что умеет Мостик</h2>
+      <p class="section-lead">Всё, что нужно для работы в чатах Телемоста каждый день, в приложении, которое не теряется среди вкладок браузера.</p>
+      <ul class="features">
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>
+          <h3>Все виды чатов</h3>
+          <p>Каналы, группы, личные сообщения, треды, чаты встреч и каналы-рассылки, со счётчиками непрочитанных в боковой панели.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>
+          <h3>Сообщения</h3>
+          <p>Правка и удаление, реакции, упоминания, отметка «важное», разметка и блоки кода. Ответ и цитата фрагмента совместимы с официальным клиентом. Можно отправить без звука или сразу важным.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>
+          <h3>Файлы и картинки</h3>
+          <p>Через «+», перетаскиванием или из буфера обмена, с прогрессом и отменой. Файлы больше 50&nbsp;МБ уходят через Яндекс Диск. Вкладка «Файлы» собирает все файлы чата с поиском по имени.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <h3>Поиск по организации</h3>
+          <p>Ctrl+K (на macOS ⌘K) ищет по сообщениям всех чатов организации, с фильтрами «Важные», «Мои» и по отправителю. «Найти беседу…» находит публичные каналы, где вас нет, и людей без переписки.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <h3>Уведомления и статусы</h3>
+          <p>Обновления в реальном времени, системные уведомления, значок в трее, статусы и присутствие. Режим «Не беспокоить» общий с Телемостом.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg>
+          <h3>Созвоны</h3>
+          <p>Встреча открывается отдельно от переписки, в своём окне или в браузере, и чат остаётся под рукой.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg>
+          <h3>Голосовые, стикеры, emoji</h3>
+          <p>Голосовые сообщения можно прослушать и прочитать их расшифровку. Стикеры видны картинками. Свои emoji в тексте и реакциях общие для всех в организации, кто пользуется Мостиком.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          <h3>Отметки о прочтении</h3>
+          <p>Видно, прочитано ли ваше сообщение, а в группах сколько участников его прочитали. «Кто прочитал» показывает всех прочитавших и отреагировавших.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <h3>Привычное управление</h3>
+          <p>Горячие клавиши как в Slack (на macOS с ⌘), их можно переназначить. Светлая и тёмная темы, интерфейс на русском и английском, проверка орфографии.</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="screenshots">
+    <div class="wrap">
+      <h2>Как выглядит Мостик</h2>
+      <div class="gallery">
+        <figure>
+          <a href="img/light.webp"><img src="img/light.webp" width="1280" height="860" loading="lazy"
+            alt="Мостик в светлой теме «Мох»: канал #dev и панель действий над сообщением"></a>
+          <figcaption>Светлая тема и панель действий над сообщением.</figcaption>
+        </figure>
+        <figure>
+          <a href="img/preferences.webp"><img src="img/preferences.webp" width="1280" height="860" loading="lazy"
+            alt="Настройки оформления Мостика: темы Мостика и классические"></a>
+          <figcaption>Настройки оформления: свои темы Мостика и классические.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2>Установка</h2>
+      <p class="section-lead">Мостик бесплатный. Сборки для всех систем лежат в <a href="https://github.com/mostik-dev/Mostik/releases/latest">релизах на GitHub</a>.</p>
+      <div class="install">
+        <div>
+          <h3>Linux</h3>
+          <p>Скачайте <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage">Mostik_linux_amd64.AppImage</a>, сделайте файл исполняемым и запустите:</p>
+          <pre><code>chmod +x Mostik_linux_amd64.AppImage
+./Mostik_linux_amd64.AppImage</code></pre>
+          <p class="note">Требуется glibc 2.39 или новее: Ubuntu 24.04, Debian 13, Fedora 40, Arch Linux. На Arch Linux поставьте пакет <code>fuse3</code>.
+            Для Ubuntu 22.04 и Debian 12 есть <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage">отдельная сборка</a>.</p>
+          <p class="note">Созвоны открываются в установленном браузере на Chromium: Chromium, Google Chrome, Яндекс Браузер, Edge, Brave или Vivaldi. Без него встреча откроется в браузере по умолчанию.</p>
+        </div>
+        <div>
+          <h3>Windows</h3>
+          <p>Скачайте <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe">Mostik_windows_x64-setup.exe</a> и запустите. Мостик ставится для текущего пользователя.</p>
+          <p class="note">Windows 10 и 11, x64. Если SmartScreen предупредит о неизвестном издателе, нажмите «Подробнее», затем «Выполнить в любом случае».</p>
+        </div>
+        <div>
+          <h3>macOS</h3>
+          <p>Скачайте <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg">Mostik_macos_aarch64.dmg</a> и перетащите Мостик в «Программы».</p>
+          <p class="note">Только для Mac на Apple Silicon (M1 и новее). Сборка не заверена Apple, поэтому при первом запуске macOS попросит подтверждения: разрешите открыть Мостик в разделе «Конфиденциальность и безопасность» системных настроек.</p>
+        </div>
+      </div>
+      <div class="prose">
+        <h3>Обновления</h3>
+        <p>Мостик проверяет новые версии на GitHub при запуске и раз в 4 часа. Когда выходит обновление, в верхней панели появляется кнопка «Обновить»; без вашего клика ничего не устанавливается. Обновления подписаны, и Мостик проверяет подпись перед установкой.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="wrap"><div class="prose">
+      <h2>Вход и данные</h2>
+      <p>Вход через Яндекс ID, в том числе через корпоративный SSO, на странице Яндекса в окне приложения. Пароль Мостик не хранит: cookie сессии лежат в системном хранилище паролей, а на время созвона ещё в профиле окна созвона, который удаляется после звонка. «Выйти» завершает сессию Яндекс ID и удаляет данные аккаунта, которые хранит Мостик; скачанные вами файлы остаются.</p>
+      <p>Своих серверов у Мостика нет: он обращается к серверам Яндекса и к GitHub за обновлениями. Весь код открыт на <a href="https://github.com/mostik-dev/Mostik">GitHub</a>, его можно прочитать и собрать самому.</p>
+    </div></div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap"><div class="faq">
+      <h2>Вопросы</h2>
+      <details>
+        <summary>Это официальное приложение Яндекса?</summary>
+        <p>Нет. Мостик не связан с ООО «Яндекс» и не поддерживается им. Он работает через недокументированный протокол веб-клиента Телемоста. Если Яндекс его изменит, Мостик может перестать работать. Исправления выходят как обычные обновления и ставятся кнопкой «Обновить».</p>
+      </details>
+      <details>
+        <summary>Сколько стоит Мостик?</summary>
+        <p>Нисколько. Это программа с открытым кодом под лицензией MIT.</p>
+      </details>
+      <details>
+        <summary>Как работают созвоны?</summary>
+        <p>На Windows встреча открывается в отдельном окне Мостика. На Linux в установленном браузере на Chromium, в режиме приложения и с временным профилем, который удаляется после звонка; если такого браузера нет, в браузере по умолчанию. На macOS встреча открывается в браузере по умолчанию.</p>
+      </details>
+      <details>
+        <summary>Есть ли версия для Mac на Intel, Linux на ARM или телефона?</summary>
+        <p>Нет. Сборки выходят для Linux x86-64, Windows x64 и Mac на Apple Silicon.</p>
+      </details>
+      <details>
+        <summary>Как сообщить об ошибке или предложить идею?</summary>
+        <p>Проще всего через «Сообщить об ошибке» в меню профиля: Мостик откроет на GitHub новый issue, где уже указаны версия и система. Можно написать и напрямую в <a href="https://github.com/mostik-dev/Mostik/issues">Issues</a>.</p>
+      </details>
+      <details>
+        <summary>Можно ли собрать Мостик из исходников?</summary>
+        <p>Да. Он написан на Rust (Tauri 2 и Leptos); как собрать, описано в <a href="https://github.com/mostik-dev/Mostik#readme">README</a>.</p>
+      </details>
+    </div></div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="https://github.com/mostik-dev/Mostik">Исходный код</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/releases">Релизы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Список изменений</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Ошибки и предложения</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">Лицензия MIT</a></li>
+      <li><a href="en/" hreflang="en" lang="en">English</a></li>
+    </ul>
+    <p>Мостик не связан с ООО «Яндекс» и не поддерживается им. «Яндекс» и «Телемост» являются товарными знаками их правообладателя.</p>
+  </div>
+</footer>
+
+<script>
+// Puts the download for the visitor's system first and highlights it.
+(function () {
+  var ua = navigator.userAgent;
+  var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  var os = null;
+  if (/Android|iPhone|iPad|iPod/i.test(ua)) return;
+  if (/Win/i.test(p) || /Windows/i.test(ua)) os = "windows";
+  else if (/Mac/i.test(p) || /Mac OS X/i.test(ua)) os = "macos";
+  else if (/Linux|X11/i.test(p) || /Linux|X11/i.test(ua)) os = "linux";
+  var a = os && document.querySelector('.dl[data-os="' + os + '"]');
+  if (!a) return;
+  a.classList.add("primary");
+  a.parentNode.classList.add("primary-item");
+})();
+</script>
+</body>
+</html>

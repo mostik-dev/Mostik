@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mostik: Yandex Telemost desktop client for Linux, Windows and macOS</title>
+<meta name="description" content="Free, open-source, unofficial desktop client for Yandex Telemost chats on Linux, Windows and macOS: channels, threads, files, search, notifications and calls.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/en/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../img/apple-touch-icon.png">
+<link rel="preload" as="image" href="../img/dark-thread.webp" fetchpriority="high">
+<link rel="stylesheet" href="../style.css">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mostik">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/en/">
+<meta property="og:title" content="Mostik: Yandex Telemost desktop client for Linux, Windows and macOS">
+<meta property="og:description" content="Channels, threads, files, organization-wide search, notifications and calls in a desktop app. Free and open source.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-en.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Mostik: the app window with the #dev channel">
+<meta name="twitter:card" content="summary_large_image">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Mostik",
+  "alternateName": "Мостик",
+  "description": "Free, open-source, unofficial desktop client for Yandex Telemost chats on Linux, Windows and macOS.",
+  "url": "https://mostik-dev.github.io/Mostik/en/",
+  "inLanguage": "en",
+  "applicationCategory": "CommunicationApplication",
+  "operatingSystem": "Linux, Windows 10, Windows 11, macOS",
+  "installUrl": "https://mostik-dev.github.io/Mostik/en/#install",
+  "screenshot": "https://mostik-dev.github.io/Mostik/img/dark-thread.webp",
+  "image": "https://mostik-dev.github.io/Mostik/img/icon-512.png",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "sameAs": ["https://github.com/mostik-dev/Mostik"]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <nav class="nav wrap" aria-label="Sections">
+    <a class="brand" href="./"><img src="../img/logo-96.png" width="36" height="36" alt="">Mostik</a>
+    <ul>
+      <li><a href="#features">Features</a></li>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#faq">FAQ</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li><a href="../" hreflang="ru" lang="ru">Русский</a></li>
+    </ul>
+  </nav>
+
+  <div class="hero wrap">
+    <p class="eyebrow">Unofficial client · open source · free</p>
+    <h1>Yandex Telemost chats in a desktop app for Linux, Windows and macOS</h1>
+    <p class="lead">Mostik opens Telemost channels, direct messages, threads and meeting chats in a window of their own,
+      with notifications, a tray icon, search across your whole organization and Slack keyboard shortcuts.</p>
+
+    <ul class="downloads">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Download for Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Download for Windows</strong><span>Windows 10 and 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Download for macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul>
+    <p class="hero-note">Downloads and release notes are in the <a href="https://github.com/mostik-dev/Mostik/releases/latest">latest release on GitHub</a>.
+      Mostik is not affiliated with Yandex LLC.</p>
+
+    <div class="shot">
+      <img src="../img/dark-thread.webp" width="1280" height="860" fetchpriority="high"
+        alt="Mostik in a dark theme: sections and chats on the left, the #dev channel in the middle, a thread open on the right">
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section id="features">
+    <div class="wrap">
+      <h2>What Mostik does</h2>
+      <p class="section-lead">Everything you need for daily work in Telemost chats, in an app that does not get lost among browser tabs. The interface is in English and Russian.</p>
+      <ul class="features">
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>
+          <h3>Every kind of chat</h3>
+          <p>Channels, groups, direct messages, threads, meeting chats and broadcast channels, with unread counts in the sidebar.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>
+          <h3>Messages</h3>
+          <p>Message editing and deletion, reactions, mentions, "important" marks, formatting and code blocks. Replies and quotes work with the official client. Send silently or as important.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>
+          <h3>Files and images</h3>
+          <p>Attach with "+", drag and drop or paste from the clipboard, with upload progress and cancellation. Files over 50&nbsp;MB go through Yandex Disk. The Files tab lists a chat's files with search by name.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <h3>Organization-wide search</h3>
+          <p>Ctrl+K (⌘K on macOS) searches messages in every chat of your organization, with filters for important, mine and by sender. "Find a conversation" also finds public channels you are not in and people you have no chat with.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <h3>Notifications and status</h3>
+          <p>Live updates, system notifications, a tray icon, statuses and presence. Do not disturb is shared with Telemost.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg>
+          <h3>Calls</h3>
+          <p>A meeting opens apart from your chats, in its own window or in the browser, and the chat stays at hand.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg>
+          <h3>Voice, stickers, emoji</h3>
+          <p>Play voice messages and read their transcripts. Stickers show as images. Custom emoji in text and reactions are shared with everyone in your organization who uses Mostik.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          <h3>Read receipts</h3>
+          <p>See whether your message was read, and in groups how many members read it. "Who read it" lists everyone who read or reacted.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <h3>Familiar controls</h3>
+          <p>Slack keyboard shortcuts (with ⌘ on macOS), rebindable in Preferences. Light and dark themes, English and Russian interface, spell checking.</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="screenshots">
+    <div class="wrap">
+      <h2>Screenshots</h2>
+      <div class="gallery">
+        <figure>
+          <a href="../img/light.webp"><img src="../img/light.webp" width="1280" height="860" loading="lazy"
+            alt="Mostik in the light Moss theme: the #dev channel and the action bar over a message"></a>
+          <figcaption>Light theme and the action bar over a message.</figcaption>
+        </figure>
+        <figure>
+          <a href="../img/preferences.webp"><img src="../img/preferences.webp" width="1280" height="860" loading="lazy"
+            alt="Mostik appearance preferences: Mostik's own themes and the classic ones"></a>
+          <figcaption>Appearance preferences: Mostik's own themes and the classic ones.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2>Install</h2>
+      <p class="section-lead">Mostik is free. Builds for every system are in the <a href="https://github.com/mostik-dev/Mostik/releases/latest">GitHub releases</a>.</p>
+      <div class="install">
+        <div>
+          <h3>Linux</h3>
+          <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage">Mostik_linux_amd64.AppImage</a>, make it executable and run it:</p>
+          <pre><code>chmod +x Mostik_linux_amd64.AppImage
+./Mostik_linux_amd64.AppImage</code></pre>
+          <p class="note">Needs glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40, Arch Linux. On Arch Linux install <code>fuse3</code>.
+            For Ubuntu 22.04 and Debian 12 there is a <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage">separate build</a>.</p>
+          <p class="note">Calls open in an installed Chromium-based browser: Chromium, Google Chrome, Yandex Browser, Edge, Brave or Vivaldi. Without one, a meeting opens in the default browser.</p>
+        </div>
+        <div>
+          <h3>Windows</h3>
+          <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe">Mostik_windows_x64-setup.exe</a> and run it. Mostik installs for the current user.</p>
+          <p class="note">Windows 10 and 11, x64. If SmartScreen warns about an unknown publisher, click "More info", then "Run anyway".</p>
+        </div>
+        <div>
+          <h3>macOS</h3>
+          <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg">Mostik_macos_aarch64.dmg</a> and drag Mostik to Applications.</p>
+          <p class="note">Apple Silicon Macs only (M1 and newer). The build is not notarized by Apple, so macOS asks before the first launch: allow Mostik to open in Privacy &amp; Security in System Settings.</p>
+        </div>
+      </div>
+      <div class="prose">
+        <h3>Updates</h3>
+        <p>Mostik checks GitHub for new versions at startup and every 4 hours. When one is out, an Update button appears in the top bar; nothing is installed without your click. Updates are signed, and Mostik checks the signature before installing.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="wrap"><div class="prose">
+      <h2>Sign-in and data</h2>
+      <p>You sign in with Yandex ID, corporate SSO included, on Yandex's own page inside the app window. Mostik does not store your password: the session cookies are kept in the system keyring and, during a call, in the call window's profile, which is removed after the call. Sign out ends the Yandex ID session and removes the account data Mostik keeps; files you downloaded stay.</p>
+      <p>Mostik has no servers of its own: it talks to Yandex's servers and to GitHub for updates. All of its code is open on <a href="https://github.com/mostik-dev/Mostik">GitHub</a>, to read and to build yourself.</p>
+    </div></div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap"><div class="faq">
+      <h2>FAQ</h2>
+      <details>
+        <summary>Is this an official Yandex app?</summary>
+        <p>No. Mostik is not affiliated with, endorsed or supported by Yandex LLC. It uses the undocumented protocol of the Telemost web client. If Yandex changes it, Mostik may stop working. Fixes come out as regular updates and install with the Update button.</p>
+      </details>
+      <details>
+        <summary>How much does Mostik cost?</summary>
+        <p>Nothing. It is open source under the MIT license.</p>
+      </details>
+      <details>
+        <summary>How do calls work?</summary>
+        <p>On Windows a meeting opens in a separate Mostik window. On Linux it opens in an installed Chromium-based browser, in app mode with a throwaway profile that is removed after the call; without such a browser, in the default one. On macOS a meeting opens in the default browser.</p>
+      </details>
+      <details>
+        <summary>Is there a build for Intel Macs, ARM Linux or phones?</summary>
+        <p>No. Builds are made for Linux x86-64, Windows x64 and Apple Silicon Macs.</p>
+      </details>
+      <details>
+        <summary>How do I report a bug or suggest a feature?</summary>
+        <p>The easiest way is "Report a bug" in the profile menu: Mostik opens a new GitHub issue with the version and system already filled in. You can also write to <a href="https://github.com/mostik-dev/Mostik/issues">Issues</a> directly.</p>
+      </details>
+      <details>
+        <summary>Can I build Mostik from source?</summary>
+        <p>Yes. It is written in Rust (Tauri 2 and Leptos); the <a href="https://github.com/mostik-dev/Mostik#readme">README</a> explains how to build it.</p>
+      </details>
+    </div></div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="https://github.com/mostik-dev/Mostik">Source code</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/releases">Releases</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Changelog (Russian)</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Issues</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">MIT license</a></li>
+      <li><a href="../" hreflang="ru" lang="ru">Русский</a></li>
+    </ul>
+    <p>Mostik is not affiliated with, endorsed or supported by Yandex LLC. Yandex and Telemost are trademarks of their owner.</p>
+  </div>
+</footer>
+
+<script>
+// Puts the download for the visitor's system first and highlights it.
+(function () {
+  var ua = navigator.userAgent;
+  var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  var os = null;
+  if (/Android|iPhone|iPad|iPod/i.test(ua)) return;
+  if (/Win/i.test(p) || /Windows/i.test(ua)) os = "windows";
+  else if (/Mac/i.test(p) || /Mac OS X/i.test(ua)) os = "macos";
+  else if (/Linux|X11/i.test(p) || /Linux|X11/i.test(ua)) os = "linux";
+  var a = os && document.querySelector('.dl[data-os="' + os + '"]');
+  if (!a) return;
+  a.classList.add("primary");
+  a.parentNode.classList.add("primary-item");
+})();
+</script>
+</body>
+</html>

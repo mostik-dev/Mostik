@@ -5,11 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mostik_core::ChatId;
 
-use crate::bridge::{ChatGrant, ChatRight, PluginGive, SectionGrant, SectionRef};
-
-/// The most one window gives (the backend's limits).
-pub(super) const MAX_CHATS: usize = 50;
-pub(super) const MAX_SECTIONS: usize = 20;
+use crate::bridge::{ChatGrant, ChatRight, MAX_GRANT_CHATS, MAX_SECTIONS, PluginGive, SectionGrant, SectionRef};
 
 /// Whether what was given until then still holds: one past its time is gone (the backend no longer
 /// counts it), shown or not.
@@ -290,7 +286,7 @@ impl Picks {
     }
 
     fn set(&mut self, id: &ChatId, side: Side, pick: Option<Pick>) -> bool {
-        if pick.is_some() && !self.chats.contains_key(id) && self.chats.len() >= MAX_CHATS {
+        if pick.is_some() && !self.chats.contains_key(id) && self.chats.len() >= MAX_GRANT_CHATS {
             return false;
         }
         let picked = self.chats.entry(id.clone()).or_default();
@@ -954,7 +950,7 @@ mod tests {
 
     #[test]
     fn what_has_no_room_leaves_all_as_it_is() {
-        let many: Vec<ChatId> = (0..MAX_CHATS + 10).map(|i| id(&format!("{i:03}"))).collect();
+        let many: Vec<ChatId> = (0..MAX_GRANT_CHATS + 10).map(|i| id(&format!("{i:03}"))).collect();
         let secs: Sections = [(section(), many.clone())].into();
         let all = Part {
             own: Some(section()),
@@ -982,9 +978,9 @@ mod tests {
         };
         assert_eq!(p.clone().press_part(&held, &secs, &shown, Side::Read), Press::Done);
         // Of one more than there is room for, one may be let go.
-        let secs: Sections = [(section(), many[..=MAX_CHATS].to_vec())].into();
+        let secs: Sections = [(section(), many[..=MAX_GRANT_CHATS].to_vec())].into();
         assert_eq!(p.press_chat(&held, &secs, &many[0], Side::Read), Press::Done);
-        assert_eq!(p.count(), (MAX_CHATS, 0));
+        assert_eq!(p.count(), (MAX_GRANT_CHATS, 0));
         // What goes out leaves its place: one by itself and one of a section of one more than there is room for.
         let alone = ChatId("alone".into());
         let mut p = Picks::default();
@@ -995,7 +991,7 @@ mod tests {
             ..Part::default()
         };
         assert_eq!(p.press_part(&held, &secs, &starred, Side::Read), Press::Done);
-        assert_eq!(p.count(), (MAX_CHATS, 0));
+        assert_eq!(p.count(), (MAX_GRANT_CHATS, 0));
         // No more sections than there may be: what is picked of its chats stays.
         let section_of = |i: usize| SectionRef {
             folder: i.to_string(),
@@ -1171,11 +1167,11 @@ mod tests {
     #[test]
     fn no_more_is_picked_than_one_window_gives() {
         let (held, secs) = (Held::default(), Sections::new());
-        let many: Vec<String> = (0..MAX_CHATS + 5).map(|i| format!("{i:03}")).collect();
+        let many: Vec<String> = (0..MAX_GRANT_CHATS + 5).map(|i| format!("{i:03}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         let mut p = Picks::default();
         assert_eq!(p.press_part(&held, &secs, &part(&many), Side::Read), Press::Full);
-        assert_eq!(p.count(), (MAX_CHATS, 0));
+        assert_eq!(p.count(), (MAX_GRANT_CHATS, 0));
         // Another right of one picked takes no room.
         assert_eq!(p.press_chat(&held, &secs, &id("000"), Side::Write), Press::Done);
         assert_eq!(p.press_chat(&held, &secs, &id("054"), Side::Write), Press::Full);

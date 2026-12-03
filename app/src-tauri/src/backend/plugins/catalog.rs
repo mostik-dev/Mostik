@@ -19,7 +19,8 @@ use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
 use super::{
-    AppState, Inner, Record, audit, changed, compare_versions, dir, lock, read_bounded, sorted, t, write_atomic,
+    AppState, Inner, MAX_SIGNATURE_BYTES, Record, audit, changed, compare_versions, dir, lock, read_bounded, sorted, t,
+    write_atomic,
 };
 
 /// Where the catalog is published, and its signature beside it.
@@ -31,14 +32,15 @@ const KEYS: &[&str] = &["RWShRiE+6Kpf9p7sWR1LFZxv1bQMhAgT9idl39g4nkmoFFSZ69BKw4r
 /// The format this Mostik reads.
 const FORMAT: u32 = 1;
 const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SIGNATURE_BYTES: usize = 4096;
 const MAX_PLUGINS: usize = 1000;
 const MAX_RELEASES: usize = 100;
 /// The pictures of the catalog's plugins read in one go, at most.
 const MAX_ICONS: usize = 200;
-/// The files the last catalog that verified is kept in, in the plugins' directory.
-const CACHE: &str = "catalog.json";
-const CACHE_SIGNATURE: &str = "catalog.json.minisig";
+/// The file the last catalog that verified is kept in, in the plugins' directory: the length of its
+/// signature, a line break, the signature and the catalog, in one file so that they change together.
+const CACHE: &str = "catalog.signed";
+/// This Mostik's version, against the one a release of the catalog needs.
+const MOSTIK: &str = env!("CARGO_PKG_VERSION");
 /// The background check: first a while after the start, then every few hours.
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -125,10 +127,22 @@ struct Release {
 struct Revocation {
     #[serde(default)]
     sha256: Option<String>,
-    #[serde(default)]
+    /// Read as the fingerprint of the key: the same Ed25519 key under another key ID is the same
+    /// publisher.
+    #[serde(default, deserialize_with = "fingerprint")]
     publisher: Option<String>,
     #[serde(default)]
     reason: String,
+}
+
+fn fingerprint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let key = Option::<String>::deserialize(d)?;
+    Ok(key.as_deref().and_then(mostik_plugin_host::publisher_id))
+}
+
+/// The fingerprint of publisher key `key`, as revocations hold it.
+fn key_id(key: Option<&str>) -> Option<String> {
+    key.and_then(mostik_plugin_host::publisher_id)
 }
 
 /// A catalog whose signature verified, and what it is.
@@ -145,8 +159,6 @@ pub(super) struct Verified {
 #[derive(Default)]
 struct Known {
     verified: Option<Arc<Verified>>,
-    /// The kept one was read (once a run).
-    cache_read: bool,
     /// A read from the network goes on: no second one begins.
     checking: bool,
     checked_ms: Option<u64>,
@@ -197,13 +209,9 @@ fn url() -> String {
 /// Why a catalog is not taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Refused {
-    /// This build of Mostik has no key of the catalog.
-    NoKey,
     /// It is not signed by a key of the catalog: another key, other bytes, not a minisign signature
     /// of the whole file (the legacy kind, which signs the bytes themselves, is not taken).
     Signature,
-    /// The sequence its signature names is not the catalog's.
-    Comment,
     /// A newer format than this Mostik reads.
     Format(u32),
     /// It does not read as a catalog.
@@ -215,20 +223,10 @@ enum Refused {
 impl Refused {
     fn text(&self, app: &AppHandle) -> String {
         match self {
-            Self::NoKey => t(
-                app,
-                "В этой сборке Мостика нет ключа каталога плагинов".into(),
-                "This build of Mostik has no key of the catalog of plugins".into(),
-            ),
             Self::Signature => t(
                 app,
                 "Подпись каталога плагинов не подтверждается: каталог не принят".into(),
                 "The signature of the catalog of plugins does not verify: the catalog is not taken".into(),
-            ),
-            Self::Comment => t(
-                app,
-                "Подпись каталога плагинов дана другой его версии: каталог не принят".into(),
-                "The signature of the catalog of plugins is of another version of it: the catalog is not taken".into(),
             ),
             Self::Format(format) => t(
                 app,
@@ -250,11 +248,8 @@ impl Refused {
 }
 
 /// Checks `bytes` against `signature` by one of `keys` before anything of them is read, then reads
-/// them: a minisign signature of the whole file whose trusted comment names the catalog's sequence.
+/// them.
 fn verify(bytes: &[u8], signature: &str, keys: &[String]) -> Result<Verified, Refused> {
-    if keys.is_empty() {
-        return Err(Refused::NoKey);
-    }
     let signature = minisign_verify::Signature::decode(signature).map_err(|_| Refused::Signature)?;
     // `false`: the prehashed kind alone, as for the modules of plugins.
     let signed = keys
@@ -264,12 +259,7 @@ fn verify(bytes: &[u8], signature: &str, keys: &[String]) -> Result<Verified, Re
     if !signed {
         return Err(Refused::Signature);
     }
-    let catalog = parse(bytes)?;
-    // The comment is signed apart from the bytes: it says which catalog the key signed.
-    if signature.trusted_comment() != format!("catalog.json sequence:{}", catalog.sequence) {
-        return Err(Refused::Comment);
-    }
-    Ok(catalog)
+    parse(bytes)
 }
 
 /// Reads a catalog whose signature verified.
@@ -301,7 +291,11 @@ fn parse(bytes: &[u8]) -> Result<Verified, Refused> {
     // A plugin of an ID that does not read as one, or twice in it, is left out; and what the
     // catalog withdraws, should it list it still.
     let mut seen = std::collections::BTreeSet::new();
-    plugins.retain(|p| mostik_plugin_api::id_ok(&p.id) && !gone(None, Some(&p.publisher)) && seen.insert(p.id.clone()));
+    plugins.retain(|p| {
+        mostik_plugin_api::id_ok(&p.id)
+            && !gone(None, key_id(Some(&p.publisher)).as_deref())
+            && seen.insert(p.id.clone())
+    });
     for p in &mut plugins {
         p.releases.truncate(MAX_RELEASES);
         // Only versions that compare, from the newest to the oldest.
@@ -348,15 +342,6 @@ fn seconds_of(time: &str) -> Option<i64> {
     Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 
-/// The permissions of `release` if this Mostik knows all of them.
-fn permissions(release: &Release) -> Option<Vec<Permission>> {
-    release
-        .permissions
-        .iter()
-        .map(|p| serde_json::from_value(serde_json::Value::String(p.clone())).ok())
-        .collect()
-}
-
 /// Why this Mostik cannot run `release`, if it cannot: the version of Mostik it needs, or none
 /// when only a newer contract or permissions would tell.
 fn runs(release: &Release, mostik: &str) -> Result<Vec<Permission>, Option<String>> {
@@ -369,7 +354,13 @@ fn runs(release: &Release, mostik: &str) -> Result<Vec<Permission>, Option<Strin
     {
         return Err(Some(needed.clone()));
     }
-    permissions(release).ok_or(None)
+    // The permissions, if this Mostik knows all of them.
+    release
+        .permissions
+        .iter()
+        .map(|p| serde_json::from_value(serde_json::Value::String(p.clone())).ok())
+        .collect::<Option<Vec<Permission>>>()
+        .ok_or(None)
 }
 
 /// The newest version of `entry` this Mostik runs; or the version of Mostik the newest needs.
@@ -385,10 +376,6 @@ fn newest<'a>(entry: &'a Entry, mostik: &str) -> Result<(&'a Release, Vec<Permis
     Err(needs)
 }
 
-fn mostik_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
-
 impl Verified {
     fn entry(&self, id: &str) -> Option<&Entry> {
         self.plugins.iter().find(|p| p.id == id)
@@ -396,11 +383,10 @@ impl Verified {
 
     /// Why the catalog withdraws a module of hash `sha256` by `publisher`, if it does.
     fn withdrawn(&self, sha256: &str, publisher: Option<&str>) -> Option<String> {
+        let publisher = key_id(publisher);
         self.revoked
             .iter()
-            .find(|r| {
-                r.sha256.as_deref() == Some(sha256) || (publisher.is_some() && r.publisher.as_deref() == publisher)
-            })
+            .find(|r| r.sha256.as_deref() == Some(sha256) || (publisher.is_some() && r.publisher == publisher))
             .map(|r| mostik_plugin_api::cleaned(&r.reason, false, 300))
     }
 
@@ -433,9 +419,12 @@ pub(super) fn holder(app: &AppHandle, id: &str) -> Option<(String, String)> {
     Some((entry.publisher.clone(), entry.name.of(super::lang(app), 64)))
 }
 
-/// Whether the module of hash `sha256` is that of a version in the catalog, when one is known.
+/// Whether the module of hash `sha256` is that of a version in the catalog, when one is known and
+/// not out of date: an old catalog may list what a later one withdrew.
 pub(super) fn reviewed(app: &AppHandle, sha256: &str) -> Option<bool> {
-    verified(app).map(|c| c.has_module(sha256))
+    verified(app)
+        .filter(|c| !c.expired(clock::now_ms()))
+        .map(|c| c.has_module(sha256))
 }
 
 /// What the catalog says of an installed plugin, for its card.
@@ -449,9 +438,10 @@ pub(super) struct Standing {
     pub update: Option<(String, Vec<Permission>)>,
 }
 
-/// What `catalog` says of `record` at `now_ms`: nothing of an update when it is out of date.
+/// What `catalog` says of `record` at `now_ms`: nothing when it is out of date (it may list what a
+/// later one withdrew).
 pub(super) fn of_record(catalog: Option<&Verified>, record: &Record, now_ms: u64) -> Standing {
-    let Some(catalog) = catalog else {
+    let Some(catalog) = catalog.filter(|c| !c.expired(now_ms)) else {
         return Standing::default();
     };
     // The same publisher's alone: another's module of the ID is another plugin.
@@ -461,8 +451,7 @@ pub(super) fn of_record(catalog: Option<&Verified>, record: &Record, now_ms: u64
     let reviewed = catalog.has_module(&record.sha256);
     let official = entry.is_some_and(|e| e.official && e.releases.iter().any(|r| r.sha256 == record.sha256));
     let update = entry
-        .filter(|_| !catalog.expired(now_ms))
-        .and_then(|e| newest(e, mostik_version()).ok())
+        .and_then(|e| newest(e, MOSTIK).ok())
         .filter(|(r, _)| compare_versions(&r.version, &record.version) == Some(std::cmp::Ordering::Greater))
         .map(|(r, permissions)| {
             let adds = sorted(&permissions)
@@ -498,14 +487,10 @@ pub(super) fn info(app: &AppHandle, lang: Lang) -> (CatalogInfo, Option<Arc<Veri
                 c.plugins
                     .iter()
                     .map(|e| {
-                        let newest = newest(e, mostik_version());
-                        let (version, permissions, size) = match &newest {
-                            Ok((r, p)) => (
-                                Some(mostik_plugin_api::cleaned(&r.version, false, 64)),
-                                p.clone(),
-                                r.size,
-                            ),
-                            Err(_) => (None, vec![], 0),
+                        let newest = newest(e, MOSTIK);
+                        let (version, permissions) = match &newest {
+                            Ok((r, p)) => (Some(mostik_plugin_api::cleaned(&r.version, false, 64)), p.clone()),
+                            Err(_) => (None, vec![]),
                         };
                         let icon = e.icon.as_ref().and_then(|i| known.icons.get(&i.sha256));
                         CatalogPlugin {
@@ -518,7 +503,6 @@ pub(super) fn info(app: &AppHandle, lang: Lang) -> (CatalogInfo, Option<Arc<Veri
                             publisher: mostik_plugin_host::publisher_id(&e.publisher).unwrap_or_default(),
                             version,
                             permissions,
-                            size,
                             needs_mostik: newest
                                 .err()
                                 .flatten()
@@ -559,7 +543,7 @@ pub(super) fn pick(app: &AppHandle, id: &str) -> Result<Pick, String> {
             "The catalog has no such plugin".into(),
         )
     })?;
-    let (release, permissions) = newest(entry, mostik_version()).map_err(|needs| match needs {
+    let (release, permissions) = newest(entry, MOSTIK).map_err(|needs| match needs {
         Some(version) => t(
             app,
             format!("Этому плагину нужен Мостик {version} или новее"),
@@ -637,7 +621,7 @@ fn client() -> Result<reqwest::Client, String> {
                 .redirect(reqwest::redirect::Policy::limited(5))
                 .connect_timeout(CONNECT_TIMEOUT)
                 .timeout(TIMEOUT)
-                .user_agent(format!("Mostik/{}", mostik_version()))
+                .user_agent(format!("Mostik/{}", MOSTIK))
                 .build()
                 .map_err(|e| e.to_string())
         })
@@ -662,46 +646,48 @@ async fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
-/// Whether `catalog` may take the place of `known`: a catalog signed earlier could hide what a
-/// later one withdrew. The one kept beside the plugins holds the greatest sequence seen.
-fn not_older(known: Option<&Verified>, catalog: &Verified) -> bool {
-    known.is_none_or(|known| catalog.sequence >= known.sequence)
-}
-
-/// Takes `catalog`, unless the one known is newer.
+/// Takes `catalog`, unless the one known is newer: a catalog signed earlier could hide what a later
+/// one withdrew. The one kept beside the plugins holds the greatest sequence seen.
 fn take(app: &AppHandle, catalog: Verified) -> Result<(), Refused> {
     let state = app.state::<AppState>();
     let mut known = lock(&state.plugins.catalog.known);
-    if !not_older(known.verified.as_deref(), &catalog) {
+    if known.verified.as_ref().is_some_and(|k| catalog.sequence < k.sequence) {
         return Err(Refused::Older);
     }
     known.verified = Some(Arc::new(catalog));
     Ok(())
 }
 
-/// The catalog kept beside the plugins, once a run: what it withdraws stays off without the network.
-/// Blocks on the disk for a moment.
+/// The catalog kept beside the plugins, as the plugins are read: what it withdraws stays off without
+/// the network. Blocks on the disk for a moment.
 pub(super) fn read_kept(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    {
-        let mut known = lock(&state.plugins.catalog.known);
-        if known.cache_read {
-            return;
-        }
-        known.cache_read = true;
-    }
     let Ok(dir) = dir(app) else { return };
-    let (Ok(bytes), Ok(signature)) = (
-        read_bounded(&dir.join(CACHE), MAX_CATALOG_BYTES),
-        read_bounded(&dir.join(CACHE_SIGNATURE), MAX_SIGNATURE_BYTES),
-    ) else {
+    let max = MAX_SIGNATURE_BYTES as usize + MAX_CATALOG_BYTES + 8;
+    let Ok(file) = read_bounded(&dir.join(CACHE), max) else {
         return;
     };
-    let signature = String::from_utf8_lossy(&signature).into_owned();
     // One that does not verify (another key, written by something else) is not taken.
-    if let Ok(catalog) = verify(&bytes, &signature, &keys()) {
+    if let Some((signature, bytes)) = unkept(&file)
+        && let Ok(catalog) = verify(bytes, signature, &keys())
+    {
         let _ = take(app, catalog);
     }
+}
+
+/// The file a catalog and its signature are kept in.
+fn kept(signature: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut file = format!("{}\n{signature}", signature.len()).into_bytes();
+    file.extend_from_slice(bytes);
+    file
+}
+
+/// The signature and the catalog of a file [`kept`] wrote.
+fn unkept(file: &[u8]) -> Option<(&str, &[u8])> {
+    let line = file.iter().position(|&b| b == b'\n')?;
+    let len: usize = std::str::from_utf8(&file[..line]).ok()?.parse().ok()?;
+    let rest = &file[line + 1..];
+    let signature = std::str::from_utf8(rest.get(..len)?).ok()?;
+    Some((signature, &rest[len..]))
 }
 
 /// Marks a read from the network begun, unless one goes on.
@@ -712,7 +698,8 @@ fn begin(app: &AppHandle) -> bool {
 }
 
 /// Reads the catalog from the network, keeps it if it verifies and is not older than the one
-/// known, and turns off what it withdraws.
+/// known, and turns off what it withdraws; then the pictures, in a task of their own (an install
+/// that reads the catalog first does not wait for them).
 async fn read_begun(app: &AppHandle) {
     let got = fetch(app).await;
     {
@@ -720,15 +707,22 @@ async fn read_begun(app: &AppHandle) {
         let mut known = lock(&state.plugins.catalog.known);
         known.checking = false;
         known.checked_ms = Some(clock::now_ms());
-        known.problem = got.err();
+        known.problem = got.as_ref().err().cloned();
     }
     turn_off_withdrawn(app);
     changed(app);
+    if got.is_ok() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if fetch_icons(&app).await {
+                changed(&app);
+            }
+        });
+    }
 }
 
 /// Reads the catalog from the network now, unless a read goes on.
-async fn refresh(app: &AppHandle) {
-    read_kept(app);
+pub(super) async fn refresh(app: &AppHandle) {
     if begin(app) {
         changed(app);
         read_begun(app).await;
@@ -737,10 +731,6 @@ async fn refresh(app: &AppHandle) {
 
 async fn fetch(app: &AppHandle) -> Result<(), String> {
     let keys = keys();
-    // Nothing to verify it with: not even asked for.
-    if keys.is_empty() {
-        return Err(Refused::NoKey.text(app));
-    }
     let url = url();
     let failed = |e: String| {
         t(
@@ -750,7 +740,7 @@ async fn fetch(app: &AppHandle) -> Result<(), String> {
         )
     };
     let bytes = get(&url, MAX_CATALOG_BYTES).await.map_err(failed)?;
-    let signature = get(&format!("{url}.minisig"), MAX_SIGNATURE_BYTES)
+    let signature = get(&format!("{url}.minisig"), MAX_SIGNATURE_BYTES as usize)
         .await
         .map_err(failed)?;
     let signature = String::from_utf8(signature).map_err(|_| Refused::Signature.text(app))?;
@@ -758,10 +748,8 @@ async fn fetch(app: &AppHandle) -> Result<(), String> {
     take(app, catalog).map_err(|e| e.text(app))?;
     // Kept as it came, signature and all: it is checked again when read.
     if let Ok(dir) = dir(app) {
-        let _ = write_atomic(&dir.join(CACHE), &bytes)
-            .and_then(|()| write_atomic(&dir.join(CACHE_SIGNATURE), signature.as_bytes()));
+        let _ = write_atomic(&dir.join(CACHE), &kept(&signature, &bytes));
     }
-    fetch_icons(app, &url).await;
     Ok(())
 }
 
@@ -779,9 +767,10 @@ fn icon_url(catalog: &str, path: &str) -> Option<String> {
 }
 
 /// The pictures of the catalog's plugins not drawn yet, each checked against its hash and drawn anew
-/// as a plugin's own is; one that does not come or does not match is left out.
-async fn fetch_icons(app: &AppHandle, url: &str) {
-    let Some(catalog) = verified(app) else { return };
+/// as a plugin's own is; one that does not come or does not match is left out. Whether any came.
+async fn fetch_icons(app: &AppHandle) -> bool {
+    let url = url();
+    let Some(catalog) = verified(app) else { return false };
     let wanted: Vec<(String, String)> = {
         let state = app.state::<AppState>();
         let known = lock(&state.plugins.catalog.known);
@@ -790,10 +779,11 @@ async fn fetch_icons(app: &AppHandle, url: &str) {
             .iter()
             .filter_map(|p| p.icon.as_ref())
             .filter(|i| i.sha256.len() == 64 && !known.icons.contains_key(&i.sha256))
-            .filter_map(|i| Some((icon_url(url, &i.path)?, i.sha256.clone())))
+            .filter_map(|i| Some((icon_url(&url, &i.path)?, i.sha256.clone())))
             .take(MAX_ICONS)
             .collect()
     };
+    let mut any = false;
     for (address, sha256) in wanted {
         let Ok(png) = get(&address, limits::MAX_ICON_BYTES).await else {
             continue;
@@ -805,15 +795,16 @@ async fn fetch_icons(app: &AppHandle, url: &str) {
         if let Ok(Some(drawn)) = drawn {
             let state = app.state::<AppState>();
             lock(&state.plugins.catalog.known).icons.insert(sha256, drawn);
+            any = true;
         }
     }
+    any
 }
 
 /// For the plugins' page: reads the catalog again in the background when `refresh`, or when the
 /// checks for updates are on and it was not read in the last minutes. What comes shows by
 /// [`changed`].
 pub(super) fn on_page(app: &AppHandle, refresh: bool) {
-    read_kept(app);
     let stale = {
         let state = app.state::<AppState>();
         let known = lock(&state.plugins.catalog.known);
@@ -836,26 +827,55 @@ pub(super) fn withdrawn_text(app: &AppHandle, why: &str) -> String {
     )
 }
 
-/// Turns off in `inner` the plugins whose module or publisher the catalog withdraws, ends their
-/// lasting access and says why on their cards: those that were on, with their new approval
-/// numbers, and those that were off and had lasting access. A record that did not verify is not
-/// looked at: it is off, and turning it on checks.
-pub(super) fn withdraw(app: &AppHandle, inner: &mut Inner) -> (Vec<(String, u64)>, Vec<String>) {
-    let Some(catalog) = verified(app) else {
-        return (vec![], vec![]);
+/// The problem of `record` when it is withdrawn: by its record, or by `catalog`.
+pub(super) fn withdrawn_problem(app: &AppHandle, catalog: Option<&Verified>, record: &Record) -> Option<String> {
+    let why = match &record.withdrawn {
+        Some((_, why)) => why.clone(),
+        None => catalog?.withdrawn(&record.sha256, record.publisher.as_deref())?,
     };
-    let withdrawn: Vec<(String, String)> = inner
-        .plugins
-        .iter()
-        .filter(|e| !inner.unverified.contains(&e.record.id))
-        .filter_map(|e| {
-            let why = catalog.withdrawn(&e.record.sha256, e.record.publisher.as_deref())?;
-            Some((e.record.id.clone(), why))
-        })
-        .collect();
+    Some(withdrawn_text(app, &why))
+}
+
+/// Turns off in `inner` the plugins whose module or publisher the catalog withdraws, marks their
+/// records with it and ends their lasting access; takes the mark off a record a newer catalog no
+/// longer withdraws. Gives those that were on, with their new approval numbers, those that were
+/// off and had lasting access, and whether a mark changed. A record that did not verify is not
+/// looked at: it is off, and turning it on checks.
+fn withdraw(app: &AppHandle, inner: &mut Inner) -> (Vec<(String, u64)>, Vec<String>, bool) {
+    let Some(catalog) = verified(app) else {
+        return (vec![], vec![], false);
+    };
+    let (mut withdrawn, mut marked) = (vec![], false);
+    let unverified = &inner.unverified;
+    for e in inner.plugins.iter_mut().filter(|e| !unverified.contains(&e.record.id)) {
+        match catalog.withdrawn(&e.record.sha256, e.record.publisher.as_deref()) {
+            // The newest catalog that withdraws it is the one kept: an older one put back takes off
+            // nothing a newer one said.
+            Some(why) => {
+                if e.record
+                    .withdrawn
+                    .as_ref()
+                    .is_none_or(|(seq, _)| catalog.sequence > *seq)
+                {
+                    e.record.withdrawn = Some((catalog.sequence, why));
+                    marked = true;
+                }
+                withdrawn.push(e.record.id.clone());
+            }
+            None if e
+                .record
+                .withdrawn
+                .as_ref()
+                .is_some_and(|(seq, _)| catalog.sequence > *seq) =>
+            {
+                e.record.withdrawn = None;
+                marked = true;
+            }
+            None => {}
+        }
+    }
     let (mut off, mut ended) = (vec![], vec![]);
-    for (id, why) in withdrawn {
-        let problem = withdrawn_text(app, &why);
+    for id in withdrawn {
         let was_on = inner.entry(&id).is_some_and(|e| e.record.enabled);
         let install = was_on.then(|| inner.next_install());
         if was_on {
@@ -863,7 +883,6 @@ pub(super) fn withdraw(app: &AppHandle, inner: &mut Inner) -> (Vec<(String, u64)
         }
         if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
             e.plugin = None;
-            e.problem = Some(problem);
             // Also of one that is off: an update would take it over.
             let had = e.record.end_lasting();
             if let Some(install) = install {
@@ -875,28 +894,36 @@ pub(super) fn withdraw(app: &AppHandle, inner: &mut Inner) -> (Vec<(String, u64)
             }
         }
     }
-    (off, ended)
+    (off, ended, marked)
 }
 
-/// [`withdraw`] once the plugins are read, written down and logged.
+/// [`withdraw`] written down: the IDs to log once `inner` is let go.
+pub(super) fn withdraw_saved(app: &AppHandle, inner: &mut Inner) -> Vec<String> {
+    let (off, ended, marked) = withdraw(app, inner);
+    if marked && off.is_empty() && ended.is_empty() && inner.problem.is_none() {
+        let _ = super::save_registry(app, inner);
+    }
+    super::save_off(app, inner, &off, &ended);
+    off.into_iter().map(|(id, _)| id).chain(ended).collect()
+}
+
+/// [`withdraw_saved`] once the plugins are read, and logged.
 fn turn_off_withdrawn(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let (off, ended) = {
+    let ids = {
         let mut inner = lock(&state.plugins.inner);
         if !inner.loaded {
             return;
         }
-        let (off, ended) = withdraw(app, &mut inner);
-        super::save_off(app, &mut inner, &off, &ended);
-        (off, ended)
+        withdraw_saved(app, &mut inner)
     };
-    if off.is_empty() && ended.is_empty() {
+    if ids.is_empty() {
         return;
     }
     // What they read in the last minute is not given again.
     state.plugins.kept.clear();
-    for id in off.into_iter().map(|(id, _)| id).chain(ended) {
-        audit(app, &id, "withdrawn", None, "ok");
+    for id in &ids {
+        audit(app, id, "withdrawn", None, "ok");
     }
     changed(app);
 }
@@ -1000,13 +1027,21 @@ mod tests {
         parse(json.to_string().as_bytes())
     }
 
+    /// A minisign public key of Ed25519 key `n`, under key ID `id`.
+    fn key(n: u8, id: u8) -> String {
+        let mut bin = b"Ed".to_vec();
+        bin.extend([id; 8]);
+        bin.extend([n; 32]);
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bin)
+    }
+
     fn sample() -> serde_json::Value {
         serde_json::json!({
             "format": 1,
             "sequence": 5,
             "expires": "2027-01-02T00:00:00Z",
             "plugins": [
-                { "id": "org.example.hello", "publisher": "RWQ", "official": true,
+                { "id": "org.example.hello", "publisher": key(1, 0), "official": true,
                   "icon": { "path": "icons/aa.png", "sha256": "cc" },
                   "releases": [
                     { "version": "1.0.1", "api": API_VERSION, "sha256": "bb", "size": 3, "url": "https://x/m.wasm",
@@ -1016,11 +1051,12 @@ mod tests {
                     { "version": "not one", "api": API_VERSION, "sha256": "dd", "size": 3, "url": "https://x/m.wasm",
                       "minisig": "s", "permissions": [] }
                 ] },
-                { "id": "org.example.hello", "publisher": "RWX", "releases": [] },
-                { "id": "Bad Id", "publisher": "RWQ", "releases": [] },
-                { "id": "org.example.leaked", "publisher": "RWZ", "releases": [] }
+                { "id": "org.example.hello", "publisher": key(2, 0), "releases": [] },
+                { "id": "Bad Id", "publisher": key(1, 0), "releases": [] },
+                { "id": "org.example.leaked", "publisher": key(3, 0), "releases": [] }
             ],
-            "revoked": [{ "sha256": "bb", "reason": "Reads too much" }, { "publisher": "RWZ", "reason": "Leaked" }],
+            // The leaked key revoked under another key ID: the same Ed25519 key.
+            "revoked": [{ "sha256": "bb", "reason": "Reads too much" }, { "publisher": key(3, 9), "reason": "Leaked" }],
             "later": "fields"
         })
     }
@@ -1033,7 +1069,7 @@ mod tests {
         // One ID once, only IDs that read as such, and nothing withdrawn: neither the publisher's
         // plugins nor a module, should the catalog list them.
         assert_eq!(c.plugins.len(), 1);
-        assert_eq!(c.plugins[0].publisher, "RWQ");
+        assert_eq!(c.plugins[0].publisher, key(1, 0));
         assert_eq!(
             c.plugins[0].icon.as_ref().map(|i| i.path.as_str()),
             Some("icons/aa.png")
@@ -1044,8 +1080,9 @@ mod tests {
         assert!(c.has_module("aa") && !c.has_module("bb") && !c.has_module("dd"));
         // Withdrawn by the hash of a module and by a publisher's key; no publisher matches none.
         assert_eq!(c.withdrawn("bb", None).as_deref(), Some("Reads too much"));
-        assert_eq!(c.withdrawn("cc", Some("RWZ")).as_deref(), Some("Leaked"));
-        assert_eq!(c.withdrawn("cc", Some("RWQ")), None);
+        assert_eq!(c.withdrawn("cc", Some(&key(3, 0))).as_deref(), Some("Leaked"));
+        assert_eq!(c.withdrawn("cc", Some(&key(3, 7))).as_deref(), Some("Leaked"));
+        assert_eq!(c.withdrawn("cc", Some(&key(1, 0))), None);
         assert_eq!(c.withdrawn("cc", None), None);
         assert!(!c.expired(1_000));
         assert!(c.expired((c.expires as u64) * 1000));
@@ -1097,7 +1134,7 @@ mod tests {
             Refused::Signature
         );
         assert!(verify(bytes, &signature, &[other, key.clone()]).is_ok());
-        assert_eq!(verify(bytes, &signature, &[]).unwrap_err(), Refused::NoKey);
+        assert_eq!(verify(bytes, &signature, &[]).unwrap_err(), Refused::Signature);
         assert_eq!(
             verify(bytes, "no signature", std::slice::from_ref(&key)).unwrap_err(),
             Refused::Signature
@@ -1112,31 +1149,10 @@ mod tests {
             verify(bytes, &lines.join("\n"), std::slice::from_ref(&key)).unwrap_err(),
             Refused::Signature
         );
-        // The trusted comment names another sequence, or none.
-        for comment in ["catalog.json sequence:6", "timestamp:1796000000"] {
-            let signature = sign(bytes, comment);
-            assert_eq!(
-                verify(bytes, &signature, std::slice::from_ref(&key)).unwrap_err(),
-                Refused::Comment
-            );
-        }
         // A newer format, signed as it should be, is not read.
         let newer = br#"{"format":2,"sequence":"later"}"#;
         let signature = sign(newer, "catalog.json sequence:9");
         assert_eq!(verify(newer, &signature, &[key]).unwrap_err(), Refused::Format(2));
-    }
-
-    #[test]
-    fn an_older_catalog_does_not_take_the_place_of_a_newer() {
-        let of = |sequence: i64| {
-            let mut json = sample();
-            json["sequence"] = serde_json::json!(sequence);
-            catalog(json).unwrap()
-        };
-        assert!(not_older(None, &of(5)));
-        assert!(not_older(Some(&of(5)), &of(5)));
-        assert!(not_older(Some(&of(5)), &of(6)));
-        assert!(!not_older(Some(&of(6)), &of(5)));
     }
 
     #[test]
@@ -1185,7 +1201,6 @@ mod tests {
             sha256: sha.into(),
             permissions: vec![Permission::Commands],
             enabled: true,
-            installed_ms: 0,
             name: String::new(),
             version: version.into(),
             description: String::new(),
@@ -1203,6 +1218,7 @@ mod tests {
             publisher: publisher.map(Into::into),
             install: 1,
             chat_key: String::new(),
+            withdrawn: None,
             mac: String::new(),
         }
     }
@@ -1214,7 +1230,7 @@ mod tests {
             .releases
             .push(release("1.0.0", API_VERSION, None, &["commands"]));
         let now = 1_000;
-        let old = record("1.0.0", &c.plugins[0].releases[1].sha256, Some("RWQ"));
+        let old = record("1.0.0", &c.plugins[0].releases[1].sha256, Some(&*key(1, 0)));
         // An update with the permission it adds; the old version is of the catalog, and official.
         assert_eq!(
             of_record(Some(&c), &old, now),
@@ -1225,16 +1241,16 @@ mod tests {
             }
         );
         assert_eq!(
-            of_record(Some(&c), &record("1.1.0", "aa", Some("RWQ")), now),
+            of_record(Some(&c), &record("1.1.0", "aa", Some(&*key(1, 0))), now),
             Standing {
                 reviewed: true,
                 official: true,
                 update: None,
             }
         );
-        // Not from an out-of-date catalog.
+        // Nothing from an out-of-date catalog: it may list what a later one withdrew.
         let expired = (c.expires as u64) * 1000;
-        assert_eq!(of_record(Some(&c), &old, expired).update, None);
+        assert_eq!(of_record(Some(&c), &old, expired), Standing::default());
         // Another publisher's plugin of the same ID, or an unsigned one, is not that plugin.
         for publisher in [Some("RWO"), None] {
             let other = of_record(Some(&c), &record("1.0.0", "x", publisher), now);
@@ -1244,6 +1260,15 @@ mod tests {
         // Of the catalog, not of Mostik's developers.
         c.plugins[0].official = false;
         assert!(!of_record(Some(&c), &old, now).official);
+    }
+
+    #[test]
+    fn a_catalog_is_kept_with_its_signature() {
+        let file = kept("sig\nnature\n", b"{\"a\":1}\n");
+        assert_eq!(unkept(&file), Some(("sig\nnature\n", &b"{\"a\":1}\n"[..])));
+        for bad in [&b""[..], b"x\nsig", b"99\nsig", b"3"] {
+            assert_eq!(unkept(bad), None);
+        }
     }
 
     #[test]

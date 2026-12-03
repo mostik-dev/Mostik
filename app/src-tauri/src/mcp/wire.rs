@@ -69,16 +69,6 @@ pub enum Response {
     Changed,
 }
 
-impl Response {
-    pub fn done(id: u64, value: Value) -> Self {
-        Self::Done { id, value }
-    }
-
-    pub fn failed(id: u64, why: String) -> Self {
-        Self::Failed { id, why }
-    }
-}
-
 /// `message` as a line.
 pub fn line(message: &impl Serialize) -> Vec<u8> {
     let mut bytes = serde_json::to_vec(message).unwrap_or_default();
@@ -166,9 +156,6 @@ pub fn named_places() -> Vec<String> {
     vec![]
 }
 
-/// The variables (`NAME=value`) that say where the data and the socket of this Mostik are, when a
-/// bridge started without them would look elsewhere: some agents (Cursor) give what they start no
-/// more of the environment than `HOME` and `PATH`.
 #[cfg(unix)]
 pub fn named_places() -> Vec<String> {
     let var = |name: &str| std::env::var(name).ok();
@@ -220,7 +207,10 @@ mod tests {
         let bytes = line(&request);
         assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 1);
         assert_eq!(serde_json::from_slice::<Request>(&bytes).unwrap(), request);
-        let bytes = line(&Response::failed(3, "no".into()));
+        let bytes = line(&Response::Failed {
+            id: 3,
+            why: "no".into(),
+        });
         assert_eq!(
             serde_json::from_slice::<Value>(&bytes).unwrap(),
             serde_json::json!({"kind": "failed", "id": 3, "why": "no"})

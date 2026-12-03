@@ -51,7 +51,7 @@ fn decode(s: &str) -> Option<Vec<u8>> {
     };
     let last = bytes.len() / 4 - 1;
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for (i, four) in bytes.chunks_exact(4).enumerate() {
+    for (i, four) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let pad = match (four[2], four[3]) {
             (b'=', b'=') => 2,
             (_, b'=') => 1,

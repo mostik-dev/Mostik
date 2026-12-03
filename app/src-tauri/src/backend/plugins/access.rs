@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use mostik_core::{ChatFolder, ChatId};
 use mostik_ipc::cmd::{self, Args, Out, PluginGive, PluginGrantArgs, PluginRevokeArgs, PluginSectionArgs};
-use mostik_ipc::plugins::{AgentWrites, ChatGrant, ChatRight, PluginsState, SectionGrant, SectionRef};
+use mostik_ipc::plugins::{AgentWrites, ChatGrant, ChatRight, MAX_SECTIONS, PluginsState, SectionGrant, SectionRef};
 use mostik_plugin_api::{Manifest, Permission};
 use mostik_yandex::clock;
 use serde::{Deserialize, Serialize};
@@ -30,8 +30,6 @@ use crate::backend::{AppState, Live, Shared, live};
 /// How many chats of one window have a line each in the log; more have one together, or they would
 /// push the plugin's other lines out.
 const GRANT_LOGGED: usize = 5;
-/// The most sections one window may be about, and a plugin may have.
-const MAX_SECTIONS: usize = 20;
 /// The most chats one window may name, those of sections included.
 const MAX_WINDOW: usize = 100;
 /// How many parts of it: rights, each for its time.
@@ -239,17 +237,9 @@ impl Inner {
     }
 
     /// Whether plugin `id` may read `chat` (by Telemost's ID) now.
-    pub(super) fn reads_now(&self, id: &str, install: u64, chat: &str) -> bool {
-        let now = Instant::now();
-        let mut all = self.grants.get(id).into_iter().flatten();
-        all.any(|g| g.right.is_read() && g.chat == chat && alive(g, now, g.generation, install))
-    }
-
-    /// Whether grant `number` of plugin `id` holds now.
-    pub(super) fn granted_now(&self, id: &str, install: u64, number: u64) -> bool {
-        let now = Instant::now();
-        let mut all = self.grants.get(id).into_iter().flatten();
-        all.any(|g| g.number == number && alive(g, now, g.generation, install))
+    pub(super) fn reads_now(&self, id: &str, generation: u64, install: u64, chat: &str) -> bool {
+        self.held(id, generation, install)
+            .any(|g| g.right.is_read() && g.chat == chat)
     }
 
     /// The chats plugin `id` has any right in, by their titles, each once.
@@ -305,8 +295,8 @@ impl Inner {
         let grants = self.grants.entry(id.to_owned()).or_default();
         let before = grants.len();
         // Those whose time is over take no place.
-        let (now, now_ms) = (Instant::now(), clock::now_ms());
-        grants.retain(|g| g.until.is_none_or(|(until, ms)| until > now && now_ms < ms));
+        let now = Instant::now();
+        grants.retain(|g| not_over(g.until, now));
         grants.retain(|g| {
             g.section
                 .is_none_or(|n| sections.iter().any(|s| s.number == n && s.chats.contains(&g.chat)))
@@ -1719,6 +1709,19 @@ mod tests {
         assert!(alive(&timed, now, 3, 7) && !alive(&timed, now + Duration::from_secs(61), 3, 7));
         // By the wall clock too.
         assert!(!alive(&given(Some((now + Duration::from_secs(60), 1))), now, 3, 7));
+        // A chat is read by a right to read of its session and approval alone.
+        let mut inner = Inner::default();
+        let over = given(Some((now, clock::now_ms())));
+        let over = Grant {
+            chat: "0/0/y".into(),
+            ..over
+        };
+        let writes = grant("0/0/z", ChatRight::Send);
+        inner.grants.insert("p".into(), vec![lasting, over, writes]);
+        assert!(inner.reads_now("p", 3, 7, "0/0/x"));
+        assert!(!inner.reads_now("p", 4, 7, "0/0/x") && !inner.reads_now("p", 3, 8, "0/0/x"));
+        assert!(!inner.reads_now("q", 3, 7, "0/0/x") && !inner.reads_now("p", 3, 7, "0/0/y"));
+        assert!(!inner.reads_now("p", 3, 7, "0/0/z"));
     }
 
     #[test]

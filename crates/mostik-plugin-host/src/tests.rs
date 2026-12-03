@@ -281,24 +281,24 @@ fn manifest(permissions: Vec<Permission>) -> Manifest {
 }
 
 #[test]
-fn effects_need_their_permissions() {
-    let none = manifest(vec![Permission::Commands]);
+fn effects_are_checked() {
     let all = manifest(Permission::ALL.to_vec());
+    // Each needs its permission.
+    let none = manifest(vec![Permission::Commands]);
+    let link = || Effect::OpenLink {
+        url: "https://example.org/".into(),
+    };
     for e in [
         Effect::Draft { text: "hi".into() },
         Effect::Notice { text: "hi".into() },
-        Effect::OpenLink {
-            url: "https://example.org".into(),
-        },
+        link(),
     ] {
         assert!(checked_effects(&none, vec![e.clone()]).is_err(), "{e:?}");
         assert!(checked_effects(&all, vec![e.clone()]).is_ok(), "{e:?}");
     }
-}
-
-#[test]
-fn effects_are_checked() {
-    let all = manifest(Permission::ALL.to_vec());
+    // One link to open a reply.
+    assert!(checked_effects(&all, vec![link(), link()]).is_err());
+    assert!(checked_effects(&all, vec![Effect::Draft { text: "hi".into() }, link()]).is_ok());
     let bad = [
         Effect::Draft { text: " ".into() },
         Effect::Draft {
@@ -496,17 +496,6 @@ fn bulk_copies_stop_at_the_deadline() {
 }
 
 #[test]
-fn one_link_to_open_a_reply() {
-    let all = manifest(Permission::ALL.to_vec());
-    let link = || Effect::OpenLink {
-        url: "https://example.org/".into(),
-    };
-    let draft = Effect::Draft { text: "hi".into() };
-    assert!(checked_effects(&all, vec![link(), link()]).is_err());
-    assert!(checked_effects(&all, vec![draft, link()]).is_ok());
-}
-
-#[test]
 fn a_site_name_in_letters_that_read_as_latin_is_refused() {
     // `аррӏе.com`, all Cyrillic: not mixed, yet it reads as apple.com.
     assert!(checked_link("https://xn--80ak6aa92e.com/").is_err());
@@ -529,6 +518,11 @@ fn a_site_name_in_letters_that_read_as_latin_is_refused() {
         "https://аррӏе.१२३/",
         "https://ѕерх.com/",
         "https://ϳο.com/",
+        // Lisu, Cherokee, and Cyrillic `ѵ` and `ү`.
+        "https://ꓮꓑꓑꓡꓰ.com/",
+        "https://ᏢᎪᎩᏢᎪᏞ.com/",
+        "https://ѵіѕа.com/",
+        "https://үаһоо.com/",
     ] {
         assert_eq!(
             checked_link(bad).err().as_deref(),
@@ -536,8 +530,13 @@ fn a_site_name_in_letters_that_read_as_latin_is_refused() {
             "{bad}"
         );
     }
-    // A Greek name of twin letters under the Greek top level reads as Greek.
-    assert!(checked_link("https://ορο.ελ/").is_ok());
+    // A draft's link is held to the same.
+    assert!(draft_link_problem("https://ꓮꓑꓑꓡꓰ.com/").is_some());
+    // A Greek name of twin letters under the Greek top level reads as Greek; a word with a letter of
+    // its own reads as itself.
+    for ok in ["https://ορο.ελ/", "https://пример.com/", "https://例え.jp/"] {
+        assert!(checked_link(ok).is_ok() && draft_link_problem(ok).is_none(), "{ok}");
+    }
     // The lunate sigma written in punycode does not parse at all.
     assert!(checked_link("https://xn--uxaie7r.com/").is_err());
 }
@@ -618,18 +617,17 @@ fn a_block_larger_than_a_slice_runs() {
     assert!(p.call(&command(), Box::new(NoHost)).is_ok());
 }
 
-/// The example plugin built for WebAssembly loads and answers: after
-/// `cargo build -p mostik-plugin-hello --release --target wasm32-unknown-unknown`.
+/// The example plugin built for WebAssembly loads and answers. Ignored, as it needs the build first:
+/// `cargo build -p mostik-plugin-hello --release --target wasm32-unknown-unknown`, then
+/// `cargo test -p mostik-plugin-host -- --ignored the_example_plugin_runs`.
 #[test]
+#[ignore]
 fn the_example_plugin_runs() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../target/wasm32-unknown-unknown/release/mostik_plugin_hello.wasm"
     );
-    let Ok(wasm) = std::fs::read(path) else {
-        eprintln!("the example plugin is not built: skipped");
-        return;
-    };
+    let wasm = std::fs::read(path).expect("the example plugin built (see above)");
     #[derive(Default)]
     struct Memory(std::collections::BTreeMap<String, String>);
     impl Host for Memory {
@@ -677,58 +675,6 @@ fn the_example_plugin_runs() {
             text: "Greeting number 1 is ready to insert".into()
         }
     );
-}
-
-/// Real plugins of other languages still load and answer within the limits: the modules of
-/// `MOSTIK_PLUGIN_SAMPLES` (a directory of `.wasm` files), each called with a command of its own.
-/// `MOSTIK_PLUGIN_SAMPLES=… cargo test -p mostik-plugin-host --release -- --ignored samples --nocapture`
-#[test]
-#[ignore]
-fn samples_load_and_answer() {
-    let Some(dir) = std::env::var_os("MOSTIK_PLUGIN_SAMPLES") else {
-        return;
-    };
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "wasm") {
-            continue;
-        }
-        let wasm = std::fs::read(&path).unwrap();
-        let started = std::time::Instant::now();
-        let loaded = Runtime::default().load(&wasm);
-        let load_time = started.elapsed();
-        match loaded {
-            Err(e) => eprintln!("{}: does not load: {e}", path.display()),
-            Ok(p) => {
-                let Some(c) = p.manifest.commands.first() else {
-                    eprintln!("{}: loads in {load_time:?}, no command", path.display());
-                    continue;
-                };
-                let call = PluginCall::Command {
-                    name: c.name.clone(),
-                    args: "2+2".into(),
-                    chat: ChatView {
-                        id: "c".into(),
-                        title: "t".into(),
-                        ..ChatView::default()
-                    },
-                    lang: mostik_plugin_api::Lang::En,
-                };
-                let started = std::time::Instant::now();
-                let reply = p.call(&call, Box::new(NoHost));
-                eprintln!(
-                    "{}: loads in {load_time:?}, /{} in {:?}: {}",
-                    path.display(),
-                    c.name,
-                    started.elapsed(),
-                    match reply {
-                        Ok(r) => format!("{r:?}").chars().take(120).collect::<String>(),
-                        Err(e) => format!("ERROR {e}"),
-                    }
-                );
-            }
-        }
-    }
 }
 
 /// Blocks nested deeper than a translation should hold memory for do not load.
@@ -877,7 +823,7 @@ fn a_bad_reply_does_not_put_its_text_in_the_error() {
     let p = Runtime::default().load(&wasm).unwrap();
     let err = p.call(&command(), Box::new(NoHost)).err().unwrap().to_string();
     assert!(
-        !err.contains("evil") && mostik_plugin_api::first_hidden(&err, false).is_none(),
+        !err.contains("evil") && mostik_plugin_api::text_problem(&err, false).is_none(),
         "{err}"
     );
     // An import's name is quoted, cut short and cleaned.
@@ -890,7 +836,7 @@ fn a_bad_reply_does_not_put_its_text_in_the_error() {
         .unwrap()
         .to_string();
     assert!(
-        err.len() < 400 && mostik_plugin_api::first_hidden(&err, false).is_none(),
+        err.len() < 400 && mostik_plugin_api::text_problem(&err, false).is_none(),
         "{err}"
     );
 }

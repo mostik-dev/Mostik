@@ -13,7 +13,7 @@
 
 /// A character that, on its own, shows nothing or changes how the text around it reads. Line
 /// breaks and tabs are controls too: texts that may have them let them through themselves.
-pub fn hidden(c: char) -> bool {
+fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -31,7 +31,6 @@ pub fn hidden(c: char) -> bool {
                 | '\u{2800}' | '\u{3164}' | '\u{FFA0}' | '\u{1D159}' | '\u{16FE4}'
                 // Variation selectors, byte order mark, interlinear annotation, noncharacters.
                 | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFF0}'..='\u{FFFB}' | '\u{FDD0}'..='\u{FDEF}'
-                | '\u{FFFE}'..='\u{FFFF}'
                 // Private use: a font may draw anything there, or nothing.
                 | '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}'
                 // Format characters of other planes, tags and the selectors above them.
@@ -44,7 +43,7 @@ pub fn hidden(c: char) -> bool {
 /// The first character of `s` that hides or moves text (see [`hidden`]), with the joiner and
 /// variation selectors emoji need allowed where they need them; `breaks` lets line breaks and tabs
 /// through.
-pub fn first_hidden(s: &str, breaks: bool) -> Option<char> {
+fn first_hidden(s: &str, breaks: bool) -> Option<char> {
     let chars: Vec<char> = s.chars().collect();
     (0..chars.len()).find(|&i| !shown(&chars, i, breaks)).map(|i| chars[i])
 }
@@ -78,7 +77,7 @@ fn emoji(c: char) -> bool {
     )
 }
 
-/// `s` without what [`first_hidden`] refuses (line breaks and tabs stay when `breaks`), at most
+/// `s` without what `first_hidden` refuses (line breaks and tabs stay when `breaks`), at most
 /// `max` characters: for texts that come from elsewhere (chats, the server) and are only shown.
 pub fn cleaned(s: &str, breaks: bool, max: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
@@ -101,6 +100,12 @@ pub fn cleaned(s: &str, breaks: bool, max: usize) -> String {
         .map(|i| chars[i])
         .take(max)
         .collect()
+}
+
+/// A text from a plugin as an error quotes it: in quotes, on one line, nothing hidden, at most 64
+/// characters.
+pub fn quoted(s: &str) -> String {
+    format!("{:?}", cleaned(s, false, 64))
 }
 
 /// The script of a letter, for the scripts whose letters look like one another's: Latin and its
@@ -205,47 +210,25 @@ pub fn one_script(a: &str, b: &str) -> bool {
             .all(|c| script(c).is_some_and(|s| *seen.get_or_insert(s) == s))
 }
 
-/// Whether `label` (a part of a site's name) is written wholly in letters of Cyrillic, Greek or
-/// Armenian drawn exactly as Latin ones: `аррӏе` reads as `apple`. Not mixed, so
-/// [`mixed_scripts`] passes it, yet shown in a window it passes for the Latin name. A Latin name
-/// with marks (`münchen`) and words with letters of their own (`кино`) are not.
+/// Whether `label` (a part of a site's name) is written wholly in letters of other scripts that read
+/// as Latin ones: `аррӏе` reads as `apple`, Lisu `ꓮꓑꓑꓡꓰ` as `APPLE`. Not mixed, so [`mixed_scripts`]
+/// passes it, yet shown in a window it passes for the Latin name. A Cyrillic, Greek or Armenian
+/// letter counts when names are compared as the Latin one it looks like (`к`, so `кино` too); a
+/// letter of Lisu, Cherokee or another script drawn after Latin always does. A Latin name with
+/// marks (`münchen`) and words with a letter of their own (`пример`, `例え`) are not.
 pub fn reads_as_latin(label: &str) -> bool {
-    // Drawn as the Latin letter in the usual fonts, not merely like it.
-    let twin = |c: char| {
-        matches!(
-            c,
-            'а' | 'е'
-                | 'о'
-                | 'р'
-                | 'с'
-                | 'у'
-                | 'х'
-                | 'ѕ'
-                | 'і'
-                | 'ј'
-                | 'ӏ'
-                | 'һ'
-                | 'ԁ'
-                | 'ԛ'
-                | 'ԝ'
-                | 'ϳ'
-                | 'ο'
-                | 'ν'
-                | 'ι'
-                | 'ρ'
-                | 'օ'
-                | 'ս'
-                | 'հ'
-                | 'ո'
-        )
-    };
     let letters = || label.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase);
-    letters().any(|c| !c.is_ascii()) && letters().all(twin)
+    letters().next().is_some()
+        && letters().all(|c| match script(c) {
+            Some(Script::Cyrillic | Script::Greek | Script::Armenian) => plain_letter(c).is_ascii(),
+            Some(Script::Latin | Script::Georgian) | None => false,
+            Some(_) => true,
+        })
 }
 
 /// A word of `s` (letters and the marks on them) with letters of more than one of the scripts
 /// that look alike: `pаypal` with a Cyrillic `а`, `Mօstik` with an Armenian `օ`.
-pub fn mixed_script_word(s: &str) -> Option<String> {
+fn mixed_script_word(s: &str) -> Option<String> {
     // Digits do not part a word either: `р0st`, with a Cyrillic `р`, is one.
     s.split(|c: char| !c.is_alphanumeric() && !combining(c))
         .find(|word| mixed_scripts(word))
@@ -254,7 +237,7 @@ pub fn mixed_script_word(s: &str) -> Option<String> {
 
 /// The most zero-width joiners and emoji variation selectors one text may have: each one between
 /// or after emoji that look the same with it and without could carry a bit.
-pub const MAX_EMOJI_JOINERS: usize = 32;
+const MAX_EMOJI_JOINERS: usize = 32;
 
 /// A combining mark that does not belong: on no letter (at the start, on a digit, a space, a sign)
 /// or more than [`MAX_MARKS`] on one, where they stack over the lines around; on a Latin letter or
@@ -291,7 +274,7 @@ fn twin_mark(s: &str) -> Option<char> {
     })
 }
 
-/// Why a plugin's text `s` is refused, if it is: a hidden character (see [`first_hidden`]; `breaks`
+/// Why a plugin's text `s` is refused, if it is: a hidden character (see `first_hidden`; `breaks`
 /// lets line breaks and tabs through), a mark that writes a letter another way, too many emoji
 /// joiners, or a word of mixed scripts.
 pub fn text_problem(s: &str, breaks: bool) -> Option<String> {
@@ -376,12 +359,12 @@ fn ascii_twin(c: char) -> bool {
 }
 
 /// The signs a plugin's name may have besides letters, digits and marks on them.
-pub const NAME_SIGNS: &str = " -_.,'&()+!?:#/";
+const NAME_SIGNS: &str = " -_.,'&()+!?:#/";
 
 /// Why `name`, a plugin's name, is refused beyond [`text_problem`]: a sign other than
 /// [`NAME_SIGNS`] (a symbol drawn like a letter, `†` for `t`, an emoji): a name is to read as what
 /// it says, and to be compared with the others and the app's own.
-pub fn name_problem(name: &str) -> Option<String> {
+pub(crate) fn name_problem(name: &str) -> Option<String> {
     name.chars()
         .find(|&c| !(c.is_alphanumeric() || combining(c) || NAME_SIGNS.contains(c)))
         .map(|c| {
@@ -394,7 +377,7 @@ pub fn name_problem(name: &str) -> Option<String> {
 
 /// Whether two plugin names read alike: the same once case, spaces, punctuation, marks, styles,
 /// ligatures and letters, digits and signs drawn like Latin letters are set aside (as
-/// [`reserved_name`] does: `HeIper`, `No7es`, `Ma!l`, `Nọtes`), and `rn` read as `m`, `vv` as
+/// `reserved_name` does: `HeIper`, `No7es`, `Ma!l`, `Nọtes`), and `rn` read as `m`, `vv` as
 /// `w`. Unlike there, `u` stays apart from `i` and `l`: `Pin` and `Pun` differ.
 pub fn names_alike(a: &str, b: &str) -> bool {
     alike(a) == alike(b)
@@ -432,7 +415,7 @@ const RESERVED: [&str; 8] = [
 /// small capitals) and look-alike letters and digits are set aside (`M0stik`, `Mоstik` with a
 /// Cyrillic `о`, `M o s t i k`, `Móstik`, `Мостік`, `ᴍᴏsᴛɪᴋ`). A letter of no known look-alike
 /// counts as any letter, up to two in one word: a list cannot hold every look-alike there is.
-pub fn reserved_name(name: &str) -> bool {
+pub(crate) fn reserved_name(name: &str) -> bool {
     let name = skeleton(name);
     RESERVED.iter().any(|word| {
         let word = skeleton(word);
@@ -502,7 +485,7 @@ fn plain_letter(c: char) -> char {
         | 'ẻ'
         | 'ẽ'
         | 'ế'..='ệ' => 'e',
-        'н' | 'һ' | 'η' | 'ĥ' | 'ħ' | 'ʜ' | 'ḥ' => 'h',
+        'н' | 'һ' | 'η' | 'հ' | 'ĥ' | 'ħ' | 'ʜ' | 'ḥ' => 'h',
         'і'
         | 'ї'
         | 'ӏ'
@@ -533,10 +516,10 @@ fn plain_letter(c: char) -> char {
         'и' | 'й' | 'υ' | 'u' | 'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ս' | 'ᴜ' | 'ụ' | 'ủ' => {
             'u'
         }
-        'ј' | 'ᴊ' | '𝚥' => 'j',
+        'ј' | 'ϳ' | 'ᴊ' | '𝚥' => 'j',
         'к' | 'қ' | 'κ' | 'ķ' | 'K' | 'ᴋ' | 'ḳ' => 'k',
         'м' | 'μ' | 'ⅿ' | 'ℳ' | 'ᴍ' | 'ṃ' => 'm',
-        'ñ' | 'ń' | 'ņ' | 'ň' | 'ɴ' | 'ṇ' => 'n',
+        'ո' | 'ñ' | 'ń' | 'ņ' | 'ň' | 'ɴ' | 'ṇ' => 'n',
         'о' | 'ө' | 'ο' | '0' | 'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'օ' | 'ℴ' | 'ᴏ' | 'ọ' | 'ỏ' | 'ố'..='ợ' => {
             'o'
         }
@@ -545,7 +528,7 @@ fn plain_letter(c: char) -> char {
         'ʀ' | 'я' => 'r',
         'ѕ' | '5' | '$' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
         'т' | 'τ' | '7' | '+' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
-        'ᴠ' | 'ν' => 'v',
+        'ᴠ' | 'ν' | 'ѵ' => 'v',
         'ԝ' | 'ᴡ' => 'w',
         'х' | 'χ' => 'x',
         'у' | 'ү' | 'ұ' | 'γ' | 'ý' | 'ÿ' | 'ŷ' | 'ʏ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
@@ -739,16 +722,45 @@ mod tests {
         assert_eq!(cleaned("абвгд", true, 3), "абв");
         assert_eq!(cleaned("👩‍💻 ❤️ a\u{200D}b x\u{FE0F}y", true, 100), "👩‍💻 ❤️ ab xy");
         assert_eq!(cleaned("s\u{FE00}\u{FE01}\u{E0100}ecret", true, 100), "secret");
+        // Three marks stay on a letter, the rest go, of any script; a keycap stays whole.
+        let count = |s: &str| cleaned(s, true, 100).chars().count();
+        assert_eq!(count("x\u{0300}\u{0300}\u{0300}\u{0300}\u{0300}y"), 5);
+        assert_eq!(count("x\u{0E31}\u{0E31}\u{0E31}\u{0E31}\u{0E31}"), 4);
+        assert_eq!(count("Ἀ\u{0300}"), 2);
+        assert_eq!(cleaned("\u{0300}\u{0301}ab", true, 100), "ab");
+        assert_eq!(
+            cleaned("1\u{FE0F}\u{20E3} #\u{20E3}", true, 100),
+            "1\u{FE0F}\u{20E3} #\u{20E3}"
+        );
+        // A mark that is hidden goes whatever it sits on.
+        assert_eq!(cleaned("a\u{034F}b", false, 100), "ab");
+        assert_eq!(quoted(&format!("a\u{202E}\n{}", "b".repeat(100))).len(), 66);
     }
 
     #[test]
     fn words_of_mixed_scripts_are_found() {
         assert_eq!(mixed_script_word("p\u{0430}ypal login"), Some("p\u{0430}ypal".into()));
-        assert_eq!(mixed_script_word("API-ключ и Telegram-бот, ok"), None);
-        assert_eq!(mixed_script_word("Привет, world"), None);
-        assert_eq!(mixed_script_word("Ελλάδα"), None);
-        assert!(text_problem("Mostik\u{2029}", true).is_some());
-        assert!(text_problem("Hello, мир", false).is_none());
+        for ok in [
+            "API-ключ и Telegram-бот, ok",
+            "Привет, world",
+            "Ελλάδα",
+            "Win10 COVID-19",
+        ] {
+            assert_eq!(mixed_script_word(ok), None, "{ok}");
+        }
+        // A letter of another look-alike script, a digit inside a word, a mark on a letter.
+        for bad in [
+            "M\u{0585}stik",
+            "p\u{0430}\u{0301}ypal",
+            "yꓮndex",
+            "yande\u{157D}",
+            "m\u{1042C}stik",
+            "g\u{2D54}\u{2D54}gle",
+            "\u{0440}0st",
+            "𝗠\u{1D6B8}",
+        ] {
+            assert!(mixed_script_word(bad).is_some(), "{bad}");
+        }
     }
 
     #[test]
@@ -763,17 +775,7 @@ mod tests {
             "TELEMOST",
             "Яндекс",
             "System",
-        ] {
-            assert!(reserved_name(name), "{name}");
-        }
-        for name in ["Hello", "Spelling", "Орфография", "Most stickers"] {
-            assert!(!reserved_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn styled_and_marked_names_of_the_app_are_reserved_too() {
-        for name in [
+            // Styles, marks and look-alike letters, digits and signs.
             "Мостік",
             "Móstik",
             "Mostık",
@@ -783,31 +785,6 @@ mod tests {
             "Systēm",
             "Сістема",
             "Mos\u{0301}tik",
-        ] {
-            assert!(reserved_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn letters_written_another_way_are_refused() {
-        // й as и with a breve, é as e with an acute: a bit each, unseen.
-        assert!(text_problem("и\u{0306}", true).is_some());
-        assert!(text_problem("cafe\u{0301}", true).is_some());
-        // A stress mark on a Cyrillic vowel is how Russian marks stress.
-        assert!(text_problem("за\u{0301}мок", true).is_none());
-        assert!(text_problem("за\u{0301}\u{0301}мок", true).is_some());
-        // Other scripts keep their marks.
-        assert!(text_problem("नमस्ते", true).is_none());
-        assert!(mixed_script_word("M\u{0585}stik").is_some());
-        assert!(mixed_script_word("p\u{0430}\u{0301}ypal").is_some());
-        let many = "👍\u{FE0F}".repeat(MAX_EMOJI_JOINERS + 1);
-        assert!(text_problem(&many, true).is_some());
-        assert!(text_problem(&"👍\u{FE0F}".repeat(4), true).is_none());
-    }
-
-    #[test]
-    fn more_look_alikes_of_the_app_are_reserved() {
-        for name in [
             "ᴍᴏsᴛɪᴋ",
             "Mostịk",
             "𝐌𝐨𝐬𝐭𝚤𝐤",
@@ -817,57 +794,6 @@ mod tests {
             "Систєма",
             "Яндєкс",
             "Mos\u{0483}tik",
-        ] {
-            assert!(reserved_name(name), "{name}");
-        }
-        // A name of other letters is no reserved one of the same length.
-        for name in ["插件名称插件", "ありがとう写真", "Ελληνικά", "Погода", "Mosaic"] {
-            assert!(!reserved_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn marks_stay_on_letters_and_do_not_stack() {
-        assert!(text_problem("\u{0300}abc", true).is_some());
-        assert!(text_problem("1\u{0300}\u{0300}", true).is_some());
-        assert!(text_problem("!\u{0301}", true).is_some());
-        // Four marks on one letter of a script that has them still stack.
-        assert!(text_problem("ᎠᎠ\u{0300}\u{0300}\u{0300}\u{0300}", true).is_some());
-        // Keycaps stay.
-        assert!(text_problem("1\u{FE0F}\u{20E3} #\u{20E3}", true).is_none());
-        // Three marks stay on a letter, the rest go.
-        assert_eq!(
-            cleaned("x\u{0300}\u{0300}\u{0300}\u{0300}\u{0300}y", true, 100)
-                .chars()
-                .count(),
-            5
-        );
-        assert_eq!(cleaned("\u{0300}\u{0301}ab", true, 100), "ab");
-        // A keycap stays whole.
-        assert_eq!(
-            cleaned("1\u{FE0F}\u{20E3} #\u{20E3}", true, 100),
-            "1\u{FE0F}\u{20E3} #\u{20E3}"
-        );
-        // A mark that is hidden goes whatever it sits on.
-        assert_eq!(cleaned("a\u{034F}b", false, 100), "ab");
-        assert_eq!(cleaned("Ἀ\u{0300}", true, 100).chars().count(), 2);
-    }
-
-    #[test]
-    fn every_script_s_marks_and_letter_styles_count() {
-        // Marks of other scripts stack no more than Latin ones.
-        assert!(text_problem("ก\u{0E31}\u{0E34}\u{0E47}\u{0E48}", true).is_some());
-        assert!(text_problem("ب\u{064B}\u{064C}\u{064D}\u{064E}", true).is_some());
-        assert!(text_problem("סֽ", true).is_none());
-        // A Cyrillic letter takes only the stress mark, the letters above it included.
-        assert!(text_problem("а\u{2DE0}", true).is_some());
-        assert_eq!(
-            cleaned("x\u{0E31}\u{0E31}\u{0E31}\u{0E31}\u{0E31}", true, 100)
-                .chars()
-                .count(),
-            4
-        );
-        for name in [
             "ꓟꓳꓢꓔꓲꓗ",
             "MꓳSꓔꓲK",
             "Ⓜⓞⓢⓣⓘⓚ",
@@ -876,56 +802,12 @@ mod tests {
             "Мост!к",
             "Мост|к",
             "ꓔꓰꓡꓰꓟꓳꓢꓔ",
-        ] {
-            assert!(reserved_name(name), "{name}");
-        }
-        assert!(mixed_script_word("yꓮndex").is_some());
-    }
-
-    #[test]
-    fn the_fourth_review_s_names_and_words_are_caught() {
-        for name in ["𝝡𝝤𝗦𝝩𝝞𝝟", "Mo$tik", "$ystem", "Мо$тик", "T3l3m0st", "Y4nd3x"] {
-            assert!(reserved_name(name), "{name}");
-        }
-        // A letter of another look-alike script, a digit inside a word, a mark on a Greek letter.
-        assert!(mixed_script_word("yande\u{157D}").is_some());
-        assert!(mixed_script_word("m\u{1042C}stik").is_some());
-        assert!(mixed_script_word("g\u{2D54}\u{2D54}gle").is_some());
-        assert!(mixed_script_word("\u{0440}0st").is_some());
-        assert!(mixed_script_word("Win10 COVID-19").is_none());
-        assert!(text_problem("α\u{0301}", true).is_some());
-        assert!(mixed_script_word("𝗠\u{1D6B8}").is_some());
-    }
-
-    #[test]
-    fn drafts_carry_no_bits_in_signs_drawn_like_ascii() {
-        for bad in [
-            "Ok\u{037E} see you at 10\u{2024}",
-            "e\u{2011}mail",
-            "10\u{02D0}00",
-            "a\u{201A} b",
-            "Bi\u{0261} sm\u{0251}ll",
-            "he\u{01C0}\u{01C0}o",
-        ] {
-            assert!(draft_problem(bad).is_some(), "{bad}");
-        }
-        // Honest drafts of any language pass.
-        for ok in [
-            "Встреча в 10:00, «как договорились», №5, 50 € (≈ 5000 ₽)…",
-            "Hello, world! a, b; c. 1️⃣ 👍",
-            "Созвон в 10:00, OK? Проверь HTTP-заголовки, порт TCP 443, подробности на ya.ru",
-            "Fixed the bug с логином, meeting with Ivan у входа",
-            "Температура \u{2212}5 °C, ¿Qué tal? ¡Hola! 100 ₴, 500 ₸ ‹a›",
-            "你好。مرحبا، Salam, necəsən? Ɛte sɛn?",
-            "line one\nline two",
-        ] {
-            assert_eq!(draft_problem(ok), None, "{ok}");
-        }
-    }
-
-    #[test]
-    fn the_fifth_round_s_look_alikes_are_caught() {
-        for name in [
+            "𝝡𝝤𝗦𝝩𝝞𝝟",
+            "Mo$tik",
+            "$ystem",
+            "Мо$тик",
+            "T3l3m0st",
+            "Y4nd3x",
             "Telernost",
             "Rnostik",
             "Systern",
@@ -938,44 +820,6 @@ mod tests {
             "MᴼsᵀᴵK",
             "TᴱLᴱMᴼsT",
             "YᴬNᴰᴱX",
-        ] {
-            assert!(reserved_name(name), "{name}");
-        }
-        for name in ["Return", "Learning notes", "Calculator 7", "C++ helper", "Mosaic"] {
-            assert!(!reserved_name(name), "{name}");
-        }
-        assert!(names_alike("Hᴱllo", "Hello"));
-        // Letters and signs drawn as plain ones carry no bits in a draft.
-        for bad in [
-            "cla\u{A731}s",
-            "\u{A730}ine",
-            "bi\u{0262} news",
-            "\u{A7AE}n time",
-            "Mʳ Smith",
-            "x\u{2090}",
-            "в\u{1C82}т",
-            "\u{1C83}лово",
-            "a \u{2217} b",
-            "x \u{223C} y",
-            "5\u{2033}",
-            "a \u{A78A} b",
-            "a\u{29F8}b",
-            "2\u{02C6}3",
-            "\u{27E8}tag\u{27E9}",
-        ] {
-            assert!(draft_problem(bad).is_some(), "{bad}");
-        }
-        for ok in [
-            "2+2=4, @anna, x^2 > 1, a*b ~ c, \"quoted\" <tag> a/b",
-            "Кот сидит на окне",
-        ] {
-            assert_eq!(draft_problem(ok), None, "{ok}");
-        }
-    }
-
-    #[test]
-    fn the_sixth_round_s_look_alikes_are_caught() {
-        for name in [
             "Mo\u{FB06}ik",
             "Telemo\u{FB06}",
             "Sy\u{FB06}em",
@@ -992,25 +836,117 @@ mod tests {
         ] {
             assert!(reserved_name(name), "{name}");
         }
-        assert!(names_alike("Fa\u{FB06}", "Fast"));
-        assert!(names_alike("O\u{FB03}ce", "Office"));
-        assert!(names_alike("†ranslator", "Translator"));
-        for (a, b) in [
-            ("HeIper", "Helper"),
-            ("No7es", "Notes"),
-            ("No+es", "Notes"),
-            ("Ma!l", "Mail"),
-            ("N\u{1ECD}tes", "Notes"),
-            ("Опр\u{04E9}с", "Опрос"),
-            ("Свод\u{049B}а", "Сводка"),
+        // A name of other letters is no reserved one of the same length.
+        for name in [
+            "Hello",
+            "Spelling",
+            "Орфография",
+            "Most stickers",
+            "插件名称插件",
+            "ありがとう写真",
+            "Ελληνικά",
+            "Погода",
+            "Mosaic",
+            "Return",
+            "Learning notes",
+            "Calculator 7",
+            "C++ helper",
         ] {
-            assert!(names_alike(a, b), "{a} {b}");
+            assert!(!reserved_name(name), "{name}");
         }
-        // Digits drawn in another style carry bits in a draft.
-        for bad in ["в 1\u{1D7E2}:00", "#202\u{1D7E8}", "5\u{FF10}0"] {
+    }
+
+    #[test]
+    fn marks_and_letters_written_another_way_are_refused() {
+        let many = "👍\u{FE0F}".repeat(MAX_EMOJI_JOINERS + 1);
+        for bad in [
+            "Mostik\u{2029}",
+            // й as и with a breve, é as e with an acute: a bit each, unseen.
+            "и\u{0306}",
+            "cafe\u{0301}",
+            "за\u{0301}\u{0301}мок",
+            "α\u{0301}",
+            // A Cyrillic letter takes only the stress mark, the letters above it included.
+            "а\u{2DE0}",
+            // Marks on no letter, or stacked, of any script.
+            "\u{0300}abc",
+            "1\u{0300}\u{0300}",
+            "!\u{0301}",
+            "ᎠᎠ\u{0300}\u{0300}\u{0300}\u{0300}",
+            "ก\u{0E31}\u{0E34}\u{0E47}\u{0E48}",
+            "ب\u{064B}\u{064C}\u{064D}\u{064E}",
+            "o\u{FB03}ce",
+            &many,
+        ] {
+            assert!(text_problem(bad, true).is_some(), "{bad:?}");
+        }
+        // A stress mark on a Cyrillic vowel is how Russian marks stress; other scripts keep their
+        // marks; keycaps stay.
+        for ok in [
+            "Hello, мир",
+            "за\u{0301}мок",
+            "नमस्ते",
+            "סֽ",
+            "1\u{FE0F}\u{20E3} #\u{20E3}",
+            &"👍\u{FE0F}".repeat(4),
+        ] {
+            assert_eq!(text_problem(ok, true), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn drafts_carry_no_bits_in_signs_drawn_like_ascii() {
+        // Signs and letters drawn as plain ones, digits drawn in another style.
+        for bad in [
+            "Ok\u{037E} see you at 10\u{2024}",
+            "e\u{2011}mail",
+            "10\u{02D0}00",
+            "a\u{201A} b",
+            "Bi\u{0261} sm\u{0251}ll",
+            "he\u{01C0}\u{01C0}o",
+            "cla\u{A731}s",
+            "\u{A730}ine",
+            "bi\u{0262} news",
+            "\u{A7AE}n time",
+            "Mʳ Smith",
+            "x\u{2090}",
+            "в\u{1C82}т",
+            "\u{1C83}лово",
+            "a \u{2217} b",
+            "x \u{223C} y",
+            "5\u{2033}",
+            "a \u{A78A} b",
+            "a\u{29F8}b",
+            "2\u{02C6}3",
+            "\u{27E8}tag\u{27E9}",
+            "в 1\u{1D7E2}:00",
+            "#202\u{1D7E8}",
+            "5\u{FF10}0",
+            "don\u{00B4}t",
+            "a\u{2036}b",
+            "a\u{2571}b",
+            "\u{2C7C}",
+        ] {
             assert!(draft_problem(bad).is_some(), "{bad}");
         }
-        // Such signs are no part of a name at all, nor are ligatures in any text.
+        // Honest drafts of any language pass.
+        for ok in [
+            "Встреча в 10:00, «как договорились», №5, 50 € (≈ 5000 ₽)…",
+            "Hello, world! a, b; c. 1️⃣ 👍",
+            "Созвон в 10:00, OK? Проверь HTTP-заголовки, порт TCP 443, подробности на ya.ru",
+            "Fixed the bug с логином, meeting with Ivan у входа",
+            "Температура \u{2212}5 °C, ¿Qué tal? ¡Hola! 100 ₴, 500 ₸ ‹a›",
+            "你好。مرحبا، Salam, necəsən? Ɛte sɛn?",
+            "line one\nline two",
+            "2+2=4, @anna, x^2 > 1, a*b ~ c, \"quoted\" <tag> a/b",
+            "Кот сидит на окне",
+        ] {
+            assert_eq!(draft_problem(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_letters_digits_and_a_few_signs() {
         for name in ["Mos†ik", "Stats 📊", "A|B", "Price $"] {
             assert!(name_problem(name).is_some(), "{name}");
         }
@@ -1024,10 +960,6 @@ mod tests {
             "हिन्दी",
         ] {
             assert_eq!(name_problem(name), None, "{name}");
-        }
-        assert!(text_problem("o\u{FB03}ce", false).is_some());
-        for bad in ["don\u{00B4}t", "a\u{2036}b", "a\u{2571}b", "\u{2C7C}"] {
-            assert!(draft_problem(bad).is_some(), "{bad}");
         }
     }
 
@@ -1043,16 +975,36 @@ mod tests {
 
     #[test]
     fn names_that_read_alike_are_found() {
-        assert!(names_alike("Translator", "Tr\u{0430}nslator"));
-        assert!(names_alike("Hello", "HELLO"));
-        assert!(names_alike("Summary", "Sumrnary"));
-        assert!(names_alike("Weather", "VVeather"));
-        assert!(names_alike("Translator", "Translat0r"));
-        assert!(names_alike("Mail", "Mai1"));
-        assert!(!names_alike("Hello", "Help"));
-        for (a, b) in [("Pin", "Pun"), ("Fun", "Fin"), ("Sum", "Sim"), ("Bill", "Bull")] {
+        for (a, b) in [
+            ("Translator", "Tr\u{0430}nslator"),
+            ("Hello", "HELLO"),
+            ("Summary", "Sumrnary"),
+            ("Weather", "VVeather"),
+            ("Translator", "Translat0r"),
+            ("Mail", "Mai1"),
+            ("Hᴱllo", "Hello"),
+            ("Fa\u{FB06}", "Fast"),
+            ("O\u{FB03}ce", "Office"),
+            ("†ranslator", "Translator"),
+            ("HeIper", "Helper"),
+            ("No7es", "Notes"),
+            ("No+es", "Notes"),
+            ("Ma!l", "Mail"),
+            ("N\u{1ECD}tes", "Notes"),
+            ("Опр\u{04E9}с", "Опрос"),
+            ("Свод\u{049B}а", "Сводка"),
+        ] {
+            assert!(names_alike(a, b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("Hello", "Help"),
+            ("Pin", "Pun"),
+            ("Fun", "Fin"),
+            ("Sum", "Sim"),
+            ("Bill", "Bull"),
+            ("插件", "名称"),
+        ] {
             assert!(!names_alike(a, b), "{a} {b}");
         }
-        assert!(!names_alike("插件", "名称"));
     }
 }

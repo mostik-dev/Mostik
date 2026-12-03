@@ -245,7 +245,7 @@ mod imp {
         // Set once the hello is taken: the end of a connection that was not is no news.
         let taken = Arc::new(AtomicBool::new(false));
         let was_taken = taken.clone();
-        let mut link = Link {
+        let link = Link {
             out,
             waiting,
             next: AtomicU64::new(1),
@@ -295,7 +295,6 @@ mod imp {
         match link.ask(hello).await {
             Some(Ok(_)) => {
                 taken.store(true, Ordering::Release);
-                link.next = AtomicU64::new(2);
                 Ok(link)
             }
             Some(Err(why)) => {
@@ -425,8 +424,8 @@ mod imp {
         }
     }
 
-    /// A tool as Mostik lists it. What they answer was written by strangers; those of a plugin that keeps
-    /// data may change it, and some write messages or drafts.
+    /// A tool as Mostik lists it. What it answers was written by strangers; one that `keeps` may change
+    /// something.
     fn tool(v: &Value) -> Option<Tool> {
         let schema: Map<String, Value> = v["inputSchema"].as_object()?.clone();
         let title = v["title"].as_str().unwrap_or_default().to_owned();

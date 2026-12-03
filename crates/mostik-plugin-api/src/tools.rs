@@ -11,7 +11,7 @@ use crate::limits::{MAX_ARGUMENT, MAX_ARGUMENT_ITEMS, MAX_FILLED, MAX_OUTGOING};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolDecl {
-    /// Lowercase Latin letters, digits and `_` (see [`tool_name_ok`]).
+    /// 1 to 32 lowercase Latin letters, digits and `_`, starting with a letter.
     pub name: String,
     /// For people: Preferences and the window of consent show it.
     pub title: String,
@@ -118,7 +118,7 @@ pub struct Clock {
 
 /// The name of a tool, a prompt or a parameter: 1 to 32 lowercase Latin letters, digits and `_`,
 /// starting with a letter.
-pub fn tool_name_ok(s: &str) -> bool {
+pub(crate) fn tool_name_ok(s: &str) -> bool {
     (1..=crate::limits::MAX_COMMAND).contains(&s.len())
         && s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.chars()
@@ -154,8 +154,8 @@ impl ToolDecl {
             let Some(param) = self.params.iter().find(|p| p.name == name) else {
                 let known: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
                 return Err(format!(
-                    "no parameter {:?}; the tool takes: {}",
-                    crate::cleaned(&name, false, 64),
+                    "no parameter {}; the tool takes: {}",
+                    crate::quoted(&name),
                     known.join(", ")
                 ));
             };
@@ -187,7 +187,7 @@ impl ParamDecl {
             ParamKind::Choices { values } => json!({
                 "type": "array",
                 "items": { "type": "string", "enum": values },
-                "maxItems": values.len()
+                "maxItems": values.len().min(MAX_ARGUMENT_ITEMS)
             }),
         };
         schema["description"] = json!(self.description);
@@ -203,12 +203,17 @@ impl ParamDecl {
             }
             Ok(crate::cleaned(s, true, MAX_ARGUMENT))
         };
-        let list = |v: &Value| -> Result<Vec<String>, String> {
-            let items = match v {
+        // Of choices, each once: counted once too.
+        let list = |v: &Value, once: bool| -> Result<Vec<String>, String> {
+            let mut items: Vec<String> = match v {
                 Value::String(_) => vec![text(v)?],
                 Value::Array(items) => items.iter().map(text).collect::<Result<_, _>>()?,
                 _ => return Err(format!("{name:?} must be a list of strings")),
             };
+            if once {
+                let mut seen = std::collections::BTreeSet::new();
+                items.retain(|s| seen.insert(s.clone()));
+            }
             if items.len() > MAX_ARGUMENT_ITEMS {
                 return Err(format!("{name:?} has more than {MAX_ARGUMENT_ITEMS} items"));
             }
@@ -234,7 +239,7 @@ impl ParamDecl {
                     None => Ok(Value::String(s)),
                 }
             }
-            ParamKind::Texts => list(&value).map(|v| json!(v)),
+            ParamKind::Texts => list(&value, false).map(|v| json!(v)),
             ParamKind::Integer { min, max } => {
                 // A whole number also when the agent wrote it as `5.0` or `"5"`.
                 let n = value
@@ -261,12 +266,10 @@ impl ParamDecl {
                 Ok(json!(s))
             }
             ParamKind::Choices { values } => {
-                let mut items = list(&value)?;
+                let items = list(&value, true)?;
                 for s in &items {
                     one_of(s, values)?;
                 }
-                let mut seen = std::collections::BTreeSet::new();
-                items.retain(|s| seen.insert(s.clone()));
                 Ok(json!(items))
             }
         }
@@ -277,7 +280,7 @@ impl PromptDecl {
     /// The prompt's text with what the user gave for its parameters.
     pub fn filled(&self, given: &Map<String, Value>) -> Result<String, String> {
         if let Some(name) = given.keys().find(|n| !self.params.iter().any(|p| &p.name == *n)) {
-            return Err(format!("no parameter {:?}", crate::cleaned(name, false, 64)));
+            return Err(format!("no parameter {}", crate::quoted(name)));
         }
         let value = |p: &PromptParam| -> Result<String, String> {
             let s = match given.get(&p.name) {
@@ -426,6 +429,13 @@ mod tests {
         assert_eq!(schema["properties"]["sort"]["enum"], json!(["new", "old"]));
         assert_eq!(schema["properties"]["query"]["type"], "array");
         assert_eq!(schema["properties"]["chat"]["description"], "The chat");
+        // A list of choices has each once, and no more of them than any list.
+        assert_eq!(schema["properties"]["kinds"]["maxItems"], json!(2));
+        let mut wide = tool().params.remove(5);
+        wide.kind = ParamKind::Choices {
+            values: (0..crate::limits::MAX_CHOICES).map(|i| format!("v{i}")).collect(),
+        };
+        assert_eq!(wide.schema()["maxItems"], json!(MAX_ARGUMENT_ITEMS));
     }
 
     #[test]
@@ -462,6 +472,9 @@ mod tests {
         ] {
             assert!(tool().checked(args(bad.clone())).is_err(), "{bad}");
         }
+        // Choices are counted once each.
+        let twice = tool().checked(args(json!({"query": "q", "kinds": vec!["a"; MAX_ARGUMENT_ITEMS + 1]})));
+        assert_eq!(twice.unwrap()["kinds"], json!(["a"]));
         // Hidden characters of an argument do not reach the plugin.
         let hidden = tool().checked(args(json!({"query": ["a\u{202E}b\u{200B}"]}))).unwrap();
         assert_eq!(hidden["query"], json!(["ab"]));

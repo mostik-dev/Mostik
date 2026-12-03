@@ -519,7 +519,7 @@ fn main() {
             // The call browser and its profile with the session cookies go with the app.
             if let tauri::RunEvent::Exit = event {
                 instance::release();
-                backend::plugins::release_agents(app);
+                backend::plugins::agents::release(app);
                 window_size::write(app);
                 call::shutdown(app);
                 #[cfg(target_os = "linux")]
@@ -534,8 +534,6 @@ fn main() {
 mod tests {
     use mostik_ipc::cmd;
 
-    /// Tauri knows a command by the name of its function, which the compiler cannot match with
-    /// the `Command` types the UI calls: the handler must register exactly [`cmd::ALL`].
     /// The main window may call exactly the app's commands and listen to their events: the
     /// `app-commands` permission set lists an `allow-` permission for every command of
     /// [`cmd::ALL`] and nothing else, and the capability grants nothing more. (A debug build lets
@@ -560,6 +558,8 @@ mod tests {
         );
     }
 
+    /// Tauri knows a command by the name of its function, which the compiler cannot match with
+    /// the `Command` types the UI calls: the handler must register exactly [`cmd::ALL`].
     #[test]
     fn registered_commands_are_the_shared_ones() {
         let src = include_str!("main.rs");

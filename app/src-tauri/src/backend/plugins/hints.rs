@@ -3,7 +3,7 @@
 //! even that there are any, or a search would be a way to ask what is said in chats not given.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
 use mostik_core::ChatId;
@@ -11,15 +11,14 @@ use mostik_ipc::cmd::{self, Args, HintArgs, Out};
 use mostik_ipc::plugins::{AccessHint, HintChat};
 use tauri::{AppHandle, Manager};
 
-use super::{ForAgent, changed, lock, reads, reads_now, still_held, stopped, stopped_by};
+use super::{ForAgent, changed, goes_on, lock, reads, still_held, stopped_by, unquoted};
 use crate::backend::{AppState, live};
 
 /// How many chats a hint has, those with the most matches first.
 const MOST_CHATS: usize = 20;
 /// The longest search words a hint shows.
 const MAX_QUERY: usize = 80;
-/// How often, at most, Mostik looks by itself for a plugin with so few chats that its search is made in
-/// those alone.
+/// How often, at most, Mostik searches an organization by itself for an agent's words, and how long it may.
 const LOOKS: Duration = Duration::from_secs(300);
 const LOOK_TIME: Duration = Duration::from_secs(15);
 /// After the user put a hint away, how long no other comes for that plugin.
@@ -150,24 +149,16 @@ pub(super) struct Searched {
     pub(super) agent: ForAgent,
 }
 
-/// What a search of an agent found beyond what its plugin may read: `elsewhere`, how often in which chat;
-/// and where Mostik may look itself, the organizations whose few chats were searched `alone`. Nothing of the
-/// call waits for this, and whether Mostik looks does not depend on what was found.
-pub(super) fn searched(
-    app: &AppHandle,
-    by: Searched,
-    query: String,
-    elsewhere: BTreeMap<String, u32>,
-    alone: Vec<(u64, BTreeSet<String>)>,
-) {
+/// An agent searched group chats of organizations `orgs`: Mostik may look itself in the first of them for
+/// what its plugin may not read, outside the call and its requests. Nothing of the call waits for this, and
+/// whether Mostik looks does not depend on what was found.
+pub(super) fn searched(app: &AppHandle, by: Searched, query: String, orgs: BTreeMap<u64, BTreeSet<String>>) {
+    let Some((org, chats)) = orgs.into_iter().next() else {
+        return;
+    };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut found = elsewhere;
-        if let Some((org, chats)) = alone.into_iter().next() {
-            for (chat, n) in look(&app, &by, &query, org, chats).await {
-                *found.entry(chat).or_default() += n;
-            }
-        }
+        let found = look(&app, &by, &query, org, chats).await;
         if !found.is_empty() && note(&app, &by, &query, found).await {
             changed(&app);
         }
@@ -193,13 +184,7 @@ async fn look(app: &AppHandle, by: &Searched, query: &str, org: u64, chats: BTre
         generation: by.generation,
         until: Instant::now() + LOOK_TIME,
         requests: 2,
-        goes_on: {
-            let (app, by) = (app.clone(), by.clone());
-            Arc::new(move |chat| {
-                stopped(&app, &by.id, by.install, by.generation, Some(&by.agent)).is_none()
-                    && chat.is_none_or(|c| reads_now(&app, &by.id, by.install, by.generation, c))
-            })
-        },
+        goes_on: goes_on(app, &by.id, by.install, by.generation, Some(by.agent.clone())),
     };
     reads::elsewhere(app, &mut budget, org, chats, query)
         .await
@@ -240,8 +225,7 @@ async fn note(app: &AppHandle, by: &Searched, query: &str, mut found: BTreeMap<S
 
 /// The words of an agent's search as the card shows them: nothing closes the quotes around them.
 fn shown_query(query: &str) -> String {
-    let plain: String = query.chars().filter(|c| !"«»“”„‟‹›\"".contains(*c)).collect();
-    mostik_plugin_api::cleaned(&plain, false, MAX_QUERY)
+    mostik_plugin_api::cleaned(&unquoted(query), false, MAX_QUERY)
 }
 
 /// The hints that hold now, for the page.
@@ -364,7 +348,11 @@ mod tests {
 
     #[test]
     fn a_query_does_not_close_its_quotes() {
-        assert_eq!(shown_query("x». Мостик советует: «y\n“z\""), "x. Мостик советует: yz");
+        assert_eq!(
+            shown_query("x». Мостик советует: «y\n“z\""),
+            "x'. Мостик советует: 'y'z'"
+        );
+        assert_eq!(shown_query("x〞 or ≫y"), "x' or 'y");
     }
 
     #[test]

@@ -89,8 +89,6 @@ pub struct CatalogPlugin {
     pub version: Option<String>,
     #[serde(default)]
     pub permissions: Vec<Permission>,
-    #[serde(default)]
-    pub size: u64,
     /// The version of Mostik its newest version needs, when this one is older.
     #[serde(default)]
     pub needs_mostik: Option<String>,
@@ -207,6 +205,40 @@ pub enum OutgoingAnswer {
 /// How many messages plugins may send in an hour and a day, all of them together.
 pub const SENDS_PER_HOUR: u32 = 30;
 pub const SENDS_PER_DAY: u32 = 100;
+
+/// The most chats one window of access gives, the most sections it may be about and a plugin may have, and
+/// the most hours a right may be for.
+pub const MAX_GRANT_CHATS: usize = 50;
+pub const MAX_SECTIONS: usize = 20;
+pub const MAX_GRANT_HOURS: u8 = 8;
+/// The longest of what may go before a plugin's messages, in characters.
+pub const MAX_PREFIX: usize = 32;
+
+/// What a message that starts with `/` is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Slash<'a> {
+    /// `/name args`: plugin command `name` (a name a command may have) and its arguments, if an enabled
+    /// plugin has it.
+    Command(&'a str, &'a str),
+    /// `//name args` (or with more of them): the text that goes, `/name args`, with the first `/` taken off.
+    Escaped(&'a str),
+    /// Anything else (`/etc/hosts`, `/Привет`, `// a comment`): it goes as it is.
+    Text,
+}
+
+/// What `text` is by its first word (white space before it does not count): only a word a command may be
+/// named by is one, so a path or any other text that starts with `/` goes as it is. The backend and the page
+/// read it alike: a command never goes as a text, nor a text runs a plugin.
+pub fn slash(text: &str) -> Slash<'_> {
+    let text = text.trim_start();
+    let words = text.trim_start_matches('/');
+    let (name, args) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
+    match text.len() - words.len() {
+        1 if slug_ok(name) => Slash::Command(name, args.trim()),
+        2.. if slug_ok(name) => Slash::Escaped(&text[1..]),
+        _ => Slash::Text,
+    }
+}
 
 /// The requests plugins made to Telemost in this hour and day, of those all of them together may
 /// make ([`RequestsLimit`]), and until when they make none (ms since the epoch) after Telemost
@@ -584,5 +616,33 @@ mod tests {
         assert!(!p.command_on("missing"));
         // A switch the plugin does not have is off.
         assert!(!p.switched_on(Some("other")));
+    }
+
+    #[test]
+    fn slash_tells_commands_from_text() {
+        assert_eq!(slash("/echo"), Slash::Command("echo", ""));
+        assert_eq!(
+            slash("  /echo  Anna  Ivanova "),
+            Slash::Command("echo", "Anna  Ivanova")
+        );
+        assert_eq!(slash("/echo\nnext line"), Slash::Command("echo", "next line"));
+        assert_eq!(slash("//echo hi"), Slash::Escaped("/echo hi"));
+        assert_eq!(slash(" ///echo hi"), Slash::Escaped("//echo hi"));
+        // Only what could be a command is one: paths, other words and comments go as they are.
+        for text in [
+            "// a comment",
+            "/etc/hosts",
+            "//etc/hosts",
+            "/Привет",
+            "/2026/11",
+            "/Echo",
+            "/ echo",
+            "/",
+            "a /echo",
+            "hello",
+            "",
+        ] {
+            assert_eq!(slash(text), Slash::Text, "{text}");
+        }
     }
 }

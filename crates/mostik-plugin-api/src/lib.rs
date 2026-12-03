@@ -37,10 +37,11 @@ mod tools;
 
 pub use icon::{icon_png, icon_problem};
 pub use text::{
-    MAX_EMOJI_JOINERS, NAME_SIGNS, cleaned, combining, draft_problem, first_hidden, hidden, mixed_script_word,
-    mixed_scripts, name_problem, names_alike, one_script, reads_as_latin, reserved_name, text_problem,
+    cleaned, combining, draft_problem, mixed_scripts, names_alike, one_script, quoted, reads_as_latin, text_problem,
 };
-pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes, tool_name_ok};
+use text::{name_problem, reserved_name};
+use tools::tool_name_ok;
+pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes};
 
 /// The version of this contract. A plugin built for another one is refused, with whether it needs
 /// a newer Mostik or a rebuild.
@@ -322,7 +323,7 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), String> {
         use limits::*;
         if !id_ok(&self.id) {
-            return Err(format!("bad plugin id {:?}", self.id));
+            return Err(format!("bad plugin id {}", quoted(&self.id)));
         }
         if let Some(key) = &self.publisher {
             // The base64 of "Ed", an 8-byte key ID and a 32-byte Ed25519 key; checked in full
@@ -337,15 +338,7 @@ impl Manifest {
         }
         text_ok("name", &self.name, MAX_NAME, false)?;
         if let Some(problem) = name_problem(&self.name) {
-            return Err(format!("the name {:?}: {problem}", self.name));
-        }
-        // Nor an ID that reads as theirs (`dev.mostik.official`): the windows show it.
-        for (what, text) in [("name", &self.name), ("version", &self.version), ("id", &self.id)] {
-            if reserved_name(text) {
-                return Err(format!(
-                    "the {what} {text:?} reads as Mostik's, Telemost's or the system's own"
-                ));
-            }
+            return Err(format!("the name {}: {problem}", quoted(&self.name)));
         }
         text_ok("version", &self.version, MAX_VERSION, false)?;
         // A version, not a phrase: the update window puts it inside its own sentence.
@@ -355,9 +348,18 @@ impl Manifest {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
         {
             return Err(format!(
-                "the version {:?}: only Latin letters, digits and . - +",
-                self.version
+                "the version {}: only Latin letters, digits and . - +",
+                quoted(&self.version)
             ));
+        }
+        // Nor an ID or version that reads as theirs (`dev.mostik.official`): the windows show them.
+        for (what, text) in [("name", &self.name), ("version", &self.version), ("id", &self.id)] {
+            if reserved_name(text) {
+                return Err(format!(
+                    "the {what} {} reads as Mostik's, Telemost's or the system's own",
+                    quoted(text)
+                ));
+            }
         }
         text_ok("description", &self.description, MAX_DESCRIPTION, true)?;
         let mut seen = self.permissions.clone();
@@ -378,7 +380,7 @@ impl Manifest {
         let mut switches = Vec::new();
         for s in &self.settings {
             if !slug_ok(&s.id) || switches.contains(&&s.id) {
-                return Err(format!("bad or repeated setting {:?}", s.id));
+                return Err(format!("bad or repeated setting {}", quoted(&s.id)));
             }
             switches.push(&s.id);
             text_ok("setting title", &s.title, MAX_NAME, false)?;
@@ -394,7 +396,7 @@ impl Manifest {
         let mut names = Vec::new();
         for c in &self.commands {
             if !slug_ok(&c.name) || names.contains(&&c.name) || !switch_ok(&c.when) {
-                return Err(format!("bad or repeated command {:?}", c.name));
+                return Err(format!("bad or repeated command {}", quoted(&c.name)));
             }
             if RESERVED_COMMANDS.contains(&c.name.as_str()) {
                 return Err(format!("/{} is kept for Mostik's own commands", c.name));
@@ -406,7 +408,7 @@ impl Manifest {
         let mut ids = Vec::new();
         for a in &self.message_actions {
             if !slug_ok(&a.id) || ids.contains(&&a.id) || !switch_ok(&a.when) {
-                return Err(format!("bad or repeated action {:?}", a.id));
+                return Err(format!("bad or repeated action {}", quoted(&a.id)));
             }
             ids.push(&a.id);
             text_ok("action title", &a.title, MAX_NAME, false)?;
@@ -436,7 +438,7 @@ impl Manifest {
         let mut names = Vec::new();
         for t in &self.tools {
             if !tool_name_ok(&t.name) || names.contains(&&t.name) || !switch_ok(&t.when) {
-                return Err(format!("bad or repeated tool {:?}", t.name));
+                return Err(format!("bad or repeated tool {}", quoted(&t.name)));
             }
             names.push(&t.name);
             text_ok("tool title", &t.title, MAX_NAME, false)?;
@@ -446,22 +448,22 @@ impl Manifest {
                 None => (None, ""),
             };
             if needs.is_some_and(|p| !self.has(p)) {
-                return Err(format!("the tool {:?} needs the {what} permission", t.name));
+                return Err(format!("the tool {} needs the {what} permission", quoted(&t.name)));
             }
             if t.asks_access && (t.writes.is_some() || !self.has(Permission::AskAccess)) {
                 return Err(format!(
-                    "the tool {:?} asks for access: it needs the ask_access permission and writes nothing",
-                    t.name
+                    "the tool {} asks for access: it needs the ask_access permission and writes nothing",
+                    quoted(&t.name)
                 ));
             }
             agent_text("tool description", &t.description, MAX_TOOL_DESCRIPTION)?;
             if t.params.len() > MAX_PARAMS {
-                return Err(format!("the tool {:?} has too many parameters", t.name));
+                return Err(format!("the tool {} has too many parameters", quoted(&t.name)));
             }
             let mut params = Vec::new();
             for p in &t.params {
                 if !tool_name_ok(&p.name) || params.contains(&&p.name) {
-                    return Err(format!("bad or repeated parameter {:?}", p.name));
+                    return Err(format!("bad or repeated parameter {}", quoted(&p.name)));
                 }
                 params.push(&p.name);
                 agent_text("parameter description", &p.description, MAX_DESCRIPTION)?;
@@ -469,11 +471,11 @@ impl Manifest {
                     ParamKind::Choice { values } | ParamKind::Choices { values } => {
                         let plain = values.iter().all(|v| tool_name_ok(v));
                         if values.is_empty() || values.len() > MAX_CHOICES || !plain {
-                            return Err(format!("bad choices of the parameter {:?}", p.name));
+                            return Err(format!("bad choices of the parameter {}", quoted(&p.name)));
                         }
                     }
                     ParamKind::Integer { min, max } if min > max => {
-                        return Err(format!("bad bounds of the parameter {:?}", p.name));
+                        return Err(format!("bad bounds of the parameter {}", quoted(&p.name)));
                     }
                     _ => {}
                 }
@@ -482,22 +484,22 @@ impl Manifest {
         let mut names = Vec::new();
         for p in &self.prompts {
             if !tool_name_ok(&p.name) || names.contains(&&p.name) || !switch_ok(&p.when) {
-                return Err(format!("bad or repeated prompt {:?}", p.name));
+                return Err(format!("bad or repeated prompt {}", quoted(&p.name)));
             }
             names.push(&p.name);
             text_ok("prompt title", &p.title, MAX_NAME, false)?;
             agent_text("prompt description", &p.description, MAX_TOOL_DESCRIPTION)?;
             agent_text("prompt text", &p.text, MAX_PROMPT)?;
+            if p.params.len() > MAX_PARAMS {
+                return Err(format!("the prompt {} has too many parameters", quoted(&p.name)));
+            }
             let mut params = Vec::new();
             for param in &p.params {
                 if !tool_name_ok(&param.name) || params.contains(&&param.name) {
-                    return Err(format!("bad or repeated parameter {:?}", param.name));
+                    return Err(format!("bad or repeated parameter {}", quoted(&param.name)));
                 }
                 params.push(&param.name);
                 agent_text("parameter description", &param.description, MAX_DESCRIPTION)?;
-            }
-            if params.len() > MAX_PARAMS {
-                return Err(format!("the prompt {:?} has too many parameters", p.name));
             }
         }
         Ok(())
@@ -554,7 +556,7 @@ impl Manifest {
 
 /// Command names kept for Mostik's own commands, now or later: no plugin may take them, so typing
 /// one never runs a plugin the user did not mean.
-pub const RESERVED_COMMANDS: [&str; 24] = [
+const RESERVED_COMMANDS: [&str; 24] = [
     "away", "call", "dm", "dnd", "feedback", "help", "invite", "join", "leave", "me", "msg", "mostik", "mute",
     "plugin", "plugins", "remind", "search", "settings", "shrug", "status", "topic", "unmute", "who", "whois",
 ];
@@ -991,8 +993,8 @@ pub enum HostReply {
         more: Option<u64>,
     },
     /// What a search found, the chats it was not made in, and whether there may be more than it
-    /// gave (always of three chats of an organization or more: they are searched together with the
-    /// rest of it, the newest messages first): then a narrower query or one chat finds the rest.
+    /// gave (each chat is searched by itself, the newest messages first): then a narrower query or
+    /// a period finds the rest.
     Found {
         messages: Vec<MessageView>,
         #[serde(default)]
@@ -1403,18 +1405,6 @@ mod tests {
             })
             .unwrap(),
             json!({"reply": "effects", "effects": [{"effect": "draft", "text": "Hi"}]})
-        );
-        assert_eq!(
-            serde_json::from_value::<HostCall>(
-                json!({"call": "read_history", "chat": "c", "before": null, "limit": 5})
-            )
-            .unwrap(),
-            HostCall::ReadHistory {
-                chat: "c".into(),
-                before: None,
-                after: None,
-                limit: 5
-            }
         );
         assert_eq!(
             serde_json::to_value(HostReply::Value { value: None }).unwrap(),

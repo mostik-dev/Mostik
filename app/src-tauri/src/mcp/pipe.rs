@@ -3,12 +3,12 @@
 
 use std::io;
 use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, FILETIME, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
@@ -17,13 +17,9 @@ use windows::Win32::Security::{
     GetLengthSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
     TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -41,7 +37,7 @@ pub fn name(data: &Path) -> String {
 }
 
 /// A handle of this process, closed once it is not needed.
-struct Handle(HANDLE);
+pub struct Handle(pub HANDLE);
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -184,57 +180,6 @@ fn owned(pipe: &NamedPipeClient) -> bool {
     }
 }
 
-/// The program process `pid` runs.
-pub fn program(pid: u32) -> Option<PathBuf> {
-    let mut buf = vec![0u16; 1024];
-    let mut len = buf.len() as u32;
-    // SAFETY: the handle is closed once it is not needed; the call writes at most the length told of the
-    // buffer, this function's own.
-    unsafe {
-        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &raw mut len).ok()?;
-    }
-    use std::os::windows::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
-}
-
-/// When process `pid` started, as the system counts.
-fn started(pid: u32) -> Option<u64> {
-    let mut times = [FILETIME::default(); 4];
-    let [created, exited, kernel, user] = &mut times;
-    // SAFETY: the handle is closed once it is not needed; the call fills this function's own times.
-    unsafe {
-        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        GetProcessTimes(process.0, created, exited, kernel, user).ok()?;
-    }
-    Some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
-}
-
-/// The process that started `pid`: by its number, unless that is another's by now, one that started later.
-pub fn parent(pid: u32) -> Option<u32> {
-    let parent = parent_number(pid)?;
-    (started(parent)? <= started(pid)?).then_some(parent)
-}
-
-fn parent_number(pid: u32) -> Option<u32> {
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..PROCESSENTRY32W::default()
-    };
-    // SAFETY: the snapshot is closed once it is not needed; the calls fill the entry, this function's own,
-    // whose size it says.
-    unsafe {
-        let all = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
-        Process32FirstW(all.0, &raw mut entry).ok()?;
-        loop {
-            if entry.th32ProcessID == pid {
-                return (entry.th32ParentProcessID != pid).then_some(entry.th32ParentProcessID);
-            }
-            Process32NextW(all.0, &raw mut entry).ok()?;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -272,14 +217,5 @@ mod tests {
         assert_eq!(&buf, b"hello\n");
         server.write_all(b"ok").await.unwrap();
         assert_eq!(&client_side.await.unwrap(), b"ok");
-    }
-
-    #[test]
-    fn the_programs_of_processes_are_found() {
-        let me = std::process::id();
-        let own = program(me).unwrap();
-        assert_eq!(own.file_name(), std::env::current_exe().unwrap().file_name());
-        assert!(parent(me).is_some());
-        assert!(program(u32::MAX).is_none() && parent(u32::MAX).is_none());
     }
 }

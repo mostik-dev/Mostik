@@ -584,6 +584,7 @@ pub struct Tr {
     pub catalog_expired: &'static str,
     pub catalog_install: &'static str,
     pub catalog_installed: &'static str,
+    pub catalog_other: &'static str,
     pub catalog_official: &'static str,
     pub catalog_unfit: &'static str,
     pub plugin_reviewed: &'static str,
@@ -1243,6 +1244,7 @@ pub static RU: Tr = Tr {
     catalog_expired: "Каталог устарел: нажмите «Проверить», чтобы загрузить новый. Из устаревшего каталога плагины не устанавливаются.",
     catalog_install: "Установить",
     catalog_installed: "Установлен",
+    catalog_other: "Установлен другой плагин с этим ID",
     catalog_official: "Плагин разработчиков Мостика из каталога проверенных плагинов",
     catalog_unfit: "Не подходит этой версии Мостика",
     plugin_reviewed: "Есть в каталоге проверенных плагинов Мостика",
@@ -1902,6 +1904,7 @@ pub static EN: Tr = Tr {
     catalog_expired: "The catalog is out of date: press Check to load a new one. Nothing is installed from an outdated catalog.",
     catalog_install: "Install",
     catalog_installed: "Installed",
+    catalog_other: "Another plugin with this ID is installed",
     catalog_official: "A plugin by Mostik's developers, from the catalog of reviewed plugins",
     catalog_unfit: "Does not run in this version of Mostik",
     plugin_reviewed: "In Mostik's catalog of reviewed plugins",
@@ -2920,11 +2923,11 @@ impl Tr {
         }
     }
 
-    /// What started an agent that connects.
+    /// What started an agent that connects, as the system tells: any program of the user's may pass for another.
     pub fn let_in_started(&self, program: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Запустила программа: {program}"),
-            Lang::En => format!("Started by: {program}"),
+            Lang::Ru => format!("Запустила программа: {program} (не проверено)"),
+            Lang::En => format!("Started by: {program} (not checked)"),
         }
     }
 
@@ -3491,6 +3494,7 @@ mod tests {
                 t.catalog_expired,
                 t.catalog_install,
                 t.catalog_installed,
+                t.catalog_other,
                 t.catalog_official,
                 t.catalog_unfit,
                 t.plugin_reviewed,

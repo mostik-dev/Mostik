@@ -391,7 +391,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                 move || {
                     offers_still.try_set(false);
                 },
-                super::outgoing::STILL,
+                crate::modal::STILL,
             );
             (now, timer.ok())
         },
@@ -459,12 +459,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                 }
             });
             match result {
-                Ok(()) => clear_sent(
-                    &DraftKey::field(chat.clone(), thread_parent),
-                    &chat,
-                    thread_parent,
-                    &typed,
-                ),
+                Ok(()) => clear_sent(&key, &chat, thread_parent, &typed),
                 Err(e) => ops::failed(c, tr().err_plugin_command, e),
             }
         });
@@ -479,19 +474,19 @@ fn MessageField(thread: bool) -> impl IntoView {
         // command of a plugin that is off (or of any in safe mode) stays in the field, not sent, and
         // so does any `/command` until the plugins are known.
         let text = match ops::slash(&typed) {
-            ops::Slash::Command(_) if !c.plugins_known.get_untracked() => {
+            ops::Slash::Command(..) if !c.plugins_known.get_untracked() => {
                 ops::load_plugins(c);
                 return ops::report(c, tr().plugins_not_known.to_owned());
             }
             // The list of plugins did not read, or was changed outside Mostik: no one knows
             // which words are commands, so none goes as text.
-            ops::Slash::Command(_) if c.plugins.with_untracked(|p| p.changed_outside) => {
+            ops::Slash::Command(..) if c.plugins.with_untracked(|p| p.changed_outside) => {
                 return ops::report(c, tr().plugins_changed_commands.to_owned());
             }
-            ops::Slash::Command(_) if c.plugins.with_untracked(|p| p.problem.is_some()) => {
+            ops::Slash::Command(..) if c.plugins.with_untracked(|p| p.problem.is_some()) => {
                 return ops::report(c, tr().plugins_unknown_commands.to_owned());
             }
-            ops::Slash::Command(name) => {
+            ops::Slash::Command(name, _) => {
                 let owner = c.plugins.with_untracked(|p| {
                     p.command_plugin(name)
                         .map(|o| (o.enabled && !p.safe_mode, o.command_on(name), o.name.clone()))

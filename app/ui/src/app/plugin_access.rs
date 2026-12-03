@@ -9,7 +9,10 @@ use leptos::ev;
 use leptos::prelude::*;
 use mostik_core::*;
 
-use crate::bridge::{self, AccessAsk, ChatRight, Permission, PluginGive, PluginInfo, SectionRef};
+use crate::bridge::{
+    self, AccessAsk, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, MAX_PREFIX, Permission, PluginGive, PluginInfo,
+    SectionRef,
+};
 use crate::folders;
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
@@ -20,15 +23,13 @@ use super::avatar::{Mark, kind_icon};
 use super::org::{current_org, in_current_org};
 use super::outgoing::settled;
 pub(super) use super::plugin_picks::there;
-use super::plugin_picks::{Boxes, Cell, Held, MAX_CHATS, Part, Pick, Picks, Press, Sections, Side, Stand};
+use super::plugin_picks::{Boxes, Cell, Held, Part, Pick, Picks, Press, Sections, Side, Stand};
 use super::plugins::act;
 use super::sidebar::section_icon;
 use super::state::{Ctx, Phase, ctx};
 
-/// The hours a right may be for (the backend's limits).
-const HOURS: [u8; 3] = [1, 4, 8];
-/// The longest of what may go before messages (the backend's limit).
-const MAX_PREFIX: usize = 32;
+/// The hours a right may be for.
+const HOURS: [u8; 3] = [1, 4, MAX_GRANT_HOURS];
 /// So few chats are all shown at first.
 const FEW: usize = 15;
 
@@ -891,7 +892,7 @@ fn Bar(a: Access) -> impl IntoView {
                     </Show>
                 </div>
             </Show>
-            {move || a.full.get().then(|| view! { <p class="access-warn">{tr().access_full(MAX_CHATS)}</p> })}
+            {move || a.full.get().then(|| view! { <p class="access-warn">{tr().access_full(MAX_GRANT_CHATS)}</p> })}
             {move || a.error.get().map(|e| view! { <p class="access-warn">{e}</p> })}
         </div>
     }

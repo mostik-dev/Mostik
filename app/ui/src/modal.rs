@@ -12,8 +12,9 @@ use web_sys::{Element, HtmlElement, KeyboardEvent, Range};
 
 use crate::app::scoped_window_listener;
 
-/// How long a press in a dialog that came by itself is none, in milliseconds.
-const STILL_MS: f64 = 900.0;
+/// How long a press in a dialog that came by itself is none, and the buttons of a dialog of an agent or an
+/// offer that just came do nothing.
+pub const STILL: Duration = Duration::from_millis(900);
 /// The dialogs that hold the focus, in the order they lie over one another.
 const HOLDS: &str = "[data-holds-focus]";
 
@@ -172,7 +173,7 @@ pub fn Modal(
                 tabindex=holds.then_some("-1") data-holds-focus=holds.then_some("")
                 on:click=move |ev| {
                     // Not one that was on its way to something else as the dialog came.
-                    if js_sys::Date::now() - shown > STILL_MS {
+                    if js_sys::Date::now() - shown > STILL.as_secs_f64() * 1000.0 {
                         pressed.store(true, Ordering::Relaxed);
                     }
                     ev.stop_propagation();

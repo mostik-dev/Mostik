@@ -64,20 +64,19 @@ pub(super) async fn open(app: &AppHandle, own: &StdMutex<Own>) -> Result<Option<
 }
 
 impl Door {
-    /// The next connection of a process of the user's, with its number; `None` for another's. An error
-    /// when there is none now.
+    /// The next connection of a process of the user's, with its number; `None` for another's, or for one
+    /// gone before it was connected. An error when no place for one can be made now.
     pub(super) async fn next(&mut self) -> io::Result<Option<(Stream, Option<i32>)>> {
-        let place = match &mut self.next {
+        let stream = match self.next.take() {
             Some(place) => place,
-            None => self.next.insert(pipe::create(&self.name, false)?),
+            None => pipe::create(&self.name, false)?,
         };
-        let connected = place.connect().await;
-        let Some(stream) = self.next.take() else {
-            return Ok(None);
-        };
+        let connected = stream.connect().await;
         // The next bridge finds a place at once; else the next look makes one.
         self.next = pipe::create(&self.name, false).ok();
-        connected?;
+        if connected.is_err() {
+            return Ok(None);
+        }
         // Only the user's own processes: the pipe lets no others in, and this does not depend on it.
         let pid = pipe::client(&stream).filter(|pid| pipe::mine(*pid));
         Ok(pid.map(|pid| (stream, i32::try_from(pid).ok())))

@@ -92,25 +92,24 @@ pub(super) fn command_suggestions(p: &PluginsState, query: &str, limit: usize) -
     if p.safe_mode {
         return vec![];
     }
-    let mut found: Vec<Suggestion> = p
+    let mut found: Vec<_> = p
         .plugins
         .iter()
         .filter(|p| p.enabled)
         .flat_map(|p| p.commands.iter().map(move |c| (p, c)))
         .filter(|(p, c)| c.name.starts_with(query) && p.switched_on(c.when.as_deref()))
+        .collect();
+    found.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
+    found
+        .into_iter()
+        .take(limit)
         .map(|(p, c)| Suggestion::Command {
             name: c.name.clone(),
             usage: c.usage.clone(),
             description: c.description.clone(),
             plugin: p.name.clone(),
         })
-        .collect();
-    found.sort_by(|a, b| match (a, b) {
-        (Suggestion::Command { name: a, .. }, Suggestion::Command { name: b, .. }) => a.cmp(b),
-        _ => std::cmp::Ordering::Equal,
-    });
-    found.truncate(limit);
-    found
+        .collect()
 }
 
 /// What the composer suggests while typing: an emoji after `:`, a mention after `@` or a plugin
@@ -228,16 +227,9 @@ mod tests {
     #[test]
     fn command_suggestions_are_of_enabled_plugins() {
         use crate::bridge::{PluginInfo, PluginsState};
-        use mostik_ipc::plugins::{CommandDecl, Permission};
-        let plugin = |id: &str, enabled: bool, commands: &[&str]| PluginInfo {
-            id: id.into(),
-            name: id.to_uppercase(),
-            version: "1.0".into(),
-            description: String::new(),
-            sha256: "00".into(),
-            publisher: None,
-            install: 1,
-            permissions: vec![Permission::Commands],
+        use mostik_ipc::plugins::CommandDecl;
+        let plugin = |name: &str, enabled: bool, commands: &[&str]| PluginInfo {
+            name: name.to_uppercase(),
             commands: commands
                 .iter()
                 .map(|n| CommandDecl {
@@ -247,8 +239,6 @@ mod tests {
                     when: None,
                 })
                 .collect(),
-            message_actions: vec![],
-            settings: vec![],
             enabled,
             ..PluginInfo::default()
         };

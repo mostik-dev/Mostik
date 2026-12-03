@@ -673,7 +673,6 @@ pub struct PluginCommandArgs {
 pub struct PluginActionArgs {
     pub id: String,
     pub action: String,
-    pub chat_id: ChatId,
     pub thread: Option<Timestamp>,
     pub message: Message,
 }

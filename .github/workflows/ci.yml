@@ -120,7 +120,9 @@ jobs:
           cargo build --locked -p mostik-plugin-hello --release --target wasm32-unknown-unknown
 
       - name: Run tests
-        run: cargo test --locked --workspace --all-features
+        run: |
+          cargo test --locked --workspace --all-features
+          cargo test --locked -p mostik-plugin-host -- --ignored the_example_plugin_runs
 
   bundle:
     name: Bundle (${{ matrix.platform }})

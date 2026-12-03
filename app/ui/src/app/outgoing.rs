@@ -2,23 +2,19 @@
 //! where. Nothing goes by a key or a click that was on its way to something else: the buttons come alive
 //! a moment after the message shows, and Enter does nothing.
 
-use std::time::Duration;
-
 use leptos::leptos_dom::helpers::TimeoutHandle;
 use leptos::{ev, prelude::*};
 use mostik_core::Snapshot;
 
 use crate::bridge::{self, Outgoing, OutgoingAnswer};
 use crate::i18n::tr;
-use crate::modal::Modal;
+use crate::modal::{Modal, STILL};
 use crate::{ops, time};
 
 use super::avatar::{Mark, display_title, kind_icon};
 use super::scoped_window_listener;
 use super::state::{Ctx, Phase, ctx};
 
-/// How long the buttons do nothing after a dialog of an agent shows.
-pub(super) const STILL: Duration = Duration::from_millis(900);
 /// How much of the message a thread is under shows.
 const PARENT_SHOWN: usize = 160;
 

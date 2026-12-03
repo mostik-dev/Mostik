@@ -17,7 +17,7 @@ use mostik_plugin_api::{Await, Heard as Came, HeardView, MessageView, limits};
 use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 
-use super::{ForAgent, MESSAGES_PER_GRANT, access, lock, reads, stopped};
+use super::{ForAgent, MESSAGES_PER_GRANT, access, audit_in, lock, reads, stopped};
 use crate::backend::{AppState, Shared, live, notify};
 
 /// The most messages kept, of one chat and in all.
@@ -495,17 +495,16 @@ fn once(list: Vec<String>) -> Vec<String> {
 fn missed_of(app: &AppHandle, who: Who<'_>, wanted: &Wanted, from: u64) -> Vec<String> {
     let state = app.state::<AppState>();
     let plugins = lock(&state.plugins.inner);
-    let now = Instant::now();
     let may: BTreeSet<&str> = plugins
         .held(who.id, who.generation, who.install)
-        .filter(|g| g.right.is_read() && access::alive(g, now, who.generation, who.install))
-        .filter(|g| wanted.chats.is_empty() || wanted.chats.contains(&g.seen_as))
+        .filter(|g| g.right.is_read() && (wanted.chats.is_empty() || wanted.chats.contains(&g.seen_as)))
         .map(|g| g.chat.as_str())
         .collect();
     lock(&state.plugins.heard.inner).missed_since(from, |chat| may.contains(chat))
 }
 
-/// The messages heard since `from`, as many as fit, each taken from the budget of its chat's grant.
+/// The messages heard since `from`, as many as fit, each taken from the budget of its chat's grant. Each
+/// chat they are of has a line in the log, as a page read of it has.
 async fn collect(
     app: &AppHandle,
     who: Who<'_>,
@@ -523,6 +522,7 @@ async fn collect(
     let mut room = HEARD_BYTES;
     let mut messages: Vec<HeardView> = vec![];
     let mut by: BTreeSet<u64> = BTreeSet::new();
+    let mut read: BTreeSet<String> = BTreeSet::new();
     {
         let mut plugins = lock(&state.plugins.inner);
         let now = Instant::now();
@@ -544,6 +544,7 @@ async fn collect(
                 continue;
             }
             g.read += 1;
+            read.insert(g.chat.clone());
             room = room.saturating_sub(size);
             by.insert(grant);
             by.extend(inside);
@@ -551,13 +552,20 @@ async fn collect(
         }
     }
     missed.extend(missed_of(app, who, wanted, from));
-    let inner = lock(&state.plugins.heard.inner);
-    if inner.epoch != epoch {
-        return Err("the session ended".into());
+    let cursor = {
+        let inner = lock(&state.plugins.heard.inner);
+        if inner.epoch != epoch {
+            return Err("the session ended".into());
+        }
+        inner.cursor(last)
+    };
+    // Not under the lock of what is heard: the log takes that of the plugins, which is taken before it.
+    for chat in &read {
+        audit_in(app, who.generation, who.id, "read", Some(chat), "ok");
     }
     let came = Came {
         messages,
-        cursor: inner.cursor(last),
+        cursor,
         more,
         missed: once(missed),
     };

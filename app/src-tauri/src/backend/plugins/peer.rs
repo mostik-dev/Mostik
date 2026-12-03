@@ -1,8 +1,12 @@
 //! Which program a process is, and which started it: what the window of an agent's access shows
-//! beside the name the agent gave itself. No proof of who it is: any program of the user's may start
-//! another. It is there so that the one the user expects can be told from one they do not.
+//! beside the name the agent gave itself, both marked as not checked. No proof of who it is: any program
+//! of the user's may start another or pass for one. It is there so that the one the user expects can be
+//! told from one they do not.
 
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+use crate::mcp::pipe::Handle;
 
 /// How many programs are told, and how far up they are looked for.
 const SHOWN: usize = 2;
@@ -12,6 +16,7 @@ const MAX_PATH: usize = 120;
 /// The programs that started process `pid`, the nearest first, from `pid` itself when it is not
 /// this Mostik's own bridge. The system's shells in between are left out.
 pub(super) fn programs(pid: i32) -> Option<String> {
+    let parent = parents();
     let mut found: Vec<String> = Vec::new();
     let mut at = pid;
     for _ in 0..DEPTH {
@@ -159,15 +164,74 @@ fn parent(pid: i32) -> Option<i32> {
     }
 }
 
-#[cfg(windows)]
-fn program(pid: i32) -> Option<PathBuf> {
-    crate::mcp::pipe::program(u32::try_from(pid).ok()?)
+#[cfg(unix)]
+fn parents() -> impl Fn(i32) -> Option<i32> {
+    parent
 }
 
 #[cfg(windows)]
-fn parent(pid: i32) -> Option<i32> {
-    let parent = crate::mcp::pipe::parent(u32::try_from(pid).ok()?)?;
-    i32::try_from(parent).ok()
+fn program(pid: i32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let pid = u32::try_from(pid).ok()?;
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: the handle is closed once it is not needed; the call writes at most the length told of the
+    // buffer, this function's own.
+    unsafe {
+        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        let name = windows::core::PWSTR(buf.as_mut_ptr());
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, name, &raw mut len).ok()?;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+}
+
+/// The process that started each, by one look at all of them: by its number, unless that is another's by
+/// now, one that started later.
+#[cfg(windows)]
+fn parents() -> impl Fn(i32) -> Option<i32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut all = std::collections::BTreeMap::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..PROCESSENTRY32W::default()
+    };
+    // SAFETY: the snapshot is closed once it is not needed; the calls fill the entry, this function's own,
+    // whose size it says.
+    unsafe {
+        if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let snapshot = Handle(snapshot);
+            let mut more = Process32FirstW(snapshot.0, &raw mut entry).is_ok();
+            while more {
+                all.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                more = Process32NextW(snapshot.0, &raw mut entry).is_ok();
+            }
+        }
+    }
+    move |pid| {
+        let pid = u32::try_from(pid).ok()?;
+        let parent = all.get(&pid).copied().filter(|p| *p != pid)?;
+        (started(parent)? <= started(pid)?).then_some(i32::try_from(parent).ok()?)
+    }
+}
+
+/// When process `pid` started, as the system counts.
+#[cfg(windows)]
+fn started(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle is closed once it is not needed; the call fills this function's own times.
+    unsafe {
+        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        GetProcessTimes(process.0, created, exited, kernel, user).ok()?;
+    }
+    Some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
 }
 
 #[cfg(test)]
@@ -182,6 +246,16 @@ mod tests {
         let long = shown(Path::new(&format!("/{}/claude", "d".repeat(300))));
         assert!(long.starts_with('…') && long.ends_with("/claude"), "{long}");
         assert_eq!(long.chars().count(), MAX_PATH + 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_programs_of_processes_are_found() {
+        let me = std::process::id() as i32;
+        let own = program(me).unwrap();
+        assert_eq!(own.file_name(), std::env::current_exe().unwrap().file_name());
+        assert!(parents()(me).is_some());
+        assert!(program(i32::MAX).is_none() && parents()(i32::MAX).is_none());
     }
 
     #[cfg(windows)]

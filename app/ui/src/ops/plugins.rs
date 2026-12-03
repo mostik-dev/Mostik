@@ -10,6 +10,7 @@ use mostik_core::*;
 
 use crate::app::Ctx;
 use crate::bridge::{self, PluginEvent};
+pub use crate::bridge::{Slash, slash};
 use crate::i18n::tr;
 
 /// Text a plugin offers for the message field of a chat or thread, shown above that field until
@@ -166,29 +167,6 @@ pub fn with_offer(field: &str, offer: &str) -> String {
     joined
 }
 
-/// What a message that starts with `/` is.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Slash<'a> {
-    /// `/name args`: plugin command `name` (a name a command may have), if an enabled plugin has it.
-    Command(&'a str),
-    /// `//name args` (or with more of them): the text that goes, `/name args`, with the first `/` taken off.
-    Escaped(&'a str),
-    /// Anything else (`/etc/hosts`, `/Привет`, `// a comment`): it goes as it is.
-    Text,
-}
-
-/// What `text` is by its first word (white space before it does not count): only a word a command
-/// may be named by is one, so a path or any other text that starts with `/` goes as it is.
-pub fn slash(text: &str) -> Slash<'_> {
-    let text = text.trim_start();
-    let words = text.trim_start_matches('/');
-    match (text.len() - words.len(), words.split(char::is_whitespace).next()) {
-        (1, Some(name)) if bridge::slug_ok(name) => Slash::Command(name),
-        (2.., Some(name)) if bridge::slug_ok(name) => Slash::Escaped(&text[1..]),
-        _ => Slash::Text,
-    }
-}
-
 /// Whether a `/word` may be a plugin's command, and so `//word` stands for a text that starts with `/`: where
 /// there are no plugins every text goes as it is written.
 pub fn slash_escapes(c: Ctx) -> bool {
@@ -201,7 +179,7 @@ pub fn slash_escapes(c: Ctx) -> bool {
 pub fn escaped(text: &str) -> String {
     match slash(text) {
         Slash::Text => text.to_owned(),
-        Slash::Command(_) | Slash::Escaped(_) => {
+        Slash::Command(..) | Slash::Escaped(_) => {
             let at = text.len() - text.trim_start().len();
             format!("{}/{}", &text[..at], &text[at..])
         }
@@ -257,17 +235,8 @@ mod tests {
     fn offers_go_with_their_plugin() {
         let info = |install: u64, enabled: bool| bridge::PluginInfo {
             id: "org.example.echo".into(),
-            name: "Echo".into(),
-            version: "1".into(),
-            description: String::new(),
-            sha256: String::new(),
-            publisher: None,
             install,
-            permissions: vec![],
-            commands: vec![],
-            message_actions: vec![],
             enabled,
-            grants: vec![],
             ..Default::default()
         };
         let state = |plugins| bridge::PluginsState {
@@ -313,28 +282,8 @@ mod tests {
             match slash(&escaped(text)) {
                 Slash::Escaped(rest) => assert_eq!(rest, text.trim_start()),
                 Slash::Text => assert_eq!(escaped(text), text),
-                Slash::Command(_) => panic!("{text}"),
+                Slash::Command(..) => panic!("{text}"),
             }
         }
-    }
-
-    #[test]
-    fn slash_tells_commands_from_text() {
-        assert_eq!(slash("/echo hi there"), Slash::Command("echo"));
-        assert_eq!(slash("  /echo"), Slash::Command("echo"));
-        assert_eq!(slash("/echo\nnext line"), Slash::Command("echo"));
-        assert_eq!(slash("//echo hi"), Slash::Escaped("/echo hi"));
-        assert_eq!(slash(" ///echo hi"), Slash::Escaped("//echo hi"));
-        // Only what could be a command is one: paths, other words and comments go as they are.
-        assert_eq!(slash("// a comment"), Slash::Text);
-        assert_eq!(slash("/etc/hosts"), Slash::Text);
-        assert_eq!(slash("//etc/hosts"), Slash::Text);
-        assert_eq!(slash("/Привет"), Slash::Text);
-        assert_eq!(slash("/2026/11"), Slash::Text);
-        assert_eq!(slash("/Echo"), Slash::Text);
-        assert_eq!(slash("/ echo"), Slash::Text);
-        assert_eq!(slash("/"), Slash::Text);
-        assert_eq!(slash("a /echo"), Slash::Text);
-        assert_eq!(slash("hello"), Slash::Text);
     }
 }

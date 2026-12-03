@@ -37,13 +37,10 @@ const FILES_KEPT: usize = 64;
 /// The least time a run has left for a request to be made: one cut short is spent for nothing.
 const LEAST_LEFT: Duration = Duration::from_millis(1500);
 
-/// The most messages one search request asks for in an organization, and in one chat.
+/// The most messages one search request asks for in an organization (for the user's hints alone), and in
+/// one chat.
 const ORG_FOUND: u32 = 100;
 const CHAT_FOUND: u32 = 20;
-/// The fewest chats of an organization searched by its own search. That one takes a request for all
-/// of them and gives the newest of the whole organization, those of other chats among them, so a
-/// few chats are asked one by one.
-const CHATS_TOGETHER: usize = 3;
 /// The most messages forwarded in one that are read, and the longest of them.
 const MAX_FORWARDED: usize = 10;
 const MAX_INSIDE: usize = 2000;
@@ -377,10 +374,9 @@ pub(super) struct Found {
     pub(super) messages: Vec<Read>,
     pub(super) failed: Vec<String>,
     pub(super) partial: bool,
-    /// What is for the user alone (see [`super::hints`]): how many matches there were in chats not
-    /// searched, and by the organization the group chats searched one by one.
-    pub(super) elsewhere: BTreeMap<String, u32>,
-    pub(super) alone: Vec<(u64, BTreeSet<String>)>,
+    /// The group chats searched, by their organization: where Mostik may look itself, for the user alone
+    /// (see [`super::hints`]).
+    pub(super) orgs: BTreeMap<u64, BTreeSet<String>>,
 }
 
 /// How a read is made: in which session, how long it may wait, and how many requests are left to
@@ -443,9 +439,9 @@ pub(super) async fn page(
     Ok((got.messages.clone(), got.more))
 }
 
-/// Searches `chats` for `query` with as few requests as can be: chats of one organization together,
-/// when they are some, the others by themselves. A chat there is no request left for is not
-/// searched, and said to be so.
+/// Searches `chats` for `query`, each by itself: an answer of more of them together would have matches of
+/// others among them, and what a plugin gets and spends would tell it whether chats not given match. A chat
+/// there is no request left for is not searched, and said to be so.
 pub(super) async fn search(
     app: &AppHandle,
     budget: &mut Budget,
@@ -456,38 +452,16 @@ pub(super) async fn search(
     for chat in chats {
         own_chat(&live, chat)?;
     }
-    let (together, apart, alone) = {
+    let orgs = {
         let sh = live.shared.lock().map_err(|e| e.to_string())?;
         by_organization(chats, &sh.orgs, &sh.chat_orgs)
     };
     let mut found = Found {
-        alone: alone.into_iter().collect(),
+        orgs,
         ..Found::default()
     };
     let mut refused = None;
-    for (org, chats) in together {
-        // Always: there are those of the whole organization in what it gives, and whether that was
-        // all of them would tell of chats not granted.
-        found.partial = true;
-        let asked = Asked::InOrg {
-            org,
-            chats: chats.clone(),
-            query: query.to_owned(),
-        };
-        match ask(app, &live, app.state::<AppState>().plugins.kept.mark(), budget, asked).await {
-            Ok(got) => {
-                found.messages.extend(got.messages.iter().cloned());
-                for (chat, n) in &got.elsewhere {
-                    *found.elsewhere.entry(chat.clone()).or_default() += n;
-                }
-            }
-            Err(e) => {
-                found.failed.extend(chats);
-                refused = Some(e);
-            }
-        }
-    }
-    for chat in apart {
+    for chat in chats {
         let asked = Asked::InChat {
             chat: chat.clone(),
             query: query.to_owned(),
@@ -498,7 +472,7 @@ pub(super) async fn search(
                 found.messages.extend(got.messages.iter().cloned());
             }
             Err(e) => {
-                found.failed.push(chat);
+                found.failed.push(chat.clone());
                 refused = Some(e);
             }
         }
@@ -513,7 +487,7 @@ pub(super) async fn search(
     found
         .messages
         .retain(|m| seen.insert((m.view.chat.clone(), m.view.thread, m.view.ts)));
-    found.messages.sort_by(|a, b| b.view.ts.cmp(&a.view.ts));
+    found.messages.sort_by_key(|m| std::cmp::Reverse(m.view.ts));
     Ok(found)
 }
 
@@ -535,30 +509,20 @@ pub(super) async fn elsewhere(
     Ok(got.elsewhere.clone())
 }
 
-type ByOrganization = BTreeMap<u64, BTreeSet<String>>;
-
-/// The chats to search together, by the organization, and those to search one by one: direct ones, of
-/// no organization of the user's that is known, or too few of it; and those few, by it.
+/// The group chats of `chats`, by the organization of the user's they are of.
 fn by_organization(
     chats: &[String],
     mine: &[u64],
     orgs: &BTreeMap<String, Vec<u64>>,
-) -> (ByOrganization, Vec<String>, ByOrganization) {
-    let mut together: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
-    let mut apart = vec![];
+) -> BTreeMap<u64, BTreeSet<String>> {
+    let mut by: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
     for chat in chats {
         let org = orgs.get(chat).into_iter().flatten().find(|o| mine.contains(o));
-        match org {
-            Some(org) if !mostik_core::ChatId(chat.clone()).is_personal() => {
-                together.entry(*org).or_default().insert(chat.clone());
-            }
-            _ => apart.push(chat.clone()),
+        if let Some(org) = org.filter(|_| !mostik_core::ChatId(chat.clone()).is_personal()) {
+            by.entry(*org).or_default().insert(chat.clone());
         }
     }
-    let (together, few): (ByOrganization, ByOrganization) =
-        together.into_iter().partition(|(_, of)| of.len() >= CHATS_TOGETHER);
-    apart.extend(few.values().flatten().cloned());
-    (together, apart, few)
+    by
 }
 
 /// Only a chat that is still the user's (not one left since the grant), and never the service one.
@@ -580,41 +544,26 @@ async fn ask(
 ) -> Result<Arc<Got>, String> {
     let state = app.state::<AppState>();
     let generation = budget.generation;
-    if let Some(kept) = state.plugins.kept.get(&budget.id, generation, &live.me.0, &asked) {
+    // An organization's answer, for the user's hints alone, is never kept: by what it would push out
+    // of the plugin's own, it would tell of chats not granted.
+    let keep = !matches!(asked, Asked::InOrg { .. });
+    if keep && let Some(kept) = state.plugins.kept.get(&budget.id, generation, &live.me.0, &asked) {
         return Ok(kept);
     }
-    if matches!(asked, Asked::InChat { .. } | Asked::InOrg { .. }) && !live.web.has_token() {
-        let token = async {
-            match live.web.fetch_token().await {
-                Ok(()) => (Ended::Answered, Ok(())),
-                Err(e) => failure(e),
-            }
-        };
-        through(app, budget, &asked, token).await?;
-    }
-    let mut got = through(app, budget, &asked, request(live, &asked)).await;
-    // The token was an old one: another request, with a new token.
-    if matches!(&got, Err(e) if e == STALE) && budget.requests > 1 {
-        let token = async {
-            match live.web.fetch_token().await {
-                Ok(()) => (Ended::Answered, Ok(())),
-                Err(e) => failure(e),
-            }
-        };
-        through(app, budget, &asked, token).await?;
-        got = through(app, budget, &asked, async {
-            match request(live, &asked).await {
-                // Not the token then: Telemost does not take the request.
-                (_, Err(e)) if e == STALE => (Ended::TooMany(None), Err("Telemost refuses the request".to_owned())),
-                answer => answer,
-            }
-        })
-        .await;
-    }
-    let got = Arc::new(got?);
+    let chats = asked.chats();
+    let got = match &asked {
+        Asked::Page { .. } => through(app, budget, &chats, request(live, &asked)).await?,
+        Asked::InChat { .. } | Asked::InOrg { .. } => {
+            with_token(app, live, budget, &chats, || request(live, &asked)).await?
+        }
+    };
+    let got = Arc::new(got);
     // Kept for this session and account only: ones that ended meanwhile keep nothing for the next.
     let kept = &state.plugins.kept;
-    if state.session.is_current(generation) && kept.put(mark, &budget.id, generation, &live.me.0, asked, got.clone()) {
+    if keep
+        && state.session.is_current(generation)
+        && kept.put(mark, &budget.id, generation, &live.me.0, asked, got.clone())
+    {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(KEPT_FOR + Duration::from_secs(1)).await;
@@ -624,11 +573,47 @@ async fn ask(
     Ok(got)
 }
 
-/// One request for `asked` through the gate, off the budget.
+/// A request of Telemost's web API about `chats` through the gate (see [`through`]), with a token: one is
+/// fetched first when there is none, and once more when Telemost did not take it.
+async fn with_token<T, F>(
+    app: &AppHandle,
+    live: &Live,
+    budget: &mut Budget,
+    chats: &[&str],
+    request: impl Fn() -> F,
+) -> Result<T, String>
+where
+    F: Future<Output = (Ended, Result<T, String>)>,
+{
+    let token = move || async move {
+        match live.web.fetch_token().await {
+            Ok(()) => (Ended::Answered, Ok(())),
+            Err(e) => failure(e),
+        }
+    };
+    if !live.web.has_token() {
+        through(app, budget, chats, token()).await?;
+    }
+    let got = through(app, budget, chats, request()).await;
+    if !matches!(&got, Err(e) if e == STALE) || budget.requests <= 1 {
+        return got;
+    }
+    through(app, budget, chats, token()).await?;
+    let again = async {
+        match request().await {
+            // Not the token then: Telemost does not take the request.
+            (_, Err(e)) if e == STALE => (Ended::TooMany(None), Err("Telemost refuses the request".to_owned())),
+            answer => answer,
+        }
+    };
+    through(app, budget, chats, again).await
+}
+
+/// One request about `chats` (by Telemost's IDs) through the gate, off the budget.
 async fn through<T>(
     app: &AppHandle,
     budget: &mut Budget,
-    asked: &Asked,
+    chats: &[&str],
     request: impl Future<Output = (Ended, Result<T, String>)>,
 ) -> Result<T, String> {
     if let Some(why) = budget.spent() {
@@ -649,7 +634,7 @@ async fn through<T>(
     let gate = &state.plugins.gate;
     let wait = budget.left().saturating_sub(LEAST_LEFT);
     // For one of its chats at least: what comes of the others goes nowhere.
-    let goes_on = || asked.chats().into_iter().any(|c| (budget.goes_on)(Some(c)));
+    let goes_on = || chats.iter().any(|c| (budget.goes_on)(Some(c)));
     let answer = gate
         .pass(
             &dir,
@@ -665,23 +650,19 @@ async fn through<T>(
     answer
 }
 
-/// The people in group `chat`: one request, whatever it brings.
+/// The people in group `chat`: one request (and a token's, when it needs one), whatever it brings.
 pub(super) async fn members(
     app: &AppHandle,
     budget: &mut Budget,
     chat: &str,
 ) -> Result<(Vec<MemberView>, bool), String> {
-    if let Some(why) = budget.spent() {
-        return Err(why.to_owned());
-    }
     let live = live(&app.state::<AppState>()).await?;
-    let request = async {
+    let web = &live.web;
+    let request = move || async move {
         let params = json!({ "chat_id": chat, "limit": limits::MAX_MEMBERS + 1 });
-        let mut web = live.web.clone_light();
-        let v = match tokio::time::timeout(READ_TIMEOUT, web.rpc_unrepeated("get_chat_members", params)).await {
-            Ok(Ok(v)) => v,
-            Ok(Err(e)) => return failure(e),
-            Err(_) => return (Ended::Failed, Err("Telemost did not answer in time".to_owned())),
+        let v = match web.clone_light().rpc_unrepeated("get_chat_members", params).await {
+            Ok(v) => v,
+            Err(e) => return failure(e),
         };
         if rpc_ok(&v).is_err() {
             let code = v.pointer("/data/code").and_then(Value::as_str).unwrap_or_default();
@@ -690,23 +671,7 @@ pub(super) async fn members(
         }
         (Ended::Answered, Ok(convert::members(&v)))
     };
-    let dir = dir(app)?;
-    let state = app.state::<AppState>();
-    let gate = &state.plugins.gate;
-    let wait = budget.left().saturating_sub(LEAST_LEFT);
-    let found = gate
-        .pass(
-            &dir,
-            state.plugins.asker(&budget.id),
-            wait,
-            WebClient::throttled,
-            || (budget.goes_on)(Some(chat)),
-            request,
-        )
-        .await
-        .map_err(|refused| refused.to_string())?;
-    budget.requests -= 1;
-    let found = found?;
+    let found = with_token(app, &live, budget, &[chat], request).await?;
     let more = found.len() > limits::MAX_MEMBERS;
     let names = live.shared.lock().map(|sh| sh.names.clone()).unwrap_or_default();
     let members = found
@@ -826,7 +791,13 @@ pub(super) async fn file(
     let text = match kept.file(&of, chat, &a.file_id) {
         Some(text) => text,
         None => {
-            let bytes = fetch(app, &live, budget, chat, &a.file_id).await.map_err(looked)?;
+            let fetched = async {
+                match live.web.fetch_file(&a.file_id, None, limits::MAX_FILE_BYTES).await {
+                    Ok((bytes, _)) => (Ended::Answered, Ok(bytes)),
+                    Err(e) => file_failure(e),
+                }
+            };
+            let bytes = through(app, budget, &[chat], fetched).await.map_err(looked)?;
             let text = text_of(&bytes).ok_or_else(|| looked(NOT_TEXT.into()))?;
             let length = text.chars().count();
             let text = Arc::new(FileText { text, length });
@@ -850,48 +821,6 @@ pub(super) async fn file(
 /// Why a file too large is not read.
 fn over() -> String {
     format!("the file is over {} KB", limits::MAX_FILE_BYTES / 1024)
-}
-
-/// File `file_id` of `chat`, fetched through the gate, off the budget.
-async fn fetch(
-    app: &AppHandle,
-    live: &Live,
-    budget: &mut Budget,
-    chat: &str,
-    file_id: &str,
-) -> Result<Vec<u8>, String> {
-    if let Some(why) = budget.spent() {
-        return Err(why.to_owned());
-    }
-    let until = budget.until;
-    let request = async {
-        // What is left after the turn was waited for, if that is less than a request may take.
-        let left = until.saturating_duration_since(Instant::now());
-        let fetched = live.web.fetch_file(file_id, None, limits::MAX_FILE_BYTES);
-        match tokio::time::timeout(READ_TIMEOUT.min(left), fetched).await {
-            Ok(Ok((bytes, _))) => (Ended::Answered, Ok(bytes)),
-            Ok(Err(e)) => file_failure(e),
-            Err(_) if left < READ_TIMEOUT => (Ended::CutShort, Err("out of time for reading".to_owned())),
-            Err(_) => (Ended::Failed, Err("Telemost did not answer in time".to_owned())),
-        }
-    };
-    let dir = dir(app)?;
-    let state = app.state::<AppState>();
-    let gate = &state.plugins.gate;
-    let wait = budget.left().saturating_sub(LEAST_LEFT);
-    let answer = gate
-        .pass(
-            &dir,
-            state.plugins.asker(&budget.id),
-            wait,
-            WebClient::throttled,
-            || (budget.goes_on)(Some(chat)),
-            request,
-        )
-        .await
-        .map_err(|refused| refused.to_string())?;
-    budget.requests -= 1;
-    answer
 }
 
 /// How a download of a file ended. A file Telemost answered it does not give (gone, not this account's)
@@ -937,9 +866,9 @@ fn text_of(bytes: &[u8]) -> Option<String> {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).ok()?,
         [0xFF, 0xFE, rest @ ..] | [0xFE, 0xFF, rest @ ..] if rest.len() % 2 == 0 => {
             let little = bytes[0] == 0xFF;
-            let units = rest.chunks_exact(2).map(|p| match little {
-                true => u16::from_le_bytes([p[0], p[1]]),
-                false => u16::from_be_bytes([p[0], p[1]]),
+            let units = rest.as_chunks::<2>().0.iter().map(|p| match little {
+                true => u16::from_le_bytes(*p),
+                false => u16::from_be_bytes(*p),
             });
             char::decode_utf16(units).collect::<Result<String, _>>().ok()?
         }
@@ -1020,18 +949,12 @@ fn failure<T>(e: WebError) -> (Ended, Result<T, String>) {
 type Answer = (Ended, Result<Got, String>);
 
 async fn request(live: &Live, asked: &Asked) -> Answer {
-    let params = |query: &str, limit: u32| json!({ "query": query, "entities": ["messages"], "limit": limit });
     match asked {
         Asked::Page { chat, page, limit } => history(live, chat, *page, *limit).await,
-        Asked::InChat { chat, query } => {
-            let mut params = params(query, CHAT_FOUND);
-            params["chat_id"] = json!(chat);
-            found(live, params, |c| c == chat).await
-        }
+        Asked::InChat { chat, query } => found(live, query, ("chat_id", json!(chat)), CHAT_FOUND, |c| c == chat).await,
         Asked::InOrg { org, chats, query } => {
-            let mut params = params(query, ORG_FOUND);
-            params["organization_id"] = json!(org);
-            found(live, params, |c| chats.contains(c)).await
+            let wanted = |c: &str| chats.contains(c);
+            found(live, query, ("organization_id", json!(org)), ORG_FOUND, wanted).await
         }
     }
 }
@@ -1079,7 +1002,7 @@ async fn history(live: &Live, chat: &str, page: Page, limit: u16) -> Answer {
             Page::After(after) => m.thread_parent.is_none() && m.ts > after,
         })
         .collect();
-    messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+    messages.sort_by_key(|m| std::cmp::Reverse(m.ts));
     // No more than asked for, whatever the server sent: the grant's budget counts these. After a
     // time, the first ones.
     if matches!(page, Page::After(_)) {
@@ -1112,7 +1035,11 @@ fn read_on(times: &[u64], page: Page, limit: u32) -> Option<u64> {
     }
 }
 
-async fn found(live: &Live, params: Value, wanted: impl Fn(&str) -> bool) -> Answer {
+/// The newest matches of `query`, at most `limit`, in the chat or the organization `scope` names; those of
+/// chats not `wanted` are only counted. `more` when there are more matches than it gave.
+async fn found(live: &Live, query: &str, scope: (&str, Value), limit: u32, wanted: impl Fn(&str) -> bool) -> Answer {
+    let mut params = json!({ "query": query, "entities": ["messages"], "limit": limit });
+    params[scope.0] = scope.1;
     let mut web = live.web.clone_light();
     // Not repeated when it fails, as the app's own searches are: each request counts.
     let v = match web.rpc_unrepeated("search", params).await {
@@ -1130,9 +1057,7 @@ async fn found(live: &Live, params: Value, wanted: impl Fn(&str) -> bool) -> Ans
         .pointer("/data/messages/items")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    let more = total
-        .map_or(given >= CHAT_FOUND as usize, |t| t > given as u64)
-        .then_some(0);
+    let more = total.map_or(given >= limit as usize, |t| t > given as u64).then_some(0);
     let mut elsewhere: BTreeMap<String, u32> = BTreeMap::new();
     for m in messages.iter().filter(|m| !wanted(&m.chat_id.0)) {
         *elsewhere.entry(m.chat_id.0.clone()).or_default() += 1;
@@ -1553,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn chats_are_searched_together_by_their_organization() {
+    fn group_chats_go_by_their_organization() {
         let chats: Vec<String> = ["0/0/a", "0/0/b", "0/0/c", "0/0/d", "0/0/guest", "u1_u2"]
             .map(str::to_owned)
             .to_vec();
@@ -1564,14 +1489,14 @@ mod tests {
             ("0/0/d".to_owned(), vec![8]),
             ("0/0/guest".to_owned(), vec![9]),
         ]);
-        let (together, apart, few) = by_organization(&chats, &[7, 8], &orgs);
         let of_seven: BTreeSet<String> = chats[..3].iter().cloned().collect();
-        assert_eq!(together, BTreeMap::from([(7, of_seven)]));
-        // A lone chat of an organization, one of another's, a direct one.
-        assert_eq!(apart, ["0/0/guest", "u1_u2", "0/0/d"]);
-        assert_eq!(few, BTreeMap::from([(8, BTreeSet::from(["0/0/d".to_owned()]))]));
-        let (together, apart, _) = by_organization(&chats, &[], &orgs);
-        assert!(together.is_empty() && apart.len() == chats.len());
+        let of_eight = BTreeSet::from(["0/0/d".to_owned()]);
+        // Not one of another's organization, nor a direct one.
+        assert_eq!(
+            by_organization(&chats, &[7, 8], &orgs),
+            BTreeMap::from([(7, of_seven), (8, of_eight)])
+        );
+        assert!(by_organization(&chats, &[], &orgs).is_empty());
     }
 
     #[test]

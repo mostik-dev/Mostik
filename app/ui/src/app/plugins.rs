@@ -263,8 +263,8 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
                 .with(|s| s.catalog.plugins.iter().find(|p| p.id == id).cloned())
         })
     };
-    // Whether a plugin of the ID is installed, the update the backend offers for it and the permissions
-    // that adds.
+    // Whether a plugin of the ID is installed, the update the backend offers for it, the permissions
+    // that adds, and its publisher.
     let installed = {
         let id = id.clone();
         Memo::new(move |_| {
@@ -272,13 +272,13 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
                 s.plugins
                     .iter()
                     .find(|p| p.id == id)
-                    .map(|p| (p.update.clone(), p.update_adds.clone()))
+                    .map(|p| (p.update.clone(), p.update_adds.clone(), p.publisher.clone()))
             })
         })
     };
     let adds = move || {
         installed.with(|i| match i {
-            Some((Some(version), adds)) => adds_line(version, adds),
+            Some((Some(version), adds, _)) => adds_line(version, adds),
             _ => None,
         })
     };
@@ -289,7 +289,14 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
         let install = move |_| from_catalog(c, busy, error, id.clone());
         let blocked = move || catalog_blocked(c, busy);
         let note = |text: String| view! { <span class="plugin-line">{text}</span> }.into_any();
-        Some(match (installed.get().map(|(update, _)| update), p.version, p.needs_mostik) {
+        let installed = installed.get();
+        // Of another publisher, or unsigned: another plugin under the same ID.
+        if let Some((_, _, publisher)) = &installed
+            && publisher.as_deref() != Some(p.publisher.as_str())
+        {
+            return Some(note(tr().catalog_other.to_owned()));
+        }
+        Some(match (installed.map(|(update, _, _)| update), p.version, p.needs_mostik) {
             (Some(Some(version)), _, _) => view! {
                 <button class="btn primary small" disabled=blocked on:click=install>{tr().catalog_update(&version)}</button>
             }

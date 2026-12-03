@@ -241,7 +241,6 @@ async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
     if let Ok(mut profiles) = state.profiles.lock() {
         *profiles = super::ProfileCache::default();
     }
-    super::plugins::end_session(state);
     live
 }
 

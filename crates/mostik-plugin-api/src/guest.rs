@@ -377,7 +377,7 @@ pub fn alloc(len: u32) -> *mut u8 {
 }
 
 /// Leaves `bytes` in memory and packs where they are for `mostik_call`.
-pub fn leak(bytes: Vec<u8>) -> u64 {
+fn leak(bytes: Vec<u8>) -> u64 {
     let bytes = bytes.into_boxed_slice();
     let len = bytes.len() as u64;
     let ptr = Box::into_raw(bytes) as *mut u8 as usize as u64;

@@ -17,7 +17,7 @@ mod storage;
 use mostik_plugin_api::limits::{self, MAX_MESSAGE_BYTES};
 use mostik_plugin_api::{
     API_VERSION, AccessRequest, Effect, HostCall, HostReply, Lang, MIN_API_VERSION, Manifest, Permission, PluginCall,
-    PluginReply, ToolDecl, Writes, abi,
+    PluginReply, ToolDecl, Writes, abi, quoted,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,16 +33,16 @@ pub use storage::PluginStorage;
 
 /// Fuel for one call in all. Fuel counts instructions, and a compiler's code shape changes the
 /// count a hundredfold (wasmi charges a block's fuel when it enters it, so Go pays for whole
-/// function bodies it skips): the limit that matters is [`CALL_DEADLINE`], this one only bounds
-/// the work of a fast machine.
+/// function bodies it skips): the limit that matters is the deadline, this one only bounds the
+/// work of a fast machine.
 pub const FUEL_PER_CALL: u64 = 2_000_000_000;
 /// How long one call's own work may take: the time its host calls wait (for the network, say) is
 /// the host's to bound and does not count. The fuel is given in [`FUEL_SLICE`]s and the clock
 /// checked between them, so a call stops close to it whatever its instructions cost.
-pub const CALL_DEADLINE: Duration = Duration::from_secs(3);
+const CALL_DEADLINE: Duration = Duration::from_secs(3);
 /// The most fuel given at a time, and the first slice of a call: the next ones are sized to take
 /// about [`SLICE_TIME`], so the clock is checked as often on a slow machine or a debug build.
-pub const FUEL_SLICE: u64 = 10_000_000;
+const FUEL_SLICE: u64 = 10_000_000;
 const FIRST_SLICE: u64 = 1_000_000;
 /// The smallest slice: on a slow machine or build a slice still takes about [`SLICE_TIME`].
 const MIN_SLICE: u64 = 100_000;
@@ -63,11 +63,11 @@ const MAX_LOCALS: u32 = 50_000;
 const MAX_ALL_LOCALS: u32 = 2_000_000;
 /// The fuel a module's start function may use when an instance is made: it cannot be given in
 /// slices, and a runtime that starts itself (Go, .NET) needs a few million.
-pub const START_FUEL: u64 = 20_000_000;
+const START_FUEL: u64 = 20_000_000;
 /// The most memory a plugin instance may have.
-pub const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 /// The most host calls one plugin call may make.
-pub const MAX_HOST_CALLS: u32 = 64;
+const MAX_HOST_CALLS: u32 = 64;
 
 /// What a plugin asks of the app while it handles a call: its storage, the chats it was granted.
 /// The app checks the plugin's permissions; the runtime only passes the calls on.
@@ -85,7 +85,7 @@ pub enum Error {
     Version(u32),
     /// The plugin used up its fuel: an endless loop or too much work.
     OutOfFuel,
-    /// The call took longer than [`CALL_DEADLINE`].
+    /// The call's own work took longer than its deadline.
     TimedOut,
     /// The plugin trapped, ran out of memory or answered something that is not a reply.
     Failed(String),
@@ -185,14 +185,14 @@ impl Runtime {
         shape_ok(wasm).map_err(Error::Invalid)?;
         nesting_ok(wasm).map_err(Error::Invalid)?;
         let engine = Engine::new(&self.config);
-        let module = Module::new(&engine, wasm).map_err(|e| Error::Invalid(shown(&e.to_string())))?;
+        let module = Module::new(&engine, wasm).map_err(|e| Error::Invalid(quoted(&e.to_string())))?;
         for import in module.imports() {
             let allowed = import.module() == abi::MODULE && [abi::HOST_CALL, abi::HOST_TAKE].contains(&import.name());
             if !allowed {
                 return Err(Error::Invalid(format!(
                     "the module imports {}.{}: a plugin may import only {}.{} and {}.{}",
-                    shown(import.module()),
-                    shown(import.name()),
+                    quoted(import.module()),
+                    quoted(import.name()),
                     abi::MODULE,
                     abi::HOST_CALL,
                     abi::MODULE,
@@ -253,9 +253,6 @@ impl Plugin {
     }
 }
 
-/// Checks the sections of `wasm` before it is translated: no more functions, globals, segments
-/// and types than [`MAX_FUNCTIONS`] and the rest, at most one table and one memory, and every
-/// section within the module.
 /// The deepest blocks (`block`, `loop`, `if`, `try`) may nest in a function: translating takes
 /// memory for every level, kept by the engine for as long as the plugin is loaded.
 const MAX_NESTING: u32 = 10_000;
@@ -281,7 +278,7 @@ const MAX_ELEMENTS: u64 = 200_000;
 /// translator copy, or nest, would hold gigabytes before the window of consent even shows.
 fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
     use wasmparser::{BlockType, CompositeInnerType, ElementItems, Operator, Parser, Payload, TypeRef};
-    let bad = |e: wasmparser::BinaryReaderError| format!("not a valid module: {}", shown(&e.to_string()));
+    let bad = |e: wasmparser::BinaryReaderError| format!("not a valid module: {}", quoted(&e.to_string()));
     let too_much = || Err::<(), String>("the module asks too much of its translation".into());
     // Each type's (parameters, results), and each function's type.
     let mut types: Vec<(usize, usize)> = vec![];
@@ -411,6 +408,9 @@ fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the sections of `wasm` before it is translated: no more functions, globals, segments
+/// and types than [`MAX_FUNCTIONS`] and the rest, at most one table and one memory, and every
+/// section within the module.
 fn shape_ok(wasm: &[u8]) -> Result<(), String> {
     /// An unsigned LEB128 number of `b` at `i`, within `b`.
     fn leb(b: &[u8], i: &mut usize) -> Result<u32, String> {
@@ -506,17 +506,10 @@ fn params_of_types(section: &[u8], leb: fn(&[u8], &mut usize) -> Result<u32, Str
         }
         at += 1;
         let p = leb(section, &mut at)?;
-        if p > MAX_LOCALS {
-            return Err(format!("a function type has more than {MAX_LOCALS} parameters"));
-        }
         for _ in 0..p {
             value_type(section, &mut at)?;
         }
-        let r = leb(section, &mut at)?;
-        if r > MAX_LOCALS {
-            return Err(format!("a function type has more than {MAX_LOCALS} results"));
-        }
-        for _ in 0..r {
+        for _ in 0..leb(section, &mut at)? {
             value_type(section, &mut at)?;
         }
         params.push(p);
@@ -545,9 +538,6 @@ fn locals_ok(section: &[u8], params: &[u32], leb: fn(&[u8], &mut usize) -> Resul
             locals += u64::from(leb(body, &mut i)?);
             // The type of the group, of one byte or more.
             value_type(body, &mut i)?;
-            if locals > u64::from(MAX_LOCALS) {
-                return Err(format!("a function has more than {MAX_LOCALS} locals"));
-            }
         }
         if locals > u64::from(MAX_LOCALS) {
             return Err(format!("a function has more than {MAX_LOCALS} locals"));
@@ -574,11 +564,6 @@ struct State {
     waited: Duration,
 }
 
-/// The fuel left to a call.
-struct Budget {
-    left: u64,
-}
-
 impl Plugin {
     /// Runs `call` in a fresh instance with `host` answering its host calls.
     pub fn call(&self, call: &PluginCall, host: Box<dyn Host + Send>) -> Result<PluginReply, Error> {
@@ -592,7 +577,8 @@ impl Plugin {
         if input.len() > MAX_MESSAGE_BYTES {
             return Err(Error::Failed("the call is too large".into()));
         }
-        let mut budget = self.budget();
+        // The fuel left to the call.
+        let mut budget = self.fuel;
         let (mut store, instance) = self.instantiate(host, &mut budget)?;
         if version {
             let f = instance
@@ -630,14 +616,10 @@ impl Plugin {
         serde_json::from_slice(bytes).map_err(|_| Error::Failed("the reply is not a reply of the contract".into()))
     }
 
-    fn budget(&self) -> Budget {
-        Budget { left: self.fuel }
-    }
-
     fn instantiate(
         &self,
         host: Box<dyn Host + Send>,
-        budget: &mut Budget,
+        budget: &mut u64,
     ) -> Result<(Store<State>, wasmi::Instance), Error> {
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY_BYTES)
@@ -661,7 +643,7 @@ impl Plugin {
             },
         );
         store.limiter(|s| &mut s.limits);
-        let given = START_FUEL.min(budget.left);
+        let given = START_FUEL.min(*budget);
         store.set_fuel(given).map_err(|e| Error::Failed(e.to_string()))?;
         let mut linker = Linker::<State>::new(&self.engine);
         linker
@@ -669,7 +651,7 @@ impl Plugin {
             .and_then(|l| l.func_wrap(abi::MODULE, abi::HOST_TAKE, host_take))
             .map_err(|e| Error::Failed(e.to_string()))?;
         let instance = linker.instantiate_and_start(&mut store, &self.module);
-        budget.left -= given - store.get_fuel().unwrap_or(0);
+        *budget -= given - store.get_fuel().unwrap_or(0);
         let deadline = store.data().deadline;
         let instance = instance.map_err(|e| failure(e, deadline))?;
         if Instant::now() >= deadline {
@@ -685,15 +667,15 @@ fn run_within<P: WasmParams, R: WasmResults>(
     store: &mut Store<State>,
     f: &TypedFunc<P, R>,
     params: P,
-    budget: &mut Budget,
+    budget: &mut u64,
 ) -> Result<R, Error> {
-    let mut given = FIRST_SLICE.min(budget.left);
+    let mut given = FIRST_SLICE.min(*budget);
     store.set_fuel(given).map_err(|e| Error::Failed(e.to_string()))?;
     let mut started = Instant::now();
     let mut call = f.call_resumable(&mut *store, params);
     loop {
         let spent = given - store.get_fuel().unwrap_or(0);
-        budget.left -= spent;
+        *budget -= spent;
         // Host calls move the deadline by the time they waited.
         let deadline = store.data().deadline;
         match call.map_err(|e| failure(e, deadline))? {
@@ -710,7 +692,7 @@ fn run_within<P: WasmParams, R: WasmResults>(
                 }
                 // A block is paid for as it is entered, whole: a slice smaller than one could not
                 // go on at all.
-                if budget.left < more.required_fuel() {
+                if *budget < more.required_fuel() {
                     return Err(Error::OutOfFuel);
                 }
                 let took = now.duration_since(started).as_secs_f64().max(1e-4);
@@ -718,10 +700,7 @@ fn run_within<P: WasmParams, R: WasmResults>(
                 // cannot earn a large slice with cheap instructions and then spend it on costly ones.
                 let target = SLICE_TIME.min(deadline - now).as_secs_f64();
                 let next = ((spent as f64 * target / took) as u64).min(spent.saturating_mul(2));
-                given = next
-                    .clamp(MIN_SLICE, FUEL_SLICE)
-                    .max(more.required_fuel())
-                    .min(budget.left);
+                given = next.clamp(MIN_SLICE, FUEL_SLICE).max(more.required_fuel()).min(*budget);
                 store.set_fuel(given).map_err(|e| Error::Failed(e.to_string()))?;
                 started = now;
                 call = more.resume(&mut *store);
@@ -810,12 +789,6 @@ fn memory_of(caller: &Caller<'_, State>) -> Result<Memory, wasmi::Error> {
     }
 }
 
-/// A name or message that comes from the module, to put in an error the user sees: on one line,
-/// nothing hidden, short, in quotes.
-fn shown(s: &str) -> String {
-    format!("{:?}", mostik_plugin_api::cleaned(s, false, 64))
-}
-
 /// What a failed call or start was: past the deadline it is the time, whatever trapped.
 fn failure(e: wasmi::Error, deadline: Instant) -> Error {
     if Instant::now() >= deadline {
@@ -823,7 +796,7 @@ fn failure(e: wasmi::Error, deadline: Instant) -> Error {
     } else if e.as_trap_code() == Some(wasmi::TrapCode::OutOfFuel) {
         Error::OutOfFuel
     } else {
-        Error::Failed(shown(&e.to_string()))
+        Error::Failed(quoted(&e.to_string()))
     }
 }
 
@@ -1042,7 +1015,7 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
     };
     // One trailing dot is the same host; an empty label is no host a browser reaches as named.
     let domain = domain.strip_suffix('.').unwrap_or(&domain);
-    if domain.split('.').any(str::is_empty) || domain.parse::<std::net::IpAddr>().is_ok() {
+    if domain.split('.').any(str::is_empty) {
         return Err("a link without a proper host name".into());
     }
     let local = [
@@ -1072,7 +1045,6 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
         "fbi.com",
         "localho.st",
         "traefik.me",
-        "readme.localhost",
     ];
     let suffix_of = |s: &str| domain == s || domain.ends_with(&format!(".{s}"));
     let tld = domain.rsplit('.').next().unwrap_or_default();
@@ -1094,7 +1066,8 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
 
 /// The international form of `domain` (ASCII, as a URL holds it) when it has one, or why it is not
 /// to be shown: broken punycode, a label that mixes alphabets, hidden characters or marks, a label
-/// wholly in letters that read as Latin ones (`аррӏе.com`) under a top level of another script.
+/// wholly in letters that read as Latin ones (`аррӏе.com`, Lisu `ꓮꓑꓑꓡꓰ.com`) under a top level of
+/// another script.
 fn international_name(domain: &str) -> Result<Option<String>, String> {
     let unicode_host = match domain.split('.').any(|l| l.starts_with("xn--")) {
         false => None,

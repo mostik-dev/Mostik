@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use mostik_core::ChatId;
 use mostik_ipc::cmd::{self, Args, Out, OutgoingArgs, PluginPrefixArgs};
-use mostik_ipc::plugins::{ChatRight, Outgoing, OutgoingAnswer, PluginEvent};
+use mostik_ipc::plugins::{ChatRight, MAX_PREFIX, Outgoing, OutgoingAnswer, PluginEvent};
 use mostik_plugin_api::{Manifest, Permission, ToolDecl, Writes};
 use mostik_yandex::wire::{self, PushRequest, request_id};
 use mostik_yandex::xiva_client::XivaError;
@@ -36,8 +36,6 @@ use crate::backend::{AppState, live, rejection, target_chat};
 
 /// What goes before a message until the user sets something else.
 const PREFIX: &str = "AI:";
-/// The longest of what may go before, in characters.
-const MAX_PREFIX: usize = 32;
 /// How long a message waits for the user's word, and the agent's call for what becomes of it.
 const WAITS: Duration = Duration::from_secs(600);
 const CALL_WAITS: Duration = Duration::from_secs(35);

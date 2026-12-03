@@ -118,6 +118,7 @@
 .access-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 36px; border-bottom: 1px solid var(--border-soft); }
 .access-row.head { margin-top: 6px; border-bottom: none; }
 .access-row input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--highlight); cursor: pointer; }
+.access-row input[type="checkbox"]:disabled, .access-name:has(input:disabled) { cursor: default; }
 .access-chats { padding-left: 24px; }
 .access-name { display: flex; flex: 1 1 150px; align-items: center; gap: 8px; min-width: 0; min-height: 36px; cursor: pointer; overflow-wrap: anywhere; }
 .access-title { min-width: 0; }
@@ -148,6 +149,9 @@
 .right-more { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; border-left: 1px solid rgba(255, 255, 255, 0.25); }
 .right-more select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .right-more:focus-within { background: rgba(255, 255, 255, 0.2); }
+/* Where an agent asks for one right the box picks it: beside the box only how long, picked or given. */
+.access-term { min-width: 0; height: 28px; margin-top: 0; padding: 0 6px; font-size: 12px; }
+.access-given { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; color: var(--text-muted); font-size: 12px; }
 /* What is picked stays in sight while the list scrolls. */
 .access-bar { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding: 8px 10px 8px 12px; border: 1px solid var(--accent-blue); border-radius: 8px; background: var(--bg-popover); font-size: 13px; }
 .access-bar .pref-select { min-width: 0; height: 30px; margin-top: 0; }

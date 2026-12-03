@@ -518,10 +518,12 @@ fn icon_of_place(id: &str, emoji: Option<String>) -> AnyView {
 
 /// The box of a row.
 fn check(a: Access, of: Of, label: String) -> impl IntoView {
-    let (on, part, pressed) = (of.clone(), of.clone(), of);
+    let (on, part, pressed, held) = (of.clone(), of.clone(), of.clone(), of);
     let checked = move || a.checked(&on) == Some(true);
+    // An agent's request takes nothing away: there the box of what is given already does nothing.
+    let given = move || a.asked() && a.boxes().sides.iter().all(|side| a.stand(&held, *side) == Stand::On);
     view! {
-        <input type="checkbox" aria-label=label prop:checked=checked.clone()
+        <input type="checkbox" aria-label=label prop:checked=checked.clone() prop:disabled=given
             prop:indeterminate=move || a.checked(&part).is_none()
             on:change=move |e| {
                 a.press(&pressed, None);
@@ -576,31 +578,6 @@ fn right_button(a: Access, of: Of, side: Side, name: String) -> impl IntoView {
         Stand::Off | Stand::Some => None,
     };
     let full_label = label.clone();
-    // What is chosen of the list: the first of it is what is, and shows.
-    let chosen = move |e: &ev::Event| {
-        let select = event_target::<web_sys::HtmlSelectElement>(e);
-        let (right, hours) = choice(&select.value())?;
-        Some(Pick { right, hours })
-    };
-    let terms = move |right: ChatRight, now: Memo<Option<Pick>>| {
-        let option = move |hours: Option<u8>, text: String| {
-            let is = move || now.with(|p| *p == Some(Pick { right, hours }));
-            view! { <option value=value(right, hours) prop:selected=is>{text}</option> }
-        };
-        view! {
-            {HOURS.map(|h| option(Some(h), tr().hours(h))).into_iter().collect_view()}
-            {option(None, tr().access_forever.to_owned())}
-        }
-    };
-    let choices = move |now: Memo<Option<Pick>>| match side {
-        Side::Read => terms(ChatRight::Read, now).into_any(),
-        Side::Write if a.asked() => terms(ChatRight::Ask, now).into_any(),
-        Side::Write => view! {
-            <optgroup label=tr().access_ask>{terms(ChatRight::Ask, now)}</optgroup>
-            <optgroup label=tr().access_send>{terms(ChatRight::Send, now)}</optgroup>
-        }
-        .into_any(),
-    };
     let none = Memo::new(|_| None);
     let more = move || {
         let of = give_of.clone();
@@ -629,29 +606,12 @@ fn right_button(a: Access, of: Of, side: Side, name: String) -> impl IntoView {
                 view! {
                     <select aria-label=label.clone() title=label disabled=move || a.busy.get() on:change=on_change>
                         <option value="now" prop:selected=true>{cell_text(&cell)}</option>
-                        {choices(none)}
+                        {choices(a, side, none)}
                     </select>
                 }
                 .into_any()
             }
-            // What is picked is given as this says, with the rest.
-            (Stand::Picked, _) => {
-                let on_change = move |e: ev::Event| {
-                    if let Some(pick) = chosen(&e) {
-                        a.set_pick(&of, side, pick);
-                    }
-                    // It shows what is picked: there may be no room for that.
-                    let now = pick.get_untracked().map(|p| value(p.right, p.hours));
-                    event_target::<web_sys::HtmlSelectElement>(&e).set_value(&now.unwrap_or_default());
-                };
-                view! {
-                    <select aria-label=label.clone() title=label disabled=move || a.busy.get() on:change=on_change>
-                        {move || pick.get().is_none().then(|| view! { <option value="" prop:selected=true>{tr().access_terms_mixed}</option> })}
-                        {choices(pick)}
-                    </select>
-                }
-                .into_any()
-            }
+            (Stand::Picked, _) => picked_list(a, of, side, pick, label, None).into_any(),
             _ => return None,
         };
         Some(view! { <span class="right-more"><Icon icon=I::ChevronDown size=12/>{list}</span> })
@@ -675,13 +635,107 @@ fn right_button(a: Access, of: Of, side: Side, name: String) -> impl IntoView {
     }
 }
 
+/// What is chosen of a list of terms: the first of it is what is, and shows.
+fn chosen(e: &ev::Event) -> Option<Pick> {
+    let select = event_target::<web_sys::HtmlSelectElement>(e);
+    let (right, hours) = choice(&select.value())?;
+    Some(Pick { right, hours })
+}
+
+/// How long `right` may be for, `now` chosen.
+fn terms(right: ChatRight, now: Memo<Option<Pick>>) -> impl IntoView {
+    let option = move |hours: Option<u8>, text: String| {
+        let is = move || now.with(|p| *p == Some(Pick { right, hours }));
+        view! { <option value=value(right, hours) prop:selected=is>{text}</option> }
+    };
+    view! {
+        {HOURS.map(|h| option(Some(h), tr().hours(h))).into_iter().collect_view()}
+        {option(None, tr().access_forever.to_owned())}
+    }
+}
+
+/// How long a right of `side` may be, and how it writes.
+fn choices(a: Access, side: Side, now: Memo<Option<Pick>>) -> AnyView {
+    match side {
+        Side::Read => terms(ChatRight::Read, now).into_any(),
+        Side::Write if a.asked() => terms(ChatRight::Ask, now).into_any(),
+        Side::Write => view! {
+            <optgroup label=tr().access_ask>{terms(ChatRight::Ask, now)}</optgroup>
+            <optgroup label=tr().access_send>{terms(ChatRight::Send, now)}</optgroup>
+        }
+        .into_any(),
+    }
+}
+
+/// The list of what is picked of a row: it is given as this says, with the rest.
+fn picked_list(
+    a: Access,
+    of: Of,
+    side: Side,
+    pick: Memo<Option<Pick>>,
+    label: String,
+    class: Option<&'static str>,
+) -> impl IntoView {
+    let on_change = move |e: ev::Event| {
+        if let Some(pick) = chosen(&e) {
+            a.set_pick(&of, side, pick);
+        }
+        // It shows what is picked: there may be no room for that.
+        let now = pick.get_untracked().map(|p| value(p.right, p.hours));
+        event_target::<web_sys::HtmlSelectElement>(&e).set_value(&now.unwrap_or_default());
+    };
+    view! {
+        <select class=class aria-label=label.clone() title=label disabled=move || a.busy.get() on:change=on_change>
+            {move || pick.get().is_none().then(|| view! { <option value="" prop:selected=true>{tr().access_terms_mixed}</option> })}
+            {choices(a, side, pick)}
+        </select>
+    }
+}
+
+/// Where an agent asks for one right the box picks it, and a button would only say it again: beside the box,
+/// how long what is picked is for, or what is given already.
+fn term(a: Access, of: Of, side: Side, name: &str) -> impl IntoView + use<> {
+    let stand = {
+        let of = of.clone();
+        Memo::new(move |_| a.stand(&of, side))
+    };
+    let pick = {
+        let of = of.clone();
+        Memo::new(move |_| a.pick(&of, side))
+    };
+    let cell = {
+        let of = of.clone();
+        Memo::new(move |_| a.cell(&of, side))
+    };
+    let label = tr().access_terms_of(&match side {
+        Side::Read => tr().access_read_of(name),
+        Side::Write => tr().access_write_of(name),
+    });
+    let class = Some("pref-select access-term");
+    move || match stand.get() {
+        Stand::Picked => Some(picked_list(a, of.clone(), side, pick, label.clone(), class).into_any()),
+        Stand::On => cell.get().map(|cell| {
+            let icon = match cell.until_ms {
+                Some(_) => I::Clock,
+                None => I::Check,
+            };
+            view! { <span class="access-given"><Icon icon=icon size=12/>{cell_text(&cell)}</span> }.into_any()
+        }),
+        Stand::Off | Stand::Some => None,
+    }
+}
+
 fn rights(a: Access, of: Of, name: &str) -> impl IntoView + use<> {
-    let buttons = Side::BOTH
-        .into_iter()
-        .filter(|side| untrack(|| a.may(*side)))
-        .map(|side| right_button(a, of.clone(), side, name.to_owned()))
-        .collect_view();
-    view! { <span class="rights">{buttons}</span> }
+    let sides: Vec<Side> = Side::BOTH.into_iter().filter(|side| untrack(|| a.may(*side))).collect();
+    let inside = match sides[..] {
+        [side] if a.asked() => term(a, of, side, name).into_any(),
+        _ => sides
+            .into_iter()
+            .map(|side| right_button(a, of.clone(), side, name.to_owned()))
+            .collect_view()
+            .into_any(),
+    };
+    view! { <span class="rights">{inside}</span> }
 }
 
 /// That it is written in without asking.

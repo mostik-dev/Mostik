@@ -49,9 +49,10 @@ opens only after you press *Open*.
 ## Chat access
 
 On the plugin's page, *Chat access* lists your chats by the sections of the sidebar, each with *Read* and
-*Write*. You pick a term (1 to 8 hours, or forever) and, for writing, whether each message is shown to you
-first (*asking each time*) or goes at once (*without asking*). *Give access* confirms all of it in one window
-of the system. A section you made may be given as a whole; a chat that joins it later waits for your approval.
+*Write*. You pick a term (an hour at first, up to 8 hours, or forever) and, for writing, whether each message
+is shown to you first (*asking each time*) or goes at once (*without asking*). *Give access* confirms all of
+it in one window of the system. A section you made may be given as a whole; a chat that joins it later waits
+for your approval.
 
 Access ends when its term runs out, when you take it away, sign out, leave the chat, or remove the plugin.
 Access for a while also ends when the plugin is turned off or updated; access forever, when all plugins are

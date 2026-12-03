@@ -220,6 +220,12 @@ impl Filter {
     }
 }
 
+/// Nothing is picked, and what is picked is for an hour at first, on the page as in an agent's request:
+/// forever only when chosen.
+fn nothing() -> Picks {
+    Picks::lasting(Some(HOURS[0]))
+}
+
 /// The value of a choice in a button's list: `read:4`, `ask:forever`.
 fn choice(value: &str) -> Option<(ChatRight, Option<u8>)> {
     let (right, term) = value.split_once(':')?;
@@ -396,7 +402,7 @@ impl Access {
         self.full.set(what == Press::Full);
         // What is picked next, when nothing is, is picked as at first.
         self.picks.set(match picks.is_empty() {
-            true => self.nothing(),
+            true => nothing(),
             false => picks,
         });
         if let Press::Take(take) = what {
@@ -465,12 +471,6 @@ impl Access {
         };
         self.full.set(what == Press::Full);
         self.picks.set(picks);
-    }
-
-    /// Nothing is picked.
-    fn nothing(self) -> Picks {
-        // What an agent asks for is for a while.
-        Picks::lasting(self.asked().then_some(HOURS[0]))
     }
 
     fn give(self, gives: Vec<PluginGive>) {
@@ -846,7 +846,7 @@ fn Bar(a: Access) -> impl IntoView {
     };
     let cancel = move |_| {
         a.full.set(false);
-        a.picks.set(a.nothing());
+        a.picks.set(nothing());
     };
     let many = Memo::new(move |_| a.picks.with(Picks::many));
     let mixed =
@@ -923,7 +923,7 @@ fn access(
     let sections = Memo::new(move |_| sections(c));
     let all =
         Memo::new(move |_| held.with(|h| info.with(|p| p.as_ref().map(|p| all_places(c, p, h)).unwrap_or_default())));
-    let picks = RwSignal::new(Picks::lasting(ask.as_ref().map(|_| HOURS[0])));
+    let picks = RwSignal::new(nothing());
     let hints = {
         let id = id.clone();
         Memo::new(move |_| {
@@ -1003,7 +1003,7 @@ fn access(
         let left = picks.get_untracked().pruned(&held, &sections, |id| known.contains(id));
         if picks.with_untracked(|p| *p != left) {
             picks.set(match left.is_empty() {
-                true => a.nothing(),
+                true => nothing(),
                 false => left,
             });
         }
@@ -1243,6 +1243,14 @@ mod tests {
         for bad in ["now", "none", "", "read", "read:2", "write:1", "ask:x"] {
             assert_eq!(choice(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn what_is_picked_is_for_an_hour_at_first() {
+        let mut p = nothing();
+        p.press_chat(&Held::default(), &Sections::default(), &ChatId("a".into()), Side::Read);
+        let terms: Vec<_> = p.gives().iter().map(|g| g.hours).collect();
+        assert_eq!(terms, [Some(1)]);
     }
 
     #[test]

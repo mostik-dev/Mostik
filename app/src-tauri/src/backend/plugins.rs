@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 pub mod access;
 pub mod agents;
 pub mod asks;
+pub mod catalog;
 mod gate;
 mod heard;
 pub mod hints;
@@ -41,8 +42,8 @@ mod window;
 
 use mostik_core::{ChatId, Message, Timestamp};
 use mostik_ipc::cmd::{
-    self, Args, Out, PluginActionArgs, PluginCommandArgs, PluginIdArgs, PluginSettingArgs, PluginToggleArgs,
-    PluginToolsArgs, RequestsLimitArgs,
+    self, Args, CatalogArgs, Out, PluginActionArgs, PluginCommandArgs, PluginIdArgs, PluginSettingArgs,
+    PluginToggleArgs, PluginToolsArgs, RequestsLimitArgs,
 };
 use mostik_ipc::plugins::{
     AuditEntry, ChatRight, PluginEvent, PluginInfo, PluginSetting, PluginTool, PluginToolParam, PluginsState,
@@ -142,7 +143,7 @@ const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 26] = [
+const AUDIT_EVENTS: [&str; 27] = [
     "install",
     "enable",
     "disable",
@@ -169,6 +170,7 @@ const AUDIT_EVENTS: [&str; 26] = [
     "prefix",
     "ask_access",
     "file",
+    "withdrawn",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -452,6 +454,8 @@ pub struct State {
     hints: hints::Hints,
     /// The new messages of the chats plugins may read, as they come.
     heard: heard::Heard,
+    /// Mostik's catalog of reviewed plugins.
+    catalog: catalog::Catalog,
     /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
     safe_mode: bool,
 }
@@ -479,6 +483,7 @@ impl Default for State {
             hints: hints::Hints::default(),
             heard: heard::Heard::default(),
             loading: tokio::sync::Mutex::default(),
+            catalog: catalog::Catalog::default(),
             safe_mode,
         }
     }
@@ -928,6 +933,21 @@ fn note_off(app: &AppHandle, off: &[(&str, u64)]) -> Result<(), String> {
     write_atomic(&path, &serde_json::to_vec(&known).map_err(|e| e.to_string())?)
 }
 
+/// Writes that plugins `off` (ID and the approval number turning off gave) were turned off, and the
+/// lasting access of plugins `ended`, which were off, ended: into the registry, else beside it, as
+/// off (see [`note_off`]: a plugin noted so loads off and without lasting access).
+fn save_off(app: &AppHandle, inner: &mut Inner, off: &[(String, u64)], ended: &[String]) {
+    if (off.is_empty() && ended.is_empty()) || inner.problem.is_some() {
+        return;
+    }
+    if save_registry(app, inner).is_err() {
+        let n = inner.next_install();
+        let mut noted: Vec<(&str, u64)> = off.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+        noted.extend(ended.iter().map(|id| (id.as_str(), n)));
+        let _ = note_off(app, &noted);
+    }
+}
+
 /// Writes that lasting grants of plugins `ids` ended, as they have in memory. Where the registry
 /// cannot be written, the plugins are off at the next start, and their lasting grants gone with it
 /// (see [`note_off`]): else those the registry still has would be back.
@@ -1078,6 +1098,8 @@ async fn read_plugins(app: &AppHandle) -> bool {
     let safe_mode = plugins.safe_mode;
     let handle = app.clone();
     let loaded = tauri::async_runtime::spawn_blocking(move || {
+        // The catalog last read: what it withdrew is not loaded.
+        catalog::read_kept(&handle);
         let path = dir.join(REGISTRY);
         // A registry that does not read stays where it is, every start, and nothing is written
         // over it: taken for none, it would drop every plugin and the publishers they are bound to.
@@ -1181,6 +1203,15 @@ async fn read_plugins(app: &AppHandle) -> bool {
                         icon: icon::Drawn::default(),
                     };
                 }
+                // What the catalog withdrew is not loaded: it goes off below.
+                if let Some(why) = catalog::withdrawn(&handle, &record.sha256, record.publisher.as_deref()) {
+                    return Entry {
+                        record,
+                        plugin: None,
+                        problem: Some(catalog::withdrawn_text(&handle, &why)),
+                        icon: icon::Drawn::default(),
+                    };
+                }
                 if safe_mode {
                     Entry {
                         record,
@@ -1209,6 +1240,7 @@ async fn read_plugins(app: &AppHandle) -> bool {
     let (entries, problem, key, place, current, changed_outside) =
         loaded.unwrap_or_else(|e| (vec![], Some(e.to_string()), None, String::new(), None, false));
     let mut inner = lock(&plugins.inner);
+    let mut withdrawn = (vec![], vec![]);
     if !inner.loaded {
         inner.unverified = entries
             .iter()
@@ -1273,9 +1305,18 @@ async fn read_plugins(app: &AppHandle) -> bool {
         // Plugins turned off beside the registry (see `note_off`) are written into it now: the
         // file beside it is not signed, and gone, it would turn them on again.
         let noted = self::dir(app).is_ok_and(|d| !missing(&d.join(OFF)));
-        if (keyed || noted) && inner.problem.is_none() {
+        // And what the catalog withdrew goes off.
+        withdrawn = catalog::withdraw(app, &mut inner);
+        let (off, ended) = &withdrawn;
+        if off.is_empty() && ended.is_empty() && (keyed || noted) && inner.problem.is_none() {
             let _ = save_registry(app, &mut inner);
         }
+        save_off(app, &mut inner, off, ended);
+    }
+    drop(inner);
+    let (off, ended) = withdrawn;
+    for id in off.into_iter().map(|(id, _)| id).chain(ended) {
+        audit(app, &id, "withdrawn", None, "ok");
     }
     true
 }
@@ -1707,11 +1748,14 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let agent_ask = agents::question(app);
     let hints = hints::shown(app);
     let lang = lang(app);
+    let (catalog_info, listed) = catalog::info(app, lang);
+    let now_ms = clock::now_ms();
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
         e.icon.draw(e.record.icon.as_deref());
     }
     PluginsState {
+        catalog: catalog_info,
         revision,
         requests: dir(app).map(|d| state.plugins.gate.info(&d)).unwrap_or_default(),
         agent_command: agents::command(),
@@ -1766,6 +1810,10 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         agents_refused_until_ms: None,
                         icon: None,
                         icon_plain: false,
+                        reviewed: false,
+                        official: false,
+                        update: None,
+                        update_adds: vec![],
                     };
                 }
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
@@ -1773,6 +1821,8 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                 let kept = e.record.texts_in(lang);
                 // What a record keeps of an account is shown in its sessions alone.
                 let ours = inner.account == Some(generation);
+                let standing = catalog::of_record(listed.as_deref(), &e.record, now_ms);
+                let (update, update_adds) = standing.update.unzip();
                 let (grants, sections) = if e.plugin.is_none() && ours {
                     access::shown_off(&e.record)
                 } else {
@@ -1820,6 +1870,10 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         .collect(),
                     icon: e.icon.shown(),
                     icon_plain: e.icon.plain(),
+                    reviewed: standing.reviewed,
+                    official: standing.official,
+                    update,
+                    update_adds: update_adds.unwrap_or_default(),
                 }
             })
             .collect(),
@@ -2967,29 +3021,128 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             format!("The file does not do for a plugin: {e}"),
         )
     })?;
+    install_module(&app, wasm, signature, Source::File(path)).await
+}
+
+/// Installs plugin `id` from Mostik's catalog, or updates it to the newest version there this
+/// Mostik runs: the module is the one the catalog pins by its hash, signed by the publisher the
+/// catalog names, and goes in as a file would, the window of the system included.
+#[tauri::command]
+pub async fn install_from_catalog(
+    app: AppHandle,
+    args: Args<cmd::InstallFromCatalog>,
+) -> Result<Out<cmd::InstallFromCatalog>, String> {
+    let PluginIdArgs { id } = args;
+    refuse_in_safe_mode(&app)?;
+    ensure_loaded(&app).await;
+    let state = app.state::<AppState>();
+    lock(&state.plugins.inner).problem_refuses(&app)?;
+    let pick = catalog::pick(&app, &id)?;
+    // Downloaded before the other windows are held: it may take a while.
+    let wasm = catalog::download(&app, &pick).await?;
+    let _one = one_at_a_time(&app, &state)?;
+    lock(&state.plugins.inner).problem_refuses(&app)?;
+    ensure_key(&app).await?;
+    let signature = Some(pick.minisig.clone());
+    install_module(&app, wasm, signature, Source::Catalog(pick)).await
+}
+
+/// Mostik's catalog of reviewed plugins for the plugins' page: as known, and read again in the
+/// background when `refresh`, or when the checks for updates are on and it is a few minutes old.
+#[tauri::command]
+pub async fn plugin_catalog(app: AppHandle, args: Args<cmd::PluginCatalog>) -> Result<Out<cmd::PluginCatalog>, String> {
+    let CatalogArgs { refresh } = args;
+    ensure_loaded(&app).await;
+    catalog::on_page(&app, refresh);
+    Ok(snapshot(&app))
+}
+
+/// Where the module to install comes from.
+enum Source {
+    /// A file the user picked.
+    File(PathBuf),
+    /// The version Mostik's catalog names.
+    Catalog(catalog::Pick),
+}
+
+/// Where the module to install comes from, for the consent window, as far as Mostik's catalog
+/// tells.
+fn origin_text(app: &AppHandle, source: &Source, sha256: &str) -> String {
+    let (ru, en) = match source {
+        Source::Catalog(pick) if pick.official => (
+            "Из каталога проверенных плагинов Мостика, от разработчиков Мостика.",
+            "From Mostik's catalog of reviewed plugins, by Mostik's developers.",
+        ),
+        Source::Catalog(_) => (
+            "Из каталога проверенных плагинов Мостика.",
+            "From Mostik's catalog of reviewed plugins.",
+        ),
+        Source::File(_) => match catalog::reviewed(app, sha256) {
+            Some(true) => (
+                "Этот файл есть в каталоге проверенных плагинов Мостика.",
+                "This file is in Mostik's catalog of reviewed plugins.",
+            ),
+            Some(false) => (
+                "Не проверен: этого файла нет в каталоге проверенных плагинов Мостика.",
+                "Not reviewed: this file is not in Mostik's catalog of reviewed plugins.",
+            ),
+            None => (
+                "Не проверен: каталог плагинов Мостика не загружен, сверить с ним файл нельзя.",
+                "Not reviewed: Mostik's catalog of plugins is not loaded, so the file cannot be looked up in it.",
+            ),
+        },
+    };
+    t(app, ru.into(), en.into())
+}
+
+/// Installs module `wasm`, with `signature` beside it, from `source`, after the user approves its
+/// permissions: the part of [`install_plugin`] and [`install_from_catalog`] after the module is
+/// had. The caller holds [`one_at_a_time`].
+async fn install_module(
+    app: &AppHandle,
+    wasm: Vec<u8>,
+    signature: Option<String>,
+    source: Source,
+) -> Result<PluginsState, String> {
+    let state = app.state::<AppState>();
     // The module runs here only for its manifest, in the sandbox with nothing to ask for.
     let runtime = state.plugins.runtime.clone();
     let bytes = wasm.clone();
     let mut plugin = tauri::async_runtime::spawn_blocking(move || runtime.load(&bytes))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| load_error(&app, e))?;
-    plugin.speak(lang(&app));
+        .map_err(|e| load_error(app, e))?;
+    plugin.speak(lang(app));
     let m = plugin.manifest.clone();
+    // From the catalog, the module is the version it names: the same plugin, version, publisher and
+    // permissions.
+    if let Source::Catalog(pick) = &source
+        && !catalog::matches(pick, &m)
+    {
+        return Err(t(
+            app,
+            "Модуль из каталога не совпадает с записью каталога: плагин не установлен".into(),
+            "The module from the catalog does not match the catalog's entry: the plugin is not installed".into(),
+        ));
+    }
+    let file = match &source {
+        Source::File(path) => file_name(path),
+        Source::Catalog(_) => MODULE.to_owned(),
+    };
     let signed = match &m.publisher {
         // A signature the module names no key for: whoever expects a signed plugin gets another.
         None if signature.is_some() => {
             return Err(t(
-                &app,
+                app,
                 format!(
                     "Рядом с файлом лежит подпись {}.minisig, но модуль не называет ключ издателя: это не тот плагин, \
                      что подписан",
-                    file_name(&path)
+                    file
                 ),
                 format!(
                     "A signature {}.minisig lies next to the file, but the module names no publisher's key: it is \
                      not the plugin that was signed",
-                    file_name(&path)
+                    file
                 ),
             ));
         }
@@ -2997,20 +3150,17 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         Some(key) => {
             let Some(signature) = &signature else {
                 return Err(t(
-                    &app,
-                    format!(
-                        "Плагин подписан, но рядом с файлом нет подписи {}.minisig",
-                        file_name(&path)
-                    ),
+                    app,
+                    format!("Плагин подписан, но рядом с файлом нет подписи {}.minisig", file),
                     format!(
                         "The plugin is signed, but there is no signature {}.minisig next to the file",
-                        file_name(&path)
+                        file
                     ),
                 ));
             };
             let id = mostik_plugin_host::verify_publisher(&wasm, key, signature).map_err(|e| {
                 t(
-                    &app,
+                    app,
                     format!("Подпись плагина не подтверждается: {e}"),
                     format!("The plugin's signature does not verify: {e}"),
                 )
@@ -3018,10 +3168,36 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             Some(id)
         }
     };
+    // What the catalog withdrew is not installed; and a plugin it holds, only from its publisher:
+    // a module of the same ID by another is not that plugin.
+    if let Some(why) = catalog::withdrawn(app, &plugin.sha256, m.publisher.as_deref()) {
+        return Err(t(
+            app,
+            format!("Каталог Мостика отозвал этот плагин: {why}"),
+            format!("Mostik's catalog withdrew this plugin: {why}"),
+        ));
+    }
+    if let Some((publisher, name)) = catalog::holder(app, &m.id)
+        && m.publisher.as_ref() != Some(&publisher)
+    {
+        return Err(t(
+            app,
+            format!(
+                "ID {} в каталоге Мостика у плагина «{name}» другого издателя: этот файл не он. «{name}» \
+                 ставится из каталога.",
+                m.id
+            ),
+            format!(
+                "In Mostik's catalog the ID {} is of the plugin “{name}” by another publisher: this file is not \
+                 it. “{name}” is installed from the catalog.",
+                m.id
+            ),
+        ));
+    }
     let installed = {
         let inner = lock(&state.plugins.inner);
-        inner.problem_refuses(&app)?;
-        if let Some(why) = clash(&app, &inner, &plugin) {
+        inner.problem_refuses(app)?;
+        if let Some(why) = clash(app, &inner, &plugin) {
             return Err(why);
         }
         let installed = inner.entry(&m.id).map(|e| e.record.clone());
@@ -3037,7 +3213,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         && m.publisher.as_ref() != Some(key)
     {
         return Err(t(
-            &app,
+            app,
             format!(
                 "Плагин {} уже установлен от другого издателя: этот файл подписан не его ключом. Чтобы \
                  поставить этот файл, сначала удалите установленный плагин (его данные удалятся).",
@@ -3050,12 +3226,13 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             ),
         ));
     }
-    let mut text = consent_text(&app, &plugin, signed.as_deref(), trusted);
+    let mut text = consent_text(app, &plugin, signed.as_deref(), trusted);
+    text = format!("{}\n\n{text}", origin_text(app, &source, &plugin.sha256));
     if untrusted {
         text = format!(
             "{}\n\n{text}",
             t(
-                &app,
+                app,
                 "⚠ Запись установленного плагина с этим ID изменена не Мостиком: его данные и настройки будут удалены."
                     .into(),
                 "⚠ The record of the installed plugin of this ID was changed by something other than Mostik: its data \
@@ -3066,46 +3243,42 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     }
     let keep_data = match trusted {
         None => {
-            let title = t(&app, "Установить плагин?".into(), "Install the plugin?".into());
-            let ok = t(&app, "Установить".into(), "Install".into());
-            let keep = t(&app, "Не устанавливать".into(), "Do not install".into());
-            if !confirm(&app, title, text, keep, ok).await {
-                audit(&app, &m.id, "install", None, "cancelled");
-                return Ok(snapshot(&app));
+            let title = t(app, "Установить плагин?".into(), "Install the plugin?".into());
+            let ok = t(app, "Установить".into(), "Install".into());
+            let keep = t(app, "Не устанавливать".into(), "Do not install".into());
+            if !confirm(app, title, text, keep, ok).await {
+                audit(app, &m.id, "install", None, "cancelled");
+                return Ok(snapshot(app));
             }
             false
         }
         Some(old) => {
-            let title = t(&app, "Обновить плагин?".into(), "Update the plugin?".into());
+            let title = t(app, "Обновить плагин?".into(), "Update the plugin?".into());
             if old.publisher.is_some() {
                 // The same publisher signed both: its data go over, as an app's do on update (the
                 // window says so in its part on the update, see `replacement_text`).
-                let ok = t(&app, "Обновить".into(), "Update".into());
-                let keep = t(&app, "Не обновлять".into(), "Do not update".into());
-                if !confirm(&app, title, text, keep, ok).await {
-                    audit(&app, &m.id, "install", None, "cancelled");
-                    return Ok(snapshot(&app));
+                let ok = t(app, "Обновить".into(), "Update".into());
+                let keep = t(app, "Не обновлять".into(), "Do not update".into());
+                if !confirm(app, title, text, keep, ok).await {
+                    audit(app, &m.id, "install", None, "cancelled");
+                    return Ok(snapshot(app));
                 }
                 true
             } else {
                 // Two windows, each with the answer that gives nothing first, where Enter and the
                 // default button are: whether to update at all, then, if the plugin has data,
                 // whether the new module gets them.
-                let ok = t(&app, "Обновить".into(), "Update".into());
-                let keep = t(&app, "Не обновлять".into(), "Do not update".into());
-                if !confirm(&app, title, text, keep, ok).await {
-                    audit(&app, &m.id, "install", None, "cancelled");
-                    return Ok(snapshot(&app));
+                let ok = t(app, "Обновить".into(), "Update".into());
+                let keep = t(app, "Не обновлять".into(), "Do not update".into());
+                if !confirm(app, title, text, keep, ok).await {
+                    audit(app, &m.id, "install", None, "cancelled");
+                    return Ok(snapshot(app));
                 }
-                let has_data = real_plugin_dir(&dir(&app)?, &m.id).is_ok_and(|d| !missing(&d.join(STORAGE)));
+                let has_data = real_plugin_dir(&dir(app)?, &m.id).is_ok_and(|d| !missing(&d.join(STORAGE)));
                 if has_data {
-                    let title = t(
-                        &app,
-                        "Оставить данные плагина?".into(),
-                        "Keep the plugin's data?".into(),
-                    );
+                    let title = t(app, "Оставить данные плагина?".into(), "Keep the plugin's data?".into());
                     let message = t(
-                        &app,
+                        app,
                         format!(
                             "«{}» не подписан: Мостик не может проверить, что новый файл от того же автора. Если \
                              оставить данные, новый модуль получит всё, что накопил прежний.",
@@ -3117,14 +3290,14 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
                             m.name
                         ),
                     );
-                    let erase = t(&app, "Удалить данные".into(), "Remove its data".into());
-                    let stay = t(&app, "Оставить данные".into(), "Keep its data".into());
-                    match choose(&app, title, message, erase, stay).await {
+                    let erase = t(app, "Удалить данные".into(), "Remove its data".into());
+                    let stay = t(app, "Оставить данные".into(), "Keep its data".into());
+                    match choose(app, title, message, erase, stay).await {
                         Choice::First => false,
                         Choice::Second => true,
                         Choice::Cancel => {
-                            audit(&app, &m.id, "install", None, "cancelled");
-                            return Ok(snapshot(&app));
+                            audit(app, &m.id, "install", None, "cancelled");
+                            return Ok(snapshot(app));
                         }
                     }
                 } else {
@@ -3133,10 +3306,10 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             }
         }
     };
-    let base = dir(&app)?;
+    let base = dir(app)?;
     let plugin_dir = plugin_dir(&base, &m.id);
     // Whose the data are is noted before there are any.
-    let noted = note_first_owner(&app).await?;
+    let noted = note_first_owner(app).await?;
     // `files` before `inner`, as everywhere (a storage write holds `files` and checks `inner`).
     let files = lock(&state.plugins.files);
     let mut inner = lock(&state.plugins.inner);
@@ -3144,10 +3317,14 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     // what a sign-out meanwhile would change), and the account the one noted.
     if inner.entry(&m.id).map(|e| &e.record) != installed.as_ref() || inner.account.is_some_and(|g| noted != Some(g)) {
         return Err(t(
-            &app,
+            app,
             "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
             "The plugins changed while the window was open: try again".into(),
         ));
+    }
+    // Nor did the catalog withdraw it meanwhile.
+    if let Some(why) = catalog::withdrawn(app, &plugin.sha256, m.publisher.as_deref()) {
+        return Err(catalog::withdrawn_text(app, &why));
     }
     private_dir(&plugin_dir)?;
     // An update goes in steps that can each be undone: the old data are moved aside (not removed)
@@ -3166,7 +3343,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     // nothing is installed without the data.
     if !remove_temporary(&plugin_dir, false) && !keep_data {
         return Err(t(
-            &app,
+            app,
             "Прежние данные плагина не удалились, обновление не установлено".into(),
             "The plugin's former data could not be removed, so the update is not installed".into(),
         ));
@@ -3183,7 +3360,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             Ok(()) => moved = true,
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(t(
-                    &app,
+                    app,
                     format!("Данные плагина не удалились, обновление не установлено: {e}"),
                     format!("The plugin's data could not be removed, so the update is not installed: {e}"),
                 ));
@@ -3239,7 +3416,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     };
     approve(&mut record, &plugin);
     let records = records_with(&inner, &m.id, record.clone());
-    if let Err(e) = save_records(&app, &mut inner, records, Some(&m.id)) {
+    if let Err(e) = save_records(app, &mut inner, records, Some(&m.id)) {
         let _ = std::fs::remove_file(&staged);
         put_back();
         not_made();
@@ -3269,7 +3446,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         });
         drop(inner);
         drop(files);
-        changed(&app);
+        changed(app);
         return Err(e.to_string());
     }
     // The signature stays with a signed module (see `SIGNATURE`); an unsigned one has none.
@@ -3288,7 +3465,7 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     inner.end_access(&m.id);
     inner.unverified.remove(&m.id);
     // The language may be another since the window opened.
-    plugin.speak(lang(&app));
+    plugin.speak(lang(app));
     inner.plugins.push(Entry {
         record,
         plugin: Some(plugin),
@@ -3297,9 +3474,9 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     });
     drop(inner);
     drop(files);
-    audit(&app, &m.id, "install", None, "ok");
-    restore_later(&app);
-    Ok(changed(&app))
+    audit(app, &m.id, "install", None, "ok");
+    restore_later(app);
+    Ok(changed(app))
 }
 
 /// The text of the signature file next to module `path` (`<file>.minisig`), when there is one; a
@@ -3611,6 +3788,10 @@ pub async fn set_plugin_enabled(
         }
     };
     plugin.speak(lang(&app));
+    // Nor what the catalog withdrew, a record that did not verify included.
+    if let Some(why) = catalog::withdrawn(&app, &plugin.sha256, plugin.manifest.publisher.as_deref()) {
+        return Err(catalog::withdrawn_text(&app, &why));
+    }
     // A record that did not verify names a publisher only as far as the publisher's signature,
     // kept beside the module, signs the module it names: else anyone who wrote the record could
     // keep a publisher's key on a module of their own.
@@ -3691,6 +3872,10 @@ pub async fn set_plugin_enabled(
     let mut inner = lock(&state.plugins.inner);
     let install = inner.next_install();
     let clashes = clash(&app, &inner, &plugin).is_some();
+    // Nor did the catalog withdraw it meanwhile: withdrawing one that is off leaves its record as it is.
+    if let Some(why) = catalog::withdrawn(&app, &plugin.sha256, plugin.manifest.publisher.as_deref()) {
+        return Err(catalog::withdrawn_text(&app, &why));
+    }
     let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) else {
         // Removed meanwhile (`snapshot` takes the lock itself).
         drop(inner);
@@ -4148,7 +4333,7 @@ fn quota(e: &AuditEntry) -> (String, u8, Option<String>) {
     let (kind, chat) = match (e.event.as_str(), e.outcome.as_str()) {
         (
             "install" | "enable" | "disable" | "disable_all" | "remove" | "grant" | "revoke" | "accept_list" | "agent"
-            | "agent_off",
+            | "agent_off" | "withdrawn",
             _,
         ) => (0, None),
         ("read" | "file", "ok") => (1, e.chat_id.as_ref().map(|c| c.0.clone())),

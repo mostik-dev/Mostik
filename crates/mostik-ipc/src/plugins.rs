@@ -44,6 +44,65 @@ pub struct PluginsState {
     /// The chats an agent's search found something in, that its plugin may not read. For the user alone.
     #[serde(default)]
     pub hints: Vec<AccessHint>,
+    /// Mostik's catalog of reviewed plugins, as last read.
+    #[serde(default)]
+    pub catalog: CatalogInfo,
+}
+
+/// Mostik's catalog of reviewed plugins: what it offers and how it was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogInfo {
+    /// It is being fetched now.
+    #[serde(default)]
+    pub checking: bool,
+    /// When the catalog shown was signed (ms since the epoch); none before one was read.
+    #[serde(default)]
+    pub signed_ms: Option<u64>,
+    /// When it was last fetched in this run of Mostik (ms since the epoch).
+    #[serde(default)]
+    pub checked_ms: Option<u64>,
+    /// Why the last fetch failed, or why the catalog cannot be used.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// It is past its time: nothing is installed from it until a newer one comes.
+    #[serde(default)]
+    pub expired: bool,
+    #[serde(default)]
+    pub plugins: Vec<CatalogPlugin>,
+}
+
+/// A plugin of the catalog, in the language of the interface.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPlugin {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    /// Made by Mostik's developers.
+    #[serde(default)]
+    pub official: bool,
+    /// The fingerprint of its publisher's key.
+    pub publisher: String,
+    /// Its newest version this Mostik runs, with what it asks for; none when it runs none.
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
+    #[serde(default)]
+    pub size: u64,
+    /// The version of Mostik its newest version needs, when this one is older.
+    #[serde(default)]
+    pub needs_mostik: Option<String>,
+    /// Where its code is.
+    #[serde(default)]
+    pub repo: String,
+    /// Its picture as the page gets it (a `data:` PNG drawn by the backend), when it came, and
+    /// whether it is only a shape.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub icon_plain: bool,
 }
 
 /// Chats where the words an agent searched for are too, that its plugin may not read: the agent does not
@@ -286,6 +345,18 @@ pub struct PluginInfo {
     /// The picture is only a shape: drawn in the colour of the text.
     #[serde(default)]
     pub icon_plain: bool,
+    /// The module is that of a version in Mostik's catalog.
+    #[serde(default)]
+    pub reviewed: bool,
+    /// And of a plugin of Mostik's developers, as the catalog says.
+    #[serde(default)]
+    pub official: bool,
+    /// A newer version in Mostik's catalog, of the same publisher, that this Mostik runs.
+    #[serde(default)]
+    pub update: Option<String>,
+    /// The permissions that version asks for and this one does not.
+    #[serde(default)]
+    pub update_adds: Vec<Permission>,
 }
 
 /// A tool or a prompt a plugin has for AI agents.

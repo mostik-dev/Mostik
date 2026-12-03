@@ -86,6 +86,11 @@
 .plugin-title { display: flex; flex: 1; flex-wrap: wrap; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 .plugin-name { font-weight: 700; }
 .plugin-version { margin-left: 6px; font-size: 13px; color: var(--text-muted); }
+/* Where a plugin comes from: by Mostik's developers, in the catalog of reviewed plugins, or neither. */
+.plugin-badge { flex: none; margin-left: 8px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 9px; font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; }
+.plugin-badge.official { border-color: var(--accent-blue); background: rgba(29, 155, 209, 0.15); color: var(--accent-blue); font-weight: 700; }
+.plugin-badge.reviewed { border-color: var(--accent-blue); color: var(--accent-blue); }
+.plugin-badge.unreviewed { border-color: var(--accent-orange); color: var(--accent-orange); }
 .pref-check.plugin-toggle { flex: none; margin-top: 0; }
 /* The sign (i) beside a name and its box, as wide as the whole line it is on, under it or over it. */
 .info-sign { flex: none; }

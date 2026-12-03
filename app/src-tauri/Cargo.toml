@@ -61,6 +61,10 @@ serde_json.workspace = true
 base64 = "0.22"
 getrandom = "0.3"
 hmac = "0.12"
+# The catalog of plugins: read with the TLS setup of mostik-yandex (`net::http_tls`), its signature
+# checked as a plugin's is (already in the tree through mostik-plugin-host).
+minisign-verify = "0.3"
+reqwest = "0.13"
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
@@ -70,6 +74,10 @@ tauri-plugin-notification = "2"
 # updater uses the same rustls setup.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["system-proxy"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# Catalogs signed in the tests, with keys made there.
+minisign = "0.10"
 
 # The windows of two answers that plugins ask in; the dialog plugin shows its own by it. On Linux they are
 # GTK's (see window.rs).

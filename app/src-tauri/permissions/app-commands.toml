@@ -73,6 +73,8 @@ permissions = [
   "allow-bug-report",
   "allow-plugins",
   "allow-install-plugin",
+  "allow-install-from-catalog",
+  "allow-plugin-catalog",
   "allow-set-plugin-enabled",
   "allow-set-plugin-setting",
   "allow-remove-plugin",

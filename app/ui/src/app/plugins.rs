@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
 
-use crate::bridge::{self, AuditEntry, ChatRight, Permission, PluginInfo, PluginsState, RequestsLimit};
+use crate::bridge::{self, AuditEntry, CatalogPlugin, ChatRight, Permission, PluginInfo, PluginsState, RequestsLimit};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::{ops, time};
@@ -103,8 +103,8 @@ fn command_line(name: &str, usage: &str, description: &str) -> String {
 }
 
 /// Preferences → Plugins: what plugins are and may do, installing one, a card for each installed
-/// one, turning them all off, how much they may ask of Telemost, and the log. `open` opens a
-/// plugin's own page.
+/// one, turning them all off, Mostik's catalog of plugins, how much they may ask of Telemost, and the
+/// log. `open` opens a plugin's own page.
 #[component]
 pub(super) fn PrefPlugins(open: Callback<String>) -> impl IntoView {
     let c = ctx();
@@ -156,8 +156,186 @@ pub(super) fn PrefPlugins(open: Callback<String>) -> impl IntoView {
         })}
         {move || ids.with(Vec::is_empty).then(|| view! { <p class="pref-hint flush">{tr().no_plugins}</p> })}
         <For each=move || ids.get() key=|id| id.clone() children=move |id| view! { <PluginCard id busy error open/> }/>
+        <PluginCatalog busy error/>
         <PluginRequests busy error/>
         <PluginLog/>
+    }
+}
+
+/// Whether plugins cannot be installed now: a command goes, Mostik runs in safe mode, or the list of
+/// plugins does not read.
+fn installs_blocked(c: Ctx, busy: RwSignal<bool>) -> bool {
+    busy.get() || c.plugins.with(|s| s.safe_mode || s.problem.is_some())
+}
+
+/// Whether nothing can be installed or updated from the catalog now: as [`installs_blocked`], or the
+/// catalog is out of date.
+fn catalog_blocked(c: Ctx, busy: RwSignal<bool>) -> bool {
+    installs_blocked(c, busy) || c.plugins.with(|s| s.catalog.expired)
+}
+
+/// Where a plugin comes from, in a word beside its name: by Mostik's developers, in Mostik's catalog of
+/// reviewed plugins, or neither; what it means behind it.
+fn origin_badge(official: bool, reviewed: bool, catalog_loaded: bool) -> impl IntoView {
+    let (class, text, hint) = match (official, reviewed) {
+        (true, _) => ("plugin-badge official", tr().badge_official, tr().catalog_official),
+        (false, true) => ("plugin-badge reviewed", tr().badge_reviewed, tr().plugin_reviewed),
+        (false, false) if catalog_loaded => ("plugin-badge unreviewed", tr().badge_unreviewed, tr().unreviewed_hint),
+        (false, false) => (
+            "plugin-badge unreviewed",
+            tr().badge_unreviewed,
+            tr().unreviewed_no_catalog,
+        ),
+    };
+    view! { <span class=class title=hint>{text}</span> }
+}
+
+/// The line under a plugin that has an update: the permissions the newer version adds, if any.
+fn adds_line(version: &str, adds: &[Permission]) -> Option<impl IntoView + use<>> {
+    let names: Vec<&str> = adds.iter().map(|&perm| tr().permission(perm)).collect();
+    (!names.is_empty()).then(|| view! { <p class="plugin-line">{tr().update_adds(version, &names.join(", "))}</p> })
+}
+
+/// Installs plugin `id` from Mostik's catalog, or updates it from there.
+fn from_catalog(c: Ctx, busy: RwSignal<bool>, error: RwSignal<Option<String>>, id: String) {
+    act(
+        c,
+        busy,
+        error,
+        async move { bridge::install_from_catalog(&id).await },
+        |_| {},
+    );
+}
+
+/// Mostik's catalog of reviewed plugins: when it was signed and read, "Check", what went wrong, and its
+/// plugins, each to install, or to update when the one installed is older. The page decides nothing of
+/// it: the backend says what can be installed, and checks it again when it is.
+#[component]
+fn PluginCatalog(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl IntoView {
+    let c = ctx();
+    // Read again as the page opens, when the backend finds it old: what comes is news of the plugins.
+    if c.live {
+        spawn_local(async move {
+            if let Ok(state) = bridge::plugin_catalog(false).await {
+                ops::set_plugins(c, state);
+            }
+        });
+    }
+    let catalog = Memo::new(move |_| c.plugins.with(|s| s.catalog.clone()));
+    let ids = Memo::new(move |_| catalog.with(|k| k.plugins.iter().map(|p| p.id.clone()).collect::<Vec<_>>()));
+    let check = move |_| act(c, busy, error, bridge::plugin_catalog(true), |_| {});
+    let status = move || {
+        catalog.with(|k| {
+            if k.checking {
+                return tr().catalog_checking.to_owned();
+            }
+            let when = |ms: Option<u64>| ms.map(|ms| time::relative(ms.saturating_mul(1000)));
+            tr().catalog_state(when(k.signed_ms).as_deref(), when(k.checked_ms).as_deref())
+        })
+    };
+    view! {
+        <h3 class="pref-h">{tr().catalog_title}</h3>
+        <p class="pref-hint flush">{tr().catalog_hint}</p>
+        <p class="pref-hint flush">{status}</p>
+        <div class="pref-actions">
+            <button class="btn small" disabled=move || busy.get() || catalog.with(|k| k.checking) on:click=check>
+                {tr().catalog_check}
+            </button>
+        </div>
+        {move || catalog.with(|k| k.problem.clone()).map(|why| view! { <p class="plugin-banner">{why}</p> })}
+        {move || catalog.with(|k| k.expired).then(|| view! { <p class="plugin-banner">{tr().catalog_expired}</p> })}
+        {move || catalog.with(|k| k.signed_ms.is_some() && k.plugins.is_empty()).then(|| view! {
+            <p class="pref-hint flush">{tr().catalog_empty}</p>
+        })}
+        <For each=move || ids.get() key=|id| id.clone() children=move |id| view! { <CatalogItem id busy error/> }/>
+    }
+}
+
+/// A plugin of the catalog: its name, newest version this Mostik runs, what it is (behind the sign),
+/// and "Install", "Update to …", or why it cannot be had.
+#[component]
+fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl IntoView {
+    let c = ctx();
+    let item = {
+        let id = id.clone();
+        Memo::new(move |_| {
+            c.plugins
+                .with(|s| s.catalog.plugins.iter().find(|p| p.id == id).cloned())
+        })
+    };
+    // Whether a plugin of the ID is installed, the update the backend offers for it and the permissions
+    // that adds.
+    let installed = {
+        let id = id.clone();
+        Memo::new(move |_| {
+            c.plugins.with(|s| {
+                s.plugins
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| (p.update.clone(), p.update_adds.clone()))
+            })
+        })
+    };
+    let adds = move || {
+        installed.with(|i| match i {
+            Some((Some(version), adds)) => adds_line(version, adds),
+            _ => None,
+        })
+    };
+    let facts = Memo::new(move |_| item.get());
+    let action = move || {
+        let p = item.get()?;
+        let id = p.id.clone();
+        let install = move |_| from_catalog(c, busy, error, id.clone());
+        let blocked = move || catalog_blocked(c, busy);
+        let note = |text: String| view! { <span class="plugin-line">{text}</span> }.into_any();
+        Some(match (installed.get().map(|(update, _)| update), p.version, p.needs_mostik) {
+            (Some(Some(version)), _, _) => view! {
+                <button class="btn primary small" disabled=blocked on:click=install>{tr().catalog_update(&version)}</button>
+            }
+            .into_any(),
+            (Some(None), _, _) => note(tr().catalog_installed.to_owned()),
+            (None, Some(_), _) => view! {
+                <button class="btn primary small" disabled=blocked on:click=install>{tr().catalog_install}</button>
+            }
+            .into_any(),
+            (None, None, Some(version)) => note(tr().catalog_needs(&version)),
+            (None, None, None) => note(tr().catalog_unfit.to_owned()),
+        })
+    };
+    view! {
+        <div class="plugin-card">
+            {move || item.get().map(|p| view! {
+                <div class="plugin-head">
+                    <span class="plugin-face">{plugin_icon(p.icon.clone().map(|icon| (icon, p.icon_plain)).as_ref(), 32)}</span>
+                    <div class="plugin-title">
+                        <span class="plugin-name">{p.name.clone()}</span>
+                        <span class="plugin-version">{p.version.clone().unwrap_or_default()}</span>
+                        // Every plugin of the catalog is reviewed: only Mostik's own say more.
+                        {p.official.then(|| origin_badge(true, true, true))}
+                        <InfoSign label=tr().plugin_facts>{move || facts.get().map(catalog_facts)}</InfoSign>
+                    </div>
+                </div>
+                {(!p.summary.is_empty()).then(|| view! { <p class="plugin-desc">{p.summary.clone()}</p> })}
+            })}
+            {adds}
+            <div class="pref-actions">{action}</div>
+        </div>
+    }
+}
+
+/// What a plugin of the catalog will be able to do, its ID, its publisher's key and its code.
+fn catalog_facts(p: CatalogPlugin) -> impl IntoView {
+    let can = p
+        .permissions
+        .iter()
+        .map(|&perm| tr().permission(perm).to_owned())
+        .collect();
+    view! {
+        {fact_lines(tr().plugin_can, can)}
+        <div class="plugin-meta">{p.id.clone()}</div>
+        <div class="plugin-meta">{tr().plugin_signed(&p.publisher)}</div>
+        {(!p.repo.is_empty()).then(|| view! { <div class="plugin-meta">{p.repo.clone()}</div> })}
     }
 }
 
@@ -253,7 +431,14 @@ fn PluginCard(
         })
     };
     let paged = Memo::new(move |_| info.with(|p| p.as_ref().is_some_and(has_page)));
-    let (page_id, off_id) = (id.clone(), id.clone());
+    let update = move || info.with(|p| p.as_ref().and_then(|p| p.update.clone()));
+    let adds = move || {
+        info.with(|p| {
+            let p = p.as_ref()?;
+            adds_line(p.update.as_deref()?, &p.update_adds)
+        })
+    };
+    let (page_id, off_id, update_id) = (id.clone(), id.clone(), id.clone());
     let remove = move |_| {
         let id = id.clone();
         act(c, busy, error, async move { bridge::remove_plugin(&id).await }, |_| {});
@@ -263,7 +448,18 @@ fn PluginCard(
             {move || info.get().map(|p| plugin_about(c, p, info, busy, error))}
             {move || agents().map(|summary| view! { <p class="plugin-line">{summary}</p> })}
             {move || access().map(|summary| view! { <p class="plugin-line">{summary}</p> })}
+            {adds}
             <div class="pref-actions">
+                // A newer version of the same publisher in Mostik's catalog.
+                {move || update().map(|version| {
+                    let id = update_id.clone();
+                    view! {
+                        <button class="btn primary small" disabled=move || catalog_blocked(c, busy)
+                            on:click=move |_| from_catalog(c, busy, error, id.clone())>
+                            {tr().catalog_update(&version)}
+                        </button>
+                    }
+                })}
                 {move || (paged.get() && !c.plugins.with(|s| s.safe_mode)).then(|| {
                     let id = page_id.clone();
                     view! { <button class="btn small" on:click=move |_| open.run(id.clone())>{tr().plugin_open_page}</button> }
@@ -318,12 +514,15 @@ fn plugin_about(
             |_| {},
         );
     };
+    let loaded = move || c.plugins.with(|s| s.catalog.signed_ms.is_some());
+    let (official, reviewed) = (p.official, p.reviewed);
     view! {
         <div class="plugin-head">
             <span class="plugin-face">{plugin_icon(icon_of(&p).as_ref(), 32)}</span>
             <div class="plugin-title">
                 <span class="plugin-name">{p.name.clone()}</span>
                 <span class="plugin-version">{p.version.clone()}</span>
+                {move || origin_badge(official, reviewed, loaded())}
                 <PluginFacts info/>
             </div>
             <label class="pref-check plugin-toggle">
@@ -343,16 +542,19 @@ pub(super) fn PluginFacts(info: Memo<Option<PluginInfo>>) -> impl IntoView {
     view! { <InfoSign label=tr().plugin_facts>{move || info.get().map(plugin_facts)}</InfoSign> }
 }
 
+/// A part of the facts of a plugin: its title and its lines, when there are any.
+fn fact_lines(title: &'static str, lines: Vec<String>) -> impl IntoView {
+    (!lines.is_empty()).then(|| {
+        view! {
+            <div class="plugin-sub">{title}</div>
+            <ul class="plugin-lines">{lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
+        }
+    })
+}
+
 fn plugin_facts(p: PluginInfo) -> impl IntoView {
     let sha: String = p.sha256.chars().take(SHA_SHOWN).collect();
-    let part = |title: &'static str, lines: Vec<String>| {
-        (!lines.is_empty()).then(|| {
-            view! {
-                <div class="plugin-sub">{title}</div>
-                <ul class="plugin-lines">{lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
-            }
-        })
-    };
+    let part = fact_lines;
     let can = p
         .permissions
         .iter()
@@ -378,6 +580,7 @@ fn plugin_facts(p: PluginInfo) -> impl IntoView {
                 <div class="plugin-meta">
                     {p.publisher.as_deref().map_or_else(|| tr().plugin_unsigned.to_owned(), |key| tr().plugin_signed(key))}
                 </div>
+                {p.reviewed.then(|| view! { <div class="plugin-meta">{tr().plugin_reviewed}</div> })}
             }
             .into_any()
         }}

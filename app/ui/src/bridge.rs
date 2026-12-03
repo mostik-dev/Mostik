@@ -5,9 +5,9 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{PluginGive, ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    AccessAsk, AccessHint, ActionDecl, AgentAsk, AuditEntry, ChatGrant, ChatRight, Outgoing, OutgoingAnswer,
-    Permission, PluginEvent, PluginInfo, PluginTool, PluginToolParam, PluginsState, RequestsLimit, SectionGrant,
-    SectionRef, Writes, cleaned, slug_ok,
+    AccessAsk, AccessHint, ActionDecl, AgentAsk, AuditEntry, CatalogPlugin, ChatGrant, ChatRight, Outgoing,
+    OutgoingAnswer, Permission, PluginEvent, PluginInfo, PluginTool, PluginToolParam, PluginsState, RequestsLimit,
+    SectionGrant, SectionRef, Writes, cleaned, slug_ok,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -702,6 +702,18 @@ pub async fn plugins() -> Result<PluginsState, String> {
 /// Installs a plugin the user picks and approves in windows of the system; returns the plugins.
 pub async fn install_plugin() -> Result<PluginsState, String> {
     call::<cmd::InstallPlugin>(()).await
+}
+
+/// Mostik's catalog of reviewed plugins, in the plugins returned: read again in the background when
+/// `refresh`, or when the backend finds it old; what comes is news of the plugins.
+pub async fn plugin_catalog(refresh: bool) -> Result<PluginsState, String> {
+    call::<cmd::PluginCatalog>(cmd::CatalogArgs { refresh }).await
+}
+
+/// Installs plugin `id` from the catalog, or updates it to the newest version there, once the user
+/// approves it in a window of the system; returns the plugins.
+pub async fn install_from_catalog(id: &str) -> Result<PluginsState, String> {
+    call::<cmd::InstallFromCatalog>(cmd::PluginIdArgs { id: id.into() }).await
 }
 
 /// Turns plugin `id` off, or on once the user approves it again; returns the plugins.

@@ -576,6 +576,22 @@ pub struct Tr {
     pub install_plugin: &'static str,
     pub disable_all_plugins: &'static str,
     pub no_plugins: &'static str,
+    pub catalog_title: &'static str,
+    pub catalog_hint: &'static str,
+    pub catalog_check: &'static str,
+    pub catalog_checking: &'static str,
+    pub catalog_empty: &'static str,
+    pub catalog_expired: &'static str,
+    pub catalog_install: &'static str,
+    pub catalog_installed: &'static str,
+    pub catalog_official: &'static str,
+    pub catalog_unfit: &'static str,
+    pub plugin_reviewed: &'static str,
+    pub badge_official: &'static str,
+    pub badge_reviewed: &'static str,
+    pub badge_unreviewed: &'static str,
+    pub unreviewed_hint: &'static str,
+    pub unreviewed_no_catalog: &'static str,
     pub only_in_app_plugins: &'static str,
     pub plugin_on: &'static str,
     pub remove_plugin: &'static str,
@@ -965,7 +981,7 @@ pub static RU: Tr = Tr {
     emoji_offline: "Кастомные emoji работают только в приложении.",
     unknown_custom_emoji: "Удалённый emoji",
     p_auto_update: "Проверять обновления автоматически",
-    p_auto_update_hint: "Мостик проверяет релизы на GitHub при запуске и раз в 4 часа и показывает кнопку «Обновить» в верхней панели. Без вашего клика ничего не устанавливается.",
+    p_auto_update_hint: "Мостик проверяет релизы на GitHub при запуске и раз в 4 часа и показывает кнопку «Обновить» в верхней панели. Когда установлены плагины, он так же проверяет каталог плагинов, и их обновления появляются в «Настройки → Плагины». Без вашего клика ничего не устанавливается.",
     update_unsupported: "Обновлять себя умеют только AppImage, версия из установщика для Windows и приложение для macOS.",
     up_to_date: "У вас последняя версия.",
     check_updates: "Проверить обновления",
@@ -1219,6 +1235,22 @@ pub static RU: Tr = Tr {
     install_plugin: "Установить плагин…",
     disable_all_plugins: "Отключить все плагины",
     no_plugins: "Плагины не установлены.",
+    catalog_title: "Каталог плагинов",
+    catalog_hint: "Плагины, которые проверили разработчики Мостика. Мостик проверяет подпись каталога и хэш каждого модуля, а перед установкой, как и для файла, показывает, что плагин сможет.",
+    catalog_check: "Проверить",
+    catalog_checking: "Проверяю каталог…",
+    catalog_empty: "В каталоге пока нет плагинов.",
+    catalog_expired: "Каталог устарел: нажмите «Проверить», чтобы загрузить новый. Из устаревшего каталога плагины не устанавливаются.",
+    catalog_install: "Установить",
+    catalog_installed: "Установлен",
+    catalog_official: "Плагин разработчиков Мостика из каталога проверенных плагинов",
+    catalog_unfit: "Не подходит этой версии Мостика",
+    plugin_reviewed: "Есть в каталоге проверенных плагинов Мостика",
+    badge_official: "От Мостика",
+    badge_reviewed: "Проверен",
+    badge_unreviewed: "Не проверен",
+    unreviewed_hint: "Этого модуля нет в каталоге проверенных плагинов Мостика: разработчики Мостика его не проверяли.",
+    unreviewed_no_catalog: "Каталог проверенных плагинов Мостика не загружен: сверить с ним плагин нельзя.",
     only_in_app_plugins: "Плагины работают только в приложении",
     plugin_on: "Включён",
     remove_plugin: "Удалить",
@@ -1608,7 +1640,7 @@ pub static EN: Tr = Tr {
     emoji_offline: "Custom emoji work only in the app.",
     unknown_custom_emoji: "Deleted emoji",
     p_auto_update: "Check for updates automatically",
-    p_auto_update_hint: "Mostik checks GitHub releases at startup and every 4 hours and shows an Update button in the top bar. Nothing is installed until you click it.",
+    p_auto_update_hint: "Mostik checks GitHub releases at startup and every 4 hours and shows an Update button in the top bar. With plugins installed, it checks the catalog of plugins too, and their updates show in Preferences → Plugins. Nothing is installed until you click it.",
     update_unsupported: "Only the AppImage, the version installed with the Windows setup and the macOS app can update themselves.",
     up_to_date: "You are on the latest version.",
     check_updates: "Check for updates",
@@ -1862,6 +1894,22 @@ pub static EN: Tr = Tr {
     install_plugin: "Install a plugin…",
     disable_all_plugins: "Turn off all plugins",
     no_plugins: "No plugins installed.",
+    catalog_title: "Catalog of plugins",
+    catalog_hint: "Plugins reviewed by Mostik's developers. Mostik checks the catalog's signature and the hash of each module, and before installing shows, as for a file, what the plugin will be able to do.",
+    catalog_check: "Check",
+    catalog_checking: "Checking the catalog…",
+    catalog_empty: "The catalog has no plugins yet.",
+    catalog_expired: "The catalog is out of date: press Check to load a new one. Nothing is installed from an outdated catalog.",
+    catalog_install: "Install",
+    catalog_installed: "Installed",
+    catalog_official: "A plugin by Mostik's developers, from the catalog of reviewed plugins",
+    catalog_unfit: "Does not run in this version of Mostik",
+    plugin_reviewed: "In Mostik's catalog of reviewed plugins",
+    badge_official: "By Mostik",
+    badge_reviewed: "Reviewed",
+    badge_unreviewed: "Not reviewed",
+    unreviewed_hint: "This module is not in Mostik's catalog of reviewed plugins: Mostik's developers have not reviewed it.",
+    unreviewed_no_catalog: "Mostik's catalog of reviewed plugins is not loaded: the plugin cannot be checked against it.",
     only_in_app_plugins: "Plugins work only in the desktop app",
     plugin_on: "On",
     remove_plugin: "Remove",
@@ -2633,6 +2681,7 @@ impl Tr {
             "send" => ("сообщение от вашего имени", "message in your name"),
             "prefix" => ("начало сообщений", "what messages begin with"),
             "ask_access" => ("запрос доступа", "request for access"),
+            "withdrawn" => ("отозван каталогом", "withdrawn by the catalog"),
             _ => return event.to_owned(),
         };
         match self.lang {
@@ -3091,6 +3140,45 @@ impl Tr {
         }
     }
 
+    /// When the catalog of plugins was signed and last read (as `time::relative` puts it), as far as
+    /// either is known.
+    pub fn catalog_state(&self, signed: Option<&str>, checked: Option<&str>) -> String {
+        match (self.lang, signed, checked) {
+            (Lang::Ru, Some(s), Some(c)) => format!("Каталог подписан {s}, проверен {c}."),
+            (Lang::Ru, Some(s), None) => format!("Каталог подписан {s}."),
+            (Lang::Ru, None, Some(c)) => format!("Каталог не загружен, проверен {c}."),
+            (Lang::En, Some(s), Some(c)) => format!("The catalog was signed {s} and checked {c}."),
+            (Lang::En, Some(s), None) => format!("The catalog was signed {s}."),
+            (Lang::En, None, Some(c)) => format!("The catalog is not loaded; checked {c}."),
+            (Lang::Ru, None, None) => "Каталог ещё не загружен.".into(),
+            (Lang::En, None, None) => "The catalog is not loaded yet.".into(),
+        }
+    }
+
+    /// The button that updates a plugin from the catalog.
+    pub fn catalog_update(&self, version: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Обновить до {version}"),
+            Lang::En => format!("Update to {version}"),
+        }
+    }
+
+    /// The permissions the newer version of an installed plugin asks for beyond those it has.
+    pub fn update_adds(&self, version: &str, permissions: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Версия {version} просит новые права: {permissions}."),
+            Lang::En => format!("Version {version} asks for new permissions: {permissions}."),
+        }
+    }
+
+    /// A plugin of the catalog this Mostik is too old for.
+    pub fn catalog_needs(&self, version: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Нужен Мостик {version} или новее"),
+            Lang::En => format!("Needs Mostik {version} or newer"),
+        }
+    }
+
     /// The list of plugins did not read.
     pub fn plugins_unread(&self, why: &str) -> String {
         match self.lang {
@@ -3283,6 +3371,16 @@ mod tests {
         assert_eq!([1, 4, 8].map(|n| RU.hours(n)), ["1 час", "4 часа", "8 часов"]);
         assert_eq!([1, 4].map(|n| EN.hours(n)), ["1 hour", "4 hours"]);
         assert_eq!(RU.plugin_event("grant"), "доступ к чату");
+        assert_eq!(EN.plugin_event("withdrawn"), "withdrawn by the catalog");
+        assert_eq!(
+            RU.catalog_state(Some("вчера в 10:00"), Some("сегодня в 12:00")),
+            "Каталог подписан вчера в 10:00, проверен сегодня в 12:00."
+        );
+        assert_eq!(EN.catalog_update("1.2.0"), "Update to 1.2.0");
+        assert_eq!(
+            RU.update_adds("1.2.0", "a, b"),
+            "Версия 1.2.0 просит новые права: a, b."
+        );
         // A new event of the backend shows as it came.
         assert_eq!(EN.plugin_event("something_new"), "something_new");
         assert_eq!(EN.plugin_outcome("denied"), "denied");
@@ -3385,6 +3483,22 @@ mod tests {
                 t.prompts_hint,
                 t.requests_title,
                 t.requests_hint,
+                t.catalog_title,
+                t.catalog_hint,
+                t.catalog_check,
+                t.catalog_checking,
+                t.catalog_empty,
+                t.catalog_expired,
+                t.catalog_install,
+                t.catalog_installed,
+                t.catalog_official,
+                t.catalog_unfit,
+                t.plugin_reviewed,
+                t.badge_official,
+                t.badge_reviewed,
+                t.badge_unreviewed,
+                t.unreviewed_hint,
+                t.unreviewed_no_catalog,
             ];
             all.extend(Permission::ALL.map(|p| t.permission(p)));
             assert!(all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}'])), "{all:?}");

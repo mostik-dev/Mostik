@@ -210,6 +210,8 @@ where it was downloaded to) cannot be connected: the page says to move it to App
   only a module signed by the same key replaces it; another one has to wait until you remove the
   installed plugin (with its data). A `.minisig` next to a module that names no key does not
   install: it is not the plugin that was signed.
+- **Catalog.** Plugins of Mostik's catalog are reviewed, and installed only as the catalog pins them; what it
+  withdraws goes off. See [Catalog](#catalog).
 - **Bound to your approval.** A run, a chat grant and what a run brings back (drafts, notices,
   links, storage writes) count only while the plugin keeps the approval they began under: turning
   it off and on, updating or removing it ends them (but for a right forever, see [Chat access](#chat-access)).
@@ -329,19 +331,51 @@ or of those the search and the filters show; dashed when some of them have the r
 
 ## Managing plugins
 
-- **Install:** Preferences → Plugins → *Install plugin…*, pick a `.wasm` file, read the permissions,
-  confirm. A signed plugin's `.wasm.minisig` must lie next to the file.
-- **Update:** install the new file. The window shows the versions (and warns of an older one) and
-  the permissions the update adds. A module signed by the same publisher keeps the plugin's
-  data; for an unsigned plugin a second window asks whether the new module gets the old one's
-  data ("Remove its data" first).
+- **Install from the catalog:** Preferences → Plugins → *Catalog of plugins*, *Install* at the plugin.
+  These are plugins Mostik's developers reviewed (see [Catalog](#catalog)); the window of consent is the
+  same as for a file and says the plugin comes from the catalog.
+- **Install from a file:** Preferences → Plugins → *Install plugin…*, pick a `.wasm` file, read the
+  permissions, confirm. A signed plugin's `.wasm.minisig` must lie next to the file.
+- **Update:** *Update to …* on the plugin's card or in the catalog, when the catalog has a newer
+  version of the same publisher that runs in this Mostik; or install the new file. The window shows the
+  versions (and warns of an older one) and the permissions the update adds; the card names them before you
+  press it. Nothing is updated from a catalog that is out of date. A module signed by the same
+  publisher keeps the plugin's data; for an unsigned plugin a second window asks whether the new module
+  gets the old one's data ("Remove its data" first).
 - **Turn on/off, remove:** on the plugin's card. Turning on asks for your approval again.
 - **Chat access:** *Read* and *Write* at each chat on the plugin's page.
 - **A plugin's switches and tools:** its own page under *Plugins* in Preferences. Installing a new
   build keeps what you turned on and off; the window of an update says when its tools or prompts differ.
 - **Requests to Telemost:** the limit is on Preferences → Plugins.
 
-Mostik does not update plugins. To update one, install the new file.
+Mostik never installs or updates a plugin by itself: it only offers the update, and it goes in once you
+approve it.
+
+### Catalog
+
+The catalog ([mostik-dev/mostik-catalog](https://github.com/mostik-dev/mostik-catalog)) lists the plugins,
+their publishers' keys and their versions, each module pinned by its SHA-256; a version is added there by a
+reviewed pull request. Mostik reads it when you press *Check*, when the plugins' page opens, and every 6 hours
+while plugins are installed and Preferences → Updates checks for updates. Turned off, the catalog is read
+only when you press *Check*.
+
+- Mostik takes the catalog only with a valid signature by the catalog's key built into Mostik, whose
+  trusted comment names the catalog's own `sequence`; never one signed earlier than the one it has, nor one
+  of a newer format (it asks to update Mostik then); and installs nothing from one that is out of date (a
+  catalog is signed again every week and holds for 30 days).
+- Of a plugin it offers the newest version this Mostik runs: of its contract and permissions, and of the
+  version of Mostik the catalog names. The module is downloaded, checked against the catalog's size and
+  hash, then against the publisher's signature, and its ID, version, publisher and permissions must be
+  those of the catalog.
+- A plugin that the catalog has is installed from a file only when that file is signed by the catalog's
+  publisher of it. The window of an install from a file says whether the file is in the catalog.
+- Each plugin's card says where it comes from: *By Mostik* for a plugin of Mostik's developers from the
+  catalog, *Reviewed* for another plugin whose module is in the catalog, *Not reviewed* for one that is not
+  (or while the catalog is not loaded). A plugin's picture in the catalog comes from beside the catalog and
+  is checked against its hash.
+- What the catalog withdraws (a module, or every module of a publisher's key) is turned off with its
+  lasting access, says so on its card, and cannot be turned on or installed. The last catalog Mostik
+  read is kept beside the plugins, so this holds without the network too.
 
 ## Writing a plugin
 

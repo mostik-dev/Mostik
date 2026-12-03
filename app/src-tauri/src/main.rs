@@ -404,6 +404,7 @@ fn main() {
             }
             call::cleanup(app.handle());
             backend::plugins::watch_throttle(app.handle());
+            backend::plugins::catalog::start(app.handle());
             update::start(app.handle());
             Ok(())
         })
@@ -475,6 +476,8 @@ fn main() {
             backend::presence::set_status,
             backend::plugins::plugins,
             backend::plugins::install_plugin,
+            backend::plugins::install_from_catalog,
+            backend::plugins::plugin_catalog,
             backend::plugins::set_plugin_enabled,
             backend::plugins::set_plugin_setting,
             backend::plugins::remove_plugin,

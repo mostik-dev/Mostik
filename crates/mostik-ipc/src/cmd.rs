@@ -530,6 +530,13 @@ pub struct PluginIdArgs {
     pub id: String,
 }
 
+/// Mostik's catalog of reviewed plugins: as read before, or `refresh`ed from the network now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogArgs {
+    pub refresh: bool,
+}
+
 /// Refuses a request of an agent for access ([`crate::plugins::AccessAsk::number`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -845,6 +852,8 @@ commands! {
     // the system, which the page cannot answer for them.
     Plugins = "plugins", () => crate::plugins::PluginsState;
     InstallPlugin = "install_plugin", () => crate::plugins::PluginsState;
+    PluginCatalog = "plugin_catalog", CatalogArgs => crate::plugins::PluginsState;
+    InstallFromCatalog = "install_from_catalog", PluginIdArgs => crate::plugins::PluginsState;
     SetPluginEnabled = "set_plugin_enabled", PluginToggleArgs => crate::plugins::PluginsState;
     SetPluginSetting = "set_plugin_setting", PluginSettingArgs => crate::plugins::PluginsState;
     RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;

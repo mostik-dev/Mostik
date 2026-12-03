@@ -76,8 +76,18 @@ pub(super) fn AgentDialog(number: u64) -> impl IntoView {
         }
     };
     let off = move || busy.get() || !ready.get();
-    let program = move || ask.with(|a| a.as_ref().and_then(|a| a.program.clone()));
-    let started = move || program().map_or_else(|| tr().let_in_unknown.to_owned(), |p| tr().let_in_started(&p));
+    let programs = Memo::new(move |_| ask.with(|a| a.as_ref().map(|a| a.programs.clone()).unwrap_or_default()));
+    let program = move || {
+        programs.with(|p| match p.split_first() {
+            None => view! { <span class="muted">{tr().let_in_unknown}</span> }.into_any(),
+            Some((first, rest)) => {
+                let by = rest
+                    .iter()
+                    .map(|p| view! { <div class="let-in-by">{tr().started_by(p)}</div> });
+                view! { {first.clone()}{by.collect_view()} }.into_any()
+            }
+        })
+    };
     let reading =
         Signal::derive(move || reads.with(|r| r.iter().flatten().map(|t| (t.clone(), false)).collect::<Vec<_>>()));
     let writing = Signal::derive(move || {
@@ -91,12 +101,15 @@ pub(super) fn AgentDialog(number: u64) -> impl IntoView {
     view! {
         <Modal class="outgoing-modal let-in" backdrop_class="ring-backdrop" holds=true alert=tr().let_in_title>
             <header><h2>{tr().let_in_title}</h2></header>
-            <p class="outgoing-from">
-                <b>{move || of(|a| a.client.clone())}</b>
-                " "<small>{tr().let_in_name}</small>" → "
-                {move || of(|a| a.plugin.clone())}
-            </p>
-            <p class="let-in-program">{started}</p>
+            <dl class="let-in-who">
+                <dt>{tr().let_in_agent}</dt>
+                <dd><b>{move || of(|a| a.client.clone())}</b></dd>
+                <dt>{tr().let_in_plugin}</dt>
+                <dd>{move || of(|a| a.plugin.clone())}</dd>
+                <dt>{tr().let_in_program}</dt>
+                <dd class="let-in-program">{program}</dd>
+            </dl>
+            <p class="let-in-unchecked muted">{tr().let_in_unchecked}</p>
             {move || ask.with(|a| a.as_ref().is_some_and(|a| a.namesake)).then(|| view! {
                 <p class="access-warn">{tr().let_in_namesake}</p>
             })}

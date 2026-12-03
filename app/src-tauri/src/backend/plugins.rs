@@ -898,7 +898,7 @@ fn save_records(
     // before the password store is asked, and again after its answer, which may take long.
     let held = || dir(app).is_ok_and(|d| plugins_still_held(&d));
     if !held() {
-        return Err("another Mostik may run with this data directory: the plugins do not change here".into());
+        return Err("another Mostik may be using this data directory: the plugins do not change here".into());
     }
     if let Some(current) = inner.current.as_ref().filter(|_| !inner.current_committed) {
         crate::store::set_plugins_mark(&inner.place, false, Some(current))?;
@@ -914,7 +914,7 @@ fn save_records(
     let base = dir(app).map_err(given_up)?;
     if !held() {
         return Err(given_up(
-            "another Mostik may run with this data directory: the plugins do not change here".into(),
+            "another Mostik may be using this data directory: the plugins do not change here".into(),
         ));
     }
     write_atomic(&base.join(REGISTRY), &json).map_err(given_up)?;
@@ -1299,7 +1299,7 @@ async fn read_plugins(app: &AppHandle) -> bool {
                 let e = &mut inner.plugins[i];
                 e.record.enabled = false;
                 e.plugin = None;
-                e.problem = Some("another plugin has a name that reads as its".into());
+                e.problem = Some("another plugin has a name that looks like its name".into());
             }
         }
         inner.problem = problem;
@@ -2450,8 +2450,8 @@ async fn ensure_key(app: &AppHandle) -> Result<(), String> {
     let Some((key, marks)) = had.await.map_err(|e| e.to_string())? else {
         return Err(t(
             app,
-            "Системное хранилище паролей не отвечает, без него плагины не ставятся: повторите позже".into(),
-            "The system's password store does not answer, and plugins are not installed without it: try again later"
+            "Системное хранилище паролей не отвечает, а без него плагины не устанавливаются. Повторите позже.".into(),
+            "The system password store is not responding, and plugins cannot be installed without it. Try again later."
                 .into(),
         ));
     };
@@ -2521,8 +2521,8 @@ fn remove_temporary(dir: &Path, keep_own: bool) -> bool {
 fn off_unsaved(app: &AppHandle, e: &str) -> String {
     t(
         app,
-        format!("Плагины выключены до закрытия Мостика: выключение не записалось ({e})"),
-        format!("The plugins are off until Mostik is closed: turning them off was not written ({e})"),
+        format!("Плагины выключены до закрытия Мостика: выключение не сохранилось ({e})"),
+        format!("Plugins are off until Mostik is closed: the change was not saved ({e})"),
     )
 }
 
@@ -2530,8 +2530,8 @@ fn off_unsaved(app: &AppHandle, e: &str) -> String {
 fn switch_unsaved(app: &AppHandle, e: &str) -> String {
     t(
         app,
-        format!("Выключено до закрытия Мостика: выключение не записалось ({e})"),
-        format!("It is off until Mostik is closed: turning it off was not written ({e})"),
+        format!("Выключено до закрытия Мостика: выключение не сохранилось ({e})"),
+        format!("Off until Mostik is closed: the change was not saved ({e})"),
     )
 }
 
@@ -2561,7 +2561,15 @@ fn t(app: &AppHandle, ru: String, en: String) -> String {
     if english(app) { en } else { ru }
 }
 
-fn permission_text(app: &AppHandle, p: Permission) -> String {
+/// A text in `lang`.
+fn tl(lang: Lang, ru: String, en: String) -> String {
+    match lang {
+        Lang::En => en,
+        _ => ru,
+    }
+}
+
+fn permission_text(lang: Lang, p: Permission) -> String {
     let (ru, en) = match p {
         Permission::Commands => (
             "выполнять свои слэш-команды и видеть их аргументы и название чата",
@@ -2569,14 +2577,14 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
         ),
         Permission::MessageActions => (
             "добавлять пункты в меню сообщения и получать выбранное сообщение",
-            "add items to a message's menu and get the message picked",
+            "add items to the message menu and get the selected message",
         ),
         Permission::Drafts => (
             "предлагать текст над полем ввода (вставляете его вы)",
             "offer text above the message field (you insert it)",
         ),
         Permission::Notices => ("показывать короткие уведомления", "show short notices"),
-        Permission::Storage => ("хранить свои данные", "keep data of its own"),
+        Permission::Storage => ("хранить свои данные", "store its own data"),
         Permission::ReadChats => (
             "читать чаты, которые вы разрешите, и видеть, кто в них есть",
             "read the chats you allow and see who is in them",
@@ -2587,42 +2595,64 @@ fn permission_text(app: &AppHandle, p: Permission) -> String {
         ),
         Permission::Tools => (
             "отвечать ИИ-агентам, которым вы разрешите доступ (MCP): его ответы уходят агенту",
-            "answer AI agents you let in (MCP): what it answers goes to the agent",
+            "answer AI agents you allow (MCP), and its answers go to the agent",
         ),
         Permission::SendMessages => (
             "писать от вашего имени туда, где вы разрешите, по вызову ИИ-агента",
-            "write in your name where you allow it, when an AI agent calls for it",
+            "send messages in your name where you allow, when an AI agent calls it",
         ),
         Permission::AskAccess => (
             "просить у вас доступ к чатам по вызову ИИ-агента (выбираете их вы)",
-            "ask you for access to chats when an AI agent calls for it (you pick them)",
+            "ask you for chat access when an AI agent calls it (you pick the chats)",
         ),
         Permission::ReadFiles => (
             "читать текстовые файлы из сообщений чатов, которые вы разрешите",
-            "read text files of messages in the chats you allow",
+            "read text files attached to messages in the chats you allow",
         ),
     };
-    t(app, ru.into(), en.into())
+    tl(lang, ru.into(), en.into())
+}
+
+/// A permission in a word or two, for a list of them on a line.
+fn permission_name(lang: Lang, p: Permission) -> String {
+    let (ru, en) = match p {
+        Permission::Commands => ("слэш-команды", "slash commands"),
+        Permission::MessageActions => ("меню сообщения", "message menu"),
+        Permission::Drafts => ("черновики", "drafts"),
+        Permission::Notices => ("уведомления", "notices"),
+        Permission::Storage => ("свои данные", "own data"),
+        Permission::ReadChats => ("чтение чатов", "reading chats"),
+        Permission::OpenLinks => ("ссылки", "links"),
+        Permission::Tools => ("ответы ИИ-агентам", "answers to AI agents"),
+        Permission::SendMessages => ("сообщения от вашего имени", "messages in your name"),
+        Permission::AskAccess => ("запросы доступа к чатам", "chat access requests"),
+        Permission::ReadFiles => ("чтение файлов", "reading files"),
+    };
+    tl(lang, ru.into(), en.into())
 }
 
 /// The consent text for installing or turning on `m`, a module with hash `sha256`, signed by the
-/// key with fingerprint `signed` if it is, replacing `old` if it does. What Mostik vouches for comes
-/// first: what the plugin will be able to do and the warnings about it, the sandbox, the publisher
-/// and what an update changes; then the plugin's own words (its commands and menu items, a few of
+/// key with fingerprint `signed` if it is, replacing `old` if it does (see [`update_text`]). What
+/// Mostik vouches for comes first: what the plugin will be able to do and the warnings about it, the
+/// sandbox and the publisher; then the plugin's own words (its commands and menu items, a few of
 /// each, its name, version and description), each on one line and the description cut short, so
 /// they cannot push the rest out of sight.
 fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Option<&Record>) -> String {
+    if let Some(old) = old {
+        let tools = plugin_tools_sha(plugin);
+        return update_text(lang(app), (&plugin.manifest, &plugin.sha256, tools), signed, old);
+    }
     let (m, sha256) = (&plugin.manifest, &plugin.sha256);
     let mut lines = vec![t(app, "Плагин сможет:".into(), "The plugin will be able to:".into())];
     for p in &m.permissions {
-        lines.push(format!("• {}", permission_text(app, *p)));
+        lines.push(format!("• {}", permission_text(lang(app), *p)));
     }
-    lines.extend(consent_warnings(app, m));
+    lines.extend(consent_warnings(lang(app), m));
     lines.push(String::new());
     lines.push(t(
         app,
-        "Он работает в песочнице: без доступа к файлам, сети, вашей сессии и чатам, которые вы не разрешили.".into(),
-        "It runs in a sandbox: no access to files, the network, your session or chats you did not allow.".into(),
+        "Он работает в песочнице, без доступа к файлам, сети, вашему сеансу и чатам, которые вы не разрешили.".into(),
+        "It runs in a sandbox, with no access to files, the network, your session or chats you did not allow.".into(),
     ));
     if !m.has(Permission::SendMessages) {
         lines.push(t(
@@ -2635,18 +2665,14 @@ fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Opt
         Some(key) => t(
             app,
             format!("Подписан ключом издателя с отпечатком {key}."),
-            format!("Signed by the publisher's key with the fingerprint {key}."),
+            format!("Signed with the publisher's key, fingerprint {key}."),
         ),
         None => t(
             app,
-            "Не подписан: кто его выпустил, Мостик проверить не может.".into(),
-            "Not signed: Mostik cannot tell who made it.".into(),
+            "Не подписан: Мостик не может проверить, кто его выпустил.".into(),
+            "Not signed: Mostik cannot verify who made it.".into(),
         ),
     });
-    if let Some(old) = old {
-        lines.push(String::new());
-        lines.extend(replacement_text(app, old, plugin));
-    }
     lines.push(String::new());
     let few = |all: Vec<String>, more: fn(usize) -> (String, String)| {
         let n = all.len();
@@ -2667,7 +2693,7 @@ fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Opt
         lines.extend(few(all, |n| (format!("  и ещё {n}"), format!("  and {n} more"))));
     }
     if !m.message_actions.is_empty() {
-        lines.push(t(app, "В меню сообщения:".into(), "In a message's menu:".into()));
+        lines.push(t(app, "В меню сообщения:".into(), "In the message menu:".into()));
         let all = m.message_actions.iter().map(|a| format!("  «{}»", a.title)).collect();
         lines.extend(few(all, |n| (format!("  и ещё {n}"), format!("  and {n} more"))));
     }
@@ -2678,7 +2704,7 @@ fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Opt
             t(
                 app,
                 format!("  сценарий {} («{}»)", p.name, p.title),
-                format!("  the prompt {} («{}»)", p.name, p.title),
+                format!("  prompt {} (“{}”)", p.name, p.title),
             )
         });
         lines.extend(few(tools.chain(prompts).collect(), |n| {
@@ -2707,46 +2733,44 @@ const CONSENT_LIST: usize = 5;
 
 /// What the user should know about a set of permissions together: what a plugin reads may leave
 /// through a draft the user sends or a link they open, and stays in its storage after the grant.
-fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
+fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
     let mut lines = vec![];
     if m.has(Permission::ReadChats) && m.has(Permission::Tools) && m.has(Permission::ReadFiles) {
-        lines.push(t(
-            app,
-            "⚠ Тексты чатов, которые вы ему разрешите, и файлов в них уйдут ИИ-агентам с доступом к нему и тем, кто \
-             держит их модели."
+        lines.push(tl(
+            lang,
+            "⚠ Тексты разрешённых ему чатов и файлов в них получат ИИ-агенты с доступом к нему и владельцы их моделей."
                 .into(),
-            "⚠ The texts of chats you allow it, and of the files in them, go to the AI agents with access to it and to \
-             those who run their models."
+            "⚠ The texts of the chats you allow it, and of the files in them, go to the AI agents with access to it \
+             and to their model providers."
                 .into(),
         ));
     } else if m.has(Permission::ReadChats) && m.has(Permission::Tools) {
-        lines.push(t(
-            app,
-            "⚠ Тексты чатов, которые вы ему разрешите, уйдут ИИ-агентам с доступом к нему и тем, кто держит их модели."
-                .into(),
-            "⚠ The texts of chats you allow it go to the AI agents with access to it and to those who run their models."
+        lines.push(tl(
+            lang,
+            "⚠ Тексты разрешённых ему чатов получат ИИ-агенты с доступом к нему и владельцы их моделей.".into(),
+            "⚠ The texts of the chats you allow it go to the AI agents with access to it and to their model providers."
                 .into(),
         ));
     }
     if m.has(Permission::Tools) {
-        lines.push(t(
-            app,
-            "⚠ Описания его инструментов и сценарии станут указаниями вашему агенту: их можно прочитать в \
+        lines.push(tl(
+            lang,
+            "⚠ Описания его инструментов и сценарии станут указаниями вашему агенту. Их можно прочитать в \
              настройках плагина."
                 .into(),
-            "⚠ The descriptions of its tools and its prompts become instructions to your agent: read them in the \
+            "⚠ Its tool descriptions and prompts become instructions to your agent. You can read them in the \
              plugin's settings."
                 .into(),
         ));
     }
     if m.has(Permission::SendMessages) {
-        lines.push(t(
-            app,
-            "⚠ Сообщения от вашего имени пишет агент. Каждое вы подтверждаете; где разрешите без вопроса, он может \
-             отправить что угодно, и прочитанное в других чатах тоже."
+        lines.push(tl(
+            lang,
+            "⚠ Сообщения от вашего имени пишет агент. Каждое вы подтверждаете, но где разрешите без вопроса, он может \
+             отправить что угодно, в том числе прочитанное в других чатах."
                 .into(),
-            "⚠ Messages in your name are written by an agent. You agree to each; where you let it write without \
-             asking, it may send anything, what it read in other chats too."
+            "⚠ An agent writes the messages sent in your name. You confirm each one, but where you allow sending \
+             without asking, it may send anything, including what it read in other chats."
                 .into(),
         ));
         // The plugin chooses the words of what they answer with: these may send, whatever they are called.
@@ -2757,56 +2781,57 @@ fn consent_warnings(app: &AppHandle, m: &Manifest) -> Vec<String> {
             .map(|t| t.name.as_str())
             .collect();
         let names = names.join(", ");
-        lines.push(t(
-            app,
+        lines.push(tl(
+            lang,
             format!("Могут отправлять его инструменты: {names}."),
-            format!("Its tools that may send: {names}."),
+            format!("Tools that may send: {names}."),
         ));
     }
     if m.has(Permission::Tools) && m.has(Permission::Storage) {
-        lines.push(t(
-            app,
+        lines.push(tl(
+            lang,
             "⚠ Всё, что он хранит, он может отдать агенту.".into(),
-            "⚠ Anything it keeps it can give to an agent.".into(),
+            "⚠ It can give an agent anything it stores.".into(),
         ));
     }
     if m.has(Permission::ReadChats) && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks)) {
-        lines.push(t(
-            app,
-            "⚠ Прочитанное в чатах плагин может вставить в предложенный текст или ссылку: проверяйте, что \
+        lines.push(tl(
+            lang,
+            "⚠ Прочитанное в чатах плагин может вставить в предложенный текст или ссылку. Проверяйте, что \
              отправляете и открываете."
                 .into(),
-            "⚠ What it reads in chats it can put into a text it offers or a link: check what you send and open.".into(),
+            "⚠ It can put what it reads in chats into a text it suggests or a link. Check what you send and open."
+                .into(),
         ));
     }
     if m.has(Permission::ReadChats) && m.has(Permission::Storage) {
-        lines.push(t(
-            app,
+        lines.push(tl(
+            lang,
             "⚠ Прочитанное может остаться в его данных и после того, как разрешение на чтение кончится.".into(),
-            "⚠ What it reads may stay in its data after the permission to read ends.".into(),
+            "⚠ What it reads may stay in its data after read access ends.".into(),
         ));
     }
     // What the user gives it themselves (a command's text, a message picked in the menu) goes the
     // same ways, and so does what their agent passes to its tools.
     let given = m.has(Permission::Commands) || m.has(Permission::MessageActions);
     if m.has(Permission::Tools) && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks)) {
-        lines.push(t(
-            app,
+        lines.push(tl(
+            lang,
             "⚠ То, что агент передаст его инструментам, плагин может вставить в предложенный текст или ссылку.".into(),
-            "⚠ What the agent passes to its tools it can put into a text it offers or a link.".into(),
+            "⚠ It can put what the agent passes to its tools into a text it suggests or a link.".into(),
         ));
     }
     if !m.has(Permission::ReadChats)
         && given
         && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks) || m.has(Permission::Storage))
     {
-        lines.push(t(
-            app,
+        lines.push(tl(
+            lang,
             "⚠ То, что вы ему даёте (текст команды, выбранное сообщение), плагин может сохранить и вставить в \
              предложенный текст или ссылку, в том числе для другого чата."
                 .into(),
-            "⚠ What you give it (a command's text, a message you pick) it can keep and put into a text it offers \
-             or a link, also for another chat."
+            "⚠ It can store what you give it (command text, a selected message) and put it into a text it suggests \
+             or a link, including for another chat."
                 .into(),
         ));
     }
@@ -2865,8 +2890,8 @@ fn clash(app: &AppHandle, inner: &Inner, plugin: &Plugin) -> Option<String> {
             true => t(app, format!("«{name}»"), format!("“{name}”")),
             false => t(
                 app,
-                format!("«{name}» (он выключен: удалите его, чтобы поставить этот)"),
-                format!("“{name}” (it is off: remove it to have this one)"),
+                format!("«{name}» (он выключен: удалите его, чтобы установить этот)"),
+                format!("“{name}” (it is off: remove it to install this one)"),
             ),
         }
     };
@@ -2882,15 +2907,15 @@ fn clash(app: &AppHandle, inner: &Inner, plugin: &Plugin) -> Option<String> {
         let whose = whose(r);
         return Some(t(
             app,
-            format!("Инструмент или подсказка {tool} для ИИ-агентов уже есть у плагина {whose}"),
-            format!("The plugin {whose} already has the tool or prompt {tool} for AI agents"),
+            format!("Инструмент или сценарий {tool} для ИИ-агентов уже есть у плагина {whose}"),
+            format!("The plugin {whose} already has the AI agent tool or prompt {tool}"),
         ));
     }
     name_clash(inner, plugin, lang).map(|other| {
         t(
             app,
             format!("Уже установлен плагин с таким же именем: «{other}»"),
-            format!("A plugin of the same name is installed: “{other}”"),
+            format!("A plugin with the same name is already installed: “{other}”"),
         )
     })
 }
@@ -2912,7 +2937,7 @@ fn load_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
         mostik_plugin_host::Error::Version(_) => t(
             app,
             "Плагин собран для старой версии Мостика: его нужно пересобрать".into(),
-            "The plugin is built for an older version of Mostik and needs a rebuild".into(),
+            "The plugin was built for an older version of Mostik and needs a rebuild".into(),
         ),
         // The words of an error may come from the module (an import's name): on one line, short.
         e => mostik_plugin_api::cleaned(&e.to_string(), false, 300),
@@ -2942,7 +2967,7 @@ fn refuse_in_safe_mode(app: &AppHandle) -> Result<(), String> {
         return Err(t(
             app,
             "Мостик запущен в безопасном режиме: плагины выключены".into(),
-            "Mostik runs in safe mode: plugins are off".into(),
+            "Mostik is in safe mode: plugins are off".into(),
         ));
     }
     Ok(())
@@ -2988,8 +3013,8 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     if READING.load(Ordering::Relaxed) >= 2 {
         return Err(t(
             &app,
-            "Прежние файлы ещё читаются: попробуйте позже".into(),
-            "Files picked before are still being read: try again later".into(),
+            "Выбранные раньше файлы ещё читаются: попробуйте позже".into(),
+            "Previously selected files are still being read: try again later".into(),
         ));
     }
     READING.fetch_add(1, Ordering::Relaxed);
@@ -3003,21 +3028,21 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
         }),
     )
     .await
-    .map_err(|_| t(&app, "Файл не читается".into(), "The file does not read".into()))?
+    .map_err(|_| t(&app, "Файл не читается".into(), "The file cannot be read".into()))?
     .map_err(|e| e.to_string())?;
     let (wasm, signature) = read;
     let signature = signature.map_err(|e| {
         t(
             &app,
             format!("Подпись рядом с файлом не читается: {e}"),
-            format!("The signature next to the file does not read: {e}"),
+            format!("The signature next to the file cannot be read: {e}"),
         )
     })?;
     let wasm = wasm.map_err(|e| {
         t(
             &app,
-            format!("Файл не годится для плагина: {e}"),
-            format!("The file does not do for a plugin: {e}"),
+            format!("Файл не подходит как плагин: {e}"),
+            format!("The file is not a valid plugin: {e}"),
         )
     })?;
     install_module(&app, wasm, signature, Source::File(path)).await
@@ -3071,8 +3096,8 @@ enum Source {
 fn origin_text(app: &AppHandle, source: &Source, sha256: &str) -> String {
     let (ru, en) = match source {
         Source::Catalog(pick) if pick.official => (
-            "Из каталога проверенных плагинов Мостика, от разработчиков Мостика.",
-            "From Mostik's catalog of reviewed plugins, by Mostik's developers.",
+            "Из каталога Мостика, от разработчиков Мостика.",
+            "From Mostik's catalog, by Mostik's developers.",
         ),
         Source::Catalog(_) => (
             "Из каталога проверенных плагинов Мостика.",
@@ -3088,8 +3113,8 @@ fn origin_text(app: &AppHandle, source: &Source, sha256: &str) -> String {
                 "Not reviewed: this file is not in Mostik's catalog of reviewed plugins.",
             ),
             None => (
-                "Не проверен: каталог плагинов Мостика не загружен, сверить с ним файл нельзя.",
-                "Not reviewed: Mostik's catalog of plugins is not loaded, so the file cannot be looked up in it.",
+                "Не проверен: каталог Мостика не загружен, сверить с ним файл нельзя.",
+                "Not reviewed: Mostik's catalog is not loaded, so the file cannot be checked against it.",
             ),
         },
     };
@@ -3122,8 +3147,8 @@ async fn install_module(
     {
         return Err(t(
             app,
-            "Модуль из каталога не совпадает с записью каталога: плагин не установлен".into(),
-            "The module from the catalog does not match the catalog's entry: the plugin is not installed".into(),
+            "Модуль не совпадает с записью каталога, плагин не установлен".into(),
+            "The module does not match its catalog entry, so the plugin was not installed".into(),
         ));
     }
     let file = match &source {
@@ -3136,13 +3161,13 @@ async fn install_module(
             return Err(t(
                 app,
                 format!(
-                    "Рядом с файлом лежит подпись {}.minisig, но модуль не называет ключ издателя: это не тот плагин, \
-                     что подписан",
+                    "Рядом с файлом лежит подпись {}.minisig, но модуль не называет ключ издателя: подписан другой \
+                     плагин",
                     file
                 ),
                 format!(
-                    "A signature {}.minisig lies next to the file, but the module names no publisher's key: it is \
-                     not the plugin that was signed",
+                    "There is a signature {}.minisig next to the file, but the module names no publisher key: the \
+                     signed plugin is a different one",
                     file
                 ),
             ));
@@ -3154,7 +3179,7 @@ async fn install_module(
                     app,
                     format!("Плагин подписан, но рядом с файлом нет подписи {}.minisig", file),
                     format!(
-                        "The plugin is signed, but there is no signature {}.minisig next to the file",
+                        "The plugin is signed, but there is no {}.minisig signature next to the file",
                         file
                     ),
                 ));
@@ -3162,8 +3187,8 @@ async fn install_module(
             let id = mostik_plugin_host::verify_publisher(&wasm, key, signature).map_err(|e| {
                 t(
                     app,
-                    format!("Подпись плагина не подтверждается: {e}"),
-                    format!("The plugin's signature does not verify: {e}"),
+                    format!("Подпись плагина недействительна: {e}"),
+                    format!("The plugin signature is not valid: {e}"),
                 )
             })?;
             Some(id)
@@ -3180,13 +3205,13 @@ async fn install_module(
         return Err(t(
             app,
             format!(
-                "ID {} в каталоге Мостика у плагина «{name}» другого издателя: этот файл не он. «{name}» \
-                 ставится из каталога.",
+                "В каталоге Мостика ID {} принадлежит плагину «{name}» другого издателя, и этот файл не он. \
+                 «{name}» устанавливается из каталога.",
                 m.id
             ),
             format!(
-                "In Mostik's catalog the ID {} is of the plugin “{name}” by another publisher: this file is not \
-                 it. “{name}” is installed from the catalog.",
+                "In Mostik's catalog, ID {} belongs to the plugin “{name}” by another publisher, and this file is \
+                 not it. Install “{name}” from the catalog.",
                 m.id
             ),
         ));
@@ -3220,12 +3245,12 @@ async fn install_module(
             app,
             format!(
                 "Плагин {} уже установлен от другого издателя: этот файл подписан не его ключом. Чтобы \
-                 поставить этот файл, сначала удалите установленный плагин (его данные удалятся).",
+                 установить этот файл, сначала удалите установленный плагин вместе с его данными.",
                 m.id
             ),
             format!(
-                "Plugin {} is installed from another publisher: this file is not signed by its key. To \
-                 install this file, remove the installed plugin first (its data will be removed).",
+                "Plugin {} is already installed from another publisher, and this file is not signed with its key. \
+                 To install this file, first remove the installed plugin along with its data.",
                 m.id
             ),
         ));
@@ -3239,8 +3264,8 @@ async fn install_module(
                 app,
                 "⚠ Запись установленного плагина с этим ID изменена не Мостиком: его данные и настройки будут удалены."
                     .into(),
-                "⚠ The record of the installed plugin of this ID was changed by something other than Mostik: its data \
-                 and settings will be removed."
+                "⚠ The record of the installed plugin with this ID was changed outside Mostik: its data and settings \
+                 will be removed."
                     .into(),
             )
         );
@@ -3264,7 +3289,7 @@ async fn install_module(
         return Ok(snapshot(app));
     }
     // Data go over when the same publisher signed both, as an app's do on update (the window says so,
-    // see `replacement_text`). Of an unsigned plugin that has data, a second window asks, the answer
+    // see `update_text`). Of an unsigned plugin that has data, a second window asks, the answer
     // that gives nothing first.
     let keep_data = match trusted {
         None => false,
@@ -3275,13 +3300,13 @@ async fn install_module(
             let message = t(
                 app,
                 format!(
-                    "«{}» не подписан: Мостик не может проверить, что новый файл от того же автора. Если \
+                    "«{}» не подписан, поэтому Мостик не может проверить, что новый файл от того же автора. Если \
                      оставить данные, новый модуль получит всё, что накопил прежний.",
                     m.name
                 ),
                 format!(
-                    "“{}” is not signed: Mostik cannot tell the new file comes from the same author. If its \
-                     data stay, the new module gets everything the old one kept.",
+                    "“{}” is not signed, so Mostik cannot verify that the new file is from the same author. If you \
+                     keep the data, the new module gets everything the old one stored.",
                     m.name
                 ),
             );
@@ -3310,7 +3335,7 @@ async fn install_module(
         return Err(t(
             app,
             "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
-            "The plugins changed while the window was open: try again".into(),
+            "Plugins changed while the window was open: try again".into(),
         ));
     }
     // Nor did the catalog withdraw it meanwhile.
@@ -3336,7 +3361,7 @@ async fn install_module(
         return Err(t(
             app,
             "Прежние данные плагина не удалились, обновление не установлено".into(),
-            "The plugin's former data could not be removed, so the update is not installed".into(),
+            "The plugin's old data could not be removed, so the update was not installed".into(),
         ));
     }
     // Nothing stays of one that is not installed: a directory left is not one of a plugin there was.
@@ -3353,7 +3378,7 @@ async fn install_module(
                 return Err(t(
                     app,
                     format!("Данные плагина не удалились, обновление не установлено: {e}"),
-                    format!("The plugin's data could not be removed, so the update is not installed: {e}"),
+                    format!("The plugin's data could not be removed, so the update was not installed: {e}"),
                 ));
             }
             Err(_) => {}
@@ -3487,50 +3512,100 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// What an update changes, for its window: the version (an older one or one that does not compare
-/// with a warning) and the permissions it adds.
-fn replacement_text(app: &AppHandle, old: &Record, plugin: &Plugin) -> Vec<String> {
-    let m = &plugin.manifest;
-    let old_name = old.name_in(lang(app));
-    let mut lines = vec![t(
-        app,
+/// The consent text for replacing `old` with `plugin`, as a request for more permissions: what changes
+/// (the version, the permissions added and the warnings they bring), then in a line each the permissions
+/// that stay and those no longer asked for, what goes over (access, data), and who made the file.
+fn update_text(
+    lang: Lang,
+    (m, sha256, tools): (&Manifest, &str, Option<String>),
+    signed: Option<&str>,
+    old: &Record,
+) -> String {
+    let mut groups: Vec<Vec<String>> = vec![];
+    let mut head = vec![tl(
+        lang,
+        format!("«{}»: версия {} вместо {}.", old.name_in(lang), m.version, old.version),
         format!(
-            "Заменяет установленный «{}» {} версией {}.",
-            old_name, old.version, m.version
-        ),
-        format!(
-            "Replaces the installed “{}” {} with version {}.",
-            old_name, old.version, m.version
+            "“{}”: version {} replaces {}.",
+            old.name_in(lang),
+            m.version,
+            old.version
         ),
     )];
     match compare_versions(&m.version, &old.version) {
-        Some(std::cmp::Ordering::Less) => lines.push(t(
-            app,
+        Some(std::cmp::Ordering::Less) => head.push(tl(
+            lang,
             "⚠ Это более старая версия, чем установлена.".into(),
-            "⚠ This is an older version than the installed one.".into(),
+            "⚠ This version is older than the installed one.".into(),
         )),
-        None if m.version != old.version => lines.push(t(
-            app,
-            "⚠ Версии не сравнить: может быть, это более старая.".into(),
-            "⚠ The versions do not compare: this may be an older one.".into(),
+        None if m.version != old.version => head.push(tl(
+            lang,
+            "⚠ Версии нельзя сравнить: возможно, эта старее.".into(),
+            "⚠ The versions cannot be compared: this one may be older.".into(),
         )),
         _ => {}
     }
-    let new: Vec<String> = m
+    if !old.enabled {
+        head.push(tl(
+            lang,
+            "⚠ Плагин сейчас выключен, обновление его включит.".into(),
+            "⚠ The plugin is off now, and the update turns it on.".into(),
+        ));
+    }
+    groups.push(head);
+    // The warnings of the permissions it had were agreed to already: only those that come with the new ones.
+    let had = consent_warnings(
+        lang,
+        &Manifest {
+            permissions: old.permissions.clone(),
+            ..m.clone()
+        },
+    );
+    let warnings: Vec<String> = consent_warnings(lang, m)
+        .into_iter()
+        .filter(|w| !had.contains(w))
+        .collect();
+    let added: Vec<String> = m
         .permissions
         .iter()
         .filter(|p| !old.permissions.contains(p))
-        .map(|p| format!("• {}", permission_text(app, *p)))
+        .map(|p| format!("• {}", permission_text(lang, *p)))
         .collect();
-    if !new.is_empty() {
-        lines.push(t(app, "Новые права:".into(), "New permissions:".into()));
-        lines.extend(new);
+    if !added.is_empty() {
+        let mut new = vec![tl(lang, "Новые права:".into(), "New permissions:".into())];
+        new.extend(added);
+        new.extend(warnings);
+        groups.push(new);
+    } else if !warnings.is_empty() {
+        groups.push(warnings);
     }
-    if !old.enabled {
-        lines.push(t(
-            app,
-            "⚠ Плагин сейчас выключен, обновление его включит.".into(),
-            "⚠ The plugin is off now, the update turns it on.".into(),
+    let names = |of: &mut dyn Iterator<Item = &Permission>| {
+        of.map(|p| permission_name(lang, *p)).collect::<Vec<_>>().join(", ")
+    };
+    let same = names(&mut m.permissions.iter().filter(|p| old.permissions.contains(p)));
+    let gone = names(&mut old.permissions.iter().filter(|p| !m.permissions.contains(p)));
+    let mut rights = vec![];
+    if !same.is_empty() {
+        rights.push(tl(
+            lang,
+            format!("Без изменений: {same}."),
+            format!("Unchanged: {same}."),
+        ));
+    }
+    if !gone.is_empty() {
+        rights.push(tl(
+            lang,
+            format!("Больше не нужны: {gone}."),
+            format!("No longer needed: {gone}."),
+        ));
+    }
+    groups.push(rights);
+    let mut over = vec![];
+    if tools.is_some() && old.tools_sha != tools {
+        over.push(tl(
+            lang,
+            "⚠ Инструменты или сценарии для ИИ-агентов изменились.".into(),
+            "⚠ The AI agent tools or prompts have changed.".into(),
         ));
     }
     let (had, _) = old.lasting();
@@ -3542,10 +3617,10 @@ fn replacement_text(app: &AppHandle, old: &Record, plugin: &Plugin) -> Vec<Strin
     }
     .lasting();
     if kept > 0 {
-        lines.push(t(
-            app,
+        over.push(tl(
+            lang,
             format!(
-                "⚠ Сохранит доступ к чатам и разделам, который вы дали навсегда: {kept}{}.",
+                "⚠ Сохранится бессрочный доступ к чатам и разделам: {kept}{}.",
                 if writes {
                     ", в том числе право писать"
                 } else {
@@ -3553,43 +3628,59 @@ fn replacement_text(app: &AppHandle, old: &Record, plugin: &Plugin) -> Vec<Strin
                 }
             ),
             format!(
-                "⚠ It keeps the access to chats and sections you gave forever: {kept}{}.",
-                if writes { ", the right to write included" } else { "" }
+                "⚠ It keeps the permanent access to chats and sections: {kept}{}.",
+                if writes { ", including the right to write" } else { "" }
             ),
         ));
     } else if had > 0 {
-        lines.push(t(
-            app,
-            "Доступ к чатам, который вы дали навсегда, кончится: дайте его новой версии заново.".into(),
-            "The access to chats you gave forever ends: give it to the new version anew.".into(),
+        over.push(tl(
+            lang,
+            "Бессрочный доступ к чатам закончится: дайте его новой версии заново.".into(),
+            "The permanent access to chats ends: give it to the new version again.".into(),
         ));
     }
-    let sha = plugin_tools_sha(plugin);
-    if sha.is_some() && old.tools_sha != sha {
-        lines.push(t(
-            app,
-            "⚠ Инструменты или сценарии для ИИ-агентов не те, что были.".into(),
-            "⚠ The tools or prompts for AI agents are not those there were.".into(),
-        ));
-    }
-    lines.push(if old.publisher.is_some() {
-        t(
-            app,
-            "Данные плагина сохранятся: новый файл подписан тем же издателем.".into(),
-            "The plugin's data stay: the new file is signed by the same publisher.".into(),
+    over.push(if old.publisher.is_some() {
+        tl(
+            lang,
+            "Данные плагина сохранятся: файл подписан тем же издателем.".into(),
+            "The plugin's data are kept: the file is signed by the same publisher.".into(),
         )
     } else {
-        t(
-            app,
+        tl(
+            lang,
             "⚠ Установленный плагин не подписан, поэтому Мостик не может проверить, что новый файл от того же \
              автора. Если оставить данные, новый модуль получит всё, что накопил прежний."
                 .into(),
-            "⚠ The installed plugin is not signed, so Mostik cannot tell the new file comes from the same \
-             author. If its data stay, the new module gets everything the old one kept."
+            "⚠ The installed plugin is not signed, so Mostik cannot verify that the new file is from the same \
+             author. If you keep the data, the new module gets everything the old one stored."
                 .into(),
         )
     });
-    lines
+    groups.push(over);
+    let mut file = vec![];
+    if old.publisher.is_none() {
+        file.push(match signed {
+            Some(key) => tl(
+                lang,
+                format!("Подписан ключом издателя с отпечатком {key}."),
+                format!("Signed with the publisher's key, fingerprint {key}."),
+            ),
+            None => tl(
+                lang,
+                "Не подписан: Мостик не может проверить, кто его выпустил.".into(),
+                "Not signed: Mostik cannot verify who made it.".into(),
+            ),
+        });
+    }
+    file.push(format!("ID: {}", m.id));
+    file.push(format!("SHA-256: {}…", &sha256[..32.min(sha256.len())]));
+    groups.push(file);
+    groups
+        .into_iter()
+        .filter(|g| !g.is_empty())
+        .map(|g| g.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// How version `a` compares with `b` when both read as versions: an optional `v`, dotted numbers
@@ -3654,8 +3745,8 @@ fn one_at_a_time<'a>(app: &AppHandle, state: &'a AppState) -> Result<tokio::sync
     state.plugins.lifecycle.try_lock().map_err(|_| {
         t(
             app,
-            "Сначала закончите с другим окном плагинов".into(),
-            "Finish with the other window of the plugins first".into(),
+            "Сначала закройте другое окно плагинов".into(),
+            "Close the other plugin window first".into(),
         )
     })
 }
@@ -3675,15 +3766,15 @@ impl Inner {
         if self.changed_outside {
             return Err(t(
                 app,
-                "Список плагинов изменён не Мостиком: сначала примите его в «Настройки → Плагины»".into(),
-                "The list of plugins was changed outside Mostik: first accept it in Preferences → Plugins".into(),
+                "Список плагинов изменён не Мостиком: сначала примите его в «Настройки» > «Плагины»".into(),
+                "The list of plugins was changed outside Mostik: first accept it in Preferences > Plugins".into(),
             ));
         }
         match &self.problem {
             Some(problem) => Err(t(
                 app,
-                format!("Список плагинов не читается, менять его нельзя: {problem}"),
-                format!("The list of plugins does not read, so it cannot change: {problem}"),
+                format!("Список плагинов не прочитан, менять его нельзя: {problem}"),
+                format!("The plugin list cannot be read, so it cannot be changed: {problem}"),
             )),
             None => Ok(()),
         }
@@ -3769,7 +3860,11 @@ pub async fn set_plugin_enabled(
                 (Some(plugin), None) => plugin,
                 (_, problem) => {
                     return Err(problem.unwrap_or_else(|| {
-                        t(&app, "Плагин не загружается".into(), "The plugin does not load".into())
+                        t(
+                            &app,
+                            "Плагин не загружается".into(),
+                            "The plugin cannot be loaded".into(),
+                        )
                     }));
                 }
             }
@@ -3796,10 +3891,8 @@ pub async fn set_plugin_enabled(
         if let Err(e) = signed {
             return Err(t(
                 &app,
-                format!("Подпись издателя не подтверждается ({e}): установите плагин заново из файла с подписью"),
-                format!(
-                    "The publisher's signature does not verify ({e}): install the plugin again from its signed file"
-                ),
+                format!("Подпись издателя недействительна ({e}): установите плагин заново из подписанного файла"),
+                format!("The publisher signature is not valid ({e}): reinstall the plugin from its signed file"),
             ));
         }
     }
@@ -3823,7 +3916,7 @@ pub async fn set_plugin_enabled(
             t(
                 &app,
                 format!(
-                    "⚠ Снова получит доступ к чатам и разделам, который вы дали навсегда: {granted}{}.",
+                    "⚠ Вернётся бессрочный доступ к чатам и разделам: {granted}{}.",
                     if writes {
                         ", в том числе право писать"
                     } else {
@@ -3831,8 +3924,8 @@ pub async fn set_plugin_enabled(
                     }
                 ),
                 format!(
-                    "⚠ It has again the access to chats and sections you gave forever: {granted}{}.",
-                    if writes { ", the right to write included" } else { "" }
+                    "⚠ Its permanent access to chats and sections returns: {granted}{}.",
+                    if writes { ", including the right to write" } else { "" }
                 ),
             )
         );
@@ -3842,11 +3935,11 @@ pub async fn set_plugin_enabled(
             "{}\n\n{text}",
             t(
                 &app,
-                "⚠ Запись этого плагина изменена не Мостиком, и Мостик не может подтвердить, что это тот модуль, \
-                 который вы ставили. Если включить, его данные и настройки будут удалены."
+                "⚠ Запись этого плагина изменена не Мостиком, поэтому нельзя подтвердить, что это тот модуль, \
+                 который вы устанавливали. Если включить, его данные и настройки будут удалены."
                     .into(),
-                "⚠ The record of this plugin was changed by something other than Mostik, which cannot tell this \
-                 is the module you installed. If you turn it on, its data and settings are removed."
+                "⚠ The record of this plugin was changed outside Mostik, so Mostik cannot confirm this is the \
+                 module you installed. If you turn it on, its data and settings will be removed."
                     .into(),
             )
         );
@@ -3874,7 +3967,7 @@ pub async fn set_plugin_enabled(
         return Err(t(
             &app,
             "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
-            "The plugins changed while the window was open: try again".into(),
+            "Plugins changed while the window was open: try again".into(),
         ));
     }
     let mut record = e.record.clone();
@@ -3894,7 +3987,7 @@ pub async fn set_plugin_enabled(
             return Err(t(
                 &app,
                 "Данные плагина не удалились, плагин не включён".into(),
-                "The plugin's data could not be removed, so it is not turned on".into(),
+                "The plugin's data could not be removed, so it was not turned on".into(),
             ));
         }
     }
@@ -4070,7 +4163,7 @@ pub async fn set_requests_limit(
     ensure_loaded(&app).await;
     let dir = dir(&app)?;
     if !plugins_still_held(&dir) {
-        return Err("another Mostik may run with this data directory".into());
+        return Err("another Mostik may be using this data directory".into());
     }
     let state = app.state::<AppState>();
     if !within_rate(
@@ -4172,7 +4265,7 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
         Some(left) => Err(t(
             &app,
             format!("Плагин удалён, но его файлы остались: {left}"),
-            format!("The plugin is removed, but its files stay: {left}"),
+            format!("The plugin was removed, but its files remain: {left}"),
         )),
     }
 }
@@ -4203,18 +4296,17 @@ pub async fn accept_plugins_list(app: AppHandle) -> Result<Out<cmd::AcceptPlugin
     let title = t(
         &app,
         "Принять список плагинов?".into(),
-        "Accept the list of plugins?".into(),
+        "Accept the plugin list?".into(),
     );
     let message = t(
         &app,
-        "Список установленных плагинов изменён не Мостиком: удалён, очищен или заменён старой копией или \
-         чужой записью. Если принять его как есть, плагины из него останутся выключенными, пока вы не включите \
-         каждый заново (его данные при этом удалятся), а пропавшие из него не вернутся: их придётся установить \
-         снова."
+        "Список плагинов изменён не Мостиком: удалён, очищен или заменён старой копией или чужой записью. \
+         Если принять его как есть, плагины из него останутся выключенными, пока вы не включите каждый заново \
+         (его данные при этом удалятся). Пропавшие из списка плагины придётся установить снова."
             .into(),
-        "The list of installed plugins was changed outside Mostik: removed, emptied, or replaced by an older copy \
-         or by records of another. If you accept it as it is, its plugins stay off until you turn each on again \
-         (which removes its data), and plugins missing from it do not come back: install them again."
+        "The plugin list was changed outside Mostik: removed, emptied, or replaced by an older copy or someone \
+         else's records. If you accept it as is, its plugins stay off until you turn each on again (which removes \
+         its data). Plugins missing from it must be installed again."
             .into(),
     );
     let ok = t(&app, "Принять".into(), "Accept".into());
@@ -4295,7 +4387,7 @@ pub async fn plugin_audit(app: AppHandle) -> Result<Out<cmd::PluginAudit>, Strin
     let text = match read_bounded(&path, MAX_AUDIT_BYTES) {
         Ok(text) => text,
         Err(_) if missing(&path) => vec![],
-        Err(e) => return Err(format!("the log does not read: {e}")),
+        Err(e) => return Err(format!("the log cannot be read: {e}")),
     };
     Ok(shown_log(&String::from_utf8_lossy(&text)))
 }
@@ -4456,7 +4548,7 @@ pub async fn run_plugin_command(
         return Err(t(
             &app,
             format!("Команда /{name} выключена в настройках плагина"),
-            format!("/{name} is turned off in the plugin's settings"),
+            format!("/{name} is off in the plugin's settings"),
         ));
     }
     let chat = ChatView {
@@ -4487,8 +4579,8 @@ async fn same_account(app: &AppHandle, state: &AppState, me: Option<String>) -> 
     }
     Err(t(
         app,
-        "Аккаунт сменился, пока команда ждала: она не выполнена".into(),
-        "The account changed while the command waited: it did not run".into(),
+        "Аккаунт сменился, пока команда ждала, она не выполнена".into(),
+        "The account changed while the command was waiting, so it did not run".into(),
     ))
 }
 
@@ -4666,11 +4758,11 @@ async fn run(
         return Err(t(
             app,
             "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
-            "Plugins do not run until Mostik knows your account: reconnect or sign in again".into(),
+            "Plugins cannot run until Mostik knows your account: reconnect or sign in again".into(),
         ));
     }
     if !dir(app).is_ok_and(|d| plugins_still_held(&d)) {
-        return Err("another Mostik may run with this data directory: plugins do not run here".into());
+        return Err("another Mostik may be using this data directory: plugins do not run here".into());
     }
     let key = {
         let mut inner = lock(&state.plugins.inner);
@@ -4680,7 +4772,7 @@ async fn run(
             return Err(t(
                 app,
                 "Плагин вызывается слишком часто".into(),
-                "The plugin runs too often".into(),
+                "The plugin is called too often".into(),
             ));
         }
         let e = inner
@@ -4772,7 +4864,7 @@ async fn run(
                 return Err(t(
                     app,
                     format!("плагин «{}»: его данные не сохранились: {e}", manifest.name),
-                    format!("plugin “{}”: its data were not saved: {e}", manifest.name),
+                    format!("plugin “{}”: its data was not saved: {e}", manifest.name),
                 ));
             }
         }
@@ -4791,7 +4883,7 @@ async fn run(
             return Err(t(
                 app,
                 "Плагин выключили, удалили или изменили, пока он работал".into(),
-                "The plugin was turned off, removed or changed while it ran".into(),
+                "The plugin was turned off, removed or changed while running".into(),
             ));
         }
         match effect {
@@ -4884,7 +4976,7 @@ fn ready(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option
         && !(inner.call_goes_on(id, install, agent)
             && state.plugins.agents.allowed(agent.number, id, install, generation))
     {
-        return Err("the tool was turned off, or the agent is not let in any more".into());
+        return Err("the tool was turned off, or the agent no longer has access".into());
     }
     let plugin = e
         .plugin
@@ -4901,7 +4993,7 @@ fn stopped(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Opti
     let state = app.state::<AppState>();
     let why = stopped_by(&state, &lock(&state.plugins.inner), id, install, generation, agent);
     // Nor when another Mostik may have the plugins now (the lock file was replaced).
-    why.or_else(|| (!still_held(app)).then_some("another Mostik may run with this data directory"))
+    why.or_else(|| (!still_held(app)).then_some("another Mostik may be using this data directory"))
 }
 
 /// [`stopped`], with the plugins at hand: without a look at the disk.
@@ -4923,7 +5015,7 @@ fn stopped_by(
         return Some("the agent gave up on the call, or the tool was turned off");
     }
     if agent.is_some_and(|a| !state.plugins.agents.allowed(a.number, id, install, generation)) {
-        return Some("the agent is not let in any more");
+        return Some("the agent no longer has access");
     }
     None
 }
@@ -4985,7 +5077,7 @@ async fn execute(
         return Err(t(
             app,
             "Плагин ещё выполняет прошлый вызов".into(),
-            "The plugin is still running the call before".into(),
+            "The plugin is still running the previous call".into(),
         ));
     }
     let (Some(slot), Some(turn)) = (slot, turn) else {
@@ -5088,14 +5180,14 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
         site += &t(
             app,
             format!("\n(международное имя, читается как «{unicode}»)"),
-            format!("\n(an international name, reads as “{unicode}”)"),
+            format!("\n(international name, reads as “{unicode}”)"),
         );
     }
     if link.insecure {
         site += &t(
             app,
             "\n⚠ Без шифрования: страница и то, что вы ей отправите, идут открыто".into(),
-            "\n⚠ Not encrypted: the page and what you send it go in the clear".into(),
+            "\n⚠ Not encrypted: the page and anything you send to it travel in plain text".into(),
         );
     }
     let title = t(app, "Открыть ссылку?".into(), "Open the link?".into());
@@ -5106,7 +5198,7 @@ async fn open_link(app: &AppHandle, id: &str, install: u64, generation: u64, nam
             link.url
         ),
         format!(
-            "The plugin “{name}” asks to open a site in the browser\n\n{site}\n\nThe whole address:\n{}",
+            "The plugin “{name}” asks to open a site in the browser\n\n{site}\n\nFull address:\n{}",
             link.url
         ),
     );
@@ -6123,6 +6215,53 @@ mod tests {
         other.tools.clear();
         other.prompts.clear();
         assert_eq!(tools_sha(&[&other]), None);
+    }
+
+    #[test]
+    fn an_update_says_what_changes() {
+        let m: Manifest = serde_json::from_str(
+            r#"{"id":"org.example.x","name":"X","version":"1.1","description":"",
+                "permissions":["commands","storage","read_chats","tools","read_files"],
+                "tools":[{"name":"find","title":"Find","description":"Finds"}]}"#,
+        )
+        .unwrap();
+        let old: Record = serde_json::from_str(
+            r#"{"id":"org.example.x","sha256":"00","permissions":["commands","read_chats","tools","drafts"],
+                "enabled":false,"installedMs":1,"name":"X","version":"1.0","publisher":"key"}"#,
+        )
+        .unwrap();
+        let text = |lang| {
+            update_text(
+                lang,
+                (&m, "ab".repeat(32).as_str(), Some("t".into())),
+                Some("key"),
+                &old,
+            )
+        };
+        let en = text(Lang::En);
+        let groups: Vec<&str> = en.split("\n\n").collect();
+        assert!(
+            groups[0].starts_with("“X”: version 1.1 replaces 1.0.\n⚠ The plugin is off now"),
+            "{en}"
+        );
+        // What is new, with the warnings only it brings.
+        assert!(
+            groups[1].starts_with("New permissions:\n• store its own data\n• read text files"),
+            "{en}"
+        );
+        assert!(groups[1].contains("of the files in them"), "{en}");
+        assert!(!groups[1].contains("become instructions"), "{en}");
+        assert_eq!(
+            groups[2],
+            "Unchanged: slash commands, reading chats, answers to AI agents.\nNo longer needed: drafts."
+        );
+        assert!(
+            groups[3].starts_with("⚠ The AI agent tools or prompts have changed.")
+                && groups[3].contains("same publisher")
+        );
+        assert_eq!(groups[4], format!("ID: org.example.x\nSHA-256: {}…", "ab".repeat(16)));
+        assert!(text(Lang::Ru).starts_with("«X»: версия 1.1 вместо 1.0."));
+        assert!(!en.contains(['→', '←', '—']));
     }
 
     #[test]

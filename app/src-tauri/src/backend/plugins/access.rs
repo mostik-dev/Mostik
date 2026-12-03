@@ -202,7 +202,7 @@ fn section_title(app: &AppHandle, folder: &ChatFolder) -> String {
     let (_, name) = mostik_core::split_chat_icon(&folder.name);
     let title = mostik_plugin_api::cleaned(name, false, 64).trim().to_owned();
     if title.is_empty() {
-        t(app, "(раздел без названия)".into(), "(a section without a name)".into())
+        t(app, "(раздел без названия)".into(), "(untitled section)".into())
     } else {
         title
     }
@@ -653,7 +653,7 @@ fn rights_text(app: &AppHandle, rights: &[ChatRight]) -> String {
         true => t(
             app,
             "Читать и писать от вашего имени".into(),
-            "Read, and write in your name".into(),
+            "Read and write in your name".into(),
         ),
         false => t(app, "Писать от вашего имени".into(), "Write in your name".into()),
     };
@@ -662,7 +662,7 @@ fn rights_text(app: &AppHandle, rights: &[ChatRight]) -> String {
         _ => t(
             app,
             format!("{head}, каждое сообщение вы подтверждаете"),
-            format!("{head}, you agree to each message"),
+            format!("{head}, you confirm each message"),
         ),
     }
 }
@@ -670,8 +670,8 @@ fn rights_text(app: &AppHandle, rights: &[ChatRight]) -> String {
 fn changed_meanwhile(app: &AppHandle) -> String {
     t(
         app,
-        "Плагины или список чатов изменились, пока было открыто окно: попробуйте ещё раз".into(),
-        "The plugins or the list of chats changed while the window was open: try again".into(),
+        "Плагины или список чатов изменились, пока окно было открыто: попробуйте ещё раз".into(),
+        "Plugins or the chat list changed while the window was open: try again".into(),
     )
 }
 
@@ -679,7 +679,7 @@ fn no_chats_left(app: &AppHandle) -> String {
     t(
         app,
         "Этих чатов больше нет в списке: доступ не выдан".into(),
-        "These chats are no longer in the list: no access was given".into(),
+        "These chats are no longer in the list, so no access was given".into(),
     )
 }
 
@@ -688,7 +688,7 @@ fn too_many(app: &AppHandle) -> String {
     t(
         app,
         format!("У плагина не больше {most} чатов сразу: сначала отзовите лишние"),
-        format!("A plugin has {most} chats at most: revoke some first"),
+        format!("A plugin can have at most {most} chats: revoke some first"),
     )
 }
 
@@ -701,7 +701,11 @@ fn warnings(app: &AppHandle, agents: Option<&[String]>, storage: bool, rights: &
         let who = if now.is_empty() {
             String::new()
         } else {
-            let names = now.iter().map(|n| format!("«{n}»")).collect::<Vec<_>>().join(", ");
+            let names = now
+                .iter()
+                .map(|n| t(app, format!("«{n}»"), format!("“{n}”")))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(" ({names})")
         };
         lines.push(t(
@@ -710,19 +714,19 @@ fn warnings(app: &AppHandle, agents: Option<&[String]>, storage: bool, rights: &
                 "⚠ Тексты уйдут ИИ-агентам с доступом к плагину, нынешним{who} и будущим, и тем, кто держит их модели."
             ),
             format!(
-                "⚠ The texts go to the AI agents with access to the plugin, now{who} or later, and to those who run \
-                 their models."
+                "⚠ The texts go to AI agents with access to the plugin, current{who} and future, and to their model \
+                 providers."
             ),
         ));
     }
     if rights.contains(&ChatRight::Send) {
         lines.push(t(
             app,
-            "⚠ Без вопроса агент может отправить что угодно, в том числе прочитанное в других чатах или по указанию \
-             из чужого сообщения."
+            "⚠ Без вопроса агент может отправить что угодно, в том числе прочитанное в других чатах или написанное по \
+             указанию из чужого сообщения."
                 .into(),
-            "⚠ Without asking an agent may send anything, what it read in other chats included, or because somebody's \
-             message told it to."
+            "⚠ Without asking, an agent can send anything, including what it read in other chats or what someone \
+             else's message told it to."
                 .into(),
         ));
     }
@@ -730,7 +734,7 @@ fn warnings(app: &AppHandle, agents: Option<&[String]>, storage: bool, rights: &
         lines.push(t(
             app,
             "⚠ Прочитанное может остаться в данных плагина после того, как доступ кончится.".into(),
-            "⚠ What it reads may stay in the plugin's data after the access ends.".into(),
+            "⚠ What it reads may stay in the plugin's data after access ends.".into(),
         ));
     }
     // Apart from what is given.
@@ -829,7 +833,7 @@ impl Giving {
                 .filter_map(|c| Some((c.clone(), known.title(c)?)))
                 .collect();
             let chats = match titled.is_empty() {
-                true => t(app, "пока пустой".into(), "empty now".into()),
+                true => t(app, "пока пустой".into(), "empty for now".into()),
                 false => chats_listed(app, &titled),
             };
             places.push(t(
@@ -901,7 +905,7 @@ fn given_lines(app: &AppHandle, giving: &[Giving], known: &Known) -> Vec<String>
         lines.push(t(
             app,
             "О новых чатах раздела Мостик спросит отдельно.".into(),
-            "Mostik asks about new chats of a section by themselves.".into(),
+            "Mostik asks about new chats in a section separately.".into(),
         ));
     }
     lines
@@ -936,7 +940,7 @@ pub async fn grant_plugin_chats(
             return Err(t(
                 &app,
                 "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
-                "Plugins do not run until Mostik knows your account: reconnect or sign in again".into(),
+                "Plugins do not run until Mostik identifies your account: reconnect or sign in again".into(),
             ));
         }
         let e = inner
@@ -961,7 +965,7 @@ pub async fn grant_plugin_chats(
         t(
             &app,
             "Этот запрос больше не ждёт ответа: агент отключился, передумал или прошло 10 минут".into(),
-            "This request waits for no answer any more: the agent disconnected, gave up, or 10 minutes went by".into(),
+            "This request is no longer waiting: the agent disconnected, gave up, or 10 minutes passed".into(),
         )
     };
     let by = match ask {
@@ -1011,8 +1015,8 @@ pub async fn grant_plugin_chats(
     if named > MAX_WINDOW {
         return Err(t(
             &app,
-            format!("В одном окне помещается не больше {MAX_WINDOW} чатов, считая чаты разделов: сейчас {named}"),
-            format!("One window names {MAX_WINDOW} chats at most, those of sections included: there are {named}"),
+            format!("В окно помещается не больше {MAX_WINDOW} чатов, включая чаты разделов, а сейчас их {named}"),
+            format!("One window fits at most {MAX_WINDOW} chats, including those in sections, and there are {named}"),
         ));
     }
     let agents = answers.then(|| state.plugins.agents.let_in(&id, install, generation));
@@ -1026,7 +1030,7 @@ pub async fn grant_plugin_chats(
         Some(None) => t(
             &app,
             ", навсегда, пока вы не отзовёте доступ и не выйдете из чата или аккаунта".into(),
-            ", forever, until you revoke the access, leave the chat or sign out".into(),
+            ", forever, until you revoke access, leave the chat or sign out".into(),
         ),
         // Each has its own.
         None => String::new(),
@@ -1034,8 +1038,8 @@ pub async fn grant_plugin_chats(
     if let Some(client) = by {
         parts.push(t(
             &app,
-            format!("Просит агент «{client}» (имя не проверено)."),
-            format!("The agent “{client}” asks for it (the name is not checked)."),
+            format!("Просит агент «{client}». Его имя не проверено."),
+            format!("The agent “{client}” asks for it. Its name is not verified."),
         ));
     }
     parts.push(format!("{}{term}:", t(&app, format!("«{name}»"), format!("“{name}”"))));
@@ -1298,7 +1302,7 @@ async fn answer(
         let mut parts = vec![t(
             app,
             format!("«{name}», новые чаты раздела «{title}»:"),
-            format!("“{name}”, new chats of the section “{title}”:"),
+            format!("“{name}”, new chats in the section “{title}”:"),
         )];
         // Each right has its own term, and its own chats that wait.
         let mut lines: Vec<(Vec<ChatRight>, String, BTreeSet<&String>)> = vec![];
@@ -1440,8 +1444,8 @@ pub async fn revoke_plugin_chats(
     let unsaved = |e: String| {
         t(
             &app,
-            format!("Доступ закрыт до закрытия Мостика: отзыв не записался ({e})"),
-            format!("The access is ended until Mostik is closed: that was not written ({e})"),
+            format!("Доступ закрыт до выхода из Мостика: отзыв не сохранился ({e})"),
+            format!("Access is revoked until Mostik quits: the revocation was not saved ({e})"),
         )
     };
     app.state::<AppState>().plugins.asks.revoked(&id);

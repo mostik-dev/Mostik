@@ -90,22 +90,22 @@ pub mod abi {
 /// How much a plugin may declare, send and keep.
 pub mod limits {
     /// The longest JSON message between Mostik and a plugin, either way.
-    pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+    pub const MAX_MESSAGE_BYTES: usize = 512 * 1024;
     /// The largest plugin module.
-    pub const MAX_MODULE_BYTES: usize = 8 * 1024 * 1024;
+    pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
     /// The longest plugin ID, name and version.
     pub const MAX_ID: usize = 64;
     pub const MAX_NAME: usize = 64;
     pub const MAX_VERSION: usize = 32;
     /// The longest plugin, command or action description, in characters.
-    pub const MAX_DESCRIPTION: usize = 500;
+    pub const MAX_DESCRIPTION: usize = 1000;
     /// How many commands and message actions a plugin may declare.
-    pub const MAX_COMMANDS: usize = 16;
-    pub const MAX_ACTIONS: usize = 8;
+    pub const MAX_COMMANDS: usize = 24;
+    pub const MAX_ACTIONS: usize = 12;
     /// The longest command name and action ID.
     pub const MAX_COMMAND: usize = 32;
     /// How many switches a plugin may have in its section of Preferences.
-    pub const MAX_SETTINGS: usize = 8;
+    pub const MAX_SETTINGS: usize = 16;
     /// How many effects one reply may have.
     pub const MAX_EFFECTS: usize = 4;
     /// The longest draft and notice, in characters.
@@ -115,9 +115,9 @@ pub mod limits {
     pub const MAX_URL: usize = 2048;
     /// Storage: the longest key and value, how many keys, and all values together.
     pub const MAX_STORAGE_KEY: usize = 128;
-    pub const MAX_STORAGE_VALUE: usize = 16 * 1024;
-    pub const MAX_STORAGE_KEYS: usize = 256;
-    pub const MAX_STORAGE_BYTES: usize = 256 * 1024;
+    pub const MAX_STORAGE_VALUE: usize = 64 * 1024;
+    pub const MAX_STORAGE_KEYS: usize = 1024;
+    pub const MAX_STORAGE_BYTES: usize = 1024 * 1024;
     /// The most messages one [`HostCall::ReadHistory`](crate::HostCall::ReadHistory) returns.
     pub const MAX_HISTORY: u16 = 50;
     /// The most chats one [`HostCall::Search`](crate::HostCall::Search) covers, messages it
@@ -126,19 +126,19 @@ pub mod limits {
     pub const MAX_FOUND: u16 = 20;
     pub const MAX_QUERY: usize = 200;
     /// How many tools, prompts and parameters of each a plugin may declare.
-    pub const MAX_TOOLS: usize = 16;
-    pub const MAX_PROMPTS: usize = 4;
-    pub const MAX_PARAMS: usize = 10;
+    pub const MAX_TOOLS: usize = 25;
+    pub const MAX_PROMPTS: usize = 8;
+    pub const MAX_PARAMS: usize = 16;
     /// The most values a parameter may choose from.
-    pub const MAX_CHOICES: usize = 16;
+    pub const MAX_CHOICES: usize = 32;
     /// The longest description of a tool or prompt, and text of a prompt, in characters.
-    pub const MAX_TOOL_DESCRIPTION: usize = 1500;
-    pub const MAX_PROMPT: usize = 6000;
+    pub const MAX_TOOL_DESCRIPTION: usize = 2500;
+    pub const MAX_PROMPT: usize = 10_000;
     /// The longest text of a prompt with its parameters filled in, in bytes.
-    pub const MAX_FILLED: usize = 64 * 1024;
+    pub const MAX_FILLED: usize = 128 * 1024;
     /// The longest argument of a call, and the most items of a list, in characters.
-    pub const MAX_ARGUMENT: usize = 500;
-    pub const MAX_ARGUMENT_ITEMS: usize = 12;
+    pub const MAX_ARGUMENT: usize = 1000;
+    pub const MAX_ARGUMENT_ITEMS: usize = 24;
     /// The longest argument of kind [`ParamKind::LongText`](crate::ParamKind::LongText), and message
     /// a tool writes, in characters.
     pub const MAX_OUTGOING: usize = 3500;

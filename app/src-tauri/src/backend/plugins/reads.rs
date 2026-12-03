@@ -403,7 +403,7 @@ impl Budget {
     /// Why no request may be made any more, when none may.
     pub(super) fn spent(&self) -> Option<&'static str> {
         if !(self.goes_on)(None) {
-            return Some("the call was given up, or what it may read has ended");
+            return Some("the call was cancelled, or its read access ended");
         }
         if self.requests == 0 {
             return Some("too many reads in one run");
@@ -1617,7 +1617,7 @@ mod tests {
     #[test]
     fn a_reply_fits() {
         let long = MessageView {
-            text: "x".repeat(60 * 1024),
+            text: "x".repeat(120 * 1024),
             ..MessageView::default()
         };
         let mut many = vec![long; 6];

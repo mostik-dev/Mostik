@@ -631,7 +631,10 @@ pub struct Tr {
     pub prefix_empty: &'static str,
     pub tool_asks: &'static str,
     pub let_in_title: &'static str,
-    pub let_in_name: &'static str,
+    pub let_in_agent: &'static str,
+    pub let_in_plugin: &'static str,
+    pub let_in_program: &'static str,
+    pub let_in_unchecked: &'static str,
     pub let_in_namesake: &'static str,
     pub let_in_unknown: &'static str,
     pub let_in_model: &'static str,
@@ -982,7 +985,7 @@ pub static RU: Tr = Tr {
     emoji_offline: "Кастомные emoji работают только в приложении.",
     unknown_custom_emoji: "Удалённый emoji",
     p_auto_update: "Проверять обновления автоматически",
-    p_auto_update_hint: "Мостик проверяет релизы на GitHub при запуске и раз в 4 часа и показывает кнопку «Обновить» в верхней панели. Когда установлены плагины, он так же проверяет каталог плагинов, и их обновления появляются в «Настройки → Плагины». Без вашего клика ничего не устанавливается.",
+    p_auto_update_hint: "Мостик проверяет релизы на GitHub при запуске и раз в 4 часа и показывает кнопку «Обновить» в верхней панели. Если установлены плагины, он проверяет и каталог плагинов, а их обновления появляются в «Настройки» > «Плагины». Без вашего клика ничего не устанавливается.",
     update_unsupported: "Обновлять себя умеют только AppImage, версия из установщика для Windows и приложение для macOS.",
     up_to_date: "У вас последняя версия.",
     check_updates: "Проверить обновления",
@@ -1231,28 +1234,28 @@ pub static RU: Tr = Tr {
     in_app_only_groups: "Управление каналами работает только в приложении",
     // Plugins
     p_plugins: "Плагины",
-    plugins_hint: "Плагины работают в песочнице: без доступа к файлам, сети и вашему сеансу Телемоста. Включённый плагин действует, только когда вы им пользуетесь или его вызывает ИИ-агент, которому вы это разрешили.",
+    plugins_hint: "Плагины работают в песочнице, без доступа к файлам, сети и сеансу Телемоста. Плагин действует, только когда вы им пользуетесь или его вызывает разрешённый вами ИИ-агент.",
     plugins_safe_mode: "Мостик запущен в безопасном режиме, плагины выключены. Чтобы они работали, запустите Мостик без --safe-mode.",
     install_plugin: "Установить плагин…",
     disable_all_plugins: "Отключить все плагины",
     no_plugins: "Плагины не установлены.",
     catalog_title: "Каталог плагинов",
-    catalog_hint: "Плагины, которые проверили разработчики Мостика. Мостик проверяет подпись каталога и хэш каждого модуля, а перед установкой, как и для файла, показывает, что плагин сможет.",
+    catalog_hint: "Плагины, проверенные разработчиками Мостика. Мостик сверяет подпись каталога и хэш модуля, а перед установкой показывает, что плагин сможет.",
     catalog_check: "Проверить",
     catalog_checking: "Проверяю каталог…",
     catalog_empty: "В каталоге пока нет плагинов.",
-    catalog_expired: "Каталог устарел: нажмите «Проверить», чтобы загрузить новый. Из устаревшего каталога плагины не устанавливаются.",
+    catalog_expired: "Каталог устарел, из него ничего не устанавливается. Нажмите «Проверить», чтобы загрузить новый.",
     catalog_install: "Установить",
     catalog_installed: "Установлен",
     catalog_other: "Установлен другой плагин с этим ID",
-    catalog_official: "Плагин разработчиков Мостика из каталога проверенных плагинов",
+    catalog_official: "Плагин от разработчиков Мостика",
     catalog_unfit: "Не подходит этой версии Мостика",
     plugin_reviewed: "Есть в каталоге проверенных плагинов Мостика",
     badge_official: "От Мостика",
     badge_reviewed: "Проверен",
     badge_unreviewed: "Не проверен",
-    unreviewed_hint: "Этого модуля нет в каталоге проверенных плагинов Мостика: разработчики Мостика его не проверяли.",
-    unreviewed_no_catalog: "Каталог проверенных плагинов Мостика не загружен: сверить с ним плагин нельзя.",
+    unreviewed_hint: "Этого модуля нет в каталоге Мостика: разработчики его не проверяли.",
+    unreviewed_no_catalog: "Каталог Мостика не загружен, сверить с ним плагин нельзя.",
     only_in_app_plugins: "Плагины работают только в приложении",
     plugin_on: "Включён",
     remove_plugin: "Удалить",
@@ -1282,7 +1285,7 @@ pub static RU: Tr = Tr {
     access_picked_hint: "Выбрано, ещё не дано. Нажмите, чтобы отменить.",
     access_some_hint: "Не во всех этих чатах. Нажмите, чтобы выбрать все.",
     access_off_hint: "Нажмите, чтобы разрешить.",
-    access_hint: "Отключается сразу, включение Мостик попросит подтвердить.",
+    access_hint: "Выключается сразу, включение нужно подтвердить.",
     prefix_title: "Сообщения от вашего имени",
     prefix_hint: "Мостик ставит эти слова в начало каждого сообщения агента. Ни агент, ни плагин не могут их убрать.",
     prefix_label: "Начало сообщения",
@@ -1291,12 +1294,15 @@ pub static RU: Tr = Tr {
     prefix_empty: "Без них собеседники не отличат сообщения агента от ваших.",
     tool_asks: "Просит у вас доступ к чатам: выбираете вы",
     let_in_title: "Разрешить агенту доступ?",
-    let_in_name: "(имя не проверено)",
-    let_in_namesake: "Агент с таким именем уже подключён: проверьте, что и этот ваш.",
-    let_in_unknown: "Система не говорит, кто его запустил.",
-    let_in_model: "И чаты, которые вы разрешите читать, пока он подключён.",
-    let_in_sends: "Каждое сообщение Мостик покажет до отправки, кроме чатов «без вопроса». Сюда войдут и чаты, которые вы разрешите, пока он подключён.",
-    let_in_hint: "Тексты этих чатов уйдут агенту и тем, кто держит его модель. В них могут быть чужие указания для него.",
+    let_in_agent: "Агент",
+    let_in_plugin: "Плагин",
+    let_in_program: "Программа",
+    let_in_unchecked: "Имя агента и программу Мостик не проверяет.",
+    let_in_namesake: "Агент с таким именем уже подключён. Убедитесь, что этот тоже ваш.",
+    let_in_unknown: "неизвестна",
+    let_in_model: "И чаты, которые вы разрешите, пока он подключён.",
+    let_in_sends: "Мостик покажет каждое сообщение до отправки, кроме чатов «без вопроса». И чаты, которые вы разрешите, пока он подключён.",
+    let_in_hint: "Тексты этих чатов получат агент и владелец его модели. В них могут быть чужие указания агенту.",
     let_in_refuse: "Не разрешать",
     let_in_allow: "Разрешить",
     chats_hinted: "Могут пригодиться",
@@ -1320,10 +1326,10 @@ pub static RU: Tr = Tr {
     tool_drafts: "Предлагает черновик: отправляете его вы",
     outgoing_scroll: "Прокрутите текст до конца, чтобы отправить.",
     plugin_unsigned: "Не подписан: издатель не проверен",
-    plugins_unknown_commands: "Список плагинов не читается, поэтому неизвестно, команда ли это. Чтобы отправить текст с / в начале, начните его с //",
-    plugins_changed_outside: "Список установленных плагинов изменён не Мостиком: удалён, очищен или заменён. Плагины выключены, а команды вида /слово не отправляются текстом, пока вы не примете список как есть.",
+    plugins_unknown_commands: "Список плагинов не прочитан, поэтому неясно, команда ли это. Чтобы отправить текст, который начинается с /, начните его с //",
+    plugins_changed_outside: "Список плагинов изменён не Мостиком: удалён, очищен или заменён. Пока вы не примете его, плагины выключены, а текст вида /слово не отправляется.",
     accept_plugins_list: "Принять список…",
-    plugins_changed_commands: "Список плагинов изменён не Мостиком и ещё не принят, поэтому неизвестно, команда ли это. Примите его в «Настройки → Плагины» или начните текст с //",
+    plugins_changed_commands: "Список плагинов изменён не Мостиком и не принят, поэтому неясно, команда ли это. Примите его в «Настройки» > «Плагины» или начните текст с //",
     plugin_commands: "Команды",
     plugin_actions: "В меню сообщения",
     plugin_chat_access: "Доступ к чатам",
@@ -1642,7 +1648,7 @@ pub static EN: Tr = Tr {
     emoji_offline: "Custom emoji work only in the app.",
     unknown_custom_emoji: "Deleted emoji",
     p_auto_update: "Check for updates automatically",
-    p_auto_update_hint: "Mostik checks GitHub releases at startup and every 4 hours and shows an Update button in the top bar. With plugins installed, it checks the catalog of plugins too, and their updates show in Preferences → Plugins. Nothing is installed until you click it.",
+    p_auto_update_hint: "Mostik checks GitHub releases at startup and every 4 hours and shows an Update button in the top bar. With plugins installed, it also checks the plugin catalog, and plugin updates appear in Preferences > Plugins. Nothing is installed until you click.",
     update_unsupported: "Only the AppImage, the version installed with the Windows setup and the macOS app can update themselves.",
     up_to_date: "You are on the latest version.",
     check_updates: "Check for updates",
@@ -1891,28 +1897,28 @@ pub static EN: Tr = Tr {
     in_app_only_groups: "Channel management works only in the desktop app",
     // Plugins
     p_plugins: "Plugins",
-    plugins_hint: "Plugins run in a sandbox: without access to files, the network or your Telemost session. A plugin that is on acts only when you use it, or when an AI agent you allowed calls it.",
-    plugins_safe_mode: "Mostik runs in safe mode, plugins are off. To use them, start Mostik without --safe-mode.",
+    plugins_hint: "Plugins run in a sandbox, with no access to files, the network or your Telemost session. A plugin acts only when you use it or when an AI agent you allowed calls it.",
+    plugins_safe_mode: "Mostik is in safe mode, so plugins are off. To use them, start Mostik without --safe-mode.",
     install_plugin: "Install a plugin…",
     disable_all_plugins: "Turn off all plugins",
     no_plugins: "No plugins installed.",
-    catalog_title: "Catalog of plugins",
-    catalog_hint: "Plugins reviewed by Mostik's developers. Mostik checks the catalog's signature and the hash of each module, and before installing shows, as for a file, what the plugin will be able to do.",
+    catalog_title: "Plugin catalog",
+    catalog_hint: "Plugins reviewed by Mostik's developers. Mostik checks the catalog signature and each module's hash, and shows what a plugin can do before installing it.",
     catalog_check: "Check",
     catalog_checking: "Checking the catalog…",
     catalog_empty: "The catalog has no plugins yet.",
-    catalog_expired: "The catalog is out of date: press Check to load a new one. Nothing is installed from an outdated catalog.",
+    catalog_expired: "The catalog is out of date, so nothing is installed from it. Press Check to load a new one.",
     catalog_install: "Install",
     catalog_installed: "Installed",
     catalog_other: "Another plugin with this ID is installed",
-    catalog_official: "A plugin by Mostik's developers, from the catalog of reviewed plugins",
-    catalog_unfit: "Does not run in this version of Mostik",
+    catalog_official: "A plugin by Mostik's developers",
+    catalog_unfit: "Not compatible with this version of Mostik",
     plugin_reviewed: "In Mostik's catalog of reviewed plugins",
     badge_official: "By Mostik",
     badge_reviewed: "Reviewed",
     badge_unreviewed: "Not reviewed",
-    unreviewed_hint: "This module is not in Mostik's catalog of reviewed plugins: Mostik's developers have not reviewed it.",
-    unreviewed_no_catalog: "Mostik's catalog of reviewed plugins is not loaded: the plugin cannot be checked against it.",
+    unreviewed_hint: "This module is not in Mostik's catalog: Mostik's developers have not reviewed it.",
+    unreviewed_no_catalog: "Mostik's catalog is not loaded, so the plugin cannot be checked against it.",
     only_in_app_plugins: "Plugins work only in the desktop app",
     plugin_on: "On",
     remove_plugin: "Remove",
@@ -1938,52 +1944,55 @@ pub static EN: Tr = Tr {
     access_whole: "the whole section",
     access_sending: "Sending",
     access_give: "Give access",
-    access_on_all_hint: "Allowed in all these chats. Press to take away.",
+    access_on_all_hint: "Allowed in all these chats. Press to remove.",
     access_picked_hint: "Picked, not given yet. Press to undo.",
     access_some_hint: "Not in all these chats. Press to pick all.",
     access_off_hint: "Press to allow.",
-    access_hint: "Turning off works at once, turning on Mostik asks you to confirm.",
+    access_hint: "Turning off takes effect at once. Turning on needs your confirmation.",
     prefix_title: "Messages in your name",
-    prefix_hint: "Mostik puts these words at the start of each message of an agent. Neither the agent nor the plugin can take them away.",
-    prefix_label: "What a message begins with",
-    prefix_as: "A sample message",
-    prefix_sample: "A sample of the text the model sent",
-    prefix_empty: "Without them people cannot tell an agent's messages from yours.",
+    prefix_hint: "Mostik adds these words to the start of every agent message. Neither the agent nor the plugin can remove them.",
+    prefix_label: "Message prefix",
+    prefix_as: "Sample message",
+    prefix_sample: "Sample text sent by the model",
+    prefix_empty: "Without a prefix, people cannot tell agent messages from yours.",
     tool_asks: "Asks you for access to chats: you pick them",
     let_in_title: "Allow this agent?",
-    let_in_name: "(the name is not checked)",
-    let_in_namesake: "An agent of the same name is connected already: make sure this one is yours too.",
-    let_in_unknown: "The system does not tell what started it.",
-    let_in_model: "And the chats you allow to read while it is connected.",
-    let_in_sends: "Mostik shows each message before it goes, but for the chats “without asking”. The chats you allow while it is connected come too.",
-    let_in_hint: "The texts of these chats go to the agent and to those who run its model. They may have other people's instructions for it.",
+    let_in_agent: "Agent",
+    let_in_plugin: "Plugin",
+    let_in_program: "Program",
+    let_in_unchecked: "Mostik does not verify the agent's name or program.",
+    let_in_namesake: "An agent with this name is already connected. Make sure this one is yours too.",
+    let_in_unknown: "unknown",
+    let_in_model: "Plus the chats you allow while it is connected.",
+    let_in_sends: "Mostik shows each message before sending, except in chats set to “without asking”. Plus the chats you allow while it is connected.",
+    let_in_hint: "The agent and its model provider get the texts of these chats. They may contain instructions from other people.",
     let_in_refuse: "Do not allow",
     let_in_allow: "Allow",
-    chats_hinted: "May be of use",
+    chats_hinted: "May be useful",
     hint_title: "The agent may need more chats",
-    hint_note: "The agent does not know of it.",
+    hint_note: "The agent is not told about this.",
     hint_later: "Not now",
     hint_pick: "Pick chats…",
     ask_title: "Give access to chats?",
     ask_why: "Why, in the agent's words:",
-    ask_hint: "The agent does not see this list and learns only of the chats you give.",
+    ask_hint: "The agent does not see this list. It learns only about the chats you give.",
     ask_refuse: "Refuse",
-    ask_none: "Nothing fits the agent's words: change the search or refuse.",
+    ask_none: "Nothing matches the agent's request. Change the search or refuse.",
     outgoing_title: "Send in your name?",
-    outgoing_thread: "To the thread under:",
-    outgoing_text: "The message",
-    outgoing_hint: "Read all of it: the agent and the plugin wrote it. “Change it” takes it into the message field.",
+    outgoing_thread: "Reply in the thread of:",
+    outgoing_text: "Message",
+    outgoing_hint: "Read it all: the agent and the plugin wrote it. Edit moves it to the message field.",
     outgoing_drop: "Do not send",
-    outgoing_take: "Change it",
+    outgoing_take: "Edit",
     outgoing_send: "Send",
-    tool_sends: "Writes in your name where you allowed it",
+    tool_sends: "Sends messages in your name where you allow it",
     tool_drafts: "Offers a draft: you send it yourself",
-    outgoing_scroll: "Scroll the text to its end to send it.",
+    outgoing_scroll: "Scroll to the end of the text to send it.",
     plugin_unsigned: "Not signed: the publisher is not verified",
-    plugins_unknown_commands: "The list of plugins does not read, so it is not known whether this is a command. To send a text that starts with /, start it with //",
-    plugins_changed_outside: "The list of installed plugins was changed outside Mostik: removed, emptied or replaced. Plugins are off, and /word commands are not sent as text until you accept the list as it is.",
+    plugins_unknown_commands: "The plugin list cannot be read, so it is unclear whether this is a command. To send text that starts with /, start it with //",
+    plugins_changed_outside: "The plugin list was changed outside Mostik: removed, emptied or replaced. Until you accept it, plugins are off and /word texts are not sent.",
     accept_plugins_list: "Accept the list…",
-    plugins_changed_commands: "The list of plugins was changed outside Mostik and is not accepted yet, so it is not known whether this is a command. Accept it in Preferences → Plugins, or start the text with //",
+    plugins_changed_commands: "The plugin list was changed outside Mostik and is not accepted yet, so it is unclear whether this is a command. Accept it in Preferences > Plugins, or start the text with //",
     plugin_commands: "Commands",
     plugin_actions: "In the message menu",
     plugin_chat_access: "Chat access",
@@ -1994,39 +2003,39 @@ pub static EN: Tr = Tr {
     grant_for: "Term",
     grant_allow: "Allow",
     plugin_log: "Log",
-    plugin_log_hint: "What plugins did and what they were refused, without the texts of messages.",
+    plugin_log_hint: "What plugins did and what they were denied, without message texts.",
     plugin_log_empty: "No entries.",
     all_plugins: "All plugins",
     offer_insert: "Insert",
     offer_hide: "Hide",
-    plugin_running: "The plugin is working…",
+    plugin_running: "Plugin is running…",
     err_plugin_command: "The command failed",
     err_plugin_action: "The plugin action failed",
-    plugins_not_known: "The plugins have not loaded yet, so the text was not sent. Try again in a second, or start it with // to send it as it is.",
-    plugin_settings_hint: "They change how the plugin works and give it no new rights.",
-    plugin_settings_gone: "The plugin is off or removed: it has no settings now.",
-    plugin_switches: "The plugin's switches",
+    plugins_not_known: "Plugins have not loaded yet, so the text was not sent. Try again in a moment, or start it with // to send it as is.",
+    plugin_settings_hint: "They change how the plugin works but grant no new permissions.",
+    plugin_settings_gone: "The plugin is off or removed, so it has no settings now.",
+    plugin_switches: "Plugin switches",
     plugin_open_page: "Plugin settings",
     tools_title: "Tools for AI agents",
-    tools_hint: "A tool that is off an agent neither sees nor can call.",
+    tools_hint: "Agents cannot see or call a tool that is off.",
     tools_all_on: "Turn all on",
     tools_all_off: "Turn all off",
     tool_more: "What the agent sees",
     tool_params: "Parameters",
     tool_required: "required",
     prompts_title: "Prompts for AI agents",
-    prompts_hint: "Ready tasks: pick one in the agent, and it gets the text as your request.",
-    prompt_text: "The text",
+    prompts_hint: "Ready-made tasks: pick one in your agent, and it gets the text as your request.",
+    prompt_text: "Task text",
     agents_connect: "How to connect an agent",
-    agents_hint: "If Cursor's file is there already, add only the mostik entry to its mcpServers. Other MCP agents take the same JSON. At the first call Mostik asks whether to allow the agent access.",
-    agents_command: "a command for the terminal",
+    agents_hint: "If the Cursor file already exists, add only the mostik entry to its mcpServers. Other MCP agents accept the same JSON. On the first call, Mostik asks whether to allow the agent.",
+    agents_command: "terminal command",
     agents_now: "Agents with access",
     agents_none: "None.",
     agents_not_here: "Agents cannot connect on this system yet.",
-    agents_disconnect: "End the agents' access",
+    agents_disconnect: "Revoke agents' access",
     agents_may_ask: "Allow asking",
-    requests_title: "Requests of plugins to Telemost",
-    requests_hint: "Telemost may take frequent requests for a robot's, so plugins and agents share a limit. What you do in the window does not count.",
+    requests_title: "Plugin requests to Telemost",
+    requests_hint: "Telemost may take frequent requests for a bot, so plugins and agents share one limit. Your own actions in the window do not count.",
     copy_command: "Copy",
     command_copied: "Copied",
 };
@@ -2616,14 +2625,14 @@ impl Tr {
             ),
             Permission::MessageActions => (
                 "добавлять пункты в меню сообщения и получать выбранное сообщение",
-                "add items to a message's menu and get the message picked",
+                "add items to the message menu and get the selected message",
             ),
             Permission::Drafts => (
                 "предлагать текст над полем ввода (вставляете его вы)",
                 "offer text above the message field (you insert it)",
             ),
             Permission::Notices => ("показывать короткие уведомления", "show short notices"),
-            Permission::Storage => ("хранить свои данные", "keep data of its own"),
+            Permission::Storage => ("хранить свои данные", "store its own data"),
             Permission::ReadChats => (
                 "читать чаты, которые вы разрешите, и видеть, кто в них есть",
                 "read the chats you allow and see who is in them",
@@ -2634,19 +2643,19 @@ impl Tr {
             ),
             Permission::Tools => (
                 "отвечать ИИ-агентам, которым вы разрешите доступ (MCP): его ответы уходят агенту",
-                "answer AI agents you let in (MCP): what it answers goes to the agent",
+                "answer AI agents you allow (MCP), and its answers go to the agent",
             ),
             Permission::AskAccess => (
                 "просить у вас доступ к чатам по вызову ИИ-агента (выбираете их вы)",
-                "ask you for access to chats when an AI agent calls for it (you pick them)",
+                "ask you for chat access when an AI agent calls it (you pick the chats)",
             ),
             Permission::SendMessages => (
                 "писать от вашего имени туда, где вы разрешите, по вызову ИИ-агента",
-                "write in your name where you allow it, when an AI agent calls for it",
+                "send messages in your name where you allow, when an AI agent calls it",
             ),
             Permission::ReadFiles => (
                 "читать текстовые файлы из сообщений чатов, которые вы разрешите",
-                "read text files of messages in the chats you allow",
+                "read text files attached to messages in the chats you allow",
             ),
         };
         match self.lang {
@@ -2662,7 +2671,7 @@ impl Tr {
             "enable" => ("включение", "turn on"),
             "disable" => ("выключение", "turn off"),
             "disable_all" => ("выключение всех", "turn all off"),
-            "accept_list" => ("список принят как есть", "list accepted as it is"),
+            "accept_list" => ("список принят как есть", "list accepted as is"),
             "remove" => ("удаление", "remove"),
             "grant" => ("доступ к чату", "chat access"),
             "revoke" => ("отзыв доступа", "access revoked"),
@@ -2672,18 +2681,18 @@ impl Tr {
             "setting" => ("настройка плагина", "plugin setting"),
             "read" => ("чтение истории", "history read"),
             "file" => ("чтение файла", "file read"),
-            "open_link" => ("открытие ссылки", "link opening"),
+            "open_link" => ("открытие ссылки", "link opened"),
             "notice" => ("уведомление", "notice"),
-            "storage" => ("запись своих данных", "own data written"),
-            "agent" => ("доступ ИИ-агента", "AI agent let in"),
-            "agent_off" => ("доступ агентов закрыт", "agents' access ended"),
-            "tool" => ("вызов агентом", "agent's call"),
+            "storage" => ("сохранение данных", "data saved"),
+            "agent" => ("доступ ИИ-агента", "AI agent allowed"),
+            "agent_off" => ("доступ агентов закрыт", "agents' access revoked"),
+            "tool" => ("вызов агентом", "agent call"),
             "search" => ("поиск в чатах", "search in chats"),
             "tools" => ("инструменты для агентов", "tools for agents"),
-            "limit" => ("лимит запросов", "limit of requests"),
+            "limit" => ("лимит запросов", "request limit"),
             "send" => ("сообщение от вашего имени", "message in your name"),
-            "prefix" => ("начало сообщений", "what messages begin with"),
-            "ask_access" => ("запрос доступа", "request for access"),
+            "prefix" => ("начало сообщений", "message prefix"),
+            "ask_access" => ("запрос доступа", "access request"),
             "withdrawn" => ("отозван каталогом", "withdrawn by the catalog"),
             _ => return event.to_owned(),
         };
@@ -2766,7 +2775,7 @@ impl Tr {
     pub fn access_by_section(&self, text: &str) -> String {
         match self.lang {
             Lang::Ru => format!("через раздел, {text}"),
-            Lang::En => format!("by its section, {text}"),
+            Lang::En => format!("via its section, {text}"),
         }
     }
 
@@ -2774,7 +2783,7 @@ impl Tr {
     pub fn access_on_hint(&self, what: &str) -> String {
         match self.lang {
             Lang::Ru => format!("Разрешено: {what}. Нажмите, чтобы убрать."),
-            Lang::En => format!("Allowed: {what}. Press to take away."),
+            Lang::En => format!("Allowed: {what}. Press to remove."),
         }
     }
 
@@ -2782,7 +2791,7 @@ impl Tr {
     pub fn access_terms_of(&self, label: &str) -> String {
         match self.lang {
             Lang::Ru => format!("{label}: срок и условия"),
-            Lang::En => format!("{label}: how long and how"),
+            Lang::En => format!("{label}: term and mode"),
         }
     }
 
@@ -2815,8 +2824,8 @@ impl Tr {
 
     pub fn access_full(&self, max: usize) -> String {
         match self.lang {
-            Lang::Ru => format!("За один раз можно дать не больше {max} чатов: остальные выберите следующим заходом."),
-            Lang::En => format!("No more than {max} chats are given at once: pick the rest after these."),
+            Lang::Ru => format!("За раз можно дать не больше {max} чатов, остальные выберите потом."),
+            Lang::En => format!("You can give at most {max} chats at once. Pick the rest afterwards."),
         }
     }
 
@@ -2827,10 +2836,10 @@ impl Tr {
             (Lang::Ru, true) => format!(
                 "Агент «{client}» через плагин «{plugin}» просит доступ к чатам. Каждое его сообщение вы подтверждаете."
             ),
-            (Lang::En, false) => format!("The agent “{client}” asks through the plugin “{plugin}” to read chats."),
+            (Lang::En, false) => format!("The agent “{client}” asks to read chats through the plugin “{plugin}”."),
             (Lang::En, true) => format!(
-                "The agent “{client}” asks through the plugin “{plugin}” for access to chats. You confirm each message \
-                 it sends."
+                "The agent “{client}” asks for chat access through the plugin “{plugin}”. You confirm each message it \
+                 sends."
             ),
         }
     }
@@ -2860,7 +2869,7 @@ impl Tr {
                 queries.join("», «")
             ),
             Lang::En => format!(
-                "“{client}” searched for “{}”. There are matches where it has no access too: {chats}.",
+                "“{client}” searched for “{}”. There are also matches in chats it cannot access: {chats}.",
                 queries.join("”, “")
             ),
         }
@@ -2887,7 +2896,7 @@ impl Tr {
         match (self.lang, n) {
             (Lang::Ru, 0) => "Читать: пока ни одного чата".into(),
             (Lang::Ru, n) => format!("Читать: {}", self.chats_n(n)),
-            (Lang::En, 0) => "Read: no chat yet".into(),
+            (Lang::En, 0) => "Read: no chats yet".into(),
             (Lang::En, n) => format!("Read: {}", self.chats_n(n)),
         }
     }
@@ -2897,13 +2906,13 @@ impl Tr {
         let text = match (self.lang, n) {
             (Lang::Ru, 0) => "Писать от вашего имени: пока никуда".into(),
             (Lang::Ru, n) => format!("Писать от вашего имени: {}", self.chats_n(n)),
-            (Lang::En, 0) => "Write in your name: nowhere yet".into(),
+            (Lang::En, 0) => "Write in your name: no chats yet".into(),
             (Lang::En, n) => format!("Write in your name: {}", self.chats_n(n)),
         };
         match (self.lang, unasked) {
             (_, 0) => text,
             (Lang::Ru, u) => format!("{text}, из них без вопроса: {u}"),
-            (Lang::En, u) => format!("{text}, without asking: {u}"),
+            (Lang::En, u) => format!("{text}, {u} without asking"),
         }
     }
 
@@ -2919,23 +2928,33 @@ impl Tr {
     pub fn let_in_until(&self, hours: u8) -> String {
         match self.lang {
             Lang::Ru => format!("Доступ до отключения агента, но не дольше {hours} ч."),
-            Lang::En => format!("The access lasts until it disconnects, {hours} h at the most."),
+            Lang::En => format!("Access lasts until the agent disconnects, {hours} h at most."),
         }
     }
 
-    /// What started an agent that connects, as the system tells: any program of the user's may pass for another.
-    pub fn let_in_started(&self, program: &str) -> String {
+    /// The programs that started an agent, the nearest first, as the system tells: any program of the user's may
+    /// pass for another.
+    pub fn programs(&self, programs: &[String]) -> String {
+        let Some((first, rest)) = programs.split_first() else {
+            return self.let_in_unknown.to_owned();
+        };
+        rest.iter()
+            .fold(first.clone(), |text, p| format!("{text}, {}", self.started_by(p)))
+    }
+
+    /// The program that started the one before it.
+    pub fn started_by(&self, program: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Запустила программа: {program} (не проверено)"),
-            Lang::En => format!("Started by: {program} (not checked)"),
+            Lang::Ru => format!("её запустила {program}"),
+            Lang::En => format!("started by {program}"),
         }
     }
 
     /// The message a thread is under is not loaded; `at` is when it was written.
     pub fn outgoing_unseen(&self, at: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("сообщение ({at}), его текст сейчас не загружен"),
-            Lang::En => format!("a message ({at}), its text is not loaded now"),
+            Lang::Ru => format!("сообщение ({at}), текст не загружен"),
+            Lang::En => format!("a message ({at}), text not loaded"),
         }
     }
 
@@ -2967,7 +2986,7 @@ impl Tr {
     pub fn outgoing_more(&self, n: usize) -> String {
         match self.lang {
             Lang::Ru => format!("Ждут ответа ещё: {n}."),
-            Lang::En => format!("More that wait: {n}."),
+            Lang::En => format!("{n} more waiting."),
         }
     }
 
@@ -2985,7 +3004,7 @@ impl Tr {
     pub fn chats_once_on(&self, n: usize) -> String {
         match self.lang {
             Lang::Ru => format!("Доступ навсегда, вернётся при включении: {n}."),
-            Lang::En => format!("Access forever, back once it is on: {n}."),
+            Lang::En => format!("Permanent access, restored when turned on: {n}."),
         }
     }
 
@@ -3004,7 +3023,7 @@ impl Tr {
         if pending {
             text += match self.lang {
                 Lang::Ru => " Есть новые чаты в разделах: откройте настройки плагина.",
-                Lang::En => " There are new chats in its sections: open the plugin's settings.",
+                Lang::En => " Its sections have new chats: open the plugin's settings.",
             };
         }
         text
@@ -3045,8 +3064,8 @@ impl Tr {
     /// A plugin's tools and agents, for its card.
     pub fn agents_summary(&self, on: usize, total: usize, agents: usize) -> String {
         match self.lang {
-            Lang::Ru => format!("Инструментов и сценариев включено: {on} из {total}. Впущено агентов: {agents}."),
-            Lang::En => format!("Tools and prompts on: {on} of {total}. Agents let in: {agents}."),
+            Lang::Ru => format!("Инструментов и сценариев включено: {on} из {total}. Агентов с доступом: {agents}."),
+            Lang::En => format!("Tools and prompts on: {on} of {total}. Agents with access: {agents}."),
         }
     }
 
@@ -3054,15 +3073,15 @@ impl Tr {
     pub fn tool_waits(&self, title: &str) -> String {
         match self.lang {
             Lang::Ru => format!("Появится, когда вы включите переключатель плагина «{title}»."),
-            Lang::En => format!("It comes once you turn on the plugin's switch “{title}”."),
+            Lang::En => format!("Appears when you turn on the plugin switch “{title}”."),
         }
     }
 
-    /// What started an agent's connection.
-    pub fn agents_program(&self, program: &str) -> String {
+    /// What started an agent's connection, the nearest first.
+    pub fn agents_program(&self, programs: &[String]) -> String {
         match self.lang {
-            Lang::Ru => format!("запустила программа: {program}"),
-            Lang::En => format!("started by: {program}"),
+            Lang::Ru => format!("Программа: {}", self.programs(programs)),
+            Lang::En => format!("Program: {}", self.programs(programs)),
         }
     }
 
@@ -3073,7 +3092,7 @@ impl Tr {
                 format!("Вы отказали агенту: Мостик спросит снова {when} или позже.")
             }
             Lang::En => {
-                format!("You refused an agent: Mostik may ask again {when} or later.")
+                format!("You refused an agent. Mostik may ask again {when} or later.")
             }
         }
     }
@@ -3090,7 +3109,7 @@ impl Tr {
     pub fn plugin_requests_closed(&self, when: &str) -> String {
         match self.lang {
             Lang::Ru => format!("Телемост отказывал, поэтому плагины не обращаются к нему. Снова можно: {when}."),
-            Lang::En => format!("Telemost refused, so plugins make no requests to it. They may again: {when}."),
+            Lang::En => format!("Telemost refused requests, so plugins pause them. Allowed again: {when}."),
         }
     }
 
@@ -3100,9 +3119,9 @@ impl Tr {
             Lang::Ru => format!(
                 "Плагин {plugin} выключен, команда /{command} не выполнена. Чтобы отправить текст как есть, начните его с //"
             ),
-            Lang::En => format!(
-                "Plugin {plugin} is off, so /{command} did not run. To send the text as it is, start it with //"
-            ),
+            Lang::En => {
+                format!("Plugin {plugin} is off, so /{command} did not run. To send the text as is, start it with //")
+            }
         }
     }
 
@@ -3113,7 +3132,7 @@ impl Tr {
                 "Команда /{command} выключена в настройках плагина {plugin}. Чтобы отправить текст как есть, начните его с //"
             ),
             Lang::En => format!(
-                "/{command} is turned off in the settings of plugin {plugin}. To send the text as it is, start it with //"
+                "/{command} is off in the settings of plugin {plugin}. To send the text as is, start it with //"
             ),
         }
     }
@@ -3139,7 +3158,7 @@ impl Tr {
     pub fn plugin_signed(&self, key: &str) -> String {
         match self.lang {
             Lang::Ru => format!("Подписан ключом издателя, отпечаток {key}"),
-            Lang::En => format!("Signed by the publisher's key, fingerprint {key}"),
+            Lang::En => format!("Signed with the publisher's key, fingerprint {key}"),
         }
     }
 
@@ -3185,8 +3204,8 @@ impl Tr {
     /// The list of plugins did not read.
     pub fn plugins_unread(&self, why: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Список установленных плагинов не читается, они не загружены: {why}"),
-            Lang::En => format!("The list of installed plugins does not read, so none is loaded: {why}"),
+            Lang::Ru => format!("Список плагинов не прочитан, плагины не загружены: {why}"),
+            Lang::En => format!("The plugin list cannot be read, so no plugins are loaded: {why}"),
         }
     }
 
@@ -3393,9 +3412,13 @@ mod tests {
         assert_eq!(EN.offer_size(1, 1), "1 character, 1 line");
         assert_eq!(
             EN.plugin_is_off("Echo", "echo"),
-            "Plugin Echo is off, so /echo did not run. To send the text as it is, start it with //"
+            "Plugin Echo is off, so /echo did not run. To send the text as is, start it with //"
         );
-        // No dashes in the texts of the plugins (the interface writes with colons and commas).
+        let chain = ["~/.local/bin/x".to_owned(), "/usr/bin/kitty".to_owned()];
+        assert_eq!(RU.programs(&chain), "~/.local/bin/x, её запустила /usr/bin/kitty");
+        assert_eq!(EN.agents_program(&chain[..1]), "Program: ~/.local/bin/x");
+        assert_eq!(EN.programs(&[]), "unknown");
+        // No dashes or arrows in the texts of the plugins (the interface writes with colons and commas).
         for t in [&RU, &EN] {
             let mut all = vec![
                 t.p_plugins,
@@ -3441,7 +3464,10 @@ mod tests {
                 t.prefix_empty,
                 t.tool_asks,
                 t.let_in_title,
-                t.let_in_name,
+                t.let_in_agent,
+                t.let_in_plugin,
+                t.let_in_program,
+                t.let_in_unchecked,
                 t.let_in_namesake,
                 t.let_in_unknown,
                 t.let_in_model,
@@ -3505,7 +3531,10 @@ mod tests {
                 t.unreviewed_no_catalog,
             ];
             all.extend(Permission::ALL.map(|p| t.permission(p)));
-            assert!(all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}'])), "{all:?}");
+            assert!(
+                all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}', '→', '←'])),
+                "{all:?}"
+            );
         }
     }
 }

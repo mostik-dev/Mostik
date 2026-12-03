@@ -244,7 +244,7 @@ fn not_answered(app: &AppHandle) -> String {
     t(
         app,
         "пользователь не ответил за 10 минут".into(),
-        "the user did not answer in 10 minutes".into(),
+        "the user did not answer within 10 minutes".into(),
     )
 }
 
@@ -393,22 +393,23 @@ fn pause_text(app: &AppHandle, pause: Pause) -> String {
             "Пользователь недавно отказал в доступе, поэтому Мостик пока не спрашивает. Не просите другими словами: \
              спросите пользователя в разговоре."
                 .into(),
-            "The user refused access a short while ago, so Mostik does not ask for now. Do not ask in other words: ask \
-             the user in the conversation."
+            "The user recently refused access, so Mostik will not ask for now. Do not rephrase the request: ask the \
+             user in the conversation."
                 .into(),
         ),
         Pause::Full => t(
             app,
-            "Другой запрос доступа уже ждёт ответа пользователя: дождитесь его, вызвав с теми же словами.".into(),
-            "Another request for access waits for the user's answer already: wait for it with a call of the same words."
+            "Другой запрос доступа уже ждёт ответа пользователя: дождитесь его, повторив вызов с теми же словами.".into(),
+            "Another access request is already waiting for the user's answer. To wait for it, call again with the same \
+             words."
                 .into(),
         ),
         Pause::Often => t(
             app,
-            "Слишком много запросов доступа: повторите через несколько минут или попросите пользователя выбрать чаты в \
-             «Настройки → Плагины»."
+            "Слишком много запросов доступа. Повторите через несколько минут или попросите пользователя выбрать чаты в \
+             «Настройки» > «Плагины»."
                 .into(),
-            "Too many requests for access: try again in a few minutes, or ask the user to pick chats in Preferences → \
+            "Too many requests for access. Try again in a few minutes, or ask the user to pick chats in Preferences > \
              Plugins."
                 .into(),
         ),
@@ -421,10 +422,10 @@ fn said(app: &AppHandle, became: Became) -> Result<String, String> {
         Became::Waits => Ok(t(
             app,
             "Пользователь ещё НЕ решил: запрос ждёт его в окне Мостика (до 10 минут). Чтобы узнать, чем кончилось, \
-             вызовите снова с теми же словами; не просите другими."
+             вызовите снова с теми же словами. Другими словами не просите."
                 .into(),
-            "The user has NOT decided yet: the request waits for them in Mostik's window (up to 10 minutes). To learn how \
-             it ended, call again with the same words; do not ask in others."
+            "The user has NOT decided yet: the request is waiting in Mostik's window (up to 10 minutes). To get the \
+             result, call again with the same words. Do not rephrase."
                 .into(),
         )),
         Became::Given(chats) => {
@@ -432,18 +433,18 @@ fn said(app: &AppHandle, became: Became) -> Result<String, String> {
             Ok(super::agents::wrapped(&t(
                 app,
                 format!("Пользователь дал доступ (весь список: list_sources):\n{list}"),
-                format!("The user gave access (the whole list: list_sources):\n{list}"),
+                format!("The user granted access (full list: list_sources):\n{list}"),
             )))
         }
         Became::Refused => Err(t(
             app,
             "Пользователь отказал в доступе. Не просите другими словами: спросите, что делать.".into(),
-            "The user refused access. Do not ask in other words: ask them what to do.".into(),
+            "The user refused access. Do not rephrase the request: ask them what to do.".into(),
         )),
         Became::Not(why) => Err(t(
             app,
             format!("Доступ не дан: {why}"),
-            format!("No access was given: {why}"),
+            format!("Access not granted: {why}"),
         )),
     }
 }
@@ -521,7 +522,7 @@ pub(super) fn given(app: &AppHandle, state: &AppState, Reserved(ask): Reserved, 
                         true => t(
                             app,
                             "писать с подтверждением".into(),
-                            "write, the user confirms each message".into(),
+                            "write, with each message confirmed by the user".into(),
                         ),
                     };
                     format!("{right} ({term})")

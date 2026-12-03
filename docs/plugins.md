@@ -38,7 +38,7 @@ opens only after you press *Open*.
 | `message_actions` | add items to a message's menu |
 | `drafts` | offer text above the message field |
 | `notices` | show short notices |
-| `storage` | keep up to 256 KB of its own data |
+| `storage` | keep up to 1 MB of its own data |
 | `read_chats` | read and search the chats you grant, and see who is in them |
 | `read_files` | read text files of messages in those chats |
 | `open_links` | ask to open links |
@@ -80,7 +80,7 @@ Mostik over a socket (a named pipe on Windows) open to your account alone.
 ## Safety
 
 - **Sandbox.** No files, network, clock or environment; only Mostik's two host functions. A fresh instance per
-  call, with 3 seconds of work and 32 MB of memory.
+  call, with 3 seconds of work and 64 MB of memory.
 - **Pinned and signed.** Mostik keeps the hash of the module you approved and checks it before it runs. The list
   of approvals is signed with a key in the system's password store; a list changed by something else leaves its
   plugins off until you approve them again. Without the password store plugins are off.
@@ -132,4 +132,4 @@ Ship the `.wasm` with its `.wasm.minisig`. To get into the catalog, see
 [mostik-catalog](https://github.com/mostik-dev/mostik-catalog#readme).
 
 A module written without the `guest` helpers must import only `mostik.host_call` and `mostik.host_take`, export
-`memory`, `mostik_api_version`, `mostik_alloc` and `mostik_call`, and be at most 8 MB; see [`abi`](../crates/mostik-plugin-api/src/lib.rs).
+`memory`, `mostik_api_version`, `mostik_alloc` and `mostik_call`, and be at most 16 MB; see [`abi`](../crates/mostik-plugin-api/src/lib.rs).

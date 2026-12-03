@@ -225,23 +225,23 @@ impl Refused {
         match self {
             Self::Signature => t(
                 app,
-                "Подпись каталога плагинов не подтверждается: каталог не принят".into(),
-                "The signature of the catalog of plugins does not verify: the catalog is not taken".into(),
+                "Подпись каталога плагинов неверна: каталог не принят".into(),
+                "The plugin catalog signature is invalid: the catalog was rejected".into(),
             ),
             Self::Format(format) => t(
                 app,
                 format!("Каталог плагинов в формате {format}, этот Мостик читает {FORMAT}: обновите Мостик"),
-                format!("The catalog of plugins is of format {format}, this Mostik reads {FORMAT}: update Mostik"),
+                format!("The plugin catalog has format {format}, but this Mostik reads {FORMAT}: update Mostik"),
             ),
             Self::Unreadable(why) => t(
                 app,
-                format!("Каталог плагинов не читается: {why}"),
-                format!("The catalog of plugins does not read: {why}"),
+                format!("Каталог плагинов не прочитан: {why}"),
+                format!("The plugin catalog cannot be read: {why}"),
             ),
             Self::Older => t(
                 app,
-                "Пришёл каталог старше уже известного: он не принят".into(),
-                "A catalog older than the one known came: it is not taken".into(),
+                "Пришёл каталог старше уже загруженного: он не принят".into(),
+                "The received catalog is older than the loaded one: it was rejected".into(),
             ),
         }
     }
@@ -526,21 +526,21 @@ pub(super) fn pick(app: &AppHandle, id: &str) -> Result<Pick, String> {
         return Err(t(
             app,
             "Каталог плагинов ещё не загружен: нажмите «Проверить»".into(),
-            "The catalog of plugins is not loaded yet: press “Check”".into(),
+            "The plugin catalog is not loaded yet: press Check".into(),
         ));
     };
     if catalog.expired(clock::now_ms()) {
         return Err(t(
             app,
             "Каталог плагинов устарел: нажмите «Проверить», чтобы загрузить новый".into(),
-            "The catalog of plugins is out of date: press “Check” to load a new one".into(),
+            "The plugin catalog is out of date: press Check to load a new one".into(),
         ));
     }
     let entry = catalog.entry(id).ok_or_else(|| {
         t(
             app,
             "Этого плагина нет в каталоге".into(),
-            "The catalog has no such plugin".into(),
+            "This plugin is not in the catalog".into(),
         )
     })?;
     let (release, permissions) = newest(entry, MOSTIK).map_err(|needs| match needs {
@@ -552,7 +552,7 @@ pub(super) fn pick(app: &AppHandle, id: &str) -> Result<Pick, String> {
         None => t(
             app,
             "Ни одна версия этого плагина не подходит этому Мостику: обновите Мостик".into(),
-            "No version of this plugin runs in this Mostik: update Mostik".into(),
+            "No version of this plugin works with this Mostik: update Mostik".into(),
         ),
     })?;
     // Over plain HTTP only in a build to try a catalog of one's own with (see `keys`).
@@ -560,8 +560,8 @@ pub(super) fn pick(app: &AppHandle, id: &str) -> Result<Pick, String> {
     if !secure || release.size == 0 || release.size > limits::MAX_MODULE_BYTES as u64 {
         return Err(t(
             app,
-            "Запись плагина в каталоге не годится".into(),
-            "The plugin's entry in the catalog does not do".into(),
+            "Запись плагина в каталоге неверна".into(),
+            "The plugin's catalog entry is invalid".into(),
         ));
     }
     Ok(Pick {
@@ -583,14 +583,14 @@ pub(super) async fn download(app: &AppHandle, pick: &Pick) -> Result<Vec<u8>, St
         t(
             app,
             format!("Плагин не скачался: {e}"),
-            format!("The plugin did not download: {e}"),
+            format!("The plugin failed to download: {e}"),
         )
     })?;
     if !pinned(pick, &wasm) {
         return Err(t(
             app,
-            "Скачанный файл не тот, что в каталоге: плагин не установлен".into(),
-            "The file downloaded is not the one of the catalog: the plugin is not installed".into(),
+            "Скачанный файл не совпадает с каталогом: плагин не установлен".into(),
+            "The downloaded file does not match the catalog: the plugin was not installed".into(),
         ));
     }
     Ok(wasm)
@@ -736,7 +736,7 @@ async fn fetch(app: &AppHandle) -> Result<(), String> {
         t(
             app,
             format!("Каталог плагинов не загрузился: {e}"),
-            format!("The catalog of plugins did not load: {e}"),
+            format!("The plugin catalog failed to load: {e}"),
         )
     };
     let bytes = get(&url, MAX_CATALOG_BYTES).await.map_err(failed)?;

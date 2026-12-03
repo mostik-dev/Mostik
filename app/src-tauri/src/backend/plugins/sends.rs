@@ -316,7 +316,7 @@ fn prefix_problem(prefix: &str) -> Option<String> {
         return Some(problem);
     }
     if prefix.contains(|c| "*_~+`[]()<>@\\|/".contains(c)) || prefix.contains("  ") {
-        return Some("signs of markup, links or mentions, or two spaces in a row".into());
+        return Some("markup, links, mentions or two spaces in a row".into());
     }
     None
 }
@@ -365,12 +365,8 @@ fn message_problem(text: &str) -> Option<String> {
     if text.contains("\n\n\n") {
         return Some("more than one blank line in a row".into());
     }
-    (mostik_core::split::utf16_len(text) > mostik_core::split::MESSAGE_LIMIT).then(|| {
-        format!(
-            "over {} characters with what goes before it",
-            mostik_core::split::MESSAGE_LIMIT
-        )
-    })
+    (mostik_core::split::utf16_len(text) > mostik_core::split::MESSAGE_LIMIT)
+        .then(|| format!("over {} characters with the prefix", mostik_core::split::MESSAGE_LIMIT))
 }
 
 /// Why the message may not go now, when it may not.
@@ -378,7 +374,7 @@ fn stops(app: &AppHandle, m: &Message) -> Option<&'static str> {
     let state = app.state::<AppState>();
     let why = stops_by(app, &lock(&state.plugins.inner), m);
     // Nor when another Mostik may have the plugins now (the lock file was replaced).
-    why.or_else(|| (!super::still_held(app)).then_some("another Mostik may run with this data directory"))
+    why.or_else(|| (!super::still_held(app)).then_some("another Mostik may be using this data directory"))
 }
 
 fn stops_by(app: &AppHandle, inner: &super::Inner, m: &Message) -> Option<&'static str> {
@@ -387,13 +383,13 @@ fn stops_by(app: &AppHandle, inner: &super::Inner, m: &Message) -> Option<&'stat
         return Some(why);
     }
     if inner.account != Some(m.generation) {
-        return Some("the account is not known");
+        return Some("the account is unknown");
     }
     // By the right it was taken under, while that is the one that counts: not one given since, nor when
     // the user is to be asked now.
     let by = inner.writing(&m.id, m.generation, m.install, &m.seen);
     by.is_none_or(|g| g.number != m.grant)
-        .then_some("the plugin may not write in this chat now, or not in that way")
+        .then_some("the plugin is not allowed to write in this chat now, or not this way")
 }
 
 /// The messages that wait for the user's word and may still go, for the page.
@@ -440,7 +436,7 @@ fn not_answered(app: &AppHandle) -> String {
     t(
         app,
         "пользователь не ответил за 10 минут".into(),
-        "the user did not answer in 10 minutes".into(),
+        "the user did not answer within 10 minutes".into(),
     )
 }
 
@@ -478,7 +474,7 @@ pub(super) async fn carry_out(app: &AppHandle, caller: Caller<'_>, wanted: Wante
             }
             said
         }
-        None => Err("the tool does not say it writes".into()),
+        None => Err("the tool is not declared as one that writes".into()),
     }
 }
 
@@ -486,12 +482,12 @@ fn no_right(app: &AppHandle, name: &str) -> String {
     t(
         app,
         format!(
-            "Писать в этот чат нельзя: попросите пользователя открыть «Настройки → Плагины», «{name}», «Доступ к чатам» \
-             и разрешить там отправку."
+            "Писать в этот чат нельзя. Попросите пользователя разрешить отправку в «Настройки» > «Плагины» > \
+             «{name}» > «Доступ к чатам»."
         ),
         format!(
-            "Writing in this chat is not allowed: ask the user to open Preferences → Plugins, “{name}”, “Chat access” \
-             and allow sending there."
+            "Writing in this chat is not allowed. Ask the user to allow sending in Preferences > Plugins > “{name}” > \
+             Chat access."
         ),
     )
 }
@@ -527,8 +523,8 @@ fn draft(app: &AppHandle, caller: &Caller<'_>, wanted: Wanted, text: String) -> 
         "Черновик предложен над полем ввода этого чата. Ничего не отправлено: пользователь вставит его и отправит сам \
          или нет. Узнать, что он сделал, нельзя."
             .into(),
-        "The draft is offered above the message field of that chat. Nothing is sent: the user inserts it and sends it \
-         themselves, or not. There is no way to learn what they did."
+        "The draft is shown above the message field of that chat. Nothing was sent: the user may insert and send it \
+         themselves. There is no way to know what they did."
             .into(),
     ))
 }
@@ -689,22 +685,22 @@ fn pause_text(app: &AppHandle, pause: Pause) -> String {
     match pause {
         Pause::Refused => t(
             app,
-            "Пользователь несколько раз подряд не дал отправить: пока Мостик не спрашивает. Не отправляйте, спросите \
-             пользователя, чего он хочет."
+            "Пользователь несколько раз подряд не дал отправить, поэтому Мостик пока не спрашивает. Не отправляйте, \
+             спросите пользователя, чего он хочет."
                 .into(),
-            "The user refused several messages one after another, so Mostik does not ask for now. Do not send, ask the \
-             user what they want."
+            "The user refused several messages in a row, so Mostik is not asking for now. Do not send: ask the user \
+             what they want."
                 .into(),
         ),
         Pause::Full => t(
             app,
             "Другие сообщения уже ждут ответа пользователя: дождитесь его.".into(),
-            "Other messages wait for the user's answer already: wait for it.".into(),
+            "Other messages are already waiting for the user's answer: wait for it.".into(),
         ),
         Pause::Often => t(
             app,
             "Слишком много сообщений на подтверждение: повторите через несколько минут.".into(),
-            "Too many messages to agree to: try again in a few minutes.".into(),
+            "Too many messages to confirm: try again in a few minutes.".into(),
         ),
     }
 }
@@ -717,7 +713,7 @@ fn not_connected(app: &AppHandle) -> String {
     t(
         app,
         "Мостик сейчас не подключён к Телемосту: повторите позже".into(),
-        "Mostik is not connected to Telemost now: try again later".into(),
+        "Mostik is not connected to Telemost: try again later".into(),
     )
 }
 
@@ -729,33 +725,33 @@ fn said(app: &AppHandle, m: &Message, became: Became) -> Result<String, String> 
             Ok(t(
                 app,
                 format!("Отправлено. Ссылка на сообщение: [{seen}:{thread}{ts}]. Второй раз не отправляйте."),
-                format!("Sent. The message's ref: [{seen}:{thread}{ts}]. Do not send it again."),
+                format!("Sent. Message ref: [{seen}:{thread}{ts}]. Do not send it again."),
             ))
         }
         Became::Waits => Ok(t(
             app,
             "Ещё НЕ отправлено: сообщение ждёт ответа пользователя в окне Мостика (до 10 минут). Не пишите то же самое \
-             другими словами. Чтобы узнать, чем кончилось, вызовите снова с тем же текстом: второй раз оно не уйдёт."
+             другими словами. Чтобы узнать результат, вызовите снова с тем же текстом: второй раз оно не уйдёт."
                 .into(),
-            "NOT sent yet: the message waits for the user's answer in Mostik's window (up to 10 minutes). Do not write \
-             the same in other words. To learn how it ended, call again with the same text: it does not go twice."
+            "NOT sent yet: the message is waiting for the user's answer in Mostik's window (up to 10 minutes). Do not \
+             rephrase it. To learn the outcome, call again with the same text: it will not be sent twice."
                 .into(),
         )),
         Became::Goes => Ok(t(
             app,
-            "Отправляется. Чтобы узнать, чем кончилось, вызовите снова с тем же текстом: второй раз оно не уйдёт.".into(),
-            "Being sent. To learn how it ended, call again with the same text: it does not go twice.".into(),
+            "Отправляется. Чтобы узнать результат, вызовите снова с тем же текстом: второй раз оно не уйдёт.".into(),
+            "Sending. To learn the outcome, call again with the same text: it will not be sent twice.".into(),
         )),
         Became::Taken => Ok(t(
             app,
-            "Пользователь взял текст, чтобы поправить и отправить самому. Не отправляйте его.".into(),
-            "The user took the text to change it and send it themselves. Do not send it.".into(),
+            "Пользователь взял текст, чтобы поправить и отправить сам. Не отправляйте его.".into(),
+            "The user took the text to edit and send it themselves. Do not send it.".into(),
         )),
         Became::Refused => Err(t(
             app,
             "Пользователь не дал отправить это сообщение. Не отправляйте его другими словами: спросите, что изменить."
                 .into(),
-            "The user did not let this message go. Do not send it in other words: ask what to change.".into(),
+            "The user refused this message. Do not rephrase and resend it: ask what to change.".into(),
         )),
         Became::Not(why) => said_not(app, why),
         Became::Unsure => Err(t(
@@ -763,8 +759,8 @@ fn said(app: &AppHandle, m: &Message, became: Became) -> Result<String, String> 
             "НЕИЗВЕСТНО, ушло ли сообщение: Телемост не ответил. Не отправляйте его снова: проверьте чат или спросите \
              пользователя."
                 .into(),
-            "It is NOT KNOWN whether the message went: Telemost did not answer. Do not send it again: look in the chat \
-             or ask the user."
+            "UNKNOWN whether the message was sent: Telemost did not answer. Do not send it again: check the chat or ask \
+             the user."
                 .into(),
         )),
     }
@@ -913,7 +909,7 @@ fn many(app: &AppHandle) -> Became {
     Became::Not(t(
         app,
         "слишком много сообщений в этот чат за час".into(),
-        "too many messages to this chat in an hour".into(),
+        "too many messages to this chat this hour".into(),
     ))
 }
 
@@ -952,8 +948,7 @@ pub async fn answer_outgoing(
             return Err(t(
                 &app,
                 "Это сообщение больше не ждёт ответа: агент отключился, передумал или прошло 10 минут".into(),
-                "This message waits for no answer any more: the agent disconnected, gave up, or 10 minutes went by"
-                    .into(),
+                "This message is no longer waiting: the agent disconnected, gave up, or 10 minutes passed".into(),
             ));
         };
         inner.answered(&w.message.id, now, answer == OutgoingAnswer::Drop);
@@ -989,7 +984,7 @@ pub async fn answer_outgoing(
         Became::Unsure => Err(t(
             &app,
             "Неизвестно, ушло ли сообщение агента: Телемост не ответил. Посмотрите в чате.".into(),
-            "It is not known whether the agent's message went: Telemost did not answer. Look in the chat.".into(),
+            "Unknown whether the agent's message was sent: Telemost did not answer. Check the chat.".into(),
         )),
         _ => Ok(snapshot(&app)),
     }
@@ -1010,7 +1005,7 @@ pub async fn set_plugin_prefix(
         return Err(t(
             &app,
             format!("Такое начало не подходит ({problem}): до {MAX_PREFIX} знаков, без разметки, ссылок и @"),
-            format!("That cannot go before messages ({problem}): up to {MAX_PREFIX} characters, no markup, links or @"),
+            format!("This prefix is not allowed ({problem}): up to {MAX_PREFIX} characters, no markup, links or @"),
         ));
     }
     let generation = state.session.current();
@@ -1032,7 +1027,7 @@ pub async fn set_plugin_prefix(
     let title = t(
         &app,
         "Изменить начало сообщений?".into(),
-        "Change what messages begin with?".into(),
+        "Change the message prefix?".into(),
     );
     let message = if prefix.is_empty() {
         t(
@@ -1042,8 +1037,8 @@ pub async fn set_plugin_prefix(
                  отличат их от ваших. Сейчас они начинаются с «{before}»."
             ),
             format!(
-                "⚠ The messages agents send through “{name}” will begin with their text: people cannot tell them from \
-                 yours. Now they begin with “{before}”."
+                "⚠ Messages agents send through “{name}” will have no prefix: people cannot tell them from yours. Now \
+                 they begin with “{before}”."
             ),
         )
     } else {
@@ -1052,11 +1047,11 @@ pub async fn set_plugin_prefix(
             format!(
                 "Сообщения, которые агенты отправят через «{name}», будут начинаться с «{prefix}» вместо «{before}»."
             ),
-            format!("The messages agents send through “{name}” will begin with “{prefix}” in place of “{before}”."),
+            format!("Messages agents send through “{name}” will begin with “{prefix}” instead of “{before}”."),
         )
     };
     let ok = t(&app, "Изменить".into(), "Change".into());
-    let keep = t(&app, "Не менять".into(), "Keep it".into());
+    let keep = t(&app, "Не менять".into(), "Keep".into());
     if !super::confirm(&app, title, message, keep, ok).await {
         return Ok(snapshot(&app));
     }

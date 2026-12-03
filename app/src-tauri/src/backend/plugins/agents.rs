@@ -86,8 +86,8 @@ impl Approval {
 struct Connection {
     /// What the agent calls itself, cleaned.
     client: String,
-    /// The programs that started it, when the system tells (see [`super::peer`]).
-    program: Option<String>,
+    /// The programs that started it, the nearest first, as far as the system tells (see [`super::peer`]).
+    programs: Vec<String>,
     /// The plugins it is let in to.
     approved: BTreeMap<String, Approval>,
     /// The plugins the user did not let it in to, under this approval of the plugin: not asked
@@ -133,7 +133,7 @@ struct Inner {
     last: u64,
     connections: BTreeMap<u64, Connection>,
     /// When questions were put to the user, with the programs they were about.
-    windows: VecDeque<(Instant, Option<String>)>,
+    windows: VecDeque<(Instant, Vec<String>)>,
     refusals: BTreeMap<String, Refusal>,
     last_question: u64,
     /// The one put to the user now.
@@ -220,8 +220,8 @@ impl Inner {
         Some(q)
     }
 
-    /// Whether an agent of `program` may put one more question to the user; counted when it may.
-    fn window(&mut self, program: Option<&str>) -> bool {
+    /// Whether an agent of `programs` may put one more question to the user; counted when it may.
+    fn window(&mut self, programs: &[String]) -> bool {
         let now = Instant::now();
         while self
             .windows
@@ -230,10 +230,10 @@ impl Inner {
         {
             self.windows.pop_front();
         }
-        let of_one = self.windows.iter().filter(|(_, p)| p.as_deref() == program).count();
+        let of_one = self.windows.iter().filter(|(_, p)| p == programs).count();
         let may = of_one < WINDOWS_OF_ONE && self.windows.len() < WINDOWS;
         if may {
-            self.windows.push_back((now, program.map(str::to_owned)));
+            self.windows.push_back((now, programs.to_vec()));
         }
         may
     }
@@ -267,7 +267,7 @@ impl Agents {
                         info: AgentInfo {
                             number: *number,
                             client: c.client.clone(),
-                            program: c.program.clone(),
+                            programs: c.programs.clone(),
                             until_ms: a.until_ms,
                         },
                     })
@@ -541,7 +541,7 @@ async fn call(
         .try_acquire_owned()
         .map_err(|_| format!("more than {MAX_CALLS} calls at once: wait for the others"))?;
     if !still_held(app) {
-        return Err("another Mostik may run with this data directory: plugins do not run here".into());
+        return Err("another Mostik may be using this data directory: plugins do not run here".into());
     }
     let found = {
         let inner = lock(&state.plugins.inner);
@@ -555,7 +555,7 @@ async fn call(
         return Err(t(
             app,
             "Такого инструмента сейчас нет: он или его плагин выключен".into(),
-            "There is no such tool now: it or its plugin is turned off".into(),
+            "No such tool now: it or its plugin is off".into(),
         ));
     };
     let arguments = decl.checked(arguments)?;
@@ -564,7 +564,7 @@ async fn call(
         t(
             app,
             "Мостик сейчас не подключён к Телемосту или вы не вошли: повторите позже".into(),
-            "Mostik is not connected to Telemost now, or you are not signed in: try again later".into(),
+            "Mostik is not connected to Telemost or not signed in: try again later".into(),
         )
     };
     let too_often = || {
@@ -648,7 +648,7 @@ async fn call(
         // Nothing of the plugin goes on meanwhile, and the agent's other calls have their places.
         drop((turn, _call));
         let Ok(_wait) = waits.try_acquire_owned() else {
-            return failed("this agent waits for messages already: one wait at a time".into());
+            return failed("this agent is already waiting for messages: one wait at a time".into());
         };
         let end = until.checked_sub(AFTER_WAIT).unwrap_or(until);
         let heard = match super::heard::wait(app, &id, install, generation, &agent, wait, end).await {
@@ -695,11 +695,9 @@ async fn call(
         Err(match let_in {
             true => t(
                 app,
-                "Пока шёл вызов, пользователь закрыл доступ к чату или выключил инструмент. Можно повторить вызов."
+                "Во время вызова пользователь закрыл доступ к чату или выключил инструмент. Вызов можно повторить."
                     .into(),
-                "While the call went on, the user ended access to a chat or turned the tool off. The call may be made \
-                 again."
-                    .into(),
+                "During the call, the user revoked access to a chat or turned the tool off. You can call again.".into(),
             ),
             false => not_let_in(app),
         })
@@ -790,7 +788,7 @@ fn not_let_in(app: &AppHandle) -> String {
         "Пользователь не разрешил этому агенту подключиться к плагину или закрыл ему доступ. Спросить снова можно \
          только в новом подключении."
             .into(),
-        "The user did not allow this agent to connect to the plugin, or ended its access. It can ask again only on a \
+        "The user did not allow this agent to connect to the plugin, or revoked its access. It can ask again only in a \
          new connection."
             .into(),
     )
@@ -800,7 +798,7 @@ fn not_answered(app: &AppHandle) -> String {
     t(
         app,
         "Пользователь не ответил, разрешить ли этому агенту подключиться. Попросите ответить и повторите вызов.".into(),
-        "The user did not answer whether to allow this agent to connect. Ask them to, and call again.".into(),
+        "The user has not answered whether to allow this agent. Ask them to answer, then call again.".into(),
     )
 }
 
@@ -837,20 +835,20 @@ async fn let_in(
             return Err(not_let_in(app));
         }
         let asking = c.asking.get(id).cloned();
-        let program = c.program.clone();
+        let programs = c.programs.clone();
         match asking {
             Some(answered) => (answered, None),
             None if !signed_in => return Err(not_answered(app)),
             None if paused => {
                 return Err(t(
                     app,
-                    "Пользователь недавно не разрешил агенту подключиться к этому плагину, поэтому Мостик пока не \
-                     спрашивает снова. Если это ошибка, попросите открыть «Настройки → Плагины», страницу плагина, и \
-                     нажать «Разрешить спрашивать»."
+                    "Пользователь недавно отказал агенту в доступе к этому плагину, и Мостик пока не спрашивает снова. \
+                     Если это ошибка, попросите пользователя нажать «Разрешить спрашивать» на странице плагина в \
+                     «Настройки» > «Плагины»."
                         .into(),
-                    "The user did not allow an agent to connect to this plugin a short while ago, so Mostik does not \
-                     ask again yet. If that was a mistake, ask them to open Preferences → Plugins, the plugin's page, \
-                     and press “Allow asking”."
+                    "The user recently refused an agent access to this plugin, so Mostik will not ask again for now. \
+                     If that was a mistake, ask the user to press Allow asking on the plugin's page in Preferences > \
+                     Plugins."
                         .into(),
                 ));
             }
@@ -859,10 +857,11 @@ async fn let_in(
                 return Err(t(
                     app,
                     "Мостик уже спрашивает пользователя о другом агенте: попросите ответить и повторите вызов.".into(),
-                    "Mostik asks the user about another agent already: ask them to answer and call again.".into(),
+                    "Mostik is already asking the user about another agent. Ask them to answer, then call again."
+                        .into(),
                 ));
             }
-            None if !inner.window(program.as_deref()) => {
+            None if !inner.window(&programs) => {
                 return Err(t(
                     app,
                     "Агенты слишком часто просят доступ: повторите через несколько минут".into(),
@@ -932,8 +931,7 @@ async fn let_in(
             "В окне Мостика ждёт вопрос, разрешить ли этому агенту подключиться. Попросите пользователя ответить и \
              повторите вызов."
                 .into(),
-            "Mostik's window asks whether to allow this agent to connect. Ask the user to answer it and call again."
-                .into(),
+            "Mostik's window is asking whether to allow this agent. Ask the user to answer, then call again.".into(),
         ),
         Asking::Answered => not_let_in(app),
         Asking::Busy => not_answered(app),
@@ -963,19 +961,19 @@ fn no_chats(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<
                  пользователь его даст."
             ),
             format!(
-                "The plugin “{name}” has no chat now. Ask for access with the tool {tool}, and call again once the user \
-                 gives it."
+                "The plugin “{name}” has no chats. Request access with the {tool} tool and call again once the user \
+                 grants it."
             ),
         ),
         None => t(
             app,
             format!(
-                "Плагину «{name}» не разрешён ни один чат. Попросите пользователя открыть «Настройки → Плагины», у \
-                 «{name}» в «Доступе к чатам» отметить нужные, затем повторите вызов."
+                "Плагину «{name}» не разрешён ни один чат. Попросите пользователя отметить чаты в «Настройки» > \
+                 «Плагины» > «{name}» > «Доступ к чатам» и повторите вызов."
             ),
             format!(
-                "The plugin “{name}” has no chat now. Ask the user to open Preferences → Plugins, pick some in “Chat \
-                 access” at “{name}”, then call again."
+                "The plugin “{name}” has no chats. Ask the user to pick chats in Preferences > Plugins > “{name}” > \
+                 Chat access, then call again."
             ),
         ),
     })
@@ -1008,7 +1006,7 @@ pub(super) fn question(app: &AppHandle) -> Option<AgentAsk> {
         plugin_id: q.id.clone(),
         plugin: e.record.name_in(super::lang(app)).to_owned(),
         client: c.client.clone(),
-        program: c.program.clone(),
+        programs: c.programs.clone(),
         namesake,
         reads: may(Permission::ReadChats).then_some(reads),
         writes: may(Permission::SendMessages).then_some(writes),
@@ -1281,7 +1279,7 @@ mod socket {
     fn register(
         app: &AppHandle,
         client: &str,
-        program: Option<String>,
+        programs: Vec<String>,
     ) -> Result<(u64, mpsc::Receiver<()>), Option<String>> {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.agents.0);
@@ -1296,7 +1294,7 @@ mod socket {
             number,
             Connection {
                 client: client_name(client),
-                program,
+                programs,
                 approved: BTreeMap::new(),
                 refused: BTreeMap::new(),
                 ended: BTreeMap::new(),
@@ -1326,7 +1324,11 @@ mod socket {
         };
         // Which program it is, looked up once it said hello: what only opens connections costs no lookups.
         let registered = match version == wire::VERSION {
-            true => register(app, &client, pid.and_then(crate::backend::plugins::peer::programs)),
+            true => register(
+                app,
+                &client,
+                pid.map(crate::backend::plugins::peer::programs).unwrap_or_default(),
+            ),
             false => Err(Some(format!("this Mostik speaks version {} to agents", wire::VERSION))),
         };
         let (number, mut heard) = match registered {
@@ -1501,7 +1503,7 @@ mod tests {
     fn connection(client: &str) -> Connection {
         Connection {
             client: client.into(),
-            program: None,
+            programs: vec![],
             approved: BTreeMap::new(),
             refused: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -1717,11 +1719,12 @@ mod tests {
     #[test]
     fn questions_are_few() {
         let mut inner = Inner::default();
-        assert!((0..WINDOWS_OF_ONE).all(|_| inner.window(Some("a"))));
-        assert!(!inner.window(Some("a")));
+        let [a, b] = [["a".to_owned()], ["b".to_owned()]];
+        assert!((0..WINDOWS_OF_ONE).all(|_| inner.window(&a)));
+        assert!(!inner.window(&a));
         // A program that asks on and on leaves some to the others.
-        assert!((WINDOWS_OF_ONE..WINDOWS).all(|_| inner.window(Some("b"))));
-        assert!(!inner.window(Some("b")) && !inner.window(None));
+        assert!((WINDOWS_OF_ONE..WINDOWS).all(|_| inner.window(&b)));
+        assert!(!inner.window(&b) && !inner.window(&[]));
     }
 
     #[test]

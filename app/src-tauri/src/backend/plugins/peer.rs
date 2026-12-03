@@ -15,7 +15,7 @@ const MAX_PATH: usize = 120;
 
 /// The programs that started process `pid`, the nearest first, from `pid` itself when it is not
 /// this Mostik's own bridge. The system's shells in between are left out.
-pub(super) fn programs(pid: i32) -> Option<String> {
+pub(super) fn programs(pid: i32) -> Vec<String> {
     let parent = parents();
     let mut found: Vec<String> = Vec::new();
     let mut at = pid;
@@ -37,7 +37,7 @@ pub(super) fn programs(pid: i32) -> Option<String> {
             _ => break,
         }
     }
-    (!found.is_empty()).then(|| found.join(" ← "))
+    found
 }
 
 /// Whether process `pid` runs this Mostik's own file.
@@ -107,18 +107,39 @@ fn is_file(_: i32, _: &Path) -> bool {
     true
 }
 
-/// A path as the window shows it: on one line, nothing hidden, the end of a long one.
+/// A path as the window shows it: on one line, nothing hidden, the end of a long one, the user's home as `~`.
 fn shown(path: &Path) -> String {
+    shown_from(path, home().as_deref())
+}
+
+/// The user's home, when it is a place of its own.
+#[cfg(unix)]
+fn home() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    (home.is_absolute() && home.parent().is_some()).then_some(home)
+}
+
+#[cfg(not(unix))]
+fn home() -> Option<PathBuf> {
+    None
+}
+
+/// See [`shown`]: `~` is not among the signs kept, so a path shows with it only from the home.
+fn shown_from(path: &Path, home: Option<&Path>) -> String {
+    let (start, path) = match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if !rest.as_os_str().is_empty() => ("~/", rest),
+        _ => ("", path),
+    };
     let text = mostik_plugin_api::cleaned(&path.to_string_lossy(), false, 4096);
-    let text: String = text
+    let text: String = start
         .chars()
-        .map(|c| {
+        .chain(text.chars().map(|c| {
             if c.is_alphanumeric() || "/ ._-+@()".contains(c) || (cfg!(windows) && "\\:".contains(c)) {
                 c
             } else {
                 '?'
             }
-        })
+        }))
         .collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let long = text.chars().count().saturating_sub(MAX_PATH);
@@ -246,6 +267,15 @@ mod tests {
         let long = shown(Path::new(&format!("/{}/claude", "d".repeat(300))));
         assert!(long.starts_with('…') && long.ends_with("/claude"), "{long}");
         assert_eq!(long.chars().count(), MAX_PATH + 1);
+        let home = Some(Path::new("/home/u"));
+        assert_eq!(
+            shown_from(Path::new("/home/u/.local/bin/claude"), home),
+            "~/.local/bin/claude"
+        );
+        assert_eq!(shown_from(Path::new("/home/user/x"), home), "/home/user/x");
+        assert_eq!(shown_from(Path::new("/tmp/~/x"), home), "/tmp/?/x");
+        assert_eq!(shown_from(Path::new("/home/u"), home), "/home/u");
+        assert_eq!(shown_from(Path::new("/home/u/ x"), home), "~/ x");
     }
 
     #[cfg(windows)]
@@ -313,7 +343,7 @@ mod tests {
         assert!(!own(unsafe { libc::getppid() }, Path::new("/")));
         let own = std::env::current_exe().unwrap();
         let name = own.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(programs(me).is_none_or(|p| !p.contains(&name)));
-        assert_eq!(programs(i32::MAX), None);
+        assert!(programs(me).iter().all(|p| !p.ends_with(&format!("/{name}"))));
+        assert!(programs(i32::MAX).is_empty());
     }
 }

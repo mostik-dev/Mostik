@@ -396,7 +396,7 @@ fn agents_now(page: Page) -> impl IntoView {
                     <li>
                         <span>{a.client}</span>
                         <span class="plugin-until">{tr().grant_expires(&time::ahead(a.until_ms.saturating_mul(1000)))}</span>
-                        {a.program.map(|p| view! { <div class="plugin-meta">{tr().agents_program(&p)}</div> })}
+                        {(!a.programs.is_empty()).then(|| view! { <div class="plugin-meta">{tr().agents_program(&a.programs)}</div> })}
                     </li>
                 }).collect_view()}
             </ul>

@@ -65,7 +65,7 @@ const MAX_ALL_LOCALS: u32 = 2_000_000;
 /// slices, and a runtime that starts itself (Go, .NET) needs a few million.
 const START_FUEL: u64 = 20_000_000;
 /// The most memory a plugin instance may have.
-const MAX_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// The most host calls one plugin call may make.
 const MAX_HOST_CALLS: u32 = 64;
 

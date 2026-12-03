@@ -319,9 +319,12 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::Wait(left) => {
                 let s = left.as_secs().max(1);
-                write!(f, "Mostik's limit of requests to Telemost: wait {s} s, or ask for less")
+                write!(
+                    f,
+                    "Mostik's Telemost request limit reached: wait {s} s, or ask for less"
+                )
             }
-            Refused::Over => f.write_str("the call was given up, or what it may read has ended"),
+            Refused::Over => f.write_str("the call was cancelled, or its read access ended"),
         }
     }
 }

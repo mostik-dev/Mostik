@@ -68,10 +68,10 @@ mod imp {
         in a chat is such a request. Requests to the chat server are \
         limited for the whole account: ask precisely, reuse what you have read, and when a tool says the limit is \
         reached, wait or go on with what there is. With no tools listed, ask the user to start Mostik and turn the \
-        plugin on (Preferences, Plugins).";
+        plugin on in Preferences > Plugins.";
 
     const NOT_RUNNING: &str = "Mostik is not running, or no plugin for agents is on. Ask the user to start Mostik, \
-        sign in and turn the plugin on (Preferences, Plugins), then call again.";
+        sign in and turn the plugin on in Preferences > Plugins, then call again.";
 
     /// How long the running Mostik may take to take a connection, and to list its tools. A call
     /// itself is waited for as long as the agent does: the user may be asked meanwhile.
@@ -175,7 +175,7 @@ mod imp {
         /// What the agent is told without a connection.
         fn no_link(&self) -> String {
             match self.refused.lock().ok().and_then(|r| r.clone()) {
-                Some(why) => format!("Mostik did not take the connection: {why}"),
+                Some(why) => format!("Mostik refused the connection: {why}"),
                 None => NOT_RUNNING.to_owned(),
             }
         }

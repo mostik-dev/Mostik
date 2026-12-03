@@ -212,14 +212,14 @@ fn an_endless_loop_runs_out_of_fuel() {
 
 #[test]
 fn memory_is_bounded() {
-    // 1000 pages are 64 MB: more than a plugin may have.
+    // 1100 pages are 68.75 MB: more than a plugin may have.
     assert!(
         Runtime::default()
-            .load(&module(1, MANIFEST, NOTICE, "", "", 1000))
+            .load(&module(1, MANIFEST, NOTICE, "", "", 1100))
             .is_err()
     );
     // Growing past the limit fails as WebAssembly says, with -1, and the memory stays as it was.
-    let grow = "(if (i32.ne (memory.grow (i32.const 1000)) (i32.const -1)) (then unreachable))
+    let grow = "(if (i32.ne (memory.grow (i32.const 1100)) (i32.const -1)) (then unreachable))
         (if (i32.ne (memory.size) (i32.const 2)) (then unreachable))";
     let p = Runtime::default().load(&plugin(grow)).unwrap();
     assert!(p.call(&command(), Box::new(NoHost)).is_ok());

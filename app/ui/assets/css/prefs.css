@@ -177,7 +177,6 @@
 .outgoing-thread { margin-top: 8px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 .outgoing-text { flex: 0 1 auto; min-height: 60px; margin-top: 10px; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* An agent connects: what is behind a line unfolds. */
-.outgoing-from small { color: var(--text-muted); }
 .let-in-parts { display: flex; flex: none; flex-direction: column; gap: 6px; margin: 12px 0; }
 .let-in-part { flex: none; border: 1px solid var(--border); border-radius: 6px; }
 .let-in-part summary { display: flex; align-items: center; gap: 6px; padding: 8px 10px; list-style: none; cursor: pointer; }
@@ -191,7 +190,13 @@
 .let-in-inside p { margin: 6px 0 0; }
 .let-in-chats { max-height: 28vh; margin: 0; padding: 0 0 0 16px; overflow-y: auto; color: var(--text); }
 .let-in-chats small { margin-left: 6px; color: var(--accent-orange); }
-.let-in .let-in-program { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+/* Who connects: the agent, the plugin, the programs that started it. */
+.let-in-who { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; font-size: 13px; }
+.let-in-who dt { color: var(--text-muted); }
+.let-in-who dd { margin: 0; overflow-wrap: anywhere; }
+.let-in-who .let-in-program { user-select: text; }
+.let-in-by { color: var(--text-muted); }
+.let-in .let-in-unchecked { margin: 6px 0 0; font-size: 12px; }
 /* More chats may be of use to an agent: a card in the corner, clear of the message field and of the downloads. */
 .hint-cards { position: fixed; right: 24px; top: 112px; z-index: 34; max-width: min(380px, calc(100vw - 48px)); }
 .hint-card { padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 13px; overflow-wrap: anywhere; }

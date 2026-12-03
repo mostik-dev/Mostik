@@ -134,8 +134,9 @@ pub struct AgentAsk {
     pub plugin: String,
     /// What it calls itself: Mostik cannot check it.
     pub client: String,
-    /// The program that started it, when the system tells.
-    pub program: Option<String>,
+    /// The programs that started it, the nearest first, as far as the system tells.
+    #[serde(default)]
+    pub programs: Vec<String>,
     /// One that calls itself the same is let in to the plugin already.
     pub namesake: bool,
     /// The chats it reads, and those it writes in, by their titles; none when the plugin may not.
@@ -453,9 +454,9 @@ pub struct AgentInfo {
     pub number: u64,
     /// What it calls itself: Mostik cannot check it.
     pub client: String,
-    /// The program that started the connection, when the system tells.
+    /// The programs that started the connection, the nearest first, as far as the system tells.
     #[serde(default)]
-    pub program: Option<String>,
+    pub programs: Vec<String>,
     /// Until when it is let in (ms since the epoch), if it stays connected.
     pub until_ms: u64,
 }

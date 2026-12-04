@@ -123,7 +123,9 @@ Mostik over a socket (a named pipe on Windows) open to your account alone.
   the last catalog is kept, so this holds offline too.
 - **Apart.** Each plugin has its own storage, settings and chat IDs, and cannot call or read another.
 - **Limits.** Requests to Telemost of all plugins and agents together are limited (the limit is on the
-  *Plugins* page), as are runs, links and messages.
+  *Plugins* page), as are runs, links and messages. One run of a command or a menu item makes at most 5 of
+  them, one of a message in the plugin's own chat or of a wake-up at most 12. A plugin learns when each chat it
+  reads had its newest message, so it reads again only those that changed.
 - **Log.** The *Plugins* page shows what plugins did: when, which plugin, which chat, the outcome. Never the text
   of a message or a file.
 

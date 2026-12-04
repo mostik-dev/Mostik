@@ -312,6 +312,7 @@ impl Inner {
         let mut out: BTreeMap<&str, Held> = BTreeMap::new();
         for g in self.held(id, generation, install) {
             let held = out.entry(&g.chat).or_insert_with(|| Held {
+                chat: g.chat.clone(),
                 seen_as: g.seen_as.clone(),
                 title: g.title.clone(),
                 // A group's ID has a slash.
@@ -396,6 +397,8 @@ impl Inner {
 /// A chat a plugin has rights in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Held {
+    /// Telemost's ID of the chat: never for the plugin, which knows it as `seen_as`.
+    pub chat: String,
     pub seen_as: String,
     pub title: String,
     pub direct: bool,

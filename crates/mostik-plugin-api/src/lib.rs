@@ -184,6 +184,13 @@ pub mod limits {
     /// then (in microseconds, as [`Clock::ts`](crate::Clock::ts)).
     pub const MAX_WAKES: usize = 32;
     pub const MIN_WAKE_US: u64 = 5 * 60 * 1_000_000;
+    /// How many requests to Telemost (reads of history, threads, people, searches) one run may make: of a
+    /// command or a menu item, which the user waits for in a chat, and of a message in its own chat or a
+    /// wake-up ([`Permission::Chat`](crate::Permission::Chat), [`Permission::Wake`](crate::Permission::Wake)).
+    /// Mostik's limits of the minute, the hour and the day for all plugins together come on top: a plugin
+    /// that wakes often reads what changed ([`ChatView::last`](crate::ChatView::last)), not everything.
+    pub const MAX_READS: u32 = 5;
+    pub const MAX_OWN_READS: u32 = 12;
 }
 
 /// A language of Mostik's interface. A plugin gives its texts in it: those of the manifest, which
@@ -829,6 +836,11 @@ pub struct ChatView {
     /// It is the user's chat with one person, or their notes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub direct: bool,
+    /// Of a chat it may read: the time of its newest message as far as Mostik knows, in microseconds (a
+    /// reply in a thread is not one of the chat). A chat with nothing newer than a plugin read last needs no
+    /// read for what was written in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<u64>,
 }
 
 /// A message as a plugin sees it: its text and file names cleaned of hidden characters, a link
@@ -1164,6 +1176,24 @@ pub enum PostAuthor {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_chat_tells_when_its_newest_message_was() {
+        let chat = ChatView {
+            id: "c".into(),
+            title: "t".into(),
+            read: true,
+            last: Some(7),
+            ..ChatView::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&chat).unwrap(),
+            json!({"id": "c", "title": "t", "read": true, "last": 7})
+        );
+        // From a Mostik that does not tell it.
+        let back: ChatView = serde_json::from_str(r#"{"id":"c","title":"t","read":true}"#).unwrap();
+        assert_eq!(back.last, None);
+    }
 
     fn manifest() -> Manifest {
         Manifest {

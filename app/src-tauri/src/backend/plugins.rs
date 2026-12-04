@@ -110,8 +110,8 @@ const LINKS_PER_MINUTE: usize = 3;
 const SWITCHES_PER_MINUTE: usize = 30;
 /// How often agents may call the tools of one plugin.
 const TOOLS_PER_MINUTE: usize = 30;
-/// History reads one run may make, a tool call may make, and messages one grant may give in all.
-const READS_PER_RUN: u32 = 5;
+/// History reads a tool call may make, and messages one grant may give in all (those of a run are
+/// [`limits::MAX_READS`] and [`limits::MAX_OWN_READS`]).
 const READS_PER_TOOL: u32 = 14;
 const MESSAGES_PER_GRANT: u32 = 1000;
 /// How many rights in chats a plugin may have at once, over all windows.
@@ -5029,6 +5029,14 @@ impl Place<'_> {
         }
     }
 
+    /// How many requests to Telemost the run may make: fewer where the user waits in a chat for it.
+    fn reads(&self) -> u32 {
+        match self {
+            Place::Chat(..) => limits::MAX_READS,
+            Place::Own(_) | Place::Wake => limits::MAX_OWN_READS,
+        }
+    }
+
     /// Why `effect` is not for this place, when it is not: a draft needs a message field, and a wake run
     /// has nobody to offer it, a link or a notice to.
     fn refuses(&self, effect: &Effect) -> Option<&'static str> {
@@ -5118,7 +5126,7 @@ async fn run(
         generation,
         call,
         Patience {
-            reads: READS_PER_RUN,
+            reads: place.reads(),
             until: Instant::now() + place.turn() + RUN_WAIT,
             turn: place.turn(),
             own_upto,
@@ -5966,6 +5974,19 @@ impl PluginHost {
     /// The chats the plugin may read or write in now, by its IDs for them.
     fn chats(&self) -> HostReply {
         let state = self.app.state::<AppState>();
+        // The time of each chat's newest message, as the connection keeps it for read markers: taken before
+        // `inner`, and not waited for (a connection being made holds the one, a notification being shown the
+        // other). Without it the plugin reads as if all were new.
+        let last: BTreeMap<String, Timestamp> = state
+            .live
+            .try_lock()
+            .ok()
+            .and_then(|live| live.clone())
+            .and_then(|live| {
+                let sh = live.shared.try_lock().ok()?;
+                Some(sh.last.iter().map(|(chat, (ts, _))| (chat.clone(), *ts)).collect())
+            })
+            .unwrap_or_default();
         let inner = lock(&state.plugins.inner);
         let chats = inner
             .chats_held(&self.id, self.generation, self.install)
@@ -5978,6 +5999,8 @@ impl PluginHost {
                 write: h.write.is_some(),
                 unasked: h.write == Some(ChatRight::Send),
                 direct: h.direct,
+                // Only of a chat it reads: of one it only writes in, when it is busy is not its business.
+                last: last.get(&h.chat).copied().filter(|ts| h.read && *ts > 0),
             })
             .collect();
         HostReply::Chats { chats }

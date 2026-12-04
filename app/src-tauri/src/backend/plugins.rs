@@ -442,6 +442,9 @@ pub struct State {
     /// Held while the plugins' storage or log is read and rewritten, and while sign-out removes
     /// them: no write lands half-way or after the removal.
     files: StdMutex<()>,
+    /// Held while a notification of a plugin's chat is checked and shown, and by the end of a session
+    /// before it ends: none shows once its account is gone.
+    notifying: StdMutex<()>,
     /// One run of a plugin at a time: a run reads its storage once and writes it back whole. A
     /// second run while one goes is refused, not queued: waiting runs would hold threads.
     runs: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -488,6 +491,7 @@ impl Default for State {
             runtime: Runtime::default(),
             inner: Arc::default(),
             files: StdMutex::default(),
+            notifying: StdMutex::default(),
             runs: StdMutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
             agent_slots: Arc::new(tokio::sync::Semaphore::new(MAX_AGENT_RUNNING)),
@@ -2118,6 +2122,8 @@ fn trimmed_log(text: &str) -> String {
 /// The session ended (a sign-out or an expired session): no grant outlives it, and no plugin runs
 /// until the next account is known.
 pub(super) fn end_session(state: &AppState) {
+    // After a notification of a plugin's chat being shown, if one is: the account it checked ends after it.
+    let _notifying = lock(&state.plugins.notifying);
     state.plugins.kept.clear();
     state.plugins.agents.end_all();
     state.plugins.sends.end();

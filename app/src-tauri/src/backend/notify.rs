@@ -224,13 +224,14 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
 }
 
 /// Notifies of a new message `said` of plugin `plugin`'s own chat (the plugin named `name`), unless
-/// notifications are off or paused, or the window is in focus, or no longer `still` as it is shown (the account
-/// may have changed while this waited). A click opens that chat.
-pub(super) fn notify_plugin(
+/// notifications are off or paused, or the window is in focus, or `still` gives nothing as it is shown: what it
+/// gives holds the account while the notification shows (it may have changed while this waited). A click opens
+/// that chat.
+pub(super) fn notify_plugin<Held>(
     app: &AppHandle,
     shared: &StdMutex<Shared>,
     (plugin, name, said): (&str, &str, &str),
-    still: impl Fn() -> bool,
+    still: impl FnOnce() -> Option<Held>,
 ) {
     let Ok(sh) = shared.lock() else { return };
     if !sh.ready || paused(&sh) {
@@ -266,12 +267,11 @@ pub(super) fn notify_plugin(
     if let Some(icon) = notification_icon(app) {
         builder = builder.icon(icon);
     }
-    if !still() {
-        return;
-    }
+    let Some(held) = still() else { return };
     if let Err(e) = builder.show() {
         eprintln!("notification not shown: {e}");
     }
+    drop(held);
     crate::sound::play(&prefs.sound);
 }
 

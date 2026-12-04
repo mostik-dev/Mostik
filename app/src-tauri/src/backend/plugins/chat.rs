@@ -755,7 +755,12 @@ async fn notify(app: &AppHandle, (id, install, generation): (&str, u64, u64), na
             format!("{first}\nAnd {more} more"),
         ),
     };
-    super::super::notify::notify_plugin(app, &live.shared, (id, name, &body), ours);
+    // Checked once more as it shows, and the session does not end meanwhile ([`super::end_session`]).
+    let still = || {
+        let held = lock(&state.plugins.notifying);
+        ours().then_some(held)
+    };
+    super::super::notify::notify_plugin(app, &live.shared, (id, name, &body), still);
 }
 
 /// Takes wake-up `tag` due at `due` off plugin `id`'s list, as its run begins under its turn: one cancelled or

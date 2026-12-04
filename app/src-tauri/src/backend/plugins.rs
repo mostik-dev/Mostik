@@ -5100,7 +5100,10 @@ async fn run(
             }
         }
     }
-    let had_own = !own.is_empty();
+    // Its own chat changed: what a wake-up asked for alone is no message.
+    let posted = own
+        .iter()
+        .any(|e| matches!(e, Effect::Post { .. } | Effect::Unpost { .. }));
     let added = match chat::commit(app, id, install, generation, own) {
         Ok(added) => added,
         Err(e) => {
@@ -5114,7 +5117,7 @@ async fn run(
     };
     drop(turn);
     audit_in(app, generation, id, event, chat_of, "ok");
-    if had_own {
+    if posted {
         audit_in(app, generation, id, "post", None, "ok");
     }
     // Every effect, also after a window of an earlier one, only while the session and the approval

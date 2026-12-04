@@ -6,6 +6,8 @@
 //! manifest is well formed. [`Plugin::call`] runs one call in a fresh instance, with a fuel limit
 //! (so a loop cannot hang the app), a memory limit and a bound on host calls; nothing of one call
 //! survives into the next. [`checked_effects`] keeps only what the plugin's permissions allow.
+//! What a plugin's own chat keeps and when its wake-ups come is the app's: this crate checks their
+//! effects only.
 //!
 //! The host side of a call, the plugin's storage and what else it may ask, is the caller's
 //! [`Host`]; this crate knows nothing of chats, windows or the network.
@@ -17,7 +19,7 @@ mod storage;
 use mostik_plugin_api::limits::{self, MAX_MESSAGE_BYTES};
 use mostik_plugin_api::{
     API_VERSION, AccessRequest, Effect, HostCall, HostReply, Lang, MIN_API_VERSION, Manifest, Permission, PluginCall,
-    PluginReply, ToolDecl, Writes, abi, quoted,
+    PluginReply, ToolDecl, Writes, abi, key_ok, quoted,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -814,8 +816,9 @@ impl Host for NoHost {
 /// The effects of a reply the plugin's manifest allows, as they are carried out: at most
 /// [`limits::MAX_EFFECTS`], each with its permission, texts within their lengths and with nothing
 /// hidden in them ([`mostik_plugin_api::text_problem`]), links only `http` and `https`. One bad
-/// effect makes the whole reply an error: half a reply could mislead more than none. A draft loses
-/// the spaces at the ends of its lines: they show nothing, so they could only carry something.
+/// effect makes the whole reply an error: half a reply could mislead more than none. A draft and a
+/// message of the plugin's own chat lose the spaces at the ends of their lines: they show nothing, so
+/// they could only carry something.
 pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<Effect>, String> {
     if effects.len() > limits::MAX_EFFECTS {
         return Err(format!("more than {} effects", limits::MAX_EFFECTS));
@@ -848,8 +851,52 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                 let link = checked_link(&url).map_err(|e| format!("bad link: {e}"))?;
                 Ok(Effect::OpenLink { url: link.url })
             }
+            Effect::Post { key, text } => {
+                need(manifest, Permission::Chat)?;
+                if let Some(key) = key.as_deref().filter(|k| !key_ok(k)) {
+                    return Err(format!("bad key of a message {}", quoted(key)));
+                }
+                Ok(Effect::Post {
+                    key,
+                    text: checked_post(&text).map_err(|e| format!("bad message: {e}"))?,
+                })
+            }
+            Effect::Unpost { key } => {
+                need(manifest, Permission::Chat)?;
+                if !key_ok(&key) {
+                    return Err(format!("bad key of a message {}", quoted(&key)));
+                }
+                Ok(Effect::Unpost { key })
+            }
+            Effect::Wake { tag, at } => {
+                need(manifest, Permission::Wake)?;
+                if !key_ok(&tag) {
+                    return Err(format!("bad tag of a wake-up {}", quoted(&tag)));
+                }
+                Ok(Effect::Wake { tag, at })
+            }
+            Effect::Unwake { tag } => {
+                need(manifest, Permission::Wake)?;
+                if !key_ok(&tag) {
+                    return Err(format!("bad tag of a wake-up {}", quoted(&tag)));
+                }
+                Ok(Effect::Unwake { tag })
+            }
         })
         .collect()
+}
+
+/// A message of a plugin's own chat: plain text within its length, with nothing hidden in it, without the
+/// spaces at the ends of its lines. Only shown, in a chat that says whose it is.
+pub fn checked_post(text: &str) -> Result<String, String> {
+    let text: String = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    if text.trim().is_empty() || text.chars().count() > limits::MAX_POST {
+        return Err(format!("empty, or over {} characters", limits::MAX_POST));
+    }
+    match mostik_plugin_api::text_problem(&text, true) {
+        Some(problem) => Err(problem),
+        None => Ok(text),
+    }
 }
 
 /// The text of a message a tool writes, as a draft is checked: `tool` of `manifest` says it writes, and

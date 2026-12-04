@@ -6,10 +6,14 @@
 //! memory limit, in a fresh instance for every call, so nothing survives a call but what the
 //! plugin keeps in its [storage](HostCall::StorageSet).
 //!
-//! A plugin runs only when the user asks for it: a slash command typed in a chat
-//! ([`PluginCall::Command`]) or an item of a message's menu ([`PluginCall::MessageAction`]). It
-//! answers with [`Effect`]s that Mostik carries out: a draft offered above the message field
-//! (the user inserts it), a short notice, a link opened once the user agrees. One with
+//! A plugin runs when the user asks for it: a slash command typed in a chat
+//! ([`PluginCall::Command`]), an item of a message's menu ([`PluginCall::MessageAction`]), or a
+//! message the user writes in the plugin's own chat ([`PluginCall::Message`]). One with
+//! [`Permission::Wake`] also runs at the times it asked for ([`PluginCall::Wake`]) while Mostik runs.
+//! It answers with [`Effect`]s that Mostik carries out: a draft offered above the message field
+//! (the user inserts it), a short notice, a link opened once the user agrees, a message in its own
+//! chat ([`Effect::Post`]), a time to run again ([`Effect::Wake`]). Its own chat is in Mostik
+//! alone: nothing of it goes to Telemost. One with
 //! [`Permission::Tools`] also answers the tools it declares ([`ToolDecl`]) when an AI agent the
 //! user connected and let in calls them over MCP ([`PluginCall::Tool`]): Mostik speaks MCP, the
 //! plugin only gets the checked arguments and answers with a text, or, of a tool that may write
@@ -58,7 +62,10 @@ pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, 
 /// arguments, requests for access.
 ///
 /// 4: the text of a file of a message.
-pub const API_VERSION: u32 = 4;
+///
+/// 5: a chat of the plugin's own in Mostik (its messages, the user's, their history), runs at the times
+/// it asks for, the time in every call, more effects in one reply.
+pub const API_VERSION: u32 = 5;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
 /// [`API_VERSION`] loads. Raised only when a change leaves older plugins unable to work.
@@ -107,7 +114,7 @@ pub mod limits {
     /// How many switches a plugin may have in its section of Preferences.
     pub const MAX_SETTINGS: usize = 16;
     /// How many effects one reply may have.
-    pub const MAX_EFFECTS: usize = 4;
+    pub const MAX_EFFECTS: usize = 8;
     /// The longest draft and notice, in characters.
     pub const MAX_DRAFT: usize = 4000;
     pub const MAX_NOTICE: usize = 300;
@@ -163,6 +170,20 @@ pub mod limits {
     pub const MAX_ICON_SIDE: u32 = 256;
     /// The longest answer of a tool, in characters: past it agents cut it or set it aside.
     pub const MAX_TOOL_TEXT: usize = 40_000;
+    /// The longest message of a plugin's own chat, the user's included, in characters, and the most
+    /// links to messages one has ([`Effect::Post`](crate::Effect::Post)).
+    pub const MAX_POST: usize = 4000;
+    pub const MAX_POST_LINKS: usize = 20;
+    /// The longest key of a plugin's message and tag of a wake-up (see [`key_ok`](crate::key_ok)).
+    pub const MAX_KEY: usize = 64;
+    /// How many messages of its own chat Mostik keeps, and one [`HostCall::OwnChat`](crate::HostCall::OwnChat)
+    /// returns.
+    pub const MAX_CHAT_KEPT: usize = 500;
+    pub const MAX_OWN_HISTORY: u16 = 25;
+    /// How many wake-ups a plugin may have waiting, and how soon one may come: one asked for sooner comes
+    /// then (in microseconds, as [`Clock::ts`](crate::Clock::ts)).
+    pub const MAX_WAKES: usize = 32;
+    pub const MIN_WAKE_US: u64 = 5 * 60 * 1_000_000;
 }
 
 /// A language of Mostik's interface. A plugin gives its texts in it: those of the manifest, which
@@ -257,10 +278,15 @@ pub enum Permission {
     /// Reading the text of a text file of a message, in the chats it may read ([`HostCall::ReadFile`]).
     /// Needs [`Permission::ReadChats`].
     ReadFiles,
+    /// A chat of its own in Mostik, beside the user's chats: its messages there ([`Effect::Post`]), and the
+    /// user's, each a call of its own ([`PluginCall::Message`]). Nothing of it goes to Telemost.
+    Chat,
+    /// Running at times it asks for ([`Effect::Wake`]), while Mostik runs: by itself, with no one asking.
+    Wake,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 11] = [
+    pub const ALL: [Permission; 13] = [
         Permission::Commands,
         Permission::MessageActions,
         Permission::Drafts,
@@ -272,6 +298,8 @@ impl Permission {
         Permission::SendMessages,
         Permission::AskAccess,
         Permission::ReadFiles,
+        Permission::Chat,
+        Permission::Wake,
     ];
 }
 
@@ -634,6 +662,8 @@ pub enum PluginCall {
         args: String,
         chat: ChatView,
         #[serde(default)]
+        now: Clock,
+        #[serde(default)]
         lang: Lang,
     },
     /// The user picked the plugin's item in a message's menu.
@@ -641,6 +671,31 @@ pub enum PluginCall {
         action: String,
         chat: ChatView,
         message: MessageView,
+        #[serde(default)]
+        now: Clock,
+        #[serde(default)]
+        lang: Lang,
+    },
+    /// The user wrote `text` in the plugin's own chat ([`Permission::Chat`]): Mostik has put it there as
+    /// message `n` ([`PostView::n`]). Its history read in this call ends with it.
+    Message {
+        n: u64,
+        text: String,
+        #[serde(default)]
+        now: Clock,
+        #[serde(default)]
+        lang: Lang,
+    },
+    /// A wake-up the plugin asked for ([`Effect::Wake`]) came: `tag` is its tag and `due` the time it was
+    /// for, earlier than `now` when Mostik was not running then. Mostik also wakes a plugin with
+    /// [`Permission::Wake`] by itself, with the tag [`START`] and `due` now: once it is turned on (installed,
+    /// updated, switched on), when the user changes one of its switches, and at the start of each session, so
+    /// that it may ask for its first wake-up.
+    Wake {
+        tag: String,
+        due: u64,
+        #[serde(default)]
+        now: Clock,
         #[serde(default)]
         lang: Lang,
     },
@@ -663,6 +718,17 @@ pub enum PluginCall {
         #[serde(default)]
         lang: Lang,
     },
+}
+
+/// The tag of the wake-up Mostik gives a plugin by itself (see [`PluginCall::Wake`]).
+pub const START: &str = "";
+
+/// A key of a plugin's message or a tag of a wake-up: 1 to [`limits::MAX_KEY`] Latin letters, digits, `-`,
+/// `_`, `.` and `:`.
+pub fn key_ok(s: &str) -> bool {
+    (1..=limits::MAX_KEY).contains(&s.len())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
 }
 
 /// What a tool waits for: new messages of chats it may read. Nothing is asked of Telemost: these are the
@@ -910,6 +976,27 @@ pub enum Effect {
     /// Asks to open an `http` or `https` link ([`Permission::OpenLinks`]); Mostik shows the
     /// whole address and opens it in the browser only if the user agrees.
     OpenLink { url: String },
+    /// A message in the plugin's own chat ([`Permission::Chat`]), at most [`limits::MAX_POST`] characters
+    /// of plain text, with nothing hidden in it. With `key` ([`key_ok`]) it takes the place of the plugin's
+    /// message of that key, where that one was, when there is one (the user sees it changed). Where it has
+    /// `{link:<chat>:<ts>}`, or `{link:<chat>:<ts>:<thread>}` of a reply in a thread, with a chat's ID for
+    /// the plugin, Mostik shows a link to that message of a chat it may read; any other such mark stays as
+    /// it is written.
+    Post {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        text: String,
+    },
+    /// Removes the plugin's message of `key` from its chat, when there is one ([`Permission::Chat`]).
+    Unpost { key: String },
+    /// Asks to run the plugin again at time `at`, in microseconds as [`Clock::ts`], with `tag`
+    /// ([`key_ok`]): [`PluginCall::Wake`] ([`Permission::Wake`]). A wake-up of the same tag is replaced;
+    /// one sooner than [`limits::MIN_WAKE_US`] from now comes then. At most [`limits::MAX_WAKES`] wait at
+    /// once. They come only while Mostik runs and the plugin is on; those missed come once at the next
+    /// start.
+    Wake { tag: String, at: u64 },
+    /// Cancels the wake-up of `tag`, when there is one ([`Permission::Wake`]).
+    Unwake { tag: String },
 }
 
 /// A request from a plugin to Mostik while it handles a call.
@@ -967,6 +1054,9 @@ pub enum HostCall {
         offset: u32,
         limit: u32,
     },
+    /// Up to `limit` messages of its own chat (at most [`limits::MAX_OWN_HISTORY`]), newest first, before
+    /// message `before` ([`PostView::n`]) when given ([`Permission::Chat`]): answered with [`HostReply::Posts`].
+    OwnChat { before: Option<u64>, limit: u16 },
     /// A line for the developer log (debug builds print it).
     Log { message: String },
     /// Its switches, as the user set them (no permission needed).
@@ -1025,10 +1115,49 @@ pub enum HostReply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         more: Option<u32>,
     },
+    /// A page of its own chat, newest first, and the message to ask for the next one before
+    /// ([`HostCall::OwnChat`]) while there may be more. Mostik keeps the last [`limits::MAX_CHAT_KEPT`].
+    Posts {
+        posts: Vec<PostView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<u64>,
+    },
     /// Not allowed or failed; the plugin may go on without it.
     Denied {
         reason: String,
     },
+}
+
+/// A message of a plugin's own chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostView {
+    /// Its number: its place in the chat, never given to another. One changed since ([`Effect::Post`] with
+    /// its key) keeps it.
+    pub n: u64,
+    /// When it was written, and last changed, in microseconds as [`Clock::ts`].
+    pub ts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<u64>,
+    pub author: PostAuthor,
+    /// Of the plugin's, its key when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// As written, links as their marks.
+    pub text: String,
+}
+
+/// Who wrote a message of a plugin's own chat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostAuthor {
+    /// The user.
+    #[default]
+    User,
+    /// The plugin.
+    Plugin,
+    /// Mostik: what became of a call, such as a run that failed.
+    Mostik,
 }
 
 #[cfg(test)]
@@ -1394,11 +1523,83 @@ mod tests {
                     title: "#dev".into(),
                     ..ChatView::default()
                 },
+                now: Clock {
+                    ts: 7,
+                    utc_offset_min: 180,
+                },
                 lang: Lang::Ru,
             })
             .unwrap(),
-            json!({"call": "command", "name": "hello", "args": "Anna", "chat": {"id": "c", "title": "#dev"}, "lang": "ru"})
+            json!({"call": "command", "name": "hello", "args": "Anna", "chat": {"id": "c", "title": "#dev"},
+                "now": {"ts": 7, "utcOffsetMin": 180}, "lang": "ru"})
         );
+        // An older Mostik gave no time: a plugin reads none.
+        let old: PluginCall = serde_json::from_value(
+            json!({"call": "command", "name": "hello", "args": "", "chat": {"id": "c", "title": "#dev"}}),
+        )
+        .unwrap();
+        assert!(matches!(
+            old,
+            PluginCall::Command {
+                now: Clock { ts: 0, .. },
+                ..
+            }
+        ));
+        assert_eq!(
+            serde_json::to_value(PluginCall::Message {
+                n: 3,
+                text: "стоп 2".into(),
+                now: Clock::default(),
+                lang: Lang::Ru,
+            })
+            .unwrap(),
+            json!({"call": "message", "n": 3, "text": "стоп 2", "now": {"ts": 0, "utcOffsetMin": 0}, "lang": "ru"})
+        );
+        assert_eq!(
+            serde_json::to_value(PluginCall::Wake {
+                tag: START.into(),
+                due: 5,
+                now: Clock::default(),
+                lang: Lang::En,
+            })
+            .unwrap()["tag"],
+            json!("")
+        );
+        assert_eq!(
+            serde_json::to_value(vec![
+                Effect::Post {
+                    key: Some("list".into()),
+                    text: "Hi".into()
+                },
+                Effect::Post {
+                    key: None,
+                    text: "Hi".into()
+                },
+                Effect::Wake {
+                    tag: "check".into(),
+                    at: 9
+                },
+            ])
+            .unwrap(),
+            json!([{"effect": "post", "key": "list", "text": "Hi"}, {"effect": "post", "text": "Hi"},
+                {"effect": "wake", "tag": "check", "at": 9}])
+        );
+        assert_eq!(
+            serde_json::to_value(HostReply::Posts {
+                posts: vec![PostView {
+                    n: 1,
+                    ts: 2,
+                    edited: None,
+                    author: PostAuthor::Plugin,
+                    key: None,
+                    text: "Hi".into(),
+                }],
+                more: None,
+            })
+            .unwrap(),
+            json!({"result": "posts", "posts": [{"n": 1, "ts": 2, "author": "plugin", "text": "Hi"}]})
+        );
+        assert!(key_ok("chat:c1:1712") && key_ok("list") && !key_ok("") && !key_ok("a b") && !key_ok("я"));
         assert_eq!(
             serde_json::to_value(PluginReply::Effects {
                 effects: vec![Effect::Draft { text: "Hi".into() }]

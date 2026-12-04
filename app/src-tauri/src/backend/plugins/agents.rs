@@ -613,6 +613,8 @@ async fn call(
     let patience = Patience {
         reads: READS_PER_TOOL,
         until,
+        turn: Duration::ZERO,
+        own_upto: None,
     };
     let mut agent = ForAgent {
         number,
@@ -775,7 +777,7 @@ async fn call(
     Ok(wrapped(&text))
 }
 
-fn now() -> Clock {
+pub(super) fn now() -> Clock {
     Clock {
         ts: clock::now_mcs(),
         utc_offset_min: utc_offset_min(),

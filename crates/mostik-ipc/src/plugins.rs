@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use mostik_core::{ChatId, Timestamp};
-pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, Writes, cleaned, slug_ok};
+pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, PostAuthor, Writes, cleaned, slug_ok};
 
 /// The installed plugins, for Preferences → Plugins, the composer's commands and the message menu.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +390,61 @@ pub struct PluginInfo {
     /// The permissions that version asks for and this one does not.
     #[serde(default)]
     pub update_adds: Vec<Permission>,
+    /// Its own chat in Mostik, when it has one ([`Permission::Chat`]).
+    #[serde(default)]
+    pub chat: Option<PluginChatInfo>,
+}
+
+/// A plugin's own chat as the sidebar shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChatInfo {
+    /// Messages of the plugin and of Mostik the user has not seen.
+    pub unread: u32,
+    /// Its new messages raise no notification.
+    #[serde(default)]
+    pub muted: bool,
+}
+
+/// A plugin's own chat: its messages, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChat {
+    pub posts: Vec<PluginPost>,
+    /// The last message the user saw.
+    #[serde(default)]
+    pub read: u64,
+}
+
+/// A message of a plugin's own chat, as shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPost {
+    /// Its number in the chat (see `mostik_plugin_api::PostView::n`).
+    pub n: u64,
+    /// When it was written, and last changed.
+    pub ts: Timestamp,
+    #[serde(default)]
+    pub edited: Option<Timestamp>,
+    pub author: PostAuthor,
+    pub parts: Vec<PostPart>,
+}
+
+/// A piece of a message of a plugin's own chat: its text, or a link to a message of a chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PostPart {
+    Text {
+        text: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Link {
+        chat_id: ChatId,
+        ts: Timestamp,
+        /// The message the thread is under, of a reply.
+        #[serde(default)]
+        thread: Option<Timestamp>,
+    },
 }
 
 /// A tool or a prompt a plugin has for AI agents.
@@ -607,6 +662,12 @@ pub enum PluginEvent {
         plugin: String,
         text: String,
     },
+    /// A plugin's own chat changed: read it again ([`crate::cmd::PluginChat`]).
+    #[serde(rename_all = "camelCase")]
+    Chat { plugin_id: String },
+    /// Open a plugin's own chat: its notification was clicked.
+    #[serde(rename_all = "camelCase")]
+    OpenChat { plugin_id: String },
 }
 
 #[cfg(test)]

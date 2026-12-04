@@ -19,6 +19,7 @@ mod message;
 mod org;
 mod outgoing;
 mod plugin_access;
+mod plugin_chat;
 mod plugin_page;
 mod plugin_picks;
 mod plugins;
@@ -64,6 +65,8 @@ use feed::{ChannelHeader, MessageList, PinsView};
 use files::FilesView;
 use menus::ContextMenu;
 use org::ORG_KEY;
+use plugin_chat::PluginChatView;
+pub(crate) use plugin_chat::open_plugin_chat;
 use preferences::{AddEmojiDialog, PrefTab, PreferencesDialog, UpdateActions};
 use profile::{ProfilePane, StatusDialog};
 use rail::Rail;
@@ -189,6 +192,8 @@ pub fn App() -> impl IntoView {
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
         plugins: RwSignal::new(Default::default()),
+        plugin_chat: RwSignal::new(None),
+        plugin_chat_news: RwSignal::new(0),
         plugins_known: RwSignal::new(!live),
         offers: RwSignal::new(vec![]),
     };
@@ -742,6 +747,8 @@ fn Workspace() -> impl IntoView {
                             view! { <DraftsView/> }.into_any()
                         } else if c.view.get() == ViewMode::Threads {
                             view! { <ThreadsView/> }.into_any()
+                        } else if c.view.get() == ViewMode::PluginChat {
+                            view! { <PluginChatView/> }.into_any()
                         } else {
                             view! {
                                 <ChannelHeader/>

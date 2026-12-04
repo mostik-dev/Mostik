@@ -27,10 +27,11 @@ name shows its permissions, commands, ID, hash and publisher.
 
 ## What a plugin can do
 
-It runs only when you call it: `/name args` at the start of a message, an item of a message's menu, or a tool
-an AI agent you let in calls. To send a `/word` as text, start it with `//`. It answers with effects that
-Mostik carries out: a draft above the message field (you insert it or not), a short notice, or a link that
-opens only after you press *Open*.
+It runs when you call it: `/name args` at the start of a message, an item of a message's menu, a message in its
+own chat, or a tool an AI agent you let in calls. To send a `/word` as text, start it with `//`. One with `wake`
+also runs at times it picks, while Mostik is open. It answers with effects that Mostik carries out: a draft above
+the message field (you insert it or not), a short notice, a link that opens only after you press *Open*, a
+message in its own chat, the next time to run.
 
 | Permission | Lets the plugin |
 |---|---|
@@ -45,6 +46,28 @@ opens only after you press *Open*.
 | `tools` | answer AI agents you let in |
 | `send_messages` | write in your name where you allow it, when an agent asks |
 | `ask_access` | ask you for access to chats, when an agent asks |
+| `chat` | keep a chat of its own in Mostik, and get what you write there |
+| `wake` | run by itself at times it picks, while Mostik is open |
+
+## Its own chat and its times
+
+A plugin with `chat` has a chat of its own under *Drafts & sent* in the sidebar, with its name and picture. It
+is Mostik's, not Telemost's: nothing of it leaves the computer, only you see it, and its page says so. The
+plugin writes there from any of its runs, and may change or remove what it wrote; each message you write there
+runs it once. Who wrote each message (the plugin, you, Mostik about a run that failed) the page says itself,
+never the plugin. A link in a plugin's message leads to a message of a chat it may read. The last 500 messages
+are kept; the chat goes with the plugin's data (sign-out, removal, an update that does not keep them).
+
+A plugin with `wake` asks Mostik to run it at a time, at least 5 minutes ahead, at most 32 times waiting. Mostik
+also runs it once it is turned on or updated, when you change one of its switches, and at the start of each
+session, so it can pick its first time.
+Times wait while Mostik is closed and come once at the next start; turning the plugin off or updating it ends
+them. Such a run is nobody's: it may write in its chat and pick its next time, not offer drafts, show notices or
+open links. What it writes in its chat raises a notification, once a run, unless the chat is muted (the bell
+in its header).
+
+`chat` and `wake` let nothing leave Mostik: a plugin that otherwise sends nothing anywhere still reads all
+chats.
 
 ## Chat access
 
@@ -101,7 +124,7 @@ Mostik over a socket (a named pipe on Windows) open to your account alone.
 - **Log.** The *Plugins* page shows what plugins did: when, which plugin, which chat, the outcome. Never the text
   of a message or a file.
 
-Sign-out removes the plugins' storage, log and access; the plugins stay installed.
+Sign-out removes the plugins' storage, own chats, times, log and access; the plugins stay installed.
 
 ## Writing a plugin
 

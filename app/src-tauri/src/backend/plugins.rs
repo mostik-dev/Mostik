@@ -31,6 +31,7 @@ pub mod access;
 pub mod agents;
 pub mod asks;
 pub mod catalog;
+pub mod chat;
 mod gate;
 mod heard;
 pub mod hints;
@@ -46,8 +47,8 @@ use mostik_ipc::cmd::{
     PluginToggleArgs, PluginToolsArgs, RequestsLimitArgs,
 };
 use mostik_ipc::plugins::{
-    AuditEntry, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, PluginEvent, PluginInfo, PluginSetting, PluginTool,
-    PluginToolParam, PluginsState, Slash, may_read_all, slash,
+    AuditEntry, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, PluginChatInfo, PluginEvent, PluginInfo, PluginSetting,
+    PluginTool, PluginToolParam, PluginsState, Slash, may_read_all, slash,
 };
 use mostik_plugin_api::{
     ChatView, CommandDecl, Effect, HostCall, HostReply, Lang, Manifest, MemberView, MessageView, Permission,
@@ -141,7 +142,7 @@ const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 27] = [
+const AUDIT_EVENTS: [&str; 30] = [
     "install",
     "enable",
     "disable",
@@ -169,6 +170,9 @@ const AUDIT_EVENTS: [&str; 27] = [
     "ask_access",
     "file",
     "withdrawn",
+    "message",
+    "post",
+    "wake",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -359,6 +363,10 @@ struct Inner {
     /// The session whose account the plugins' data were checked to be of (see `note_account`):
     /// plugins run only in it.
     account: Option<u64>,
+    /// What the sidebar shows of the plugins' own chats, as read or last written (see `chat::info`).
+    chats: BTreeMap<String, chat::Meta>,
+    /// The plugins to start by a wake run: turned on or updated since (see `chat::note_start`).
+    starts: BTreeSet<String>,
 }
 
 impl Inner {
@@ -1602,17 +1610,20 @@ fn restore_aside(dir: &Path, sha256: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(hash) = name
-            .strip_prefix(&format!("{STORAGE}."))
-            .and_then(|n| n.strip_suffix(".replaced"))
-        else {
+        // The storage and the plugin's own chat, its data.
+        let Some((file, hash)) = [STORAGE, chat::CHAT].into_iter().find_map(|file| {
+            let hash = name
+                .strip_prefix(&format!("{file}."))
+                .and_then(|n| n.strip_suffix(".replaced"))?;
+            Some((file, hash))
+        }) else {
             continue;
         };
-        let storage = dir.join(STORAGE);
-        if sha256.starts_with(hash) || !missing(&storage) {
+        let data = dir.join(file);
+        if sha256.starts_with(hash) || !missing(&data) {
             let _ = std::fs::remove_file(e.path());
         } else {
-            let _ = std::fs::rename(e.path(), storage);
+            let _ = std::fs::rename(e.path(), data);
         }
     }
 }
@@ -1748,6 +1759,23 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let (catalog_info, listed) = catalog::info(app, lang);
     let withdrawn = |e: &Entry| catalog::withdrawn_problem(app, listed.as_deref(), &e.record);
     let now_ms = clock::now_ms();
+    // Their own chats, read before `inner` is taken (that is taken after the files' lock).
+    let with_chat: Vec<String> = {
+        let inner = lock(&state.plugins.inner);
+        let ours = inner.account == Some(generation);
+        let chats = inner
+            .plugins
+            .iter()
+            .filter(|e| ours && e.record.permissions.contains(&Permission::Chat));
+        chats.map(|e| e.record.id.clone()).collect()
+    };
+    let chats: BTreeMap<String, PluginChatInfo> = with_chat
+        .into_iter()
+        .map(|id| {
+            let info = chat::info(app, &id, Some(generation));
+            (id, info)
+        })
+        .collect();
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
         e.icon.draw(e.record.icon.as_deref());
@@ -1812,6 +1840,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         official: false,
                         update: None,
                         update_adds: vec![],
+                        chat: None,
                     };
                 }
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
@@ -1872,6 +1901,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                     official: standing.official,
                     update,
                     update_adds: update_adds.unwrap_or_default(),
+                    chat: chats.get(&e.record.id).cloned(),
                 }
             })
             .collect(),
@@ -2098,6 +2128,7 @@ pub(super) fn end_session(state: &AppState) {
     let mut inner = lock(&state.plugins.inner);
     inner.end_all_access();
     inner.account = None;
+    inner.chats.clear();
 }
 
 /// A connection came back as another account than the one before, in the same session: what the
@@ -2189,6 +2220,8 @@ async fn forget_account_data(app: &AppHandle, generation: Option<u64>) -> bool {
                     match e.file_type() {
                         Ok(t) if t.is_dir() && !leads_away => {
                             gone &= removed(&e.path().join(STORAGE));
+                            gone &= removed(&e.path().join(chat::CHAT));
+                            gone &= removed(&e.path().join(chat::WAKES));
                             gone &= remove_temporary(&e.path(), false);
                         }
                         // A link where a plugin's directory should be leads elsewhere: the link
@@ -2621,6 +2654,14 @@ fn permission_text(lang: Lang, p: Permission, all: bool) -> String {
             "читать текстовые файлы из сообщений чатов, которые вы разрешите",
             "read text files attached to messages in the chats you allow",
         ),
+        Permission::Chat => (
+            "вести свой чат в Мостике: писать туда и получать то, что вы там пишете (в Телемост он не уходит)",
+            "keep a chat of its own in Mostik: write there and get what you write there (it does not go to Telemost)",
+        ),
+        Permission::Wake => (
+            "запускаться само в выбранное им время, пока Мостик открыт",
+            "run by itself at times it picks, while Mostik is open",
+        ),
     };
     tl(lang, ru.into(), en.into())
 }
@@ -2639,6 +2680,8 @@ fn permission_name(lang: Lang, p: Permission) -> String {
         Permission::SendMessages => ("сообщения от вашего имени", "messages in your name"),
         Permission::AskAccess => ("запросы доступа к чатам", "chat access requests"),
         Permission::ReadFiles => ("чтение файлов", "reading files"),
+        Permission::Chat => ("свой чат", "own chat"),
+        Permission::Wake => ("запуск по времени", "runs on a schedule"),
     };
     tl(lang, ru.into(), en.into())
 }
@@ -3392,24 +3435,38 @@ async fn install_module(
             let _ = std::fs::remove_dir(&plugin_dir);
         }
     };
-    let mut moved = false;
+    // Its own chat is of its data: set aside with the storage, back with it.
+    let chat_file = plugin_dir.join(chat::CHAT);
+    let chat_aside = plugin_dir.join(format!("{}.{}.replaced", chat::CHAT, &plugin.sha256[..16]));
+    let (mut moved, mut chat_moved) = (false, false);
     if !keep_data {
-        match std::fs::rename(&storage, &aside) {
-            Ok(()) => moved = true,
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(t(
-                    app,
-                    format!("Данные плагина не удалились, обновление не установлено: {e}"),
-                    format!("The plugin's data could not be removed, so the update was not installed: {e}"),
-                ));
+        let set_aside = |from: &Path, to: &Path| match std::fs::rename(from, to) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(t(
+                app,
+                format!("Данные плагина не удалились, обновление не установлено: {e}"),
+                format!("The plugin's data could not be removed, so the update was not installed: {e}"),
+            )),
+            Err(_) => Ok(false),
+        };
+        moved = set_aside(&storage, &aside)?;
+        chat_moved = match set_aside(&chat_file, &chat_aside) {
+            Ok(m) => m,
+            Err(e) => {
+                if moved {
+                    let _ = std::fs::rename(&aside, &storage);
+                }
+                return Err(e);
             }
-            Err(_) => {}
-        }
+        };
     }
     // Only what this attempt moved goes back.
     let put_back = || {
         if moved {
             let _ = std::fs::rename(&aside, &storage);
+        }
+        if chat_moved {
+            let _ = std::fs::rename(&chat_aside, &chat_file);
         }
     };
     let (module, old_module) = (plugin_dir.join(MODULE), plugin_dir.join(OLD_MODULE));
@@ -3492,6 +3549,17 @@ async fn install_module(
     }
     if moved {
         let _ = std::fs::remove_file(&aside);
+    }
+    // Its chat went aside with its data; its wake-ups end with the version before.
+    if chat_moved {
+        let _ = std::fs::remove_file(&chat_aside);
+    }
+    if !keep_data {
+        inner.chats.remove(&m.id);
+    }
+    let _ = std::fs::remove_file(plugin_dir.join(chat::WAKES));
+    if record.permissions.contains(&Permission::Wake) {
+        inner.starts.insert(m.id.clone());
     }
     inner.plugins.retain(|e| e.record.id != m.id);
     inner.end_access(&m.id);
@@ -3856,6 +3924,11 @@ pub async fn set_plugin_enabled(
             Ok(())
         };
         drop(inner);
+        // Its wake-ups end with it; turned on again, it starts anew.
+        if let Ok(base) = dir(&app) {
+            let _files = lock(&state.plugins.files);
+            chat::forget(&app, &base, &id, false);
+        }
         if was_on {
             audit(&app, &id, "disable", None, "ok");
         }
@@ -4021,9 +4094,15 @@ pub async fn set_plugin_enabled(
         record.tools_off.clear();
         record.chat_key = new_chat_key();
         let plugin_dir = real_plugin_dir(&dir(&app)?, &id)?;
-        // Data an update set aside go too: they would come back at the next start.
+        // Data an update set aside go too: they would come back at the next start. Its chat is of its
+        // data.
         let storage = plugin_dir.join(STORAGE);
-        if !remove_temporary(&plugin_dir, false) | !removed(&storage) {
+        inner.chats.remove(&id);
+        if !remove_temporary(&plugin_dir, false)
+            | !removed(&storage)
+            | !removed(&plugin_dir.join(chat::CHAT))
+            | !removed(&plugin_dir.join(chat::WAKES))
+        {
             return Err(t(
                 &app,
                 "Данные плагина не удалились, плагин не включён".into(),
@@ -4034,6 +4113,9 @@ pub async fn set_plugin_enabled(
     let records = records_with(&inner, &id, record.clone());
     save_records(&app, &mut inner, records, Some(&id))?;
     inner.unverified.remove(&id);
+    if record.permissions.contains(&Permission::Wake) {
+        inner.starts.insert(id.clone());
+    }
     if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
         e.record = record;
         e.plugin = Some(plugin);
@@ -4106,6 +4188,10 @@ pub async fn set_plugin_setting(
     }
     let records = records_with(&inner, &id, record.clone());
     let saved = save_records(&app, &mut inner, records, None);
+    // One that runs at times it picks picks again: what it does may have changed.
+    if before != Some(on) && record.enabled && record.permissions.contains(&Permission::Wake) {
+        inner.starts.insert(id.clone());
+    }
     if saved.is_ok() {
         set(&mut inner, record);
     }
@@ -4405,6 +4491,19 @@ pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPl
         };
         (any, kept)
     };
+    // Their wake-ups end with them.
+    if let Ok(base) = dir(&app) {
+        let state = app.state::<AppState>();
+        let ids: Vec<String> = lock(&state.plugins.inner)
+            .plugins
+            .iter()
+            .map(|e| e.record.id.clone())
+            .collect();
+        let _files = lock(&state.plugins.files);
+        for id in ids {
+            chat::forget(&app, &base, &id, false);
+        }
+    }
     if any {
         audit(&app, "*", "disable_all", None, "ok");
     }
@@ -4600,9 +4699,20 @@ pub async fn run_plugin_command(
         name: name.to_owned(),
         args: rest.to_owned(),
         chat,
+        now: Default::default(),
         lang: lang(&app),
     };
-    run(&app, &id, install, call, "command", &chat_id, thread, generation).await
+    run(
+        &app,
+        &id,
+        install,
+        call,
+        "command",
+        Place::Chat(&chat_id, thread),
+        generation,
+    )
+    .await
+    .map(drop)
 }
 
 /// The account connected now, by its ID, when there is a connection.
@@ -4689,9 +4799,20 @@ pub async fn run_plugin_action(
         action,
         chat,
         message: view,
+        now: Default::default(),
         lang: lang(&app),
     };
-    run(&app, &id, install, call, "action", &chat_id, thread, generation).await
+    run(
+        &app,
+        &id,
+        install,
+        call,
+        "action",
+        Place::Chat(&chat_id, thread),
+        generation,
+    )
+    .await
+    .map(drop)
 }
 
 /// The title of `chat` as a plugin gets it: on one line, nothing hidden; "Notes" for the user's
@@ -4773,21 +4894,61 @@ fn one_line(s: &str, max: usize) -> String {
     mostik_plugin_api::cleaned(&s.replace(['\n', '\r', '\t'], " "), false, max)
 }
 
-/// Runs `call` of plugin `id` and carries out its effects for chat `chat_id` (and `thread`).
-/// Runs plugin `id` under approval `install`, the one its command or action was checked against:
-/// a plugin updated, turned off and on, or removed and installed again meanwhile does not get the
-/// call.
-#[allow(clippy::too_many_arguments)]
+/// Where a run's answer goes: a chat or thread of Telemost, the plugin's own chat (a message the user wrote
+/// there, by its number), or nowhere (a wake run: nobody is waiting for it).
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Chat(&'a ChatId, Option<Timestamp>),
+    Own(u64),
+    Wake,
+}
+
+impl Place<'_> {
+    /// The chat the log's lines are about.
+    fn chat(&self) -> Option<&str> {
+        match self {
+            Place::Chat(chat, _) => Some(&chat.0),
+            Place::Own(_) | Place::Wake => None,
+        }
+    }
+
+    /// How long a run waits for the plugin's run before it: the user's command only a moment, a message
+    /// in its chat as long as a run takes, a wake run longer (nobody waits for it).
+    fn turn(&self) -> Duration {
+        match self {
+            Place::Chat(..) => COMMAND_TURN,
+            Place::Own(_) => RUN_WAIT,
+            Place::Wake => RUN_WAIT * 4,
+        }
+    }
+
+    /// Why `effect` is not for this place, when it is not: a draft needs a message field, and a wake run
+    /// has nobody to offer it, a link or a notice to.
+    fn refuses(&self, effect: &Effect) -> Option<&'static str> {
+        match (self, effect) {
+            (Place::Own(_) | Place::Wake, Effect::Draft { .. }) => Some("a draft out of a chat's message field"),
+            (Place::Wake, Effect::OpenLink { .. } | Effect::Notice { .. }) => {
+                Some("a link or a notice in a wake run, which nobody waits for")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Runs `call` of plugin `id` for `place`, and carries out what it answers; under approval `install`, the
+/// one its command, action or message was checked against: a plugin updated, turned off and on, or removed
+/// and installed again meanwhile does not get the call. What changes its own chat and wake-ups is written
+/// with its storage, before the next run of it may begin. The texts of the messages it added to its chat.
 async fn run(
     app: &AppHandle,
     id: &str,
     install: u64,
     mut call: PluginCall,
     event: &str,
-    chat_id: &ChatId,
-    thread: Option<Timestamp>,
+    place: Place<'_>,
     generation: u64,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
+    let chat_of = place.chat();
     let state = app.state::<AppState>();
     // The command came in session `generation`: one begun since does not run it. Nor one whose
     // account is not known to be the one the plugins' data are of (see `note_account`).
@@ -4808,7 +4969,7 @@ async fn run(
         let mut inner = lock(&state.plugins.inner);
         if !within_rate(inner.runs.entry(id.to_owned()).or_default(), RUNS_PER_MINUTE) {
             drop(inner);
-            audit_in(app, generation, id, event, Some(&chat_id.0), "denied");
+            audit_in(app, generation, id, event, chat_of, "denied");
             return Err(t(
                 app,
                 "Плагин вызывается слишком часто".into(),
@@ -4827,8 +4988,16 @@ async fn run(
             chat.id = seen_as(&key, &chat.id);
             message.chat = seen_as(&key, &message.chat);
         }
-        PluginCall::Manifest { .. } | PluginCall::Tool { .. } | PluginCall::Heard { .. } => {}
+        PluginCall::Manifest { .. }
+        | PluginCall::Tool { .. }
+        | PluginCall::Heard { .. }
+        | PluginCall::Message { .. }
+        | PluginCall::Wake { .. } => {}
     }
+    let own_upto = match place {
+        Place::Own(n) => Some(n),
+        Place::Chat(..) | Place::Wake => None,
+    };
     let Ran {
         reply,
         manifest,
@@ -4843,13 +5012,18 @@ async fn run(
         call,
         Patience {
             reads: READS_PER_RUN,
-            until: Instant::now() + RUN_WAIT,
+            until: Instant::now() + place.turn() + RUN_WAIT,
+            turn: place.turn(),
+            own_upto,
         },
         None,
     )
     .await?;
     let effects = match reply {
         Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects).and_then(|effects| {
+            if let Some(why) = effects.iter().find_map(|e| place.refuses(e)) {
+                return Err(format!("not here: {why}"));
+            }
             let drafts = || {
                 effects.iter().filter_map(|e| match e {
                     Effect::Draft { text } => Some(text),
@@ -4882,7 +5056,7 @@ async fn run(
     let effects = match effects {
         Ok(effects) => effects,
         Err(e) => {
-            audit_in(app, generation, id, event, Some(&chat_id.0), "failed");
+            audit_in(app, generation, id, event, chat_of, "failed");
             // Short, as a notice is: what a reason quotes is the plugin's (and it has no right
             // to show notices, perhaps).
             let e = mostik_plugin_api::cleaned(&e, false, limits::MAX_NOTICE);
@@ -4893,6 +5067,17 @@ async fn run(
             ));
         }
     };
+    // What it changes in its chat and wake-ups is checked to fit before anything is written, and written
+    // with its storage, under its turn: the next run reads them after.
+    let (own, effects) = chat::split(effects);
+    if let Err(e) = chat::fits(app, id, generation, &own) {
+        audit_in(app, generation, id, event, chat_of, "failed");
+        return Err(t(
+            app,
+            format!("плагин «{}»: {e}", manifest.name),
+            format!("plugin “{}”: {e}", manifest.name),
+        ));
+    }
     // The storage a run changed is written only now, after the run answered and its answer
     // passed: a run that failed or was refused keeps nothing of what it gathered.
     if let Some(storage) = changed_storage {
@@ -4909,8 +5094,23 @@ async fn run(
             }
         }
     }
+    let had_own = !own.is_empty();
+    let added = match chat::commit(app, id, install, generation, own) {
+        Ok(added) => added,
+        Err(e) => {
+            audit_in(app, generation, id, "post", None, "failed");
+            return Err(t(
+                app,
+                format!("плагин «{}»: его чат не сохранился: {e}", manifest.name),
+                format!("plugin “{}”: its chat was not saved: {e}", manifest.name),
+            ));
+        }
+    };
     drop(turn);
-    audit_in(app, generation, id, event, Some(&chat_id.0), "ok");
+    audit_in(app, generation, id, event, chat_of, "ok");
+    if had_own {
+        audit_in(app, generation, id, "post", None, "ok");
+    }
     // Every effect, also after a window of an earlier one, only while the session and the approval
     // the run began under last.
     let still = || {
@@ -4928,6 +5128,8 @@ async fn run(
         }
         match effect {
             Effect::Draft { text } => {
+                // Only for a chat: see `Place::refuses`.
+                let Place::Chat(chat_id, thread) = place else { continue };
                 let _ = app.emit(
                     PLUGINS_EVENT,
                     PluginEvent::Draft {
@@ -4942,7 +5144,7 @@ async fn run(
                 audit_in(app, generation, id, "draft", Some(&chat_id.0), "ok");
             }
             Effect::Notice { text } => {
-                audit_in(app, generation, id, "notice", Some(&chat_id.0), "ok");
+                audit_in(app, generation, id, "notice", chat_of, "ok");
                 let _ = app.emit(
                     PLUGINS_EVENT,
                     PluginEvent::Notice {
@@ -4954,16 +5156,22 @@ async fn run(
                 );
             }
             Effect::OpenLink { url } => open_link(app, id, install, generation, &manifest.name, &url).await,
+            // Carried out with the storage above.
+            Effect::Post { .. } | Effect::Unpost { .. } | Effect::Wake { .. } | Effect::Unwake { .. } => {}
         }
     }
-    Ok(())
+    Ok(added)
 }
 
-/// How many requests a run may make, and until when it may wait.
+/// How many requests a run may make, and until when it may wait; how long it waits for the plugin's run
+/// before it (a tool's waits as long as it may); and of a message's run, the last message of the plugin's
+/// chat it may read.
 #[derive(Clone, Copy)]
 struct Patience {
     reads: u32,
     until: Instant,
+    turn: Duration,
+    own_upto: Option<u64>,
 }
 
 impl Patience {
@@ -5078,7 +5286,7 @@ async fn execute(
     id: &str,
     install: u64,
     generation: u64,
-    call: PluginCall,
+    mut call: PluginCall,
     patience: Patience,
     agent: Option<ForAgent>,
 ) -> Result<Ran, String> {
@@ -5108,7 +5316,7 @@ async fn execute(
         }
         // The turn before the place: one that waits for its plugin keeps no place from the others.
         None => {
-            let wait = COMMAND_TURN.min(patience.left());
+            let wait = patience.turn.min(patience.left());
             let turn = tokio::time::timeout(wait, one_at_a_time.lock_owned()).await.ok();
             (None, state.plugins.slots.clone().try_acquire_owned().ok(), turn)
         }
@@ -5129,6 +5337,20 @@ async fn execute(
     };
     // What it was before the wait may have changed: what it is now counts.
     let (plugin, permissions, settings) = ready(app, id, install, generation, agent.as_ref())?;
+    // A wake-up is taken now, under the turn: one cancelled or moved meanwhile does not run.
+    if let PluginCall::Wake { tag, due, .. } = &call {
+        chat::take(app, id, install, generation, tag, *due)?;
+    }
+    // The time is the run's: after its wait for its turn.
+    match &mut call {
+        PluginCall::Command { now, .. }
+        | PluginCall::MessageAction { now, .. }
+        | PluginCall::Tool { now, .. }
+        | PluginCall::Heard { now, .. }
+        | PluginCall::Message { now, .. }
+        | PluginCall::Wake { now, .. } => *now = agents::now(),
+        PluginCall::Manifest { .. } => {}
+    }
     let kept = Arc::new(StdMutex::new(None));
     let left = Arc::new(AtomicU32::new(0));
     let read = Arc::new(StdMutex::new(BTreeSet::new()));
@@ -5151,6 +5373,7 @@ async fn execute(
             goes_on: goes_on(app, id, install, generation, agent.clone()),
         },
         agent,
+        own_upto: patience.own_upto,
         dirty: false,
         kept: kept.clone(),
         left: left.clone(),
@@ -5312,6 +5535,9 @@ struct PluginHost {
     /// The agent whose call it is: once it gave up on it or is not let in any more, every host call
     /// is refused.
     agent: Option<ForAgent>,
+    /// Of a message's run, the last message of its own chat it reads: those the user wrote since are the
+    /// next runs'.
+    own_upto: Option<u64>,
     /// The storage changed: it goes to `kept` when the run is over.
     dirty: bool,
     /// The changed storage, for the run to write once its answer passed (see `run`).
@@ -5910,6 +6136,20 @@ impl mostik_plugin_host::Host for PluginHost {
             HostCall::Settings => HostReply::Settings {
                 values: self.settings.clone(),
             },
+            HostCall::OwnChat { before, limit } => {
+                if !need(Permission::Chat) {
+                    return self.denied("no chat permission");
+                }
+                chat::history(
+                    &self.app,
+                    &self.id,
+                    self.install,
+                    self.generation,
+                    self.own_upto,
+                    before,
+                    limit,
+                )
+            }
         }
     }
 }

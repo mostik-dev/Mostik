@@ -1,0 +1,229 @@
+//! A plugin's own chat: Mostik's, beside the user's chats, never sent to Telemost (see
+//! `mostik_plugin_api::Permission::Chat`). Its messages, the user's and Mostik's lines about the runs are
+//! told apart by the page itself, never by what a plugin writes: the plugin's name and picture, "you",
+//! "Mostik". A link in a message opens that message of a chat. Each message the user writes runs the plugin.
+
+use leptos::ev;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+
+use crate::bridge::{self, PluginChat, PluginPost, PostAuthor, PostPart};
+use crate::i18n::tr;
+use crate::icons::{I, Icon};
+use crate::{ops, time};
+
+use super::plugins::{icon_of, plugin_icon};
+use super::state::{Ctx, ViewMode, ctx};
+
+/// Opens plugin `id`'s own chat.
+pub(crate) fn open_plugin_chat(c: Ctx, id: String) {
+    c.plugin_chat.set(Some(id));
+    c.view.set(ViewMode::PluginChat);
+}
+
+/// The chat of the plugin [`Ctx::plugin_chat`] names.
+#[component]
+pub(super) fn PluginChatView() -> impl IntoView {
+    let c = ctx();
+    let id = Memo::new(move |_| c.plugin_chat.get().unwrap_or_default());
+    let info = Memo::new(move |_| {
+        let id = id.get();
+        c.plugins.with(|s| s.plugins.iter().find(|p| p.id == id).cloned())
+    });
+    let chat = RwSignal::new(PluginChat::default());
+    let error = RwSignal::new(None::<String>);
+    let sending = RwSignal::new(false);
+    let list = NodeRef::<leptos::html::Div>::new();
+    // Read again when a plugin's chat changes, and when another one is opened.
+    Effect::new(move |_| {
+        c.plugin_chat_news.track();
+        let id = id.get();
+        if id.is_empty() || !c.live {
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(got) = bridge::plugin_chat(&id).await
+                && c.plugin_chat.get_untracked().as_deref() == Some(id.as_str())
+            {
+                chat.try_set(got);
+            }
+        });
+    });
+    // What is shown is seen, and the list shows its newest.
+    Effect::new(move |_| {
+        let (last, read) = chat.with(|ch| (ch.posts.last().map(|p| p.n), ch.read));
+        request_animation_frame(move || {
+            if let Some(el) = list.get_untracked() {
+                el.set_scroll_top(el.scroll_height());
+            }
+        });
+        if let Some(last) = last.filter(|l| *l > read) {
+            let id = id.get_untracked();
+            spawn_local(async move {
+                if let Ok(state) = bridge::plugin_chat_read(&id, last).await {
+                    ops::set_plugins(c, state);
+                }
+            });
+        }
+    });
+    let name = move || info.with(|p| p.as_ref().map(|p| p.name.clone()).unwrap_or_default());
+    let on = move || info.with(|p| p.as_ref().is_some_and(|p| p.enabled));
+    let muted = move || info.with(|p| p.as_ref().and_then(|p| p.chat.as_ref()).is_some_and(|ch| ch.muted));
+    let icon = move || info.with(|p| p.as_ref().and_then(icon_of));
+    let mute = move |_| {
+        let (id, muted) = (id.get_untracked(), !muted());
+        spawn_local(async move {
+            if let Ok(state) = bridge::plugin_chat_mute(&id, muted).await {
+                ops::set_plugins(c, state);
+            }
+        });
+    };
+    let send = move |text: String| {
+        let id = id.get_untracked();
+        if sending.get_untracked() || text.trim().is_empty() {
+            return false;
+        }
+        if !c.live {
+            error.set(Some(tr().only_in_app_plugins.into()));
+            return false;
+        }
+        sending.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match bridge::plugin_chat_send(&id, &text).await {
+                Ok(got) => {
+                    if c.plugin_chat.get_untracked().as_deref() == Some(id.as_str()) {
+                        chat.try_set(got);
+                    }
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+            sending.try_set(false);
+        });
+        true
+    };
+    view! {
+        <header class="ch-header">
+            <div class="ch-title-row">
+                <div class="ch-title">
+                    <span class="ch-kind">{move || plugin_icon(icon().as_ref(), 18)}</span>
+                    <span>{name}</span>
+                </div>
+                <button class="icon-btn" title=move || if muted() { tr().plugin_chat_unmute } else { tr().plugin_chat_mute }
+                    on:click=mute>
+                    {move || if muted() { view! { <Icon icon=I::BellOff size=16/> } } else { view! { <Icon icon=I::Bell size=16/> } }}
+                </button>
+            </div>
+            <div class="plugin-chat-note">{tr().plugin_chat_note}</div>
+        </header>
+        <div class="messages plugin-chat" node_ref=list>
+            {move || chat.with(|ch| ch.posts.is_empty()).then(|| view! {
+                <div class="empty-state"><h3>{tr().plugin_chat_empty}</h3></div>
+            })}
+            <For
+                each=move || chat.get().posts
+                key=|p| (p.n, p.edited)
+                children=move |p: PluginPost| view! { <Post post=p name=Signal::derive(name) icon=Signal::derive(icon)/> }
+            />
+        </div>
+        {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
+        {move || if on() {
+            view! { <Field send=send sending=sending name=Signal::derive(name)/> }.into_any()
+        } else {
+            view! { <div class="read-only-note">{tr().plugin_chat_off}</div> }.into_any()
+        }}
+    }
+}
+
+/// A message of the chat: who wrote it is the page's to say.
+#[component]
+fn Post(post: PluginPost, name: Signal<String>, icon: Signal<Option<(String, bool)>>) -> impl IntoView {
+    let c = ctx();
+    let (author, face) = match post.author {
+        PostAuthor::Plugin => (
+            name.get_untracked(),
+            view! { <span class="plugin-chat-face">{move || plugin_icon(icon.get().as_ref(), 22)}</span> }.into_any(),
+        ),
+        PostAuthor::User => (
+            tr().plugin_chat_you.to_owned(),
+            view! { <span class="plugin-chat-face"><Icon icon=I::Compose size=18/></span> }.into_any(),
+        ),
+        PostAuthor::Mostik => (
+            tr().plugin_chat_mostik.to_owned(),
+            view! { <span class="plugin-chat-face"><Icon icon=I::Puzzle size=18/></span> }.into_any(),
+        ),
+    };
+    let parts = post
+        .parts
+        .into_iter()
+        .map(|part| match part {
+            PostPart::Text { text } => view! { <span>{text}</span> }.into_any(),
+            PostPart::Link { chat_id, ts, thread } => view! {
+                <button class="msg-link plugin-chat-link" on:click=move |_| {
+                    c.view.set(ViewMode::Home);
+                    ops::jump_to_message(c, chat_id.clone(), ts, thread);
+                }>{tr().plugin_chat_to_message}</button>
+            }
+            .into_any(),
+        })
+        .collect_view();
+    view! {
+        <div class="msg" class:plugin-chat-mostik=post.author == PostAuthor::Mostik>
+            <div class="msg-row">
+                <div class="msg-gutter">{face}</div>
+                <div class="msg-content">
+                    <div class="msg-head">
+                        <span class="msg-author">{author}</span>
+                        <span class="msg-time" title=time::full(post.ts)>{time::hm(post.ts)}</span>
+                        {post.edited.map(|_| view! { <span class="msg-time">{tr().edited}</span> })}
+                    </div>
+                    <div class="msg-text">{parts}</div>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+/// Where the user writes to the plugin: plain text, Enter sends, Shift+Enter breaks the line.
+#[component]
+fn Field(
+    send: impl Fn(String) -> bool + Copy + 'static,
+    sending: RwSignal<bool>,
+    name: Signal<String>,
+) -> impl IntoView {
+    let text = RwSignal::new(String::new());
+    let field = NodeRef::<leptos::html::Textarea>::new();
+    let go = move || {
+        if send(text.get_untracked()) {
+            text.set(String::new());
+            if let Some(el) = field.get_untracked() {
+                el.set_value("");
+            }
+        }
+    };
+    let keydown = move |e: ev::KeyboardEvent| {
+        if e.key() == "Enter" && !e.shift_key() && !e.is_composing() {
+            e.prevent_default();
+            go();
+        }
+    };
+    view! {
+        <div class="composer-wrap">
+            <div class="composer plugin-chat-field">
+                <textarea node_ref=field rows="2" maxlength="4000"
+                    placeholder=move || tr().plugin_chat_placeholder(&name.get())
+                    on:input=move |e| text.set(event_target_value(&e))
+                    on:keydown=keydown></textarea>
+                <div class="composer-bottom">
+                    {move || sending.get().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}
+                    <span class="spacer"></span>
+                    <button class="cb" title=tr().send disabled=move || sending.get() on:click=move |_| go()>
+                        <Icon icon=I::Send size=16/>
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}

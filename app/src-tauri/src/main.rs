@@ -45,6 +45,21 @@ fn open_from_notification(app: &AppHandle) {
         if performed.action_id() != "tap" {
             return;
         }
+        // Of a plugin's own chat: that chat.
+        let plugin = performed
+            .notification()
+            .and_then(|n| n.extra().get("plugin")?.as_str().map(str::to_owned));
+        if let Some(plugin_id) = plugin {
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                show_main(&app);
+                let _ = app.emit(
+                    backend::plugins::PLUGINS_EVENT,
+                    mostik_ipc::plugins::PluginEvent::OpenChat { plugin_id },
+                );
+            });
+            return;
+        }
         let Some(target) = performed.notification().and_then(|n| backend::open_target(n.extra())) else {
             return;
         };
@@ -405,6 +420,7 @@ fn main() {
             call::cleanup(app.handle());
             backend::plugins::watch_throttle(app.handle());
             backend::plugins::catalog::start(app.handle());
+            backend::plugins::chat::start_scheduler(app.handle());
             update::start(app.handle());
             Ok(())
         })
@@ -498,6 +514,10 @@ fn main() {
             backend::plugins::plugin_audit,
             backend::plugins::run_plugin_command,
             backend::plugins::run_plugin_action,
+            backend::plugins::chat::plugin_chat,
+            backend::plugins::chat::plugin_chat_send,
+            backend::plugins::chat::plugin_chat_read,
+            backend::plugins::chat::plugin_chat_mute,
             update::update_status,
             update::install_update,
             update::set_auto_update,

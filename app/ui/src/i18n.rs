@@ -683,6 +683,15 @@ pub struct Tr {
     pub offer_insert: &'static str,
     pub offer_hide: &'static str,
     pub plugin_running: &'static str,
+    pub plugin_chat_note: &'static str,
+    pub plugin_chat_empty: &'static str,
+    pub plugin_chat_off: &'static str,
+    pub plugin_chat_you: &'static str,
+    pub plugin_chat_mostik: &'static str,
+    pub plugin_chat_to_message: &'static str,
+    pub plugin_chat_mute: &'static str,
+    pub plugin_chat_unmute: &'static str,
+    pub plugin_chats: &'static str,
     pub err_plugin_command: &'static str,
     pub err_plugin_action: &'static str,
     pub plugins_not_known: &'static str,
@@ -1346,6 +1355,15 @@ pub static RU: Tr = Tr {
     offer_insert: "Вставить",
     offer_hide: "Скрыть",
     plugin_running: "Плагин работает…",
+    plugin_chat_note: "Чат плагина в Мостике: в Телемост он не уходит, и видите его только вы.",
+    plugin_chat_empty: "Здесь пока пусто",
+    plugin_chat_off: "Плагин выключен: включите его в настройках, чтобы писать ему.",
+    plugin_chat_you: "Вы",
+    plugin_chat_mostik: "Мостик",
+    plugin_chat_to_message: "к сообщению",
+    plugin_chat_mute: "Не уведомлять о новых сообщениях",
+    plugin_chat_unmute: "Уведомлять о новых сообщениях",
+    plugin_chats: "Чаты плагинов",
     err_plugin_command: "Команда не выполнена",
     err_plugin_action: "Действие плагина не выполнено",
     plugins_not_known: "Плагины ещё не загрузились, текст не отправлен. Повторите через секунду или начните текст с //, чтобы отправить его как есть.",
@@ -2009,6 +2027,15 @@ pub static EN: Tr = Tr {
     offer_insert: "Insert",
     offer_hide: "Hide",
     plugin_running: "Plugin is running…",
+    plugin_chat_note: "The plugin's chat in Mostik: it does not go to Telemost, and only you see it.",
+    plugin_chat_empty: "Nothing here yet",
+    plugin_chat_off: "The plugin is off: turn it on in Preferences to write to it.",
+    plugin_chat_you: "You",
+    plugin_chat_mostik: "Mostik",
+    plugin_chat_to_message: "to the message",
+    plugin_chat_mute: "Do not notify of new messages",
+    plugin_chat_unmute: "Notify of new messages",
+    plugin_chats: "Plugin chats",
     err_plugin_command: "The command failed",
     err_plugin_action: "The plugin action failed",
     plugins_not_known: "Plugins have not loaded yet, so the text was not sent. Try again in a moment, or start it with // to send it as is.",
@@ -2624,6 +2651,14 @@ impl Tr {
                 "читать все ваши чаты, и те, куда вас добавят позже, и видеть, кто в них есть",
                 "read all your chats, those you are added to later too, and see who is in them",
             ),
+            Permission::Chat => (
+                "вести свой чат в Мостике: писать туда и получать то, что вы там пишете (в Телемост он не уходит)",
+                "keep a chat of its own in Mostik: write there and get what you write there (it does not go to Telemost)",
+            ),
+            Permission::Wake => (
+                "запускаться само в выбранное им время, пока Мостик открыт",
+                "run by itself at times it picks, while Mostik is open",
+            ),
             Permission::ReadFiles if all => (
                 "читать текстовые файлы из сообщений ваших чатов",
                 "read text files attached to messages in your chats",
@@ -3006,6 +3041,14 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("Отправлено: за этот час {h} из {SENDS_PER_HOUR}, за сутки {d} из {SENDS_PER_DAY}."),
             Lang::En => format!("Sent: {h} of {SENDS_PER_HOUR} this hour, {d} of {SENDS_PER_DAY} today."),
+        }
+    }
+
+    /// The hint of the field of a plugin's own chat.
+    pub fn plugin_chat_placeholder(&self, name: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Сообщение плагину «{name}»"),
+            Lang::En => format!("Message to the plugin “{name}”"),
         }
     }
 
@@ -3507,6 +3550,12 @@ mod tests {
                 t.plugin_log_hint,
                 t.plugins_not_known,
                 t.plugin_settings_hint,
+                t.plugin_chat_note,
+                t.plugin_chat_empty,
+                t.plugin_chat_off,
+                t.plugin_chat_to_message,
+                t.plugin_chat_mute,
+                t.plugin_chat_unmute,
                 t.plugin_settings_gone,
                 t.agents_connect,
                 t.agents_hint,

@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     AccessRequest, Await, ChatView, Clock, Effect, Heard, HostCall, HostReply, Lang, Manifest, MemberView, MessageView,
-    PluginCall, PluginReply, ToolArgs,
+    PluginCall, PluginReply, PostView, ToolArgs,
 };
 
 /// What a plugin implements. The defaults answer that the plugin has no such command, action or
@@ -62,6 +62,19 @@ pub trait Plugin {
         let _ = (args, heard, now);
         Err(format!("no tool {name}"))
     }
+
+    /// The user wrote `text` in the plugin's own chat, as its message `n` (see [`PluginCall::Message`]).
+    fn message(n: u64, text: &str, now: Clock) -> Result<Vec<Effect>, String> {
+        let _ = (n, text, now);
+        Err("this plugin does not answer in its chat".into())
+    }
+
+    /// A wake-up of `tag`, due at `due`, came (see [`PluginCall::Wake`]); the one Mostik gives by itself has
+    /// the tag [`START`](crate::START). By default nothing is done.
+    fn wake(tag: &str, due: u64, now: Clock) -> Result<Vec<Effect>, String> {
+        let _ = (tag, due, now);
+        Ok(vec![])
+    }
 }
 
 /// What a tool answers with.
@@ -82,6 +95,21 @@ pub enum Answer {
 
 thread_local! {
     static LANG: Cell<Lang> = const { Cell::new(Lang::En) };
+    static NOW: Cell<Clock> = const { Cell::new(Clock { ts: 0, utc_offset_min: 0 }) };
+}
+
+/// The time of the call now handled, as Mostik gave it; `ts` is 0 where there is none (an older Mostik, the
+/// manifest): not the time then.
+pub fn now() -> Clock {
+    NOW.get()
+}
+
+/// Runs `f` as a call at `now` (tests of a plugin).
+pub fn at<T>(now: Clock, f: impl FnOnce() -> T) -> T {
+    let before = NOW.replace(now);
+    let done = f();
+    NOW.set(before);
+    done
 }
 
 /// The language of the call now handled: that of Mostik's interface, for the texts of the manifest
@@ -113,7 +141,18 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         | PluginCall::Command { lang, .. }
         | PluginCall::MessageAction { lang, .. }
         | PluginCall::Tool { lang, .. }
-        | PluginCall::Heard { lang, .. } => *lang,
+        | PluginCall::Heard { lang, .. }
+        | PluginCall::Message { lang, .. }
+        | PluginCall::Wake { lang, .. } => *lang,
+    });
+    NOW.set(match &call {
+        PluginCall::Manifest { .. } => Clock::default(),
+        PluginCall::Command { now, .. }
+        | PluginCall::MessageAction { now, .. }
+        | PluginCall::Tool { now, .. }
+        | PluginCall::Heard { now, .. }
+        | PluginCall::Message { now, .. }
+        | PluginCall::Wake { now, .. } => *now,
     });
     let result = match call {
         PluginCall::Manifest { .. } => {
@@ -148,6 +187,8 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
                 Err(message) => PluginReply::Error { message },
             };
         }
+        PluginCall::Message { n, text, now, .. } => P::message(n, &text, now),
+        PluginCall::Wake { tag, due, now, .. } => P::wake(&tag, due, now),
     };
     match result {
         Ok(effects) => PluginReply::Effects { effects },
@@ -282,6 +323,15 @@ pub fn search(chats: &[String], query: &str, limit: u16) -> Result<Found, String
 fn page(request: &HostCall) -> Result<Page, String> {
     match call(request) {
         HostReply::Messages { messages, more } => Ok(Page { messages, more }),
+        other => Err(reason(other)),
+    }
+}
+
+/// Up to `limit` messages of the plugin's own chat, newest first, before message `before` when given, and
+/// the message to read on before while there may be more. Needs [`Permission::Chat`](crate::Permission::Chat).
+pub fn own_chat(before: Option<u64>, limit: u16) -> Result<(Vec<PostView>, Option<u64>), String> {
+    match call(&HostCall::OwnChat { before, limit }) {
+        HostReply::Posts { posts, more } => Ok((posts, more)),
         other => Err(reason(other)),
     }
 }

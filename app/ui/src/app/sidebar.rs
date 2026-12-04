@@ -94,6 +94,7 @@ pub(super) fn Sidebar() -> impl IntoView {
                             (n > 0).then(|| view! { <span class="sb-draft-count"><Icon icon=I::Compose size=13/>{n}</span> })
                         }}
                     </button>
+                    <PluginChats/>
                 </div>
                 <For
                     each=move || c.sections.get()
@@ -1079,6 +1080,45 @@ pub(super) fn unread_count(ch: &Chat) -> Option<(u32, bool)> {
 /// does not get, as Slack marks such a channel.
 pub(super) fn unread_muted(ch: &Chat) -> bool {
     ch.unread > 0 && unread_count(ch).is_none()
+}
+
+/// The own chats of the plugins that are on, as rows of their own under "Drafts & sent": Mostik's, not
+/// chats of Telemost, with the plugins' names and pictures.
+#[component]
+fn PluginChats() -> impl IntoView {
+    let c = ctx();
+    let chats = Memo::new(move |_| {
+        c.plugins.with(|s| {
+            s.plugins
+                .iter()
+                .filter(|p| p.enabled)
+                .filter_map(|p| {
+                    p.chat
+                        .as_ref()
+                        .map(|ch| (p.id.clone(), p.name.clone(), super::plugins::icon_of(p), ch.unread))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <For
+            each=move || chats.get()
+            key=|row| row.clone()
+            children=move |(id, name, icon, unread)| {
+                let open = id.clone();
+                let has_unread = unread > 0;
+                let selected = move || c.view.get() == ViewMode::PluginChat && c.plugin_chat.with(|p| p.as_deref() == Some(id.as_str()));
+                view! {
+                    <button class="sb-row" class:selected=selected class:unread=has_unread title=tr().plugin_chats
+                        on:click=move |_| super::open_plugin_chat(c, open.clone())>
+                        <span class="sb-icon">{super::plugins::plugin_icon(icon.as_ref(), 15)}</span>
+                        <span class="sb-name">{name}</span>
+                        {has_unread.then(|| view! { <span class="badge">{unread}</span> })}
+                    </button>
+                }
+            }
+        />
+    }
 }
 
 #[cfg(test)]

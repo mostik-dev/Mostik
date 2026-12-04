@@ -52,6 +52,7 @@ fn command() -> PluginCall {
             title: "t".into(),
             ..ChatView::default()
         },
+        now: Default::default(),
         lang: mostik_plugin_api::Lang::En,
     }
 }
@@ -292,6 +293,16 @@ fn effects_are_checked() {
         Effect::Draft { text: "hi".into() },
         Effect::Notice { text: "hi".into() },
         link(),
+        Effect::Post {
+            key: Some("list".into()),
+            text: "hi".into(),
+        },
+        Effect::Unpost { key: "list".into() },
+        Effect::Wake {
+            tag: "check".into(),
+            at: 1,
+        },
+        Effect::Unwake { tag: "check".into() },
     ] {
         assert!(checked_effects(&none, vec![e.clone()]).is_err(), "{e:?}");
         assert!(checked_effects(&all, vec![e.clone()]).is_ok(), "{e:?}");
@@ -657,6 +668,7 @@ fn the_example_plugin_runs() {
             title: "#dev".into(),
             ..ChatView::default()
         },
+        now: Default::default(),
         lang: mostik_plugin_api::Lang::En,
     };
     let PluginReply::Effects { effects } = p.call(&call, Box::new(Memory::default())).unwrap() else {
@@ -914,4 +926,35 @@ fn a_request_for_access_is_of_a_tool_that_asks_and_says_what_for() {
     bad(|r| r.why = "one\ntwo".into());
     bad(|r| r.why = "hid\u{200B}den".into());
     bad(|r| r.looking_for = "x".repeat(limits::MAX_LOOKING_FOR + 1));
+}
+
+#[test]
+fn a_message_of_its_own_chat_and_a_wake_up_are_checked() {
+    let all = manifest(Permission::ALL.to_vec());
+    let post = |key: Option<&str>, text: &str| Effect::Post {
+        key: key.map(str::to_owned),
+        text: text.into(),
+    };
+    // Lines and quotes are its own; spaces at their ends go.
+    assert_eq!(
+        checked_effects(&all, vec![post(None, "Без ответа:  \n• «Залил?»  ")]),
+        Ok(vec![post(None, "Без ответа:\n• «Залил?»")])
+    );
+    let long = "a".repeat(limits::MAX_POST + 1);
+    for bad in [
+        post(None, " \n "),
+        post(None, &long),
+        post(None, "a\u{202E}b"),
+        post(Some("a b"), "hi"),
+        post(Some(&"k".repeat(limits::MAX_KEY + 1)), "hi"),
+        Effect::Unpost { key: String::new() },
+        // The start is Mostik's to give.
+        Effect::Wake {
+            tag: mostik_plugin_api::START.into(),
+            at: 1,
+        },
+        Effect::Unwake { tag: "a/b".into() },
+    ] {
+        assert!(checked_effects(&all, vec![bad.clone()]).is_err(), "{bad:?}");
+    }
 }

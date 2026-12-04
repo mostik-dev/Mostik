@@ -658,6 +658,30 @@ pub struct OutgoingArgs {
     pub answer: OutgoingAnswer,
 }
 
+/// What the user writes in a plugin's own chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChatSendArgs {
+    pub id: String,
+    pub text: String,
+}
+
+/// The user saw a plugin's own chat up to message `n`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChatReadArgs {
+    pub id: String,
+    pub n: u64,
+}
+
+/// Whether new messages of a plugin's own chat notify.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChatMuteArgs {
+    pub id: String,
+    pub muted: bool,
+}
+
 /// A slash command typed in a chat or thread: `/name args`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -873,6 +897,10 @@ commands! {
     PluginAudit = "plugin_audit", () => Vec<crate::plugins::AuditEntry>;
     RunPluginCommand = "run_plugin_command", PluginCommandArgs => ();
     RunPluginAction = "run_plugin_action", PluginActionArgs => ();
+    PluginChat = "plugin_chat", PluginIdArgs => crate::plugins::PluginChat;
+    PluginChatSend = "plugin_chat_send", PluginChatSendArgs => crate::plugins::PluginChat;
+    PluginChatRead = "plugin_chat_read", PluginChatReadArgs => crate::plugins::PluginsState;
+    PluginChatMute = "plugin_chat_mute", PluginChatMuteArgs => crate::plugins::PluginsState;
 
     // Updates.
     UpdateStatus = "update_status", () => crate::UpdateStatus;

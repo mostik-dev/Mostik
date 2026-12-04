@@ -223,6 +223,58 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
     }
 }
 
+/// Notifies of a new message `said` of plugin `plugin`'s own chat (the plugin named `name`), unless
+/// notifications are off or paused, or the window is in focus, or no longer `still` as it is shown (the account
+/// may have changed while this waited). A click opens that chat.
+pub(super) fn notify_plugin(
+    app: &AppHandle,
+    shared: &StdMutex<Shared>,
+    (plugin, name, said): (&str, &str, &str),
+    still: impl Fn() -> bool,
+) {
+    let Ok(sh) = shared.lock() else { return };
+    if !sh.ready || paused(&sh) {
+        return;
+    }
+    drop(sh);
+    let prefs = app
+        .state::<AppState>()
+        .prefs
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
+    if prefs.notify == NotifyMode::Nothing {
+        return;
+    }
+    let focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    if focused {
+        return;
+    }
+    let body: String = match prefs.preview {
+        true => said.chars().take(200).collect(),
+        false => text(app, "Новое сообщение", "New message").to_owned(),
+    };
+    let mut builder = app
+        .notification()
+        .builder()
+        .title(name)
+        .body(body)
+        .extra("plugin", plugin);
+    if let Some(icon) = notification_icon(app) {
+        builder = builder.icon(icon);
+    }
+    if !still() {
+        return;
+    }
+    if let Err(e) = builder.show() {
+        eprintln!("notification not shown: {e}");
+    }
+    crate::sound::play(&prefs.sound);
+}
+
 /// Plays a notification sound: the preview in the preferences.
 #[tauri::command]
 pub fn play_sound(args: Args<cmd::PlaySound>) -> Out<cmd::PlaySound> {

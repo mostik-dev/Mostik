@@ -98,6 +98,8 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
             )
         }),
         PluginEvent::Notice { plugin, text, .. } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
+        PluginEvent::Chat { .. } => c.plugin_chat_news.update(|n| *n += 1),
+        PluginEvent::OpenChat { plugin_id } => crate::app::open_plugin_chat(c, plugin_id),
         PluginEvent::Sent { .. } if c.phase.get_untracked() != crate::app::Phase::Ready => {}
         PluginEvent::Sent { plugin, client, title } => {
             c.notice.set(Some(tr().agent_wrote(&client, &plugin, &title)));

@@ -6,9 +6,9 @@ use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{PluginGive, ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
     AccessAsk, AccessHint, ActionDecl, AgentAsk, AuditEntry, CatalogPlugin, ChatGrant, ChatRight, MAX_GRANT_CHATS,
-    MAX_GRANT_HOURS, MAX_PREFIX, MAX_SECTIONS, Outgoing, OutgoingAnswer, Permission, PluginEvent, PluginInfo,
-    PluginTool, PluginToolParam, PluginsState, RequestsLimit, SectionGrant, SectionRef, Slash, Writes, cleaned,
-    may_read_all, slash,
+    MAX_GRANT_HOURS, MAX_PREFIX, MAX_SECTIONS, Outgoing, OutgoingAnswer, Permission, PluginChat, PluginEvent,
+    PluginInfo, PluginPost, PluginTool, PluginToolParam, PluginsState, PostAuthor, PostPart, RequestsLimit,
+    SectionGrant, SectionRef, Slash, Writes, cleaned, may_read_all, slash,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -846,6 +846,30 @@ pub async fn accept_plugins_list() -> Result<PluginsState, String> {
 /// The latest lines of the plugins' log, newest first.
 pub async fn plugin_audit() -> Result<Vec<AuditEntry>, String> {
     call::<cmd::PluginAudit>(()).await
+}
+
+/// Plugin `id`'s own chat.
+pub async fn plugin_chat(id: &str) -> Result<PluginChat, String> {
+    call::<cmd::PluginChat>(cmd::PluginIdArgs { id: id.into() }).await
+}
+
+/// Writes `text` in plugin `id`'s own chat: the plugin answers there. The chat after.
+pub async fn plugin_chat_send(id: &str, text: &str) -> Result<PluginChat, String> {
+    let args = cmd::PluginChatSendArgs {
+        id: id.into(),
+        text: text.into(),
+    };
+    call::<cmd::PluginChatSend>(args).await
+}
+
+/// The user saw plugin `id`'s chat up to message `n`; returns the plugins.
+pub async fn plugin_chat_read(id: &str, n: u64) -> Result<PluginsState, String> {
+    call::<cmd::PluginChatRead>(cmd::PluginChatReadArgs { id: id.into(), n }).await
+}
+
+/// Whether the new messages of plugin `id`'s chat notify; returns the plugins.
+pub async fn plugin_chat_mute(id: &str, muted: bool) -> Result<PluginsState, String> {
+    call::<cmd::PluginChatMute>(cmd::PluginChatMuteArgs { id: id.into(), muted }).await
 }
 
 /// Runs the plugin command `text` (`/name args`) typed in `chat`, in the thread of `thread`.

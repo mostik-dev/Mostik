@@ -174,6 +174,10 @@ pub struct Ctx {
     pub voice_clock: RwSignal<f64>,
     /// The installed plugins, as the backend last told.
     pub plugins: RwSignal<bridge::PluginsState>,
+    /// The plugin whose own chat [`ViewMode::PluginChat`] shows, and how many times a plugin's chat
+    /// changed: what shows one reads it again.
+    pub plugin_chat: RwSignal<Option<String>>,
+    pub plugin_chat_news: RwSignal<u64>,
     /// The backend has told the plugins (always so in the browser demo, which has none): until
     /// then a `/command` is not sent as text, it may be a plugin's.
     pub plugins_known: RwSignal<bool>,
@@ -432,12 +436,14 @@ pub enum ViewMode {
     Threads,
     /// "Mentions & reactions", like Activity in Slack.
     Activity,
+    /// A plugin's own chat ([`Ctx::plugin_chat`]): Mostik's, not Telemost's.
+    PluginChat,
 }
 
 impl ViewMode {
-    /// A page of the home view in place of a chat: "Threads" or "Drafts & sent".
+    /// A page of the home view in place of a chat: "Threads", "Drafts & sent" or a plugin's chat.
     pub fn is_home_page(self) -> bool {
-        matches!(self, ViewMode::Drafts | ViewMode::Threads)
+        matches!(self, ViewMode::Drafts | ViewMode::Threads | ViewMode::PluginChat)
     }
 }
 

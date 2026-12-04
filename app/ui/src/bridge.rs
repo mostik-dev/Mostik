@@ -7,7 +7,8 @@ pub use mostik_ipc::cmd::{PluginGive, ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
     AccessAsk, AccessHint, ActionDecl, AgentAsk, AuditEntry, CatalogPlugin, ChatGrant, ChatRight, MAX_GRANT_CHATS,
     MAX_GRANT_HOURS, MAX_PREFIX, MAX_SECTIONS, Outgoing, OutgoingAnswer, Permission, PluginEvent, PluginInfo,
-    PluginTool, PluginToolParam, PluginsState, RequestsLimit, SectionGrant, SectionRef, Slash, Writes, cleaned, slash,
+    PluginTool, PluginToolParam, PluginsState, RequestsLimit, SectionGrant, SectionRef, Slash, Writes, cleaned,
+    may_read_all, slash,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,

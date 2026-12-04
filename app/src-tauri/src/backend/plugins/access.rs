@@ -6,6 +6,11 @@
 //! to a section has the right only once the user says so in a window: at once when they moved it in this
 //! Mostik, else when they ask on the plugin's page. One that left the section has it no more, also when
 //! it comes back.
+//!
+//! A plugin from which nothing it reads can leave Mostik ([`may_read_all`]) reads all the user's chats
+//! ([`SectionRef::all_chats`]) while it is on: the window that installed or turned it on said so, and there is
+//! nothing to pick. They are a section of their own, kept nowhere: they come with its permissions, the chats the
+//! user joins later too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex as StdMutex;
@@ -14,7 +19,9 @@ use std::time::{Duration, Instant};
 
 use mostik_core::{ChatFolder, ChatId};
 use mostik_ipc::cmd::{self, Args, Out, PluginGive, PluginGrantArgs, PluginRevokeArgs, PluginSectionArgs};
-use mostik_ipc::plugins::{AgentWrites, ChatGrant, ChatRight, MAX_SECTIONS, PluginsState, SectionGrant, SectionRef};
+use mostik_ipc::plugins::{
+    AgentWrites, ChatGrant, ChatRight, MAX_SECTIONS, PluginsState, SectionGrant, SectionRef, may_read_all,
+};
 use mostik_plugin_api::{Manifest, Permission};
 use mostik_yandex::clock;
 use serde::{Deserialize, Serialize};
@@ -195,6 +202,64 @@ fn members(folder: &ChatFolder, own: impl Fn(&str) -> bool) -> BTreeSet<String> 
 /// The folder a section is.
 fn folder<'a>(folders: &'a [ChatFolder], section: &SectionRef) -> Option<&'a ChatFolder> {
     folders.iter().find(|f| f.org == section.org && f.id == section.folder)
+}
+
+/// The sections plugin `record` has lastingly: those the user gave, and all chats while it is `on` and nothing
+/// it reads can leave Mostik.
+fn lasting_sections(record: &Record, on: bool) -> Vec<GrantedSection> {
+    let mut out = record.sections.clone();
+    if on && may_read_all(&record.permissions) {
+        out.push(GrantedSection {
+            section: SectionRef::all_chats(),
+            title: String::new(),
+            owner: String::new(),
+            right: ChatRight::Read,
+            chats: BTreeSet::new(),
+            off: BTreeSet::new(),
+        });
+    }
+    out
+}
+
+/// The chats of `section` that are the user's, as `known` tells: of a folder its members, of all chats every
+/// chat but service ones; none when the folder is not there.
+fn chats_of(known: &Known, section: &SectionRef) -> Option<BTreeSet<String>> {
+    if section.is_all_chats() {
+        return Some(known.titles.keys().cloned().collect());
+    }
+    let f = folder(known.folders.as_deref()?, section)?;
+    Some(members(f, |c| known.titles.contains_key(c)))
+}
+
+/// Whether what is known says nothing of `section` yet: the folders are not known. All chats need only the
+/// chats.
+fn unknown(known: &Known, section: &SectionRef) -> bool {
+    !section.is_all_chats() && known.folders.is_none()
+}
+
+/// The name of `section` as windows and Preferences show it, when it is there.
+fn name_of(app: &AppHandle, known: &Known, section: &SectionRef) -> Option<String> {
+    if section.is_all_chats() {
+        return Some(t(app, "все чаты".into(), "all chats".into()));
+    }
+    Some(section_title(app, folder(known.folders.as_deref()?, section)?))
+}
+
+/// The chats of a section of this session once it has `members`: those that left it go, and those that came
+/// wait for the user; to all chats they come at once. Whether that changed it.
+fn admit(s: &mut Section, members: BTreeSet<String>) -> bool {
+    let mut different = follow(&mut s.chats, &mut s.off, &members);
+    let mut pending: BTreeSet<String> = members
+        .into_iter()
+        .filter(|c| !s.chats.contains(c) && !s.off.contains(c))
+        .collect();
+    if s.section.is_all_chats() {
+        different |= !pending.is_empty();
+        s.chats.append(&mut pending);
+    }
+    different |= s.pending != pending;
+    s.pending = pending;
+    different
 }
 
 /// The name of a section as windows and Preferences show it.
@@ -395,16 +460,16 @@ pub(super) fn sections_follow(
     generation: u64,
     known: &Known,
 ) -> bool {
-    let Some(folders) = &known.folders else { return false };
     let mut different = false;
     let now = Instant::now();
     let install = record.install;
+    let lasting = lasting_sections(record, on);
     if on {
-        for g in &record.sections {
+        for g in &lasting {
             let has = |s: &Section| {
                 s.until.is_none() && s.section == g.section && s.right == g.right && s.alive(now, generation, install)
             };
-            if !record.permissions.contains(&needs(g.right)) || sections.iter().any(has) {
+            if !record.permissions.contains(&needs(g.right)) || unknown(known, &g.section) || sections.iter().any(has) {
                 continue;
             }
             different = true;
@@ -425,25 +490,17 @@ pub(super) fn sections_follow(
     let before = sections.len();
     sections.retain(|s| {
         s.alive(now, generation, install)
-            && (s.until.is_some()
-                || record
-                    .sections
-                    .iter()
-                    .any(|g| g.section == s.section && g.right == s.right))
+            && (s.until.is_some() || lasting.iter().any(|g| g.section == s.section && g.right == s.right))
     });
     sections.retain_mut(|s| {
-        let Some(f) = folder(folders, &s.section) else {
+        if unknown(known, &s.section) {
+            return true;
+        }
+        let (Some(members), Some(title)) = (chats_of(known, &s.section), name_of(app, known, &s.section)) else {
             return false;
         };
-        let members = members(f, |c| known.titles.contains_key(c));
-        different |= follow(&mut s.chats, &mut s.off, &members);
-        let pending = members
-            .into_iter()
-            .filter(|c| !s.chats.contains(c) && !s.off.contains(c))
-            .collect();
-        let title = section_title(app, f);
-        different |= s.pending != pending || s.title != title;
-        (s.pending, s.title) = (pending, title);
+        different |= admit(s, members) || s.title != title;
+        s.title = title;
         true
     });
     different || sections.len() != before
@@ -922,6 +979,10 @@ pub async fn grant_plugin_chats(
 ) -> Result<Out<cmd::GrantPluginChats>, String> {
     let PluginGrantArgs { id, gives, ask } = args;
     refuse_in_safe_mode(&app)?;
+    // A plugin that reads all chats has them by being on: they are not given.
+    if gives.iter().flat_map(|g| &g.sections).any(SectionRef::is_all_chats) {
+        return Err("all chats are not given: a plugin that sends nothing anywhere reads them while it is on".into());
+    }
     ensure_loaded(&app).await;
     let Some(gives) = checked_gives(gives) else {
         return Err(format!(
@@ -1863,5 +1924,57 @@ mod tests {
         assert!(leave_out(&mut chats, &mut off, |c| c == "a"));
         assert_eq!((&chats, &off), (&set(&["b"]), &set(&["a"])));
         assert!(!leave_out(&mut chats, &mut off, |c| c == "a"));
+    }
+
+    #[test]
+    fn a_plugin_nothing_leaves_has_all_chats_while_it_is_on() {
+        let mut r = record();
+        r.permissions = vec![Permission::ReadChats, Permission::Drafts];
+        let all = |r: &Record, on: bool| lasting_sections(r, on).iter().any(|s| s.section.is_all_chats());
+        assert!(all(&r, true) && !all(&r, false));
+        for out in [
+            Permission::Tools,
+            Permission::OpenLinks,
+            Permission::SendMessages,
+            Permission::AskAccess,
+        ] {
+            let mut open = r.clone();
+            open.permissions.push(out);
+            assert!(!all(&open, true), "{out:?}");
+        }
+        // What the user gave stays as it is.
+        r.sections = vec![GrantedSection {
+            section: section_ref(),
+            title: "Project".into(),
+            owner: "o".into(),
+            right: ChatRight::Read,
+            chats: set(&["a"]),
+            off: set(&[]),
+        }];
+        assert_eq!(lasting_sections(&r, true).len(), 2);
+    }
+
+    #[test]
+    fn all_chats_are_every_chat_and_need_no_folders() {
+        let known = known(&["d1", "org/g1"], None);
+        assert_eq!(chats_of(&known, &SectionRef::all_chats()), Some(set(&["d1", "org/g1"])));
+        assert!(unknown(&known, &section_ref()) && !unknown(&known, &SectionRef::all_chats()));
+        assert_eq!(chats_of(&known, &section_ref()), None);
+    }
+
+    #[test]
+    fn chats_come_to_all_chats_at_once_and_wait_for_a_folder() {
+        let mut all = Section {
+            section: SectionRef::all_chats(),
+            ..section(ChatRight::Read, &["a"])
+        };
+        assert!(admit(&mut all, set(&["a", "b"])));
+        assert_eq!((&all.chats, &all.pending), (&set(&["a", "b"]), &set(&[])));
+        assert!(!admit(&mut all, set(&["a", "b"])));
+        assert!(admit(&mut all, set(&["b"])));
+        assert_eq!(all.chats, set(&["b"]));
+        let mut folder = section(ChatRight::Read, &["a"]);
+        assert!(admit(&mut folder, set(&["a", "b"])));
+        assert_eq!((&folder.chats, &folder.pending), (&set(&["a"]), &set(&["b"])));
     }
 }

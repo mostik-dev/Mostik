@@ -47,7 +47,7 @@ use mostik_ipc::cmd::{
 };
 use mostik_ipc::plugins::{
     AuditEntry, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, PluginEvent, PluginInfo, PluginSetting, PluginTool,
-    PluginToolParam, PluginsState, Slash, slash,
+    PluginToolParam, PluginsState, Slash, may_read_all, slash,
 };
 use mostik_plugin_api::{
     ChatView, CommandDecl, Effect, HostCall, HostReply, Lang, Manifest, MemberView, MessageView, Permission,
@@ -2569,8 +2569,20 @@ fn tl(lang: Lang, ru: String, en: String) -> String {
     }
 }
 
-fn permission_text(lang: Lang, p: Permission) -> String {
+/// What permission `p` lets a plugin do; of one that reads `all` chats (see [`may_read_all`]) its reading is of
+/// them all, those the user joins later too.
+fn permission_text(lang: Lang, p: Permission, all: bool) -> String {
     let (ru, en) = match p {
+        Permission::ReadChats if all => (
+            "читать все ваши чаты, и те, куда вас добавят позже, и видеть, кто в них есть: прочитанное он никуда не \
+             передаёт, у него нет ИИ-агентов, ссылок и отправки",
+            "read all your chats, those you are added to later too, and see who is in them: it sends nothing it reads \
+             anywhere, it has no AI agents, links or sending",
+        ),
+        Permission::ReadFiles if all => (
+            "читать текстовые файлы из сообщений ваших чатов",
+            "read text files attached to messages in your chats",
+        ),
         Permission::Commands => (
             "выполнять свои слэш-команды и видеть их аргументы и название чата",
             "run its slash commands and see their arguments and the chat's title",
@@ -2644,16 +2656,26 @@ fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Opt
     }
     let (m, sha256) = (&plugin.manifest, &plugin.sha256);
     let mut lines = vec![t(app, "Плагин сможет:".into(), "The plugin will be able to:".into())];
+    let all = may_read_all(&m.permissions);
     for p in &m.permissions {
-        lines.push(format!("• {}", permission_text(lang(app), *p)));
+        lines.push(format!("• {}", permission_text(lang(app), *p, all)));
     }
     lines.extend(consent_warnings(lang(app), m));
     lines.push(String::new());
-    lines.push(t(
-        app,
-        "Он работает в песочнице, без доступа к файлам, сети, вашему сеансу и чатам, которые вы не разрешили.".into(),
-        "It runs in a sandbox, with no access to files, the network, your session or chats you did not allow.".into(),
-    ));
+    lines.push(match all {
+        true => t(
+            app,
+            "Он работает в песочнице, без доступа к файлам, сети и вашему сеансу.".into(),
+            "It runs in a sandbox, with no access to files, the network or your session.".into(),
+        ),
+        false => t(
+            app,
+            "Он работает в песочнице, без доступа к файлам, сети, вашему сеансу и чатам, которые вы не разрешили."
+                .into(),
+            "It runs in a sandbox, with no access to files, the network, your session or chats you did not allow."
+                .into(),
+        ),
+    });
     if !m.has(Permission::SendMessages) {
         lines.push(t(
             app,
@@ -3565,12 +3587,30 @@ fn update_text(
         .into_iter()
         .filter(|w| !had.contains(w))
         .collect();
+    let all = may_read_all(&m.permissions);
     let added: Vec<String> = m
         .permissions
         .iter()
         .filter(|p| !old.permissions.contains(p))
-        .map(|p| format!("• {}", permission_text(lang, *p)))
+        .map(|p| format!("• {}", permission_text(lang, *p, all)))
         .collect();
+    // It read chats before: whether it reads all of them is what changes.
+    let read = old.permissions.contains(&Permission::ReadChats) && m.permissions.contains(&Permission::ReadChats);
+    let of_all = match (may_read_all(&old.permissions), all) {
+        (false, true) if read => Some(tl(
+            lang,
+            "⚠ Новая версия будет читать все ваши чаты, и те, куда вас добавят позже.".into(),
+            "⚠ The new version reads all your chats, those you are added to later too.".into(),
+        )),
+        (true, false) => Some(tl(
+            lang,
+            "⚠ Чтение всех чатов закончится: новая версия может передавать прочитанное наружу, чаты ей дадите вы."
+                .into(),
+            "⚠ Reading all chats ends: the new version may send what it reads elsewhere, and you give it chats.".into(),
+        )),
+        _ => None,
+    };
+    let warnings: Vec<String> = of_all.into_iter().chain(warnings).collect();
     if !added.is_empty() {
         let mut new = vec![tl(lang, "Новые права:".into(), "New permissions:".into())];
         new.extend(added);
@@ -6215,6 +6255,40 @@ mod tests {
         other.tools.clear();
         other.prompts.clear();
         assert_eq!(tools_sha(&[&other]), None);
+    }
+
+    #[test]
+    fn an_update_says_when_it_starts_or_stops_reading_all_chats() {
+        let manifest = |permissions: &str| -> Manifest {
+            serde_json::from_str(&format!(
+                r#"{{"id":"org.example.x","name":"X","version":"1.1","description":"","permissions":[{permissions}]}}"#
+            ))
+            .unwrap()
+        };
+        let record = |permissions: &str| -> Record {
+            serde_json::from_str(&format!(
+                r#"{{"id":"org.example.x","sha256":"00","permissions":[{permissions}],"enabled":true,
+                    "installedMs":1,"name":"X","version":"1.0","publisher":"key"}}"#
+            ))
+            .unwrap()
+        };
+        let text =
+            |m: &Manifest, old: &Record| update_text(Lang::En, (m, "ab".repeat(32).as_str(), None), Some("key"), old);
+        let (closed, open) = (r#""read_chats","drafts""#, r#""read_chats","drafts","open_links""#);
+        assert!(text(&manifest(closed), &record(open)).contains("⚠ The new version reads all your chats"));
+        assert!(text(&manifest(open), &record(closed)).contains("⚠ Reading all chats ends"));
+        let same = text(&manifest(closed), &record(closed));
+        assert!(
+            !same.contains("all your chats") && !same.contains("Reading all chats"),
+            "{same}"
+        );
+        // Reading comes new: its line says all chats.
+        let new = text(&manifest(closed), &record(r#""drafts""#));
+        assert!(
+            new.contains("• read all your chats, those you are added to later too"),
+            "{new}"
+        );
+        assert!(!new.contains("⚠ The new version reads all your chats"), "{new}");
     }
 
     #[test]

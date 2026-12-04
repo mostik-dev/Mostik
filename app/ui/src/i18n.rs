@@ -2616,9 +2616,18 @@ impl Tr {
         }
     }
 
-    /// What a plugin's permission lets it do, in the words of the window that approves it.
-    pub fn permission(&self, p: Permission) -> &'static str {
+    /// What a plugin's permission lets it do, in the words of the window that approves it; of one that reads
+    /// `all` chats (see [`crate::bridge::may_read_all`]) its reading is of them all.
+    pub fn permission(&self, p: Permission, all: bool) -> &'static str {
         let (ru, en) = match p {
+            Permission::ReadChats if all => (
+                "читать все ваши чаты, и те, куда вас добавят позже, и видеть, кто в них есть",
+                "read all your chats, those you are added to later too, and see who is in them",
+            ),
+            Permission::ReadFiles if all => (
+                "читать текстовые файлы из сообщений ваших чатов",
+                "read text files attached to messages in your chats",
+            ),
             Permission::Commands => (
                 "выполнять свои слэш-команды и видеть их аргументы и название чата",
                 "run its slash commands and see their arguments and the chat's title",
@@ -3530,7 +3539,8 @@ mod tests {
                 t.unreviewed_hint,
                 t.unreviewed_no_catalog,
             ];
-            all.extend(Permission::ALL.map(|p| t.permission(p)));
+            all.extend(Permission::ALL.map(|p| t.permission(p, false)));
+            all.extend(Permission::ALL.map(|p| t.permission(p, true)));
             assert!(
                 all.iter().all(|s| !s.contains(['\u{2013}', '\u{2014}', '→', '←'])),
                 "{all:?}"

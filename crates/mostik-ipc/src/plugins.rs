@@ -493,12 +493,44 @@ impl ChatRight {
     }
 }
 
-/// A section of the sidebar the user made: a folder of an organization.
+/// A section of the sidebar the user made: a folder of an organization. Or all the user's chats
+/// ([`SectionRef::all_chats`]), which is no folder.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SectionRef {
     pub org: String,
     pub folder: String,
+}
+
+/// The organization of [`SectionRef::all_chats`]: Telemost keys organizations by numbers.
+const ALL_CHATS: &str = "*";
+
+impl SectionRef {
+    /// All the user's chats, those they join later too: what a plugin that [`may_read_all`] reads while it is
+    /// on, as the window that installed or turned it on said.
+    pub fn all_chats() -> Self {
+        SectionRef {
+            org: ALL_CHATS.into(),
+            folder: "all".into(),
+        }
+    }
+
+    pub fn is_all_chats(&self) -> bool {
+        self.org == ALL_CHATS
+    }
+}
+
+/// Whether a plugin with `permissions` reads all the user's chats: it reads chats, and nothing it reads can
+/// leave Mostik by it, not to AI agents, not in a message, not in a link. What it shows, a draft or a notice,
+/// the user sees, and sends or not.
+pub fn may_read_all(permissions: &[Permission]) -> bool {
+    permissions.contains(&Permission::ReadChats)
+        && !permissions.iter().any(|p| {
+            matches!(
+                p,
+                Permission::Tools | Permission::SendMessages | Permission::OpenLinks | Permission::AskAccess
+            )
+        })
 }
 
 /// A right a plugin has in a chat until `until_ms` (ms since the epoch) or until the session ends, or
@@ -645,5 +677,23 @@ mod tests {
         ] {
             assert_eq!(slash(text), Slash::Text, "{text}");
         }
+    }
+
+    #[test]
+    fn all_chats_are_read_by_plugins_whose_reads_stay_in_mostik() {
+        use Permission::*;
+        assert!(may_read_all(&[
+            ReadChats, Drafts, Notices, Storage, Commands, ReadFiles
+        ]));
+        for out in [Tools, SendMessages, OpenLinks, AskAccess] {
+            assert!(!may_read_all(&[ReadChats, out]), "{out:?}");
+        }
+        assert!(!may_read_all(&[Drafts]));
+        assert!(SectionRef::all_chats().is_all_chats());
+        let folder = SectionRef {
+            org: "0".into(),
+            folder: "all".into(),
+        };
+        assert!(!folder.is_all_chats());
     }
 }

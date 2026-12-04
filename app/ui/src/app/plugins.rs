@@ -11,7 +11,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
 
-use crate::bridge::{self, AuditEntry, CatalogPlugin, ChatRight, Permission, PluginInfo, PluginsState, RequestsLimit};
+use crate::bridge::{
+    self, AuditEntry, CatalogPlugin, ChatRight, Permission, PluginInfo, PluginsState, RequestsLimit, may_read_all,
+};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::{ops, time};
@@ -191,8 +193,8 @@ fn origin_badge(official: bool, reviewed: bool, catalog_loaded: bool) -> impl In
 }
 
 /// The line under a plugin that has an update: the permissions the newer version adds, if any.
-fn adds_line(version: &str, adds: &[Permission]) -> Option<impl IntoView + use<>> {
-    let names: Vec<&str> = adds.iter().map(|&perm| tr().permission(perm)).collect();
+fn adds_line(version: &str, adds: &[Permission], all: bool) -> Option<impl IntoView + use<>> {
+    let names: Vec<&str> = adds.iter().map(|&perm| tr().permission(perm, all)).collect();
     (!names.is_empty()).then(|| view! { <p class="plugin-line">{tr().update_adds(version, &names.join(", "))}</p> })
 }
 
@@ -278,7 +280,10 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
     };
     let adds = move || {
         installed.with(|i| match i {
-            Some((Some(version), adds, _)) => adds_line(version, adds),
+            Some((Some(version), adds, _)) => {
+                let all = item.with(|p| p.as_ref().is_some_and(|p| may_read_all(&p.permissions)));
+                adds_line(version, adds, all)
+            }
             _ => None,
         })
     };
@@ -333,10 +338,11 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
 
 /// What a plugin of the catalog will be able to do, its ID, its publisher's key and its code.
 fn catalog_facts(p: CatalogPlugin) -> impl IntoView {
+    let all = may_read_all(&p.permissions);
     let can = p
         .permissions
         .iter()
-        .map(|&perm| tr().permission(perm).to_owned())
+        .map(|&perm| tr().permission(perm, all).to_owned())
         .collect();
     view! {
         {fact_lines(tr().plugin_can, can)}
@@ -442,7 +448,9 @@ fn PluginCard(
     let adds = move || {
         info.with(|p| {
             let p = p.as_ref()?;
-            adds_line(p.update.as_deref()?, &p.update_adds)
+            // What the new version has: the permissions kept and those it adds.
+            let then: Vec<Permission> = p.permissions.iter().chain(&p.update_adds).copied().collect();
+            adds_line(p.update.as_deref()?, &p.update_adds, may_read_all(&then))
         })
     };
     let (page_id, off_id, update_id) = (id.clone(), id.clone(), id.clone());
@@ -492,10 +500,11 @@ pub(super) fn has_page(p: &PluginInfo) -> bool {
     p.enabled && (!p.settings.is_empty() || !p.tools.is_empty() || has_chats(p))
 }
 
-/// Whether plugin `p` is on and may read or write in the chats the user lets it.
+/// Whether plugin `p` is on and may read or write in the chats the user lets it. One that reads all chats has
+/// none to be let into.
 pub(super) fn has_chats(p: &PluginInfo) -> bool {
     let may = |perm| p.permissions.contains(&perm);
-    p.enabled && (may(Permission::ReadChats) || may(Permission::SendMessages))
+    p.enabled && !may_read_all(&p.permissions) && (may(Permission::ReadChats) || may(Permission::SendMessages))
 }
 
 /// The part of a plugin's card that its info alone makes: name, version, what it may do (behind the
@@ -562,10 +571,11 @@ fn fact_lines(title: &'static str, lines: Vec<String>) -> impl IntoView {
 fn plugin_facts(p: PluginInfo) -> impl IntoView {
     let sha: String = p.sha256.chars().take(SHA_SHOWN).collect();
     let part = fact_lines;
+    let all = may_read_all(&p.permissions);
     let can = p
         .permissions
         .iter()
-        .map(|&perm| tr().permission(perm).to_owned())
+        .map(|&perm| tr().permission(perm, all).to_owned())
         .collect();
     let commands = p
         .commands

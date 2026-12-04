@@ -543,4 +543,16 @@ mod tests {
         assert!(has_page(&on) && Shape::of(&on) == Shape::of(&off));
         assert!(!has_page(&PluginInfo::default()));
     }
+
+    #[test]
+    fn a_plugin_that_reads_all_chats_has_no_chats_to_give() {
+        use crate::bridge::Permission::{OpenLinks, ReadChats};
+        let plugin = |permissions: Vec<crate::bridge::Permission>| PluginInfo {
+            enabled: true,
+            permissions,
+            ..PluginInfo::default()
+        };
+        assert!(!has_chats(&plugin(vec![ReadChats])) && !has_page(&plugin(vec![ReadChats])));
+        assert!(has_chats(&plugin(vec![ReadChats, OpenLinks])));
+    }
 }

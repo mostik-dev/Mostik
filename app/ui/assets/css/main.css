@@ -530,6 +530,12 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 /* A plugin's own chat (Mostik's, not Telemost's): who wrote each message is the page's to say. */
 .plugin-chat-note { padding: 0 20px 8px; font-size: 13px; color: var(--text-muted); }
 .plugin-chat-face { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; background: rgba(255, 255, 255, 0.06); color: var(--text); }
+.plugin-chat-face.mostik { background: none; object-fit: cover; }
+.plugin-chat .edited-after { margin-left: 6px; }
+/* Days of the plugin's chat are not groups of their own: the line stays where it is, and does not open "Jump to…". */
+.plugin-chat .day-divider { position: relative; }
+.day-pill.plain { padding: 0 14px; cursor: default; }
+.day-pill.plain:hover { background: var(--bg); color: inherit; }
 .plugin-chat-link { padding: 0; background: none; border: none; font: inherit; cursor: pointer; text-decoration: underline; }
 .plugin-chat-mostik .msg-text { color: var(--text-muted); font-style: italic; }
 .plugin-chat-error { flex: none; margin: 0 20px 6px; color: var(--badge); font-size: 13px; }

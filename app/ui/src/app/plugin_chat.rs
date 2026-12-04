@@ -1,7 +1,9 @@
 //! A plugin's own chat: Mostik's, beside the user's chats, never sent to Telemost (see
 //! `mostik_plugin_api::Permission::Chat`). Its messages, the user's and Mostik's lines about the runs are
-//! told apart by the page itself, never by what a plugin writes: the plugin's name and picture, "you",
-//! "Mostik". A link in a message opens that message of a chat. Each message the user writes runs the plugin.
+//! told apart by the page itself, never by what a plugin writes: the plugin's name and picture, the user's
+//! own name and photo as in their chats, Mostik's. Messages of one author a few minutes apart go together
+//! and days have their line, as in a chat. A link in a message opens that message of a chat. Each message
+//! the user writes runs the plugin.
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -12,8 +14,12 @@ use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::{ops, time};
 
+use super::avatar::{Avatar, face};
 use super::plugins::{icon_of, plugin_icon};
 use super::state::{Ctx, ViewMode, ctx};
+
+/// How far apart two messages of one author may be to go together, as in a chat.
+const TOGETHER_US: u64 = 5 * 60 * 1_000_000;
 
 /// Opens plugin `id`'s own chat.
 pub(crate) fn open_plugin_chat(c: Ctx, id: String) {
@@ -31,6 +37,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
         c.plugins.with(|s| s.plugins.iter().find(|p| p.id == id).cloned())
     });
     let chat = RwSignal::new(PluginChat::default());
+    // The day of today, which changes once a day: "Today" and "Yesterday" follow it.
+    let today = Memo::new(move |_| time::day_key((c.now.get() * 1000.0) as u64));
     let error = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let list = NodeRef::<leptos::html::Div>::new();
@@ -123,9 +131,9 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 <div class="empty-state"><h3>{tr().plugin_chat_empty}</h3></div>
             })}
             <For
-                each=move || chat.get().posts
-                key=|p| (p.n, p.edited)
-                children=move |p: PluginPost| view! { <Post post=p name=Signal::derive(name) icon=Signal::derive(icon)/> }
+                each=move || lines(chat.get().posts)
+                key=|l| (l.post.n, l.post.edited, l.together, l.new_day)
+                children=move |l: Line| view! { <Post line=l name=Signal::derive(name) icon=Signal::derive(icon) today=today/> }
             />
         </div>
         {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
@@ -137,23 +145,72 @@ pub(super) fn PluginChatView() -> impl IntoView {
     }
 }
 
-/// A message of the chat: who wrote it is the page's to say.
+/// A message as the chat shows it: with the one before of its author a few minutes ago, and the first of its day.
+#[derive(Clone)]
+struct Line {
+    post: PluginPost,
+    together: bool,
+    new_day: bool,
+}
+
+fn lines(posts: Vec<PluginPost>) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::with_capacity(posts.len());
+    for post in posts {
+        let before = out.last().map(|l| &l.post);
+        let new_day = before.is_none_or(|b| time::day_key(b.ts) != time::day_key(post.ts));
+        let together =
+            !new_day && before.is_some_and(|b| b.author == post.author && post.ts.saturating_sub(b.ts) < TOGETHER_US);
+        out.push(Line {
+            post,
+            together,
+            new_day,
+        });
+    }
+    out
+}
+
+/// A message of the chat: who wrote it is the page's to say. The user's as in their chats, with their name
+/// and photo.
 #[component]
-fn Post(post: PluginPost, name: Signal<String>, icon: Signal<Option<(String, bool)>>) -> impl IntoView {
+fn Post(
+    line: Line,
+    name: Signal<String>,
+    icon: Signal<Option<(String, bool)>>,
+    today: Memo<(u32, u32, u32)>,
+) -> impl IntoView {
     let c = ctx();
-    let (author, face) = match post.author {
-        PostAuthor::Plugin => (
-            name.get_untracked(),
-            view! { <span class="plugin-chat-face">{move || plugin_icon(icon.get().as_ref(), 22)}</span> }.into_any(),
-        ),
-        PostAuthor::User => (
-            tr().plugin_chat_you.to_owned(),
-            view! { <span class="plugin-chat-face"><Icon icon=I::Compose size=18/></span> }.into_any(),
-        ),
-        PostAuthor::Mostik => (
-            tr().plugin_chat_mostik.to_owned(),
-            view! { <span class="plugin-chat-face"><Icon icon=I::Puzzle size=18/></span> }.into_any(),
-        ),
+    let Line {
+        post,
+        together,
+        new_day,
+    } = line;
+    let me = Memo::new(move |_| c.snap.with(|s| s.user(&s.me).map(face)));
+    let author = move || match post.author {
+        PostAuthor::Plugin => name.get(),
+        PostAuthor::User => me
+            .get()
+            .map_or_else(|| tr().plugin_chat_you.to_owned(), |u| u.display_name),
+        PostAuthor::Mostik => tr().plugin_chat_mostik.to_owned(),
+    };
+    let ts = post.ts;
+    let gutter = move || {
+        if together {
+            return view! { <span class="msg-hover-time" title=time::full(ts)>{time::hm(ts)}</span> }.into_any();
+        }
+        match post.author {
+            PostAuthor::Plugin => view! {
+                <span class="plugin-chat-face">{move || plugin_icon(icon.get().as_ref(), 22)}</span>
+            }
+            .into_any(),
+            PostAuthor::User => match me.get() {
+                Some(u) => view! { <Avatar user=u size=36/> }.into_any(),
+                None => view! { <span class="avatar unknown"></span> }.into_any(),
+            },
+            PostAuthor::Mostik => view! {
+                <img class="plugin-chat-face mostik" src="app-icon.png" width="36" height="36" alt="" draggable="false"/>
+            }
+            .into_any(),
+        }
     };
     let parts = post
         .parts
@@ -169,17 +226,31 @@ fn Post(post: PluginPost, name: Signal<String>, icon: Signal<Option<(String, boo
             .into_any(),
         })
         .collect_view();
+    let edited = post.edited;
     view! {
-        <div class="msg" class:plugin-chat-mostik=post.author == PostAuthor::Mostik>
+        {new_day.then(|| view! {
+            <div class="day-divider"><span class="day-pill plain">{move || {
+                // Read, not only tracked: a memo no one reads does not follow the clock.
+                let _ = today.get();
+                time::day_label(ts)
+            }}</span></div>
+        })}
+        <div class="msg" class:grouped=together class:plugin-chat-mostik=post.author == PostAuthor::Mostik>
             <div class="msg-row">
-                <div class="msg-gutter">{face}</div>
+                <div class="msg-gutter">{gutter}</div>
                 <div class="msg-content">
-                    <div class="msg-head">
-                        <span class="msg-author">{author}</span>
-                        <span class="msg-time" title=time::full(post.ts)>{time::hm(post.ts)}</span>
-                        {post.edited.map(|_| view! { <span class="msg-time">{tr().edited}</span> })}
+                    {(!together).then(|| view! {
+                        <div class="msg-head">
+                            <span class="msg-author">{author}</span>
+                            <span class="msg-time" title=time::full(ts)>{time::hm(ts)}</span>
+                            {edited.map(|_| view! { <span class="msg-time">{tr().edited}</span> })}
+                        </div>
+                    })}
+                    <div class="msg-text">
+                        {parts}
+                        // Without its head, a message changed says so after its text.
+                        {(together && edited.is_some()).then(|| view! { <span class="msg-time edited-after">{tr().edited}</span> })}
                     </div>
-                    <div class="msg-text">{parts}</div>
                 </div>
             </div>
         </div>

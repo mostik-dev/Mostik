@@ -61,7 +61,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
 use access::{Grant, Granted, GrantedSection, Section, alive, next_grant};
-use window::{Choice, choose, confirm};
+use window::{Ask, Choice, Part, choose, confirm};
 
 use super::{AppState, Live, english, live};
 
@@ -2692,26 +2692,40 @@ fn permission_name(lang: Lang, p: Permission) -> String {
     tl(lang, ru.into(), en.into())
 }
 
-/// The consent text for installing or turning on `m`, a module with hash `sha256`, signed by the
-/// key with fingerprint `signed` if it is, replacing `old` if it does (see [`update_text`]). What
-/// Mostik vouches for comes first: what the plugin will be able to do and the warnings about it, the
-/// sandbox and the publisher; then the plugin's own words (its commands and menu items, a few of
-/// each, its name, version and description), each on one line and the description cut short, so
-/// they cannot push the rest out of sight.
-fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Option<&Record>) -> String {
+/// What the consent window for installing or turning on `plugin` shows, signed by the key with fingerprint
+/// `signed` if it is, replacing `old` if it does (see [`update_parts`]). What Mostik vouches for comes first:
+/// what the plugin will be able to do (folded, its permissions named in a word or two beside the title), the
+/// warnings about it, which never fold, the sandbox and the publisher; then the plugin's own words, folded:
+/// its commands and menu items, a few of each, and its description, cut short, ID and hash. Its name and
+/// version are at the top of the window ([`consent_about`]).
+fn consent_parts(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Option<&Record>) -> Vec<Part> {
     if let Some(old) = old {
         let tools = plugin_tools_sha(plugin);
-        return update_text(lang(app), (&plugin.manifest, &plugin.sha256, tools), signed, old);
+        return update_parts(lang(app), (&plugin.manifest, &plugin.sha256, tools), signed, old);
     }
     let (m, sha256) = (&plugin.manifest, &plugin.sha256);
-    let mut lines = vec![t(app, "Плагин сможет:".into(), "The plugin will be able to:".into())];
     let all = may_read_all(&m.permissions);
-    for p in &m.permissions {
-        lines.push(format!("• {}", permission_text(lang(app), *p, all)));
-    }
-    lines.extend(consent_warnings(lang(app), m));
-    lines.push(String::new());
-    lines.push(match all {
+    let mut parts = vec![Part::Fold {
+        title: t(app, "Плагин сможет".into(), "The plugin will be able to".into()),
+        summary: m
+            .permissions
+            .iter()
+            .map(|p| match p {
+                Permission::ReadChats if all => t(app, "чтение всех чатов".into(), "reading all chats".into()),
+                p => permission_name(lang(app), *p),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        lines: m
+            .permissions
+            .iter()
+            .map(|p| format!("• {}", permission_text(lang(app), *p, all)))
+            .collect(),
+        open: false,
+    }];
+    parts.extend(consent_warnings(lang(app), m).into_iter().map(Part::Warn));
+    parts.push(Part::Gap);
+    parts.push(Part::Line(match all {
         true => t(
             app,
             "Он работает в песочнице, без доступа к файлам, сети и вашему сеансу.".into(),
@@ -2724,15 +2738,15 @@ fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Opt
             "It runs in a sandbox, with no access to files, the network, your session or chats you did not allow."
                 .into(),
         ),
-    });
+    }));
     if !m.has(Permission::SendMessages) {
-        lines.push(t(
+        parts.push(Part::Line(t(
             app,
             "Сам он ничего не отправляет.".into(),
             "It sends nothing by itself.".into(),
-        ));
+        )));
     }
-    lines.push(match signed {
+    parts.push(Part::Line(match signed {
         Some(key) => t(
             app,
             format!("Подписан ключом издателя с отпечатком {key}."),
@@ -2743,33 +2757,52 @@ fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Opt
             "Не подписан: Мостик не может проверить, кто его выпустил.".into(),
             "Not signed: Mostik cannot verify who made it.".into(),
         ),
-    });
-    lines.push(String::new());
-    let few = |all: Vec<String>, more: fn(usize) -> (String, String)| {
+    }));
+    parts.push(Part::Gap);
+    let few = |all: Vec<String>| {
         let n = all.len();
         let mut shown: Vec<String> = all.into_iter().take(CONSENT_LIST).collect();
         if n > CONSENT_LIST {
-            let (ru, en) = more(n - CONSENT_LIST);
-            shown.push(t(app, ru, en));
+            let more = n - CONSENT_LIST;
+            shown.push(t(app, format!("  и ещё {more}"), format!("  and {more} more")));
         }
         shown
     };
+    // Beside a fold's title: the first few of it, the rest counted.
+    let named = |names: Vec<String>| {
+        let n = names.len();
+        let mut out = names.into_iter().take(CONSENT_LIST).collect::<Vec<_>>().join(", ");
+        if n > CONSENT_LIST {
+            out += &t(
+                app,
+                format!(" и ещё {}", n - CONSENT_LIST),
+                format!(" and {} more", n - CONSENT_LIST),
+            );
+        }
+        out
+    };
     if !m.commands.is_empty() {
-        lines.push(t(app, "Команды:".into(), "Commands:".into()));
-        let all = m
-            .commands
-            .iter()
-            .map(|c| format!("  /{} {}", c.name, c.usage))
-            .collect();
-        lines.extend(few(all, |n| (format!("  и ещё {n}"), format!("  and {n} more"))));
+        parts.push(Part::Fold {
+            title: t(app, "Команды".into(), "Commands".into()),
+            summary: named(m.commands.iter().map(|c| format!("/{}", c.name)).collect()),
+            lines: few(m
+                .commands
+                .iter()
+                .map(|c| format!("  /{} {}", c.name, c.usage))
+                .collect()),
+            open: false,
+        });
     }
     if !m.message_actions.is_empty() {
-        lines.push(t(app, "В меню сообщения:".into(), "In the message menu:".into()));
-        let all = m.message_actions.iter().map(|a| format!("  «{}»", a.title)).collect();
-        lines.extend(few(all, |n| (format!("  и ещё {n}"), format!("  and {n} more"))));
+        let titles: Vec<String> = m.message_actions.iter().map(|a| format!("«{}»", a.title)).collect();
+        parts.push(Part::Fold {
+            title: t(app, "В меню сообщения".into(), "In the message menu".into()),
+            summary: named(titles.clone()),
+            lines: few(titles.into_iter().map(|a| format!("  {a}")).collect()),
+            open: false,
+        });
     }
     if !m.tools.is_empty() || !m.prompts.is_empty() {
-        lines.push(t(app, "Для ИИ-агентов:".into(), "For AI agents:".into()));
         let tools = m.tools.iter().map(|t| format!("  {} («{}»)", t.name, t.title));
         let prompts = m.prompts.iter().map(|p| {
             t(
@@ -2778,25 +2811,42 @@ fn consent_text(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Opt
                 format!("  prompt {} (“{}”)", p.name, p.title),
             )
         });
-        lines.extend(few(tools.chain(prompts).collect(), |n| {
-            (format!("  и ещё {n}"), format!("  and {n} more"))
-        }));
+        let names = m
+            .tools
+            .iter()
+            .map(|t| t.name.clone())
+            .chain(m.prompts.iter().map(|p| p.name.clone()));
+        parts.push(Part::Fold {
+            title: t(app, "Для ИИ-агентов".into(), "For AI agents".into()),
+            summary: named(names.collect()),
+            lines: few(tools.chain(prompts).collect()),
+            open: false,
+        });
     }
-    lines.push(t(
-        app,
-        format!("Плагин: {} {}", m.name, m.version),
-        format!("Plugin: {} {}", m.name, m.version),
-    ));
-    lines.push(format!("ID: {}", m.id));
-    lines.push(format!("SHA-256: {}…", &sha256[..32.min(sha256.len())]));
+    let mut details = vec![];
+    // The plugin's own words, said to be its.
     if !m.description.is_empty() {
-        lines.push(t(
+        details.push(t(
             app,
-            format!("Описание: {}", short(&m.description, 200)),
-            format!("Description: {}", short(&m.description, 200)),
+            format!("Описание плагина: {}", short(&m.description, 200)),
+            format!("The plugin's description: {}", short(&m.description, 200)),
         ));
     }
-    lines.join("\n")
+    details.push(format!("ID: {}", m.id));
+    details.push(format!("SHA-256: {}…", &sha256[..32.min(sha256.len())]));
+    parts.push(Part::Fold {
+        title: t(app, "О плагине".into(), "About the plugin".into()),
+        summary: format!("ID: {}", m.id),
+        lines: details,
+        open: false,
+    });
+    parts
+}
+
+/// The plugin a consent window is about, at its top: its name and version, and its picture.
+fn consent_about(m: &Manifest) -> Option<(String, Option<Vec<u8>>)> {
+    let name = format!("{} {}", m.name, m.version);
+    Some((name, m.icon.as_deref().and_then(icon::for_window)))
 }
 
 /// How many commands and menu items the consent window lists; the rest are counted.
@@ -3326,21 +3376,21 @@ async fn install_module(
             ),
         ));
     }
-    let mut text = consent_text(app, &plugin, signed.as_deref(), trusted);
-    text = format!("{}\n\n{text}", origin_text(app, &source, &plugin.sha256));
+    let mut parts = vec![];
     if untrusted {
-        text = format!(
-            "{}\n\n{text}",
-            t(
-                app,
-                "⚠ Запись установленного плагина с этим ID изменена не Мостиком: его данные и настройки будут удалены."
-                    .into(),
-                "⚠ The record of the installed plugin with this ID was changed outside Mostik: its data and settings \
-                 will be removed."
-                    .into(),
-            )
-        );
+        parts.push(Part::Warn(t(
+            app,
+            "⚠ Запись установленного плагина с этим ID изменена не Мостиком: его данные и настройки будут удалены."
+                .into(),
+            "⚠ The record of the installed plugin with this ID was changed outside Mostik: its data and settings \
+             will be removed."
+                .into(),
+        )));
+        parts.push(Part::Gap);
     }
+    parts.push(Part::Line(origin_text(app, &source, &plugin.sha256)));
+    parts.push(Part::Gap);
+    parts.extend(consent_parts(app, &plugin, signed.as_deref(), trusted));
     let (title, ok, keep) = if trusted.is_some() {
         (
             ("Обновить плагин?", "Update the plugin?"),
@@ -3355,7 +3405,14 @@ async fn install_module(
         )
     };
     let tr = |(ru, en): (&str, &str)| t(app, ru.into(), en.into());
-    if !confirm(app, tr(title), text, tr(keep), tr(ok)).await {
+    let asked = Ask {
+        title: tr(title),
+        about: consent_about(&plugin.manifest),
+        parts,
+        first: tr(keep),
+        second: tr(ok),
+    };
+    if window::ask(app, asked).await != Choice::Second {
         audit(app, &m.id, "install", None, "cancelled");
         return Ok(snapshot(app));
     }
@@ -3608,16 +3665,39 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The consent text for replacing `old` with `plugin`, as a request for more permissions: what changes
-/// (the version, the permissions added and the warnings they bring), then in a line each the permissions
-/// that stay and those no longer asked for, what goes over (access, data), and who made the file.
+/// [`update_parts`] as text.
+#[cfg(test)]
 fn update_text(
     lang: Lang,
     (m, sha256, tools): (&Manifest, &str, Option<String>),
     signed: Option<&str>,
     old: &Record,
 ) -> String {
-    let mut groups: Vec<Vec<String>> = vec![];
+    window::plain(&update_parts(lang, (m, sha256, tools), signed, old))
+}
+
+/// A line of a consent window: a warning stands out, an ID or a hash is small print.
+fn consent_line(line: String) -> Part {
+    if line.starts_with('⚠') {
+        Part::Warn(line)
+    } else if line.starts_with("ID: ") || line.starts_with("SHA-256: ") {
+        Part::Small(line)
+    } else {
+        Part::Line(line)
+    }
+}
+
+/// What the consent window for replacing `old` with `plugin` shows, as a request for more permissions:
+/// what changes (the version, the permissions added, open, and the warnings they bring), then in a line
+/// each the permissions that stay and those no longer asked for, what goes over (access, data), and who
+/// made the file.
+fn update_parts(
+    lang: Lang,
+    (m, sha256, tools): (&Manifest, &str, Option<String>),
+    signed: Option<&str>,
+    old: &Record,
+) -> Vec<Part> {
+    let mut groups: Vec<Vec<Part>> = vec![];
     let mut head = vec![tl(
         lang,
         format!("«{}»: версия {} вместо {}.", old.name_in(lang), m.version, old.version),
@@ -3648,7 +3728,7 @@ fn update_text(
             "⚠ The plugin is off now, and the update turns it on.".into(),
         ));
     }
-    groups.push(head);
+    groups.push(head.into_iter().map(consent_line).collect());
     // The warnings of the permissions it had were agreed to already: only those that come with the new ones.
     let had = consent_warnings(
         lang,
@@ -3662,11 +3742,10 @@ fn update_text(
         .filter(|w| !had.contains(w))
         .collect();
     let all = may_read_all(&m.permissions);
-    let added: Vec<String> = m
-        .permissions
+    let new: Vec<&Permission> = m.permissions.iter().filter(|p| !old.permissions.contains(p)).collect();
+    let added: Vec<String> = new
         .iter()
-        .filter(|p| !old.permissions.contains(p))
-        .map(|p| format!("• {}", permission_text(lang, *p, all)))
+        .map(|p| format!("• {}", permission_text(lang, **p, all)))
         .collect();
     // It read chats before: whether it reads all of them is what changes.
     let read = old.permissions.contains(&Permission::ReadChats) && m.permissions.contains(&Permission::ReadChats);
@@ -3685,13 +3764,22 @@ fn update_text(
         _ => None,
     };
     let warnings: Vec<String> = of_all.into_iter().chain(warnings).collect();
+    let warnings = warnings.into_iter().map(Part::Warn);
     if !added.is_empty() {
-        let mut new = vec![tl(lang, "Новые права:".into(), "New permissions:".into())];
-        new.extend(added);
-        new.extend(warnings);
-        groups.push(new);
-    } else if !warnings.is_empty() {
-        groups.push(warnings);
+        let mut group = vec![Part::Fold {
+            title: tl(lang, "Новые права".into(), "New permissions".into()),
+            summary: new
+                .iter()
+                .map(|p| permission_name(lang, **p))
+                .collect::<Vec<_>>()
+                .join(", "),
+            lines: added,
+            open: true,
+        }];
+        group.extend(warnings);
+        groups.push(group);
+    } else {
+        groups.push(warnings.collect());
     }
     let names = |of: &mut dyn Iterator<Item = &Permission>| {
         of.map(|p| permission_name(lang, *p)).collect::<Vec<_>>().join(", ")
@@ -3713,7 +3801,7 @@ fn update_text(
             format!("No longer needed: {gone}."),
         ));
     }
-    groups.push(rights);
+    groups.push(rights.into_iter().map(consent_line).collect());
     let mut over = vec![];
     if tools.is_some() && old.tools_sha != tools {
         over.push(tl(
@@ -3770,7 +3858,7 @@ fn update_text(
                 .into(),
         )
     });
-    groups.push(over);
+    groups.push(over.into_iter().map(consent_line).collect());
     let mut file = vec![];
     if old.publisher.is_none() {
         file.push(match signed {
@@ -3788,13 +3876,15 @@ fn update_text(
     }
     file.push(format!("ID: {}", m.id));
     file.push(format!("SHA-256: {}…", &sha256[..32.min(sha256.len())]));
-    groups.push(file);
-    groups
-        .into_iter()
-        .filter(|g| !g.is_empty())
-        .map(|g| g.join("\n"))
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    groups.push(file.into_iter().map(consent_line).collect());
+    let mut parts = vec![];
+    for group in groups.into_iter().filter(|g| !g.is_empty()) {
+        if !parts.is_empty() {
+            parts.push(Part::Gap);
+        }
+        parts.extend(group);
+    }
+    parts
 }
 
 /// How version `a` compares with `b` when both read as versions: an optional `v`, dotted numbers
@@ -4027,12 +4117,13 @@ pub async fn set_plugin_enabled(
     let title = t(&app, "Включить плагин?".into(), "Turn the plugin on?".into());
     let ok = t(&app, "Включить".into(), "Turn on".into());
     let keep = t(&app, "Не включать".into(), "Do not turn on".into());
-    let mut text = consent_text(&app, &plugin, signed.as_deref(), None);
+    let mut parts = consent_parts(&app, &plugin, signed.as_deref(), None);
     let (granted, writes) = before.lasting();
     if !fresh && granted > 0 {
-        text = format!(
-            "{text}\n\n{}",
-            t(
+        // Beside what it will be able to do.
+        parts.insert(
+            1,
+            Part::Warn(t(
                 &app,
                 format!(
                     "⚠ Вернётся бессрочный доступ к чатам и разделам: {granted}{}.",
@@ -4046,24 +4137,34 @@ pub async fn set_plugin_enabled(
                     "⚠ Its permanent access to chats and sections returns: {granted}{}.",
                     if writes { ", including the right to write" } else { "" }
                 ),
-            )
+            )),
         );
     }
     if fresh {
-        text = format!(
-            "{}\n\n{text}",
-            t(
-                &app,
-                "⚠ Запись этого плагина изменена не Мостиком, поэтому нельзя подтвердить, что это тот модуль, \
-                 который вы устанавливали. Если включить, его данные и настройки будут удалены."
-                    .into(),
-                "⚠ The record of this plugin was changed outside Mostik, so Mostik cannot confirm this is the \
-                 module you installed. If you turn it on, its data and settings will be removed."
-                    .into(),
-            )
+        parts.splice(
+            0..0,
+            [
+                Part::Warn(t(
+                    &app,
+                    "⚠ Запись этого плагина изменена не Мостиком, поэтому нельзя подтвердить, что это тот модуль, \
+                     который вы устанавливали. Если включить, его данные и настройки будут удалены."
+                        .into(),
+                    "⚠ The record of this plugin was changed outside Mostik, so Mostik cannot confirm this is the \
+                     module you installed. If you turn it on, its data and settings will be removed."
+                        .into(),
+                )),
+                Part::Gap,
+            ],
         );
     }
-    if !confirm(&app, title, text, keep, ok).await {
+    let asked = Ask {
+        title,
+        about: consent_about(&plugin.manifest),
+        parts,
+        first: keep,
+        second: ok,
+    };
+    if window::ask(&app, asked).await != Choice::Second {
         audit(&app, &id, "enable", None, "cancelled");
         return Ok(snapshot(&app));
     }

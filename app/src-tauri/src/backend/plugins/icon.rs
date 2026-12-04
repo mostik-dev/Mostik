@@ -63,6 +63,28 @@ pub(super) fn of_png(png: &[u8]) -> Option<(String, bool)> {
 /// The `data:` address of `icon` drawn anew, and whether it is only a shape; none when it does not
 /// decode.
 fn drawn(icon: &str) -> Option<(String, bool)> {
+    let (picture, plain) = picture(icon)?;
+    let base64 = base64::engine::general_purpose::STANDARD.encode(png(&picture)?);
+    Some((format!("data:image/png;base64,{base64}"), plain))
+}
+
+/// The colour a picture that is only a shape takes in a window of the system: that of the text there.
+const SHAPE: [u8; 3] = [0xd1, 0xd2, 0xd3];
+
+/// `icon` drawn anew as a PNG file for a window of the system (`window.rs`): a shape in the colour of its
+/// text, since the window is dark.
+pub(super) fn for_window(icon: &str) -> Option<Vec<u8>> {
+    let (mut picture, plain) = picture(icon)?;
+    if plain {
+        for pixel in picture.pixels_mut() {
+            pixel.0[..3].copy_from_slice(&SHAPE);
+        }
+    }
+    png(&picture)
+}
+
+/// `icon` decoded within bounds and drawn in [`SIDE`], and whether it is only a shape.
+fn picture(icon: &str) -> Option<(image::RgbaImage, bool)> {
     let png = mostik_plugin_api::icon_png(icon).filter(|_| mostik_plugin_api::icon_problem(icon).is_none())?;
     let side = mostik_plugin_api::limits::MAX_ICON_SIDE;
     let mut limits = image::Limits::default();
@@ -74,12 +96,15 @@ fn drawn(icon: &str) -> Option<(String, bool)> {
     let picture = reader.decode().ok()?;
     let plain = plain(&picture.to_rgba8());
     let picture = picture.resize_exact(SIDE, SIDE, image::imageops::FilterType::Lanczos3);
+    Some((picture.to_rgba8(), plain))
+}
+
+fn png(picture: &image::RgbaImage) -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(picture.to_rgba8())
+    image::DynamicImage::ImageRgba8(picture.clone())
         .write_to(&mut out, image::ImageFormat::Png)
         .ok()?;
-    let base64 = base64::engine::general_purpose::STANDARD.encode(out.into_inner());
-    Some((format!("data:image/png;base64,{base64}"), plain))
+    Some(out.into_inner())
 }
 
 #[cfg(test)]

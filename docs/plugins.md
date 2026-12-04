@@ -19,7 +19,10 @@ Everything is in Preferences, under *Plugins*.
   (`MOSTIK_NO_PLUGINS=1`), loads none.
 
 Before anything is installed or turned on, a window of the system shows what the plugin may do. The answer that
-gives nothing comes first and is the default. The card says where the plugin comes from: *By Mostik*,
+gives nothing comes first and is the default. On Linux Mostik draws this window itself, in its own colours: the
+plugin's picture, name and version at the top, warnings that always show, and what goes together (what it will be
+able to do, its commands and menu items, its ID and hash) folded under a title with a short list beside it. Like
+the system's own, the page cannot answer it. The card says where the plugin comes from: *By Mostik*,
 *Reviewed* (its module is in the catalog) or *Not reviewed*.
 
 A plugin may have switches of its own (a section under *Plugins*) and a picture. The sign (i) beside its

@@ -6736,6 +6736,23 @@ impl mostik_plugin_host::Host for PluginHost {
 
 /// Why `text` is not to go out as the user's own words, beyond what the sandbox's crate checks
 /// (`mostik_plugin_host::checked_effects`).
+/// Why an AI agent's answer may not be put in a message field ([`talk`]): it is cleaned of hidden
+/// characters already, but a mention by ID would notify people, and a link written to hide its address, or
+/// a site's name that passes for another, would go out in the user's name. Its markup and spacing are an
+/// agent's, so they are not held to a plugin's draft rules.
+pub(super) fn answer_draft_problem(text: &str) -> Option<String> {
+    if text.trim().is_empty() || text.chars().count() > limits::MAX_DRAFT {
+        return Some(format!("empty, or over {} characters", limits::MAX_DRAFT));
+    }
+    if !mostik_core::markup::mentioned_ids(text).is_empty() {
+        return Some("a mention by ID".into());
+    }
+    if text.contains("](") {
+        return Some("a link written as [caption](address)".into());
+    }
+    draft_links_problem(text).map(|problem| format!("a link: {problem}"))
+}
+
 fn own_words_problem(text: &str) -> Option<String> {
     if hidden_markup(text) {
         return Some("markup that shows the same as other markup or nothing".into());

@@ -627,6 +627,21 @@ fn end(app: &AppHandle, id: u64, how: End) {
     }
     let mut shown = turn;
     shown.text = text.clone();
+    // An answer for a message field goes there only as the user's own words may: the card says why not.
+    let why = match shown.draft.is_some() && state_now != AnswerState::Lost {
+        true => match super::answer_draft_problem(&text) {
+            Some(problem) => {
+                shown.text = String::new();
+                Some(t(
+                    app,
+                    format!("Ответ нельзя вставить в поле: {problem}"),
+                    format!("The answer cannot go in the field: {problem}"),
+                ))
+            }
+            None => why,
+        },
+        false => why,
+    };
     if let Some(e) = answer_event(&shown, state_now, why.clone()) {
         let _ = app.emit(PLUGINS_EVENT, e);
     }
@@ -719,6 +734,8 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
                 return;
             }
             let room = runner::MAX_ANSWER.saturating_sub(turn.chars);
+            // Nothing hidden: what the agent writes may be what a chat it read told it to write.
+            let text = mostik_plugin_api::cleaned(&text, true, runner::MAX_ANSWER);
             let piece = runner::answer_cut(&text);
             let piece: &str = match piece.char_indices().nth(room) {
                 Some((at, _)) => &piece[..at],
@@ -743,24 +760,34 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
             app,
             id,
             End::Done {
-                session,
-                at,
+                // What names a session or a place in it is kept and sent back: only one of its form.
+                session: session.filter(|s| runner::session_ok(s)),
+                at: at.filter(|a| runner::session_ok(a)),
                 stopped,
-                text,
+                text: text.map(|t| mostik_plugin_api::cleaned(&t, true, runner::MAX_ANSWER)),
             },
         ),
         FromRunner::Failed { id, why, session } if sent_on(app, id, number) => {
             let why = mostik_plugin_api::cleaned(&why, false, runner::MAX_WHY);
+            let session = session.filter(|s| runner::session_ok(s));
             end(app, id, End::Failed { why, session });
         }
         FromRunner::Agents { agents } => {
-            {
+            // The page is told only of a change: a runner saying the same again and again costs nothing.
+            let new = {
                 let mut inner = lock(&state.plugins.talk.0);
-                if let Some(r) = inner.runner.as_mut().filter(|r| r.number == number) {
-                    r.agents = cleaned_agents(agents);
+                let agents = cleaned_agents(agents);
+                match inner.runner.as_mut().filter(|r| r.number == number) {
+                    Some(r) if r.agents != agents => {
+                        r.agents = agents;
+                        true
+                    }
+                    _ => false,
                 }
+            };
+            if new {
+                changed(app);
             }
-            changed(app);
         }
         _ => {}
     }

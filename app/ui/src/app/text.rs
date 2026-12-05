@@ -13,6 +13,17 @@ use super::state::ctx;
 /// Message text: paragraphs with inline markup and code blocks. The "edited" mark, if `edited`,
 /// ends the last line, in a code block too, rather than taking a line of its own below the block.
 pub(super) fn render_text(text: &str, who: &Mentionable, me: Me, edited: bool) -> AnyView {
+    render_blocks(text, who, me, edited, true)
+}
+
+/// An AI agent's answer in a plugin's chat: the markup of a message, but its links and mentions as text. What
+/// it says may be what a chat it read told it to say: a caption that hides its address, a link that opens a
+/// call or a site at once, is not for it.
+pub(super) fn render_answer(text: &str) -> AnyView {
+    render_blocks(text, &Mentionable::default(), Me { id: "", name: "" }, false, false)
+}
+
+fn render_blocks(text: &str, who: &Mentionable, me: Me, edited: bool, links: bool) -> AnyView {
     let blocks = mostik_core::markup::parse_blocks(text);
     let last = blocks.len().saturating_sub(1);
     let mark = move |i: usize| (edited && i == last).then(|| view! { <span class="edited">{tr().edited}</span> });
@@ -26,16 +37,25 @@ pub(super) fn render_text(text: &str, who: &Mentionable, me: Me, edited: bool) -
             mostik_core::markup::Block::Code(code) => {
                 view! { <pre class="code-block">{code}{mark(i)}</pre> }.into_any()
             }
-            mostik_core::markup::Block::Text(t) => view! { {render_inline(&t, who, me)}{mark(i)} }.into_any(),
+            mostik_core::markup::Block::Text(t) => view! { {render_inline(&t, who, me, links)}{mark(i)} }.into_any(),
         })
         .collect_view()
         .into_any()
 }
 
-fn render_inline(text: &str, who: &Mentionable, me: Me) -> AnyView {
+fn render_inline(text: &str, who: &Mentionable, me: Me, links: bool) -> AnyView {
     parse_inline(text, who)
         .into_iter()
         .map(|p| match p {
+            // The address as written, after a caption that differs from it.
+            Inline::Link { text, url } if !links => {
+                let shown = if text == url { url } else { format!("{text} ({url})") };
+                view! { <span class="msg-link-text">{shown}</span> }.into_any()
+            }
+            Inline::UserMention { name, .. } if !links => {
+                let name = name.unwrap_or_else(|| tr().unknown_user.to_owned());
+                view! { <span class="mention person">"@"{name}</span> }.into_any()
+            }
             Inline::Text(t) => custom_text(t),
             Inline::Bold(t) => view! { <b>{t}</b> }.into_any(),
             Inline::Italic(t) => view! { <i>{t}</i> }.into_any(),

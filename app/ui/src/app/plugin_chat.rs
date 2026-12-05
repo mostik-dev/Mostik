@@ -696,10 +696,7 @@ fn Post(
         .parts
         .into_iter()
         .map(|part| match part {
-            PostPart::Text { text } if markup => {
-                let me = mostik_core::markup::Me { id: "", name: "" };
-                super::text::render_text(&text, &mostik_core::markup::Mentionable::default(), me, false)
-            }
+            PostPart::Text { text } if markup => super::text::render_answer(&text),
             PostPart::Text { text } => view! { <span>{text}</span> }.into_any(),
             PostPart::Link { chat_id, ts, thread } => view! {
                 <button class="msg-link plugin-chat-link" on:click=move |_| {

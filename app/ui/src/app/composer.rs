@@ -893,6 +893,8 @@ fn AnswerBar(offer: ops::Offer, still: RwSignal<bool>, insert: Callback<ops::Off
     let coming = matches!(answer.state, AnswerState::Going | AnswerState::Waiting);
     let head = tr().answer_head(&answer.agent, !coming);
     let can_insert = !coming && !offer.text.trim().is_empty();
+    // How long it is, as the bar shows only its start: what is inserted is all of it.
+    let size = can_insert.then(|| tr().offer_size(offer.text.chars().count(), offer.text.lines().count()));
     let hide = offer.clone();
     let close = move |_| {
         if coming {
@@ -919,6 +921,7 @@ fn AnswerBar(offer: ops::Offer, still: RwSignal<bool>, insert: Callback<ops::Off
             <div class="plugin-offer-head">
                 <span class="plugin-offer-from">{super::plugins::plugin_icon(icon.as_ref(), 16)}<span>{head}</span></span>
                 <span class="spacer"></span>
+                {size.map(|size| view! { <span class="plugin-offer-size">{size}</span> })}
                 {can_insert.then(|| view! {
                     <button class="btn small" disabled=still on:mousedown=|e: ev::MouseEvent| e.prevent_default()
                         on:click=move |_| insert.run(offer.clone())>{tr().offer_insert}</button>

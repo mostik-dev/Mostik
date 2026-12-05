@@ -47,6 +47,12 @@ struct Pressing {
 
 /// Opens plugin `id`'s own chat.
 pub(crate) fn open_plugin_chat(c: Ctx, id: String) {
+    // Shown already: made again, it would lose what is typed, the conversation shown and the thread open.
+    if c.view.get_untracked() == ViewMode::PluginChat
+        && c.plugin_chat.with_untracked(|p| p.as_deref() == Some(id.as_str()))
+    {
+        return;
+    }
     c.plugin_chat.set(Some(id));
     c.view.set(ViewMode::PluginChat);
 }

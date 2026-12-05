@@ -289,6 +289,8 @@ fn runner(page: Page) -> impl IntoView {
             let start = (!r.connected).then(|| {
                 let line = mostik_ipc::plugins::runner_command(r.remembered.first().map(String::as_str));
                 view! {
+                    <p class="pref-hint flush">{tr().runner_hint}</p>
+                    <p class="pref-hint flush">{tr().runner_start}</p>
                     {command(line.clone())}
                     <p class="pref-hint flush">{tr().runner_autostart}</p>
                     {command(format!("{line} --autostart on"))}

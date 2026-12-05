@@ -1053,10 +1053,16 @@ fn noted_off(off: &BTreeMap<String, u64>, record: &Record) -> bool {
 }
 
 /// The version of the registry's format `records` are written in: 2 once one keeps what a Mostik of version 1
-/// does not sign (the values of a plugin's choices, its chat's field to write in), so that such a Mostik stops
-/// at the file as a newer one's rather than take the records for changed outside it and turn them all off.
+/// does not sign or read (the values of a plugin's choices, its chat's field to write in, the permissions of API 6),
+/// so that such a Mostik stops at the file as a newer one's rather than take the records for changed outside it
+/// and turn them all off.
 fn registry_version(records: &[Record]) -> u32 {
-    match records.iter().any(|r| !r.choices.is_empty() || r.chat_input) {
+    let of_6 = |r: &Record| {
+        r.permissions
+            .iter()
+            .any(|p| matches!(p, Permission::Agents | Permission::Here))
+    };
+    match records.iter().any(|r| !r.choices.is_empty() || r.chat_input || of_6(r)) {
         true => 2,
         false => 1,
     }

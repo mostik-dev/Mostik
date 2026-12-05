@@ -1048,17 +1048,13 @@ pub async fn plugin_chat_keep(
     }
     with_chat(&app, &id)?;
     let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
-    let busy = super::talk::busy_keys(&app, &id);
     change(&app, &id, generation, By::User, |chat, _| {
-        let chat = chat.get()?;
-        // Those that stayed the days chosen so far go first: a longer time brings none back. Those past a
-        // shorter one are hidden now and go at the next sweep: a choice changed back soon (an arrow key went
-        // through the list, a slip) loses nothing.
-        chat.close_stale(now_us(), &busy);
-        chat.keep = Some(days);
+        // Nothing goes here: those past the days chosen are hidden now and go at the next sweep or the next
+        // conversation, so a choice changed back soon (an arrow key went through the list, a slip) loses nothing.
+        chat.get()?.keep = Some(days);
         Ok(())
     })?;
-    // The open chat loses the tabs that went.
+    // The open chat hides the tabs past them.
     conversations::chat_changed(&app, &id);
     Ok(changed(&app))
 }

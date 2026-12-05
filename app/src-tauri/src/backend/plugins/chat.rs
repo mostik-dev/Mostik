@@ -1086,6 +1086,12 @@ pub async fn plugin_chat_send(
     let pieces = vec![Piece::Text { text: text.clone() }];
     let n = change(&app, &id, generation, By::Run(install), |chat, _| {
         let chat = chat.get()?;
+        // Closed meanwhile (it stayed its days, say): the message stays in the field.
+        if let Some(k) = conversation.as_deref()
+            && !chat.conversations.iter().any(|c| c.key == k)
+        {
+            return Err(t(&app, "Разговор закрыт".into(), "The conversation is closed".into()));
+        }
         let n = chat.push_in(conversation.as_deref(), now_us(), PostAuthor::User, None, pieces);
         // What the user wrote they saw, and what came before it.
         match conversation
@@ -1108,7 +1114,8 @@ pub async fn plugin_chat_send(
         now: Default::default(),
         lang: lang(&app),
     };
-    if let Err(e) = run(&app, &id, install, call, "message", Place::Own(n), generation).await {
+    let place = Place::Own(n, conversation.as_deref());
+    if let Err(e) = run(&app, &id, install, call, "message", place, generation).await {
         let line = mostik_plugin_api::cleaned(&e, false, limits::MAX_NOTICE);
         let pieces = vec![Piece::Text { text: line }];
         let _ = change(&app, &id, generation, By::User, |chat, _| {
@@ -1293,12 +1300,18 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
     // plugin turned off too.
     if schedule.swept.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600)) {
         schedule.swept = Some(Instant::now());
-        let asking: Vec<String> = lock(&state.plugins.inner)
-            .plugins
-            .iter()
-            .filter(|e| e.record.permissions.contains(&Permission::Agents))
-            .map(|e| e.record.id.clone())
-            .collect();
+        // Of records that verified: what one that did not says of its permissions is not to be trusted.
+        let asking: Vec<String> = {
+            let inner = lock(&state.plugins.inner);
+            inner
+                .plugins
+                .iter()
+                .filter(|e| {
+                    e.record.permissions.contains(&Permission::Agents) && !inner.unverified.contains(&e.record.id)
+                })
+                .map(|e| e.record.id.clone())
+                .collect()
+        };
         for id in asking {
             conversations::sweep(app, &id, generation);
         }

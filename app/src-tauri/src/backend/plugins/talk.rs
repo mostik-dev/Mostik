@@ -313,23 +313,24 @@ pub(super) fn ask(
         let mark = (id.to_owned(), q.conversation.clone());
         let taken = if let Some(r) = &inner.runner {
             if inner.busy(id, &q.conversation) {
-                Err(t(
+                Err(Some(t(
                     app,
                     "Агент ещё отвечает: дождитесь или остановите".into(),
                     "The agent is still answering: wait or stop it".into(),
-                ))
+                )))
             } else if inner.waiting.len() >= MAX_WAITING {
-                Err(t(
+                Err(Some(t(
                     app,
                     "Слишком много вопросов сразу".into(),
                     "Too many questions at once".into(),
-                ))
+                )))
             } else {
                 let agent = first_of(&r.agents).map_or(DEFAULT_AGENT.to_owned(), |a| a.id.clone());
                 Ok((agent, inner.going() >= MAX_GOING))
             }
         } else {
-            Err(not_running(app))
+            // Said after the lock: it looks at the program's file.
+            Err(None)
         };
         // Held also while a refusal is marked: the next turn knows of it.
         match taken.is_ok() {
@@ -341,6 +342,7 @@ pub(super) fn ask(
     let (agent, waiting) = match taken {
         Ok(taken) => taken,
         Err(why) => {
+            let why = why.unwrap_or_else(|| not_running(app));
             // What the plugin sends next misses this question: the conversation remembers it, before another turn
             // may begin in it.
             conversations::missed(app, id, generation, &q.conversation);
@@ -977,6 +979,8 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
         return None;
     }
     let remembered = remembered(app).programs;
+    // Looked at before the lock: a program on a slow disk holds nothing up.
+    let command = start_command(app);
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.talk.0);
     let r = inner.runner.as_ref();
@@ -999,7 +1003,7 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
             })
             .unwrap_or_default(),
         first: r.and_then(|r| first_of(&r.agents)).map(|a| a.title.clone()),
-        command: start_command(app),
+        command,
     })
 }
 

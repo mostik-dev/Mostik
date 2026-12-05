@@ -203,11 +203,7 @@ pub(in crate::backend::plugins) fn open(
     key: &str,
 ) -> Result<String, String> {
     change(app, id, generation, By::User, |chat, _| match chat.get()?.conv(key) {
-        // Written in now: its days begin again, and an hourly closing does not take it meanwhile.
-        Some(c) => {
-            c.last = now_us();
-            Ok(key.to_owned())
-        }
+        Some(_) => Ok(key.to_owned()),
         None => Err(t(app, "Разговор закрыт".into(), "The conversation is closed".into())),
     })
 }

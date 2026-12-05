@@ -5320,7 +5320,8 @@ fn one_line(s: &str, max: usize) -> String {
 #[derive(Clone, Copy)]
 enum Place<'a> {
     Chat(&'a ChatId, Option<Timestamp>),
-    Own(u64),
+    /// A message the user wrote in the plugin's chat: its number, and its conversation with an agent.
+    Own(u64, Option<&'a str>),
     Press(u64, u64, u64),
     Hello,
     Wake,
@@ -5331,7 +5332,7 @@ impl Place<'_> {
     fn chat(&self) -> Option<&str> {
         match self {
             Place::Chat(chat, _) => Some(&chat.0),
-            Place::Own(_) | Place::Press(..) | Place::Hello | Place::Wake => None,
+            Place::Own(..) | Place::Press(..) | Place::Hello | Place::Wake => None,
         }
     }
 
@@ -5341,7 +5342,7 @@ impl Place<'_> {
     fn turn(&self) -> Duration {
         match self {
             Place::Chat(..) => COMMAND_TURN,
-            Place::Own(_) | Place::Press(..) => RUN_WAIT,
+            Place::Own(..) | Place::Press(..) => RUN_WAIT,
             Place::Hello | Place::Wake => RUN_WAIT * 4,
         }
     }
@@ -5351,7 +5352,7 @@ impl Place<'_> {
     fn reads(&self) -> u32 {
         match self {
             Place::Chat(..) => limits::MAX_READS,
-            Place::Own(_) | Place::Press(..) | Place::Wake => limits::MAX_OWN_READS,
+            Place::Own(..) | Place::Press(..) | Place::Wake => limits::MAX_OWN_READS,
             Place::Hello => 0,
         }
     }
@@ -5362,14 +5363,14 @@ impl Place<'_> {
         match (self, effect) {
             (Place::Hello, Effect::Post { .. } | Effect::Unpost { .. }) => None,
             (Place::Hello, _) => Some("anything but a message of its chat in a welcome"),
-            (Place::Own(_) | Place::Press(..) | Place::Wake, Effect::Draft { .. }) => {
+            (Place::Own(..) | Place::Press(..) | Place::Wake, Effect::Draft { .. }) => {
                 Some("a draft out of a chat's message field")
             }
             (Place::Wake, Effect::OpenLink { .. } | Effect::Notice { .. }) => {
                 Some("a link or a notice in a wake run, which nobody waits for")
             }
             (Place::Wake, Effect::Ask { .. }) => Some("a question to an agent in a wake run, which nobody waits for"),
-            (Place::Own(_) | Place::Press(..), Effect::Ask { draft: true, .. }) => {
+            (Place::Own(..) | Place::Press(..), Effect::Ask { draft: true, .. }) => {
                 Some("an answer for a chat's field out of a chat")
             }
             _ => None,
@@ -5459,7 +5460,7 @@ async fn run(
         | PluginCall::Hello { .. } => {}
     }
     let own_upto = match place {
-        Place::Own(n) => Some(n),
+        Place::Own(n, _) => Some(n),
         Place::Chat(..) | Place::Press(..) | Place::Hello | Place::Wake => None,
     };
     let pressed = match place {
@@ -5639,6 +5640,8 @@ async fn run(
                     (true, Place::Chat(chat_id, thread)) => Some(((*chat_id).clone(), *thread)),
                     _ => None,
                 };
+                // The user wrote in that very conversation.
+                let own = matches!(place, Place::Own(_, Some(k)) if *k == conversation);
                 let question = talk::Question {
                     conversation,
                     title,
@@ -5647,7 +5650,7 @@ async fn run(
                     shown,
                     system,
                     draft,
-                    own: matches!(place, Place::Own(_)),
+                    own,
                 };
                 talk::ask(app, (id, install, generation), &manifest.name, question)?;
             }

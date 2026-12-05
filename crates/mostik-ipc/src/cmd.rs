@@ -750,6 +750,13 @@ pub struct PluginChatMuteArgs {
     pub muted: bool,
 }
 
+/// How many days the conversations of a plugin's chat stay: one of [`crate::plugins::KEEP_DAYS`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginChatKeepArgs {
+    pub id: String,
+    pub days: u8,
+}
+
 /// A slash command typed in a chat or thread: `/name args`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -974,6 +981,7 @@ commands! {
     PluginChatPress = "plugin_chat_press", PluginChatPressArgs => crate::plugins::PluginChat;
     PluginChatRead = "plugin_chat_read", PluginChatReadArgs => crate::plugins::PluginsState;
     PluginChatMute = "plugin_chat_mute", PluginChatMuteArgs => crate::plugins::PluginsState;
+    PluginChatKeep = "plugin_chat_keep", PluginChatKeepArgs => crate::plugins::PluginsState;
     PluginChatStop = "plugin_chat_stop", ConversationArgs => crate::plugins::PluginChat;
     PluginChatClose = "plugin_chat_close", ConversationArgs => crate::plugins::PluginChat;
     /// The key of the new conversation.

@@ -89,6 +89,31 @@ impl ChatFile {
         c.took(whole)
     }
 
+    /// How many days a conversation stays after it was last written in.
+    pub(super) fn keep_days(&self) -> u8 {
+        self.keep
+            .filter(|d| mostik_ipc::plugins::KEEP_DAYS.contains(d))
+            .unwrap_or(mostik_ipc::plugins::KEEP_DAYS_DEFAULT)
+    }
+
+    /// Whether conversation `c` stayed its time at `now` (microseconds): nothing was written in it for longer.
+    pub(super) fn stale(&self, c: &Conv, now: u64) -> bool {
+        now.saturating_sub(c.last) > u64::from(self.keep_days()) * 86_400 * 1_000_000
+    }
+
+    /// Closes the conversations that stayed their time, but those with an answer coming (`busy`).
+    pub(super) fn close_stale(&mut self, now: u64, busy: &[String]) {
+        let gone: Vec<String> = self
+            .conversations
+            .iter()
+            .filter(|c| self.stale(c, now) && !busy.contains(&c.key))
+            .map(|c| c.key.clone())
+            .collect();
+        for key in gone {
+            self.close(&key);
+        }
+    }
+
     /// Closes conversation `key` with its messages.
     fn close(&mut self, key: &str) {
         self.conversations.retain(|c| c.key != key);
@@ -162,6 +187,7 @@ pub(in crate::backend::plugins) fn start(
     let busy = super::super::talk::busy_keys(app, id);
     change(app, id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
+        chat.close_stale(now_us(), &busy);
         chat.make_room(&busy)?;
         let key = chat.new_key();
         chat.add(key.clone(), title_of(text), agent);
@@ -202,6 +228,7 @@ pub(in crate::backend::plugins) fn begin(
     let busy = super::super::talk::busy_keys(app, id);
     let begun = change(app, id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
+        chat.close_stale(now_us(), &busy);
         if chat.conv(key).is_none() {
             chat.make_room(&busy)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
@@ -478,7 +505,8 @@ mod tests {
         let mut chat = ChatFile::default();
         for i in 0..n {
             let key = chat.new_key();
-            chat.add(key.clone(), format!("t{i}"), "claude").last = i as u64;
+            // Written in now, the first longest ago: none has stayed its days.
+            chat.add(key.clone(), format!("t{i}"), "claude").last = now_us() + i as u64;
             chat.push_in(Some(&key), 1, PostAuthor::User, None, vec![]);
         }
         chat
@@ -538,6 +566,28 @@ mod tests {
         assert!(chat.turn_begins(&key, true));
         ends(&mut chat);
         assert!(!chat.turn_begins(&key, true));
+    }
+
+    #[test]
+    fn a_conversation_closes_when_it_stayed_its_days() {
+        const DAY: u64 = 86_400 * 1_000_000;
+        let mut chat = with(3);
+        let now = 30 * DAY;
+        chat.conversations[0].last = now - 8 * DAY;
+        chat.conversations[1].last = now - 2 * DAY;
+        chat.conversations[2].last = now - 9 * DAY;
+        assert_eq!(chat.keep_days(), 7);
+        // The third has an answer coming: it stays.
+        let busy = vec![chat.conversations[2].key.clone()];
+        chat.close_stale(now, &busy);
+        let left: Vec<u64> = chat.conversations.iter().map(|c| c.last / DAY).collect();
+        assert_eq!(left, [28, 21]);
+        // A day: the one of two days goes too; days the user could not choose count as the default.
+        chat.keep = Some(1);
+        chat.close_stale(now, &[]);
+        assert!(chat.conversations.is_empty());
+        chat.keep = Some(5);
+        assert_eq!(chat.keep_days(), 7);
     }
 
     #[test]

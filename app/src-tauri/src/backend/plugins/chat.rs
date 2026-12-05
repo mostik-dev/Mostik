@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use mostik_core::ChatId;
 use mostik_ipc::cmd::{
-    self, Args, Out, PluginChatMuteArgs, PluginChatPressArgs, PluginChatReadArgs, PluginChatSendArgs, PluginIdArgs,
+    self, Args, Out, PluginChatKeepArgs, PluginChatMuteArgs, PluginChatPressArgs, PluginChatReadArgs,
+    PluginChatSendArgs, PluginIdArgs,
 };
 use mostik_ipc::plugins::{AnswerState, PluginChat, PluginChatInfo, PluginEvent, PluginPost, PostPart};
 use mostik_plugin_api::{Effect, HostReply, Permission, PluginCall, PostAuthor, PostView, START, limits};
@@ -76,6 +77,9 @@ struct ChatFile {
     /// Its conversations with AI agents, as their tabs go (see [`conversations`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     conversations: Vec<Conv>,
+    /// How many days a conversation stays after it was last written in, as the user chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep: Option<u8>,
 }
 
 /// A conversation with an AI agent: what goes on with it, its agent's session included. Its messages are those
@@ -234,14 +238,28 @@ struct WakeAt {
 pub(super) struct Meta {
     unread: u32,
     muted: bool,
+    keep: u8,
 }
 
 impl ChatFile {
     fn meta(&self) -> Meta {
-        let unread = self.posts.iter().filter(|p| self.unseen(p)).count();
+        // Not of a conversation that stayed its time: it is not shown (an answer coming in one keeps it).
+        let now = now_us();
+        let stale: Vec<&str> = self
+            .conversations
+            .iter()
+            .filter(|c| self.stale(c, now))
+            .map(|c| c.key.as_str())
+            .collect();
+        let unread = self
+            .posts
+            .iter()
+            .filter(|p| self.unseen(p) && p.conversation.as_deref().is_none_or(|k| !stale.contains(&k)))
+            .count();
         Meta {
             unread: u32::try_from(unread).unwrap_or(u32::MAX),
             muted: self.muted,
+            keep: self.keep_days(),
         }
     }
 
@@ -471,6 +489,7 @@ pub(super) fn info(app: &AppHandle, id: &str, generation: Option<u64>) -> Plugin
         unread: meta.unread,
         muted: meta.muted,
         input: with_chat(app, id).is_ok_and(|c| c.input),
+        keep: meta.keep,
     }
 }
 
@@ -805,9 +824,16 @@ fn ours(app: &AppHandle) -> Option<u64> {
 /// they came (`now`, see [`super::talk::Now`]).
 fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
     let conversation = |key: &str| chat.conversations.iter().find(|c| c.key == key);
+    // A conversation that stayed its time is not shown, unless an answer comes in it; it goes at the next change.
+    let time = now_us();
+    let gone = |key: Option<&str>| {
+        key.and_then(conversation)
+            .is_some_and(|c| chat.stale(c, time) && !now.going.contains(&c.key))
+    };
     let posts = chat
         .posts
         .iter()
+        .filter(|p| !gone(p.conversation.as_deref()))
         .map(|p| {
             let coming = now.answers.get(&p.n);
             let answer = p.answer.as_ref().map(|a| match (coming, a.state) {
@@ -842,6 +868,7 @@ fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
     let conversations = chat
         .conversations
         .iter()
+        .filter(|c| !gone(Some(&c.key)))
         .map(|c| mostik_ipc::plugins::Conversation {
             key: c.key.clone(),
             title: c.title.clone(),
@@ -978,6 +1005,29 @@ pub async fn plugin_chat_mute(
     let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
     change(&app, &id, generation, By::User, |chat, _| {
         chat.get()?.muted = muted;
+        Ok(())
+    })?;
+    Ok(changed(&app))
+}
+
+/// How many days the conversations of a plugin's chat stay after they were last written in: those that stayed
+/// longer close now.
+#[tauri::command]
+pub async fn plugin_chat_keep(
+    app: AppHandle,
+    args: Args<cmd::PluginChatKeep>,
+) -> Result<Out<cmd::PluginChatKeep>, String> {
+    let PluginChatKeepArgs { id, days } = args;
+    if !mostik_ipc::plugins::KEEP_DAYS.contains(&days) {
+        return Err("bad days".into());
+    }
+    with_chat(&app, &id)?;
+    let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
+    let busy = super::talk::busy_keys(&app, &id);
+    change(&app, &id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        chat.keep = Some(days);
+        chat.close_stale(now_us(), &busy);
         Ok(())
     })?;
     Ok(changed(&app))

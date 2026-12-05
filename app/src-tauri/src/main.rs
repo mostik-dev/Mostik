@@ -520,6 +520,7 @@ fn main() {
             backend::plugins::chat::plugin_chat_press,
             backend::plugins::chat::plugin_chat_read,
             backend::plugins::chat::plugin_chat_mute,
+            backend::plugins::chat::plugin_chat_keep,
             backend::plugins::chat::conversations::plugin_chat_stop,
             backend::plugins::chat::conversations::plugin_chat_close,
             backend::plugins::chat::conversations::plugin_chat_fork,

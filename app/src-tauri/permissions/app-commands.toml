@@ -101,6 +101,7 @@ permissions = [
   "allow-plugin-chat-press",
   "allow-plugin-chat-read",
   "allow-plugin-chat-mute",
+  "allow-plugin-chat-keep",
   "allow-plugin-chat-stop",
   "allow-plugin-chat-close",
   "allow-plugin-chat-fork",

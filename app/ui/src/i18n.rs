@@ -705,6 +705,7 @@ pub struct Tr {
     pub runner_title: &'static str,
     pub runner_off: &'static str,
     pub runner_autostart: &'static str,
+    pub conv_keep: &'static str,
     pub runner_forget: &'static str,
     pub runner_let_in: &'static str,
     pub plugin_chat_unmute: &'static str,
@@ -1394,6 +1395,7 @@ pub static RU: Tr = Tr {
     runner_title: "Исполнитель агентов",
     runner_off: "Не запущен. Запустите в терминале:",
     runner_autostart: "Чтобы запускался сам при входе:",
+    conv_keep: "Хранить разговоры",
     runner_forget: "Забыть",
     runner_let_in: "Впущены",
     plugin_chat_unmute: "Уведомлять о новых сообщениях",
@@ -2083,6 +2085,7 @@ pub static EN: Tr = Tr {
     runner_title: "Agent runner",
     runner_off: "Not running. Start it in a terminal:",
     runner_autostart: "To start it when you log in:",
+    conv_keep: "Keep conversations",
     runner_forget: "Forget",
     runner_let_in: "Let in",
     plugin_chat_unmute: "Notify of new messages",
@@ -3126,6 +3129,15 @@ impl Tr {
             (Lang::Ru, true) => format!("Ответ {agent}:"),
             (Lang::En, false) => format!("{agent} is writing…"),
             (Lang::En, true) => format!("{agent}'s answer:"),
+        }
+    }
+
+    /// How long conversations with agents stay after they were last written in.
+    pub fn keep_days(&self, n: u8) -> String {
+        let n = u32::from(n);
+        match self.lang {
+            Lang::Ru => format!("{n} {}", ru_plural(n, "день", "дня", "дней")),
+            Lang::En => format!("{n} {}", if n == 1 { "day" } else { "days" }),
         }
     }
 

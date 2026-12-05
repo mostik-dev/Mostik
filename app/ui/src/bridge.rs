@@ -953,6 +953,10 @@ pub async fn plugin_chat_mute(id: &str, muted: bool) -> Result<PluginsState, Str
     call::<cmd::PluginChatMute>(cmd::PluginChatMuteArgs { id: id.into(), muted }).await
 }
 
+pub async fn plugin_chat_keep(id: &str, days: u8) -> Result<PluginsState, String> {
+    call::<cmd::PluginChatKeep>(cmd::PluginChatKeepArgs { id: id.into(), days }).await
+}
+
 /// Runs the plugin command `text` (`/name args`) typed in `chat`, in the thread of `thread`, replying to
 /// `quote` when the field had one.
 pub async fn run_plugin_command(

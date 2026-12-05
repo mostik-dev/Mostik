@@ -522,9 +522,11 @@ fn next(app: &AppHandle) {
     for e in events {
         let _ = app.emit(PLUGINS_EVENT, e);
     }
-    let why = not_running(app);
-    for id in lost {
-        end(app, id, End::Lost(why.clone()));
+    if !lost.is_empty() {
+        let why = not_running(app);
+        for id in lost {
+            end(app, id, End::Lost(why.clone()));
+        }
     }
     let gone = t(
         app,

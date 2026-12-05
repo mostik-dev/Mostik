@@ -321,6 +321,43 @@ fn runner(page: Page) -> impl IntoView {
             });
             view! { <p class="pref-hint flush">{status}</p>{start}{agents}{remembered} }
         })}
+        {keep(page)}
+    }
+}
+
+/// How many days the conversations of the plugin's chat stay after they were last written in.
+fn keep(page: Page) -> impl IntoView {
+    let chosen = Memo::new(move |_| {
+        page.info.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.chat.as_ref())
+                .map_or(mostik_ipc::plugins::KEEP_DAYS_DEFAULT, |c| c.keep)
+        })
+    });
+    let pick = move |e: ev::Event| {
+        let Ok(days) = event_target_value(&e).parse::<u8>() else {
+            return;
+        };
+        // The list follows the backend: back to what it has until that answers, and keeps its focus.
+        event_target::<web_sys::HtmlSelectElement>(&e).set_value(&chosen.get_untracked().to_string());
+        let id = page.id();
+        act(
+            page.c,
+            page.busy,
+            page.error,
+            async move { bridge::plugin_chat_keep(&id, days).await },
+            |_| {},
+        );
+    };
+    let options = mostik_ipc::plugins::KEEP_DAYS
+        .into_iter()
+        .map(|d| view! { <option value=d.to_string() prop:selected=move || chosen.get() == d>{tr().keep_days(d)}</option> })
+        .collect_view();
+    view! {
+        <label class="pref-choice">
+            <span>{tr().conv_keep}</span>
+            <select class="pref-select" on:change=pick>{options}</select>
+        </label>
     }
 }
 

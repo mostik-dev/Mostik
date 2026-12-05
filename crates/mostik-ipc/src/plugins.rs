@@ -410,7 +410,16 @@ pub struct PluginChatInfo {
     /// It has a field to write in (`mostik_plugin_api::Manifest::chat_input`): otherwise only its buttons.
     #[serde(default)]
     pub input: bool,
+    /// How many days a conversation with an agent stays after it was last written in: one of [`KEEP_DAYS`].
+    #[serde(default)]
+    pub keep: u8,
 }
+
+/// How long the user may keep conversations with agents, in days: they are closed after, always (a chat holds
+/// at most `mostik_plugin_api::limits::MAX_CONVERSATIONS` anyway).
+pub const KEEP_DAYS: [u8; 3] = [1, 3, 7];
+/// The days of [`KEEP_DAYS`] when the user chose none.
+pub const KEEP_DAYS_DEFAULT: u8 = 7;
 
 /// A plugin's own chat: its messages, oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -776,13 +785,23 @@ pub enum PluginEvent {
     },
 }
 
-/// What starts the runner in a terminal: `program`, the one let in last, quoted for the shell when it needs it, or
-/// the runner's name.
-pub fn runner_command(program: Option<&str>) -> String {
-    match program {
-        None => "mostik-agents".into(),
-        Some(p) if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) => p.into(),
-        Some(p) => format!("'{}'", p.replace('\'', r"'\''")),
+/// What starts the runner in a terminal: the program let in last, `shown` as Mostik shows it (`~/` for the home
+/// directory), quoted for a POSIX shell when it needs it; the runner's name when that is not its path as it is
+/// (cut short, a character put in place of another, not a path of a POSIX system).
+pub fn runner_command(shown: Option<&str>) -> String {
+    const NAME: &str = "mostik-agents";
+    let Some(shown) = shown.filter(|s| !s.contains(['?', '…'])) else {
+        return NAME.into();
+    };
+    // `~/` unquoted: the shell puts the home directory there.
+    let (home, rest) = match shown.strip_prefix("~/") {
+        Some(rest) => ("~/", rest),
+        None if shown.starts_with('/') => ("", shown),
+        None => return NAME.into(),
+    };
+    match rest.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c)) {
+        true => format!("{home}{rest}"),
+        false => format!("{home}'{rest}'"),
     }
 }
 
@@ -827,7 +846,23 @@ mod tests {
     fn a_runner_starts_as_it_was_let_in() {
         assert_eq!(runner_command(None), "mostik-agents");
         assert_eq!(runner_command(Some("/opt/m/mostik-agents")), "/opt/m/mostik-agents");
-        assert_eq!(runner_command(Some("/home/a b/it's")), r"'/home/a b/it'\''s'");
+        assert_eq!(
+            runner_command(Some("~/.local/bin/mostik-agents")),
+            "~/.local/bin/mostik-agents"
+        );
+        assert_eq!(
+            runner_command(Some("~/my bin (1)/mostik-agents")),
+            "~/'my bin (1)/mostik-agents'"
+        );
+        assert_eq!(runner_command(Some("/home/a b/x")), "'/home/a b/x'");
+        // Not its path as it is: cut, a character put in place, a path of Windows.
+        for shown in [
+            "…/bin/mostik-agents",
+            "/home/a?b/x",
+            r"C:\Program Files\mostik-agents.exe",
+        ] {
+            assert_eq!(runner_command(Some(shown)), "mostik-agents", "{shown}");
+        }
     }
 
     #[test]

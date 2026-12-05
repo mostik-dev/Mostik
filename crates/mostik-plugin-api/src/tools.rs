@@ -8,7 +8,9 @@ use serde_json::{Map, Value, json};
 use crate::limits::{MAX_ARGUMENT, MAX_ARGUMENT_ITEMS, MAX_FILLED, MAX_OUTGOING};
 
 /// A tool an AI agent may call. It answers with a text ([`PluginReply::Tool`](crate::PluginReply)).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A plugin's code writes the fields it needs and `..ToolDecl::default()`, so a field added later does not
+/// keep it from building; the same goes for the other declarations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolDecl {
     /// 1 to 32 lowercase Latin letters, digits and `_`, starting with a letter.
@@ -45,7 +47,7 @@ pub enum Writes {
 }
 
 /// A parameter of a tool.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParamDecl {
     pub name: String,
@@ -56,10 +58,11 @@ pub struct ParamDecl {
 }
 
 /// What a parameter takes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ParamKind {
     /// A string.
+    #[default]
     Text,
     /// A string of up to [`MAX_OUTGOING`] characters with line breaks, as it is written: one with
     /// anything hidden in it is refused, not cleaned.
@@ -78,7 +81,7 @@ pub enum ParamKind {
 
 /// A text the user gives an agent as their own words, picked by its name in the agent's client:
 /// a way of working with the tools. Mostik fills it in; the plugin is not called.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromptDecl {
     /// As a tool's name.
@@ -96,7 +99,7 @@ pub struct PromptDecl {
 }
 
 /// A parameter of a prompt: always a string.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromptParam {
     pub name: String,

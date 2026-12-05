@@ -555,7 +555,7 @@ impl State {
         let may = |p: &[Permission]| others().any(|e| p.iter().any(|p| e.record.permissions.contains(p)));
         gate::Asker {
             id: id.to_owned(),
-            others_read: may(&[Permission::ReadChats, Permission::SendMessages]),
+            others_read: may(&[Permission::ReadChats, Permission::SendMessages, Permission::Here]),
             others_send: may(&[Permission::SendMessages]),
             message: false,
         }
@@ -3012,7 +3012,7 @@ fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
             format!("Tools that may send: {names}."),
         ));
     }
-    if m.has(Permission::Tools) && m.has(Permission::Storage) {
+    if (m.has(Permission::Tools) || m.has(Permission::Agents)) && m.has(Permission::Storage) {
         lines.push(tl(
             lang,
             "⚠ Всё, что он хранит, он может отдать агенту.".into(),
@@ -3021,6 +3021,12 @@ fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
     }
     if m.has(Permission::Agents) {
         let what = match (m.has(Permission::ReadChats), m.has(Permission::Here)) {
+            (true, _) if m.has(Permission::ReadFiles) => tl(
+                lang,
+                "⚠ Разрешённые ему чаты, их файлы и всё, что вы ему пишете, уходят ИИ-агенту и его провайдеру.".into(),
+                "⚠ The chats you allow it, their files and all you write to it go to an AI agent and its provider."
+                    .into(),
+            ),
             (true, _) => tl(
                 lang,
                 "⚠ Разрешённые ему чаты и всё, что вы ему пишете, уходят ИИ-агенту и его провайдеру.".into(),
@@ -3569,6 +3575,7 @@ async fn install_module(
     // that gives nothing first.
     let keep_data = match trusted {
         None => false,
+        Some(old) if data_go(old, &m) => false,
         Some(old) if old.publisher.is_some() => true,
         Some(_) if !real_plugin_dir(&dir(app)?, &m.id).is_ok_and(|d| !missing(&d.join(STORAGE))) => false,
         Some(_) => {
@@ -3824,6 +3831,12 @@ fn file_name(path: &Path) -> String {
 
 /// [`update_parts`] as text.
 #[cfg(test)]
+/// Whether the data of `old`, which read all chats, go with an update to `new`, which may send what it reads
+/// elsewhere: what the old one kept of chats it was never given is not for the new one.
+fn data_go(old: &Record, new: &Manifest) -> bool {
+    may_read_all(&old.permissions) && new.permissions.iter().any(|p| p.lets_out())
+}
+
 fn update_text(
     lang: Lang,
     (m, sha256, tools): (&Manifest, &str, Option<String>),
@@ -4003,7 +4016,13 @@ fn update_parts(
             "The permanent access to chats ends: give it to the new version again.".into(),
         ));
     }
-    over.push(if old.publisher.is_some() {
+    over.push(if data_go(old, m) {
+        tl(
+            lang,
+            "Данные плагина будут удалены: в них может быть прочитанное из всех чатов.".into(),
+            "The plugin's data are removed: they may hold what it read of all chats.".into(),
+        )
+    } else if old.publisher.is_some() {
         tl(
             lang,
             "Данные плагина сохранятся: файл подписан тем же издателем.".into(),

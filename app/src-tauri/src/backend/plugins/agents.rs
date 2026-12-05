@@ -784,11 +784,18 @@ async fn call(
     Ok(as_data(&manifest, &text))
 }
 
-/// What a plugin answers an agent: marked as what other people wrote ([`wrapped`]) when it may read chats or
-/// their files, so that it may have their words in it; as it is otherwise (a plugin that counts, converts,
-/// keeps notes), when nothing of a chat can be in it.
+/// What a plugin answers an agent: marked as what other people wrote ([`wrapped`]) when it may get their words
+/// in any way (chats and their files, the chat of a command, a message of a menu, a chat's title), and keep
+/// them; as it is otherwise (a plugin that counts, converts, keeps notes), when nothing of a chat can be in it.
 fn as_data(manifest: &mostik_plugin_api::Manifest, text: &str) -> String {
-    if manifest.has(Permission::ReadChats) || manifest.has(Permission::ReadFiles) {
+    let hears = [
+        Permission::ReadChats,
+        Permission::ReadFiles,
+        Permission::Here,
+        Permission::MessageActions,
+        Permission::Commands,
+    ];
+    if hears.iter().any(|p| manifest.has(*p)) {
         wrapped(text)
     } else {
         text.to_owned()

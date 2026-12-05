@@ -753,9 +753,25 @@ fn too_many(app: &AppHandle) -> String {
 }
 
 /// What a window that gives access tells of where it goes: to agents, and what may come of it.
-fn warnings(app: &AppHandle, agents: Option<&[String]>, storage: bool, rights: &[ChatRight]) -> Vec<String> {
+fn warnings(
+    app: &AppHandle,
+    agents: Option<&[String]>,
+    (storage, asks): (bool, bool),
+    rights: &[ChatRight],
+) -> Vec<String> {
     let mut lines = vec![];
     let reads = rights.contains(&ChatRight::Read);
+    // A plugin that asks AI agents through the runner gives them what it reads, when it asks.
+    if asks && reads {
+        lines.push(t(
+            app,
+            "⚠ Плагин может передать тексты ИИ-агенту на вашем компьютере, когда спрашивает его, а агент своей модели."
+                .into(),
+            "⚠ The plugin may pass the texts to an AI agent on your computer when it asks one, and the agent to its \
+             model."
+                .into(),
+        ));
+    }
     // Every chat of the plugin is read by the agents let in to it: those now, and any later.
     if let Some(now) = agents.filter(|_| reads) {
         let who = if now.is_empty() {
@@ -1019,7 +1035,7 @@ pub async fn grant_plugin_chats(
         (
             e.record.name_in(lang(&app)).to_owned(),
             e.record.install,
-            may(Permission::Storage),
+            (may(Permission::Storage), may(Permission::Agents)),
             may(Permission::Tools),
             e.record.chat_key.clone(),
         )
@@ -1332,7 +1348,7 @@ async fn answer(
         (
             e.record.name_in(lang(app)).to_owned(),
             e.record.install,
-            may(Permission::Storage),
+            (may(Permission::Storage), may(Permission::Agents)),
             may(Permission::Tools),
             of,
         )

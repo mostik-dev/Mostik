@@ -593,7 +593,7 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 .conv-origin { display: block; margin: 8px 20px 0; font-size: 13px; }
 .plugin-chat-face.agent { background: rgba(217, 119, 87, 0.18); color: var(--text); font-weight: 600; }
 .answer-state { margin-top: 2px; font-size: 12px; color: var(--text-muted); }
-.answer-state.coming { animation: conv-pulse 1s ease-in-out infinite alternate; }
+.answer-state.coming > span { animation: conv-pulse 1s ease-in-out infinite alternate; }
 .msg-fork { visibility: hidden; margin-top: 2px; padding: 0; background: none; border: none; color: var(--link); font: inherit; font-size: 12px; cursor: pointer; }
 .msg:hover .msg-fork, .msg-fork:focus-visible { visibility: visible; }
 .plugin-chat-agent .msg-text { white-space: normal; }
@@ -601,3 +601,5 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 .agent-answer.coming .plugin-offer-text { max-height: 200px; }
 .runner-program { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
 .runner-program code { overflow-wrap: anywhere; font-size: 12px; }
+.answer-state { display: flex; gap: 8px; align-items: baseline; }
+.answer-stop { font-size: 12px; }

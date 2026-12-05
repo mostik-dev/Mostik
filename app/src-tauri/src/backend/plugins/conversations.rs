@@ -191,13 +191,14 @@ pub(in crate::backend::plugins) fn begin(
 /// An answer that waited for its place is coming.
 pub(in crate::backend::plugins) fn going(app: &AppHandle, id: &str, generation: u64, n: u64) {
     let _ = change(app, id, generation, By::User, |chat, _| {
-        if let Some(a) = chat
+        // Only one that still waits: the answer may have ended meanwhile.
+        let answer = chat
             .get()?
             .posts
             .iter_mut()
             .find(|p| p.n == n)
-            .and_then(|p| p.answer.as_mut())
-        {
+            .and_then(|p| p.answer.as_mut());
+        if let Some(a) = answer.filter(|a| a.state == AnswerState::Waiting) {
             a.state = AnswerState::Going;
         }
         Ok(())
@@ -358,8 +359,9 @@ pub async fn plugin_chat_fork(
         };
         let source = chat.conv(&conversation).ok_or(cannot.clone())?.clone();
         let session = source.session.clone().ok_or(cannot.clone())?;
-        // Next to the one it comes from.
-        chat.make_room(&busy)?;
+        // Next to the one it comes from, which stays.
+        let keep: Vec<String> = busy.iter().cloned().chain([conversation.clone()]).collect();
+        chat.make_room(&keep)?;
         let key = chat.new_key();
         let title: String = format!("↳ {}", source.title.trim_start_matches("↳ "))
             .chars()

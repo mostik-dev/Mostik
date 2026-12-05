@@ -54,6 +54,10 @@ thread_local! {
     /// How many changes of the plugins came as events: a list asked for before one of them is
     /// older than it.
     static CHANGES: Cell<u64> = const { Cell::new(0) };
+    /// The answers for fields that ended or were dismissed: a late piece of one brings no card back.
+    static ENDED: std::cell::RefCell<std::collections::BTreeSet<u64>> = const {
+        std::cell::RefCell::new(std::collections::BTreeSet::new())
+    };
 }
 
 /// Asks the backend for the plugins; an event that comes meanwhile is newer than the answer.
@@ -133,7 +137,15 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
             text,
             state,
             why,
-        } => c.offers.update(|list| {
+        } => {
+            let coming = matches!(state, bridge::AnswerState::Going | bridge::AnswerState::Waiting);
+            // Events come as they were sent: a piece sent before the end may come after it.
+            if ENDED.with(|e| e.borrow().contains(&turn)) {
+                return;
+            }
+            if !coming {
+                ENDED.with(|e| e.borrow_mut().insert(turn));
+            }
             let new = Offer {
                 plugin,
                 plugin_id,
@@ -148,18 +160,18 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
                     why,
                 }),
             };
-            // The same answer in its place; a dismissed one does not come back.
-            match list
-                .iter_mut()
-                .find(|o| o.answer.as_ref().is_some_and(|a| a.turn == turn))
-            {
-                Some(o) => *o = new,
-                None if state == bridge::AnswerState::Going || state == bridge::AnswerState::Waiting => {
-                    offer(list, new)
+            c.offers.update(|list| {
+                // The same answer in its place.
+                match list
+                    .iter_mut()
+                    .find(|o| o.answer.as_ref().is_some_and(|a| a.turn == turn))
+                {
+                    Some(o) => *o = new,
+                    None if coming => offer(list, new),
+                    None => {}
                 }
-                None => {}
-            }
-        }),
+            });
+        }
         // Only for the chat that is open: another one is read again when it opens.
         PluginEvent::Stream {
             plugin_id,
@@ -234,8 +246,11 @@ pub fn take_outgoing(c: Ctx, m: bridge::Outgoing) {
     c.offers.update(|list| offer(list, new));
 }
 
-/// Takes away `offer`.
+/// Takes away `offer`: of an answer, for good.
 pub fn drop_offer(c: Ctx, offer: &Offer) {
+    if let Some(a) = &offer.answer {
+        ENDED.with(|e| e.borrow_mut().insert(a.turn));
+    }
     c.offers.update(|list| list.retain(|o| o != offer));
 }
 

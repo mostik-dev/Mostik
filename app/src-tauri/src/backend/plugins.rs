@@ -5656,9 +5656,25 @@ fn stopped_by(
 /// What the reads of a run of plugin `id` ask before each request (see [`reads::Budget::goes_on`]):
 /// whether the run goes on (see [`stopped`]) and, of a chat, whether the plugin may read it now.
 fn goes_on(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option<ForAgent>) -> reads::GoesOn {
+    here_goes_on(app, id, install, generation, agent, None)
+}
+
+/// [`goes_on`] of a command's run that may read the chat it was typed in, `here` (Telemost's ID): that one needs
+/// no grant ([`Permission::Here`]).
+fn here_goes_on(
+    app: &AppHandle,
+    id: &str,
+    install: u64,
+    generation: u64,
+    agent: Option<ForAgent>,
+    here: Option<String>,
+) -> reads::GoesOn {
     let (app, id) = (app.clone(), id.to_owned());
     Arc::new(move |chat| {
-        let reads = |c| lock(&app.state::<AppState>().plugins.inner).reads_now(&id, generation, install, c);
+        let reads = |c: &str| {
+            here.as_deref() == Some(c)
+                || lock(&app.state::<AppState>().plugins.inner).reads_now(&id, generation, install, c)
+        };
         stopped(&app, &id, install, generation, agent.as_ref()).is_none() && chat.is_none_or(reads)
     })
 }
@@ -5777,7 +5793,14 @@ async fn execute_here(
                 .until
                 .min(Instant::now() + mostik_plugin_host::MAX_HOST_WAIT.saturating_sub(READ_TIMEOUT)),
             requests: patience.reads,
-            goes_on: goes_on(app, id, install, generation, agent.clone()),
+            goes_on: here_goes_on(
+                app,
+                id,
+                install,
+                generation,
+                agent.clone(),
+                here.as_ref().map(|h| h.chat.clone()),
+            ),
         },
         agent,
         own_upto: patience.own_upto,

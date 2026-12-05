@@ -1185,6 +1185,8 @@ mod socket {
 
     /// How long a new connection may take to say what it is.
     const HELLO_WAIT: Duration = Duration::from_secs(5);
+    /// The longest first line of a runner of agents.
+    const MAX_RUNNER_HELLO: usize = 64 * 1024;
     /// The most connections, those that have not said what they are included. Past it they end at
     /// once, so whatever a program of the user's opens takes neither files nor memory of Mostik's.
     const MAX_STREAMS: usize = MAX_CONNECTIONS + 16;
@@ -1322,7 +1324,8 @@ mod socket {
     async fn serve(app: &AppHandle, stream: sys::Stream, pid: Option<i32>) {
         let (read, mut write) = tokio::io::split(stream);
         let mut read = BufReader::new(read);
-        let hello = tokio::time::timeout(HELLO_WAIT, wire::read_line(&mut read, wire::MAX_HELLO)).await;
+        // A runner's hello names its agents and models: longer than a bridge's, which is held to its own after.
+        let hello = tokio::time::timeout(HELLO_WAIT, wire::read_line(&mut read, MAX_RUNNER_HELLO)).await;
         let Ok(Ok(Some(line))) = hello else { return };
         // A runner of agents, not a bridge: it says so in its hello.
         let role = serde_json::from_str::<Value>(&line)
@@ -1331,6 +1334,9 @@ mod socket {
         if role.as_deref() == Some(mostik_plugin_api::runner::ROLE) {
             let programs = pid.map(crate::backend::plugins::peer::programs).unwrap_or_default();
             super::super::talk::serve(app, read, write, programs, &line).await;
+            return;
+        }
+        if line.len() > wire::MAX_HELLO {
             return;
         }
         let Ok(Request {

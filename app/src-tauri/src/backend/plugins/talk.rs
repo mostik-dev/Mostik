@@ -11,7 +11,7 @@
 //! comes back to the plugin.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use mostik_core::{ChatId, Timestamp};
@@ -68,6 +68,14 @@ struct Runner {
     program: Option<String>,
     agents: Vec<AgentInfo>,
     out: mpsc::Sender<Vec<u8>>,
+    /// Ends its connection: it was forgotten, or no plugin asks any more.
+    end: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.end.notify_one();
+    }
 }
 
 struct Turn {
@@ -337,7 +345,15 @@ pub(super) fn ask(
         },
     );
     inner.waiting.push_back(turn_id);
+    // A card above the field at once, also of one that waits: it may be stopped before it goes.
+    let card = inner
+        .turns
+        .get(&turn_id)
+        .and_then(|t| answer_event(t, AnswerState::Waiting, None));
     drop(inner);
+    if let Some(e) = card {
+        let _ = app.emit(PLUGINS_EVENT, e);
+    }
     audit_in(app, generation, id, "ask", None, "ok");
     next(app);
     Ok(())
@@ -349,6 +365,12 @@ fn next(app: &AppHandle) {
     let mut events = vec![];
     let mut lost = vec![];
     let mut sent = vec![];
+    // The approvals and session the turns were asked under, which must last: a plugin turned off, removed or
+    // approved anew, or a session that ended, sends nothing more.
+    let alive = |plugin: &str, install: u64, generation: u64| {
+        state.session.is_current(generation) && lock(&state.plugins.inner).current(plugin, install).is_some()
+    };
+    let mut obsolete = vec![];
     {
         let mut inner = lock(&state.plugins.talk.0);
         while inner.going() < MAX_GOING {
@@ -358,6 +380,14 @@ fn next(app: &AppHandle) {
                 continue;
             };
             let Some(turn) = inner.turns.get_mut(&id) else { continue };
+            // Stopped meanwhile: it ends as such, by whoever stopped it.
+            if turn.stopping {
+                continue;
+            }
+            if !alive(&turn.plugin, turn.install, turn.generation) {
+                obsolete.push(id);
+                continue;
+            }
             let line = runner::line(&ToRunner::Ask(turn.ask.clone()));
             if out.try_send(line).is_err() {
                 lost.push(id);
@@ -389,6 +419,14 @@ fn next(app: &AppHandle) {
     );
     for id in lost {
         end(app, id, End::Lost(why.clone()));
+    }
+    let gone = t(
+        app,
+        "Плагин выключили или изменили: вопрос не отправлен".into(),
+        "The plugin was turned off or changed: the question was not sent".into(),
+    );
+    for id in obsolete {
+        end(app, id, End::Lost(gone.clone()));
     }
 }
 
@@ -821,6 +859,7 @@ where
         return;
     }
     let (out, mut lines) = mpsc::channel::<Vec<u8>>(256);
+    let ended = Arc::new(tokio::sync::Notify::new());
     let taken = {
         let state = app.state::<AppState>();
         let mut inner = lock(&state.plugins.talk.0);
@@ -835,6 +874,7 @@ where
                     program,
                     agents,
                     out: out.clone(),
+                    end: ended.clone(),
                 });
                 Some(number)
             }
@@ -863,7 +903,23 @@ where
         .await;
     changed(app);
     next(app);
-    while let Ok(Some(line)) = crate::mcp::wire::read_line(&mut read, runner::MAX_LINE).await {
+    // Lines come from a task of their own: a line half read is not lost when the runner is ended meanwhile.
+    let (lines_in, mut heard_lines) = mpsc::channel::<String>(64);
+    let reader = tauri::async_runtime::spawn(async move {
+        while let Ok(Some(line)) = crate::mcp::wire::read_line(&mut read, runner::MAX_LINE).await {
+            if lines_in.send(line).await.is_err() {
+                break;
+            }
+        }
+    });
+    drop(out);
+    loop {
+        let line = tokio::select! {
+            line = heard_lines.recv() => line,
+            // Forgotten, or no plugin asks any more: the connection ends, and the runner learns it.
+            () = ended.notified() => None,
+        };
+        let Some(line) = line else { break };
         let Ok(said) = serde_json::from_str::<FromRunner>(&line) else {
             continue;
         };
@@ -877,6 +933,7 @@ where
         }
         heard(app, number, said);
     }
+    reader.abort();
     writer.abort();
     let gone = {
         let state = app.state::<AppState>();

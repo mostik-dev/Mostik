@@ -682,7 +682,9 @@ fn MessageField(thread: bool) -> impl IntoView {
         <div class=if thread { "composer-wrap in-thread" } else { "composer-wrap" }>
             <div class="composer">
                 // Each by itself, made anew with its text: no press on one is another's.
-                <For each=move || offers.get() key=|o| (o.plugin_id.clone(), o.install, o.chat.clone(), o.thread, o.text.clone()) let:o>
+                <For each=move || offers.get()
+                    key=|o| (o.plugin_id.clone(), o.install, o.chat.clone(), o.thread, o.text.clone(), o.answer.as_ref().map(|a| (a.turn, a.state, a.why.clone())))
+                    let:o>
                     <OfferBar offer=o still=offers_still insert=Callback::new(insert_offer)/>
                 </For>
                 {move || reply.get().map(|r| view! { <ReplyBar target=r/> })}

@@ -109,6 +109,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
             c.plugin_chat_news.update(|n| *n += 1);
         }
     });
+    // The last message of each conversation the page told as seen: an answer growing tells it once.
+    let acked = StoredValue::new(None::<(String, Option<String>, u64)>);
     // What is shown is seen, and the list shows its newest when one comes, or as an answer grows.
     Effect::new(move |_| {
         let key = tab.get();
@@ -120,8 +122,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
                     .iter()
                     .find(|c| &c.key == k)
                     .map_or(u64::MAX, |c| if c.unread { 0 } else { u64::MAX }),
-                (None, true) => u64::MAX,
-                (_, false) => ch.read,
+                // The chat's own messages, shown with a new conversation, by the chat's mark.
+                (None, _) | (_, false) => ch.read,
             };
             let size: usize = shown().last().map_or(0, |p| p.parts.len() + text_of(p).len());
             (shown().last().map(|p| p.n), read, size)
@@ -138,10 +140,14 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 }
             });
         }
-        if let Some(last) = last.filter(|l| *l > read) {
-            let id = id.get_untracked();
+        let id_now = id.get_untracked();
+        let mark = (id_now.clone(), key.clone(), last.unwrap_or(0));
+        if let Some(last) = last.filter(|l| *l > read)
+            && acked.get_value() != Some(mark.clone())
+        {
+            acked.set_value(Some(mark));
             spawn_local(async move {
-                if let Ok(state) = bridge::plugin_chat_read(&id, key.as_deref(), last).await {
+                if let Ok(state) = bridge::plugin_chat_read(&id_now, key.as_deref(), last).await {
                     ops::set_plugins(c, state);
                 }
             });
@@ -333,10 +339,10 @@ pub(super) fn PluginChatView() -> impl IntoView {
             })}
             <For
                 each=move || lines(shown())
-                key=|l| (l.post.n, l.post.ts, l.post.rev, l.post.edited, l.together, l.new_day, l.post.answer)
+                key=|l| (l.post.n, l.post.ts, l.post.rev, l.post.edited, l.together, l.new_day, l.post.answer, l.size)
                 children=move |l: Line| view! {
                     <Post line=l name=Signal::derive(name) icon=Signal::derive(icon) today=today
-                        pressing=pressing on=Signal::derive(move || on() && !sending.get()) fork=fork
+                        pressing=pressing on=Signal::derive(move || on() && !sending.get()) fork=fork stop=stop
                         agent=Signal::derive(move || conversation.with(|c| c.as_ref().map(|c| c.agent_title.clone()).unwrap_or_default()))/>
                 }
             />
@@ -465,6 +471,8 @@ struct Line {
     post: PluginPost,
     together: bool,
     new_day: bool,
+    /// Of an answer coming, how long it is: it is drawn anew as it grows.
+    size: usize,
 }
 
 fn lines(posts: Vec<PluginPost>) -> Vec<Line> {
@@ -474,10 +482,13 @@ fn lines(posts: Vec<PluginPost>) -> Vec<Line> {
         let new_day = before.is_none_or(|b| time::day_key(b.ts) != time::day_key(post.ts));
         let together =
             !new_day && before.is_some_and(|b| b.author == post.author && post.ts.saturating_sub(b.ts) < TOGETHER_US);
+        let coming = matches!(post.answer, Some(AnswerState::Going | AnswerState::Waiting));
+        let size = if coming { text_of(&post).len() } else { 0 };
         out.push(Line {
             post,
             together,
             new_day,
+            size,
         });
     }
     out
@@ -496,6 +507,8 @@ fn Post(
     on: Signal<bool>,
     /// Of an agent's answer: a conversation that goes on from it.
     fork: Callback<u64>,
+    /// Of one coming: stops it.
+    stop: Callback<()>,
     /// The agent's name, of its answers.
     agent: Signal<String>,
 ) -> impl IntoView {
@@ -504,6 +517,7 @@ fn Post(
         post,
         together,
         new_day,
+        ..
     } = line;
     let answer = post.answer;
     let forkable = post.forkable;
@@ -622,8 +636,16 @@ fn Post(
                         // Without its head, a message changed says so after its text.
                         {(together && edited.is_some()).then(|| view! { <span class="msg-time edited-after">{tr().edited}</span> })}
                     </div>
-                    {state.map(|s| view! {
-                        <div class="answer-state" class:coming=matches!(answer, Some(AnswerState::Going | AnswerState::Waiting))>{s}</div>
+                    {state.map(|s| {
+                        let coming = matches!(answer, Some(AnswerState::Going | AnswerState::Waiting));
+                        view! {
+                            <div class="answer-state" class:coming=coming>
+                                <span>{s}</span>
+                                {coming.then(|| view! {
+                                    <button class="msg-link plugin-chat-link answer-stop" on:click=move |_| stop.run(())>{tr().conv_stop}</button>
+                                })}
+                            </div>
+                        }
                     })}
                     {forkable.then(|| view! {
                         <button class="msg-fork" title=tr().conv_fork on:click=move |_| fork.run(n)>{format!("↳ {}", tr().conv_fork)}</button>

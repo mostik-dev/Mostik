@@ -35,3 +35,17 @@ emojis = "0.9.1"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Plugins run in the wasmi interpreter, and a call's deadline is wall time: unoptimized, it runs them about 45
+# times slower, and a debug build stops plugins that a release build runs in time.
+[profile.dev.package.wasmi]
+opt-level = 3
+
+[profile.dev.package.wasmi_core]
+opt-level = 3
+
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+
+[profile.dev.package.wasmi_collections]
+opt-level = 3

@@ -94,6 +94,9 @@ that starts it, and the one that starts it when you log in (`--autostart on`).
   off* on an answer opens a conversation next to it that goes on from there, while the first stays as it was.
   The model is picked in the conversation's head. A conversation nobody wrote in for 7 days closes (1 or 3 days:
   *Keep conversations* on the plugin's page); one with an answer coming stays.
+- **Profile and model.** The plugin's page picks those of new conversations: a profile is a folder of the agent's
+  settings and sign-in in your home folder (`~/.claude`, `~/.claude-team`). A turn of a profile signs in as that
+  profile, not with a key or token the runner was started with. The agent's answers have its picture.
 - **Answers for a chat.** A command such as `/agent` may ask for an answer for the message field: it grows in a
   card above the field, *Insert* puts it there, nothing is sent by itself.
 - **Only talk.** The agent has no tools, files, commands, network or MCP: text in the chats it reads can only

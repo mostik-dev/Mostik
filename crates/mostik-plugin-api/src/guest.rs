@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     AccessRequest, Await, ChatView, Clock, Effect, Heard, HostCall, HostReply, Lang, Manifest, MemberView, MessageView,
-    PluginCall, PluginReply, PostView, ToolArgs,
+    PluginCall, PluginReply, PostView, QuoteView, ToolArgs,
 };
 
 /// What a plugin implements. The defaults answer that the plugin has no such command, action or
@@ -38,6 +38,13 @@ pub trait Plugin {
     fn command(name: &str, args: &str, chat: &ChatView) -> Result<Vec<Effect>, String> {
         let _ = (args, chat);
         Err(format!("no command {name}"))
+    }
+
+    /// The same with where it was typed: the thread under message `here.thread`, replying to `here.quote` (see
+    /// [`PluginCall::Command`]). By default [`Plugin::command`].
+    fn command_here(name: &str, args: &str, chat: &ChatView, here: &Here) -> Result<Vec<Effect>, String> {
+        let _ = here;
+        Self::command(name, args, chat)
     }
 
     /// The user picked the item `action` of `message`'s menu in `chat`.
@@ -69,6 +76,13 @@ pub trait Plugin {
         Err("this plugin does not answer in its chat".into())
     }
 
+    /// The same in conversation `conversation` of the chat, of a plugin that asks agents
+    /// ([`Effect::Ask`]). By default [`Plugin::message`].
+    fn message_in(n: u64, text: &str, conversation: Option<&str>, now: Clock) -> Result<Vec<Effect>, String> {
+        let _ = conversation;
+        Self::message(n, text, now)
+    }
+
     /// A wake-up of `tag`, due at `due`, came (see [`PluginCall::Wake`]); the one Mostik gives by itself has
     /// the tag [`START`](crate::START). By default nothing is done.
     fn wake(tag: &str, due: u64, now: Clock) -> Result<Vec<Effect>, String> {
@@ -89,6 +103,13 @@ pub trait Plugin {
         let _ = now;
         Ok(vec![])
     }
+}
+
+/// Where a command was typed: the thread and the quoted message (see [`PluginCall::Command`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Here {
+    pub thread: Option<u64>,
+    pub quote: Option<QuoteView>,
 }
 
 /// What a tool answers with.
@@ -178,7 +199,14 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
                 manifest: P::manifest(),
             };
         }
-        PluginCall::Command { name, args, chat, .. } => P::command(&name, &args, &chat),
+        PluginCall::Command {
+            name,
+            args,
+            chat,
+            thread,
+            quote,
+            ..
+        } => P::command_here(&name, &args, &chat, &Here { thread, quote }),
         PluginCall::MessageAction {
             action, chat, message, ..
         } => P::message_action(&action, &chat, &message),
@@ -205,7 +233,13 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
                 Err(message) => PluginReply::Error { message },
             };
         }
-        PluginCall::Message { n, text, now, .. } => P::message(n, &text, now),
+        PluginCall::Message {
+            n,
+            text,
+            conversation,
+            now,
+            ..
+        } => P::message_in(n, &text, conversation.as_deref(), now),
         PluginCall::Wake { tag, due, now, .. } => P::wake(&tag, due, now),
         PluginCall::Press { n, action, now, .. } => P::press(n, &action, now),
         PluginCall::Hello { now, .. } => P::hello(now),

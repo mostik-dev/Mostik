@@ -25,7 +25,7 @@ use mostik_core::ChatId;
 use mostik_ipc::cmd::{
     self, Args, Out, PluginChatMuteArgs, PluginChatPressArgs, PluginChatReadArgs, PluginChatSendArgs, PluginIdArgs,
 };
-use mostik_ipc::plugins::{PluginChat, PluginChatInfo, PluginEvent, PluginPost, PostPart};
+use mostik_ipc::plugins::{AnswerState, PluginChat, PluginChatInfo, PluginEvent, PluginPost, PostPart};
 use mostik_plugin_api::{Effect, HostReply, Permission, PluginCall, PostAuthor, PostView, START, limits};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -34,6 +34,9 @@ use super::{
     AppState, Inner, PLUGINS_EVENT, Place, account_known, changed, dir, lang, live, lock, plugins_still_held,
     read_bounded, real_plugin_dir, refuse_in_safe_mode, run, t, write_atomic,
 };
+
+#[path = "conversations.rs"]
+pub mod conversations;
 
 /// The files of a plugin's chat and of its wake-ups, in its directory.
 pub(super) const CHAT: &str = "chat.json";
@@ -69,6 +72,45 @@ struct ChatFile {
     muted: bool,
     #[serde(default)]
     posts: Vec<Post>,
+    /// Its conversations with AI agents, as their tabs go (see [`conversations`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conversations: Vec<Conv>,
+}
+
+/// A conversation with an AI agent: what goes on with it, its agent's session included. Its messages are those
+/// of the chat that name it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Conv {
+    key: String,
+    title: String,
+    agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    /// The agent's session it goes on with; none before its first answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    /// Where its first turn goes on from: an answer of another conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fork: Option<mostik_plugin_api::runner::Fork>,
+    /// That conversation's key and the answer's number, as long as they are there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<(String, u64)>,
+    /// The last of its messages the user saw.
+    #[serde(default)]
+    read: u64,
+    /// When it was last written in: the conversation left longest ago is closed first.
+    #[serde(default)]
+    last: u64,
+}
+
+/// What became of an agent's answer, and where it is in the agent's session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Answer {
+    state: AnswerState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,6 +129,12 @@ struct Post {
     key: Option<String>,
     /// Its text, its links resolved when it was written.
     pieces: Vec<Piece>,
+    /// The conversation it is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation: Option<String>,
+    /// Of an agent's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<Answer>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -182,15 +230,25 @@ pub(super) struct Meta {
 
 impl ChatFile {
     fn meta(&self) -> Meta {
-        let unread = self
-            .posts
-            .iter()
-            .filter(|p| p.n > self.read && p.author != PostAuthor::User)
-            .count();
+        let unread = self.posts.iter().filter(|p| self.unseen(p)).count();
         Meta {
             unread: u32::try_from(unread).unwrap_or(u32::MAX),
             muted: self.muted,
         }
+    }
+
+    /// Whether the user has not seen message `p`: one of the plugin, an agent or Mostik after the last they saw
+    /// of its conversation, or of the chat.
+    fn unseen(&self, p: &Post) -> bool {
+        let read = match &p.conversation {
+            Some(key) => self
+                .conversations
+                .iter()
+                .find(|c| &c.key == key)
+                .map_or(u64::MAX, |c| c.read),
+            None => self.read,
+        };
+        p.n > read && p.author != PostAuthor::User
     }
 
     /// Puts the plugin's message of `pieces`: in the place of its message of `key` when there is one, else
@@ -199,7 +257,7 @@ impl ChatFile {
         let earlier = key.as_ref().and_then(|k| {
             self.posts
                 .iter_mut()
-                .find(|p| p.author == PostAuthor::Plugin && p.key.as_ref() == Some(k))
+                .find(|p| p.author == PostAuthor::Plugin && p.conversation.is_none() && p.key.as_ref() == Some(k))
         });
         match earlier {
             // The same again changes nothing: its buttons stay those the user sees.
@@ -219,6 +277,19 @@ impl ChatFile {
 
     /// Adds a message, the oldest going past [`limits::MAX_CHAT_KEPT`]; its number.
     fn push(&mut self, ts: u64, author: PostAuthor, key: Option<String>, pieces: Vec<Piece>) -> u64 {
+        self.push_in(None, ts, author, key, pieces)
+    }
+
+    /// Adds a message to `conversation` (to none for none), the oldest of it going past
+    /// [`limits::MAX_CHAT_KEPT`]; its number.
+    fn push_in(
+        &mut self,
+        conversation: Option<&str>,
+        ts: u64,
+        author: PostAuthor,
+        key: Option<String>,
+        pieces: Vec<Piece>,
+    ) -> u64 {
         let n = self
             .next
             .max(self.posts.last().map_or(0, |p| p.n.saturating_add(1)))
@@ -232,9 +303,21 @@ impl ChatFile {
             author,
             key,
             pieces,
+            conversation: conversation.map(str::to_owned),
+            answer: None,
         });
-        let over = self.posts.len().saturating_sub(limits::MAX_CHAT_KEPT);
-        self.posts.drain(..over);
+        let of = |p: &Post| p.conversation.as_deref() == conversation;
+        let mut over = self
+            .posts
+            .iter()
+            .filter(|p| of(p))
+            .count()
+            .saturating_sub(limits::MAX_CHAT_KEPT);
+        self.posts.retain(|p| {
+            let gone = over > 0 && of(p);
+            over -= usize::from(gone);
+            !gone
+        });
         n
     }
 }
@@ -561,7 +644,7 @@ pub(super) fn commit(
                     wakes.wakes.push(WakeAt { tag, at });
                 }
                 Effect::Unwake { tag } => wakes.wakes.retain(|w| w.tag != tag),
-                Effect::Draft { .. } | Effect::Notice { .. } | Effect::OpenLink { .. } => {}
+                Effect::Draft { .. } | Effect::Notice { .. } | Effect::OpenLink { .. } | Effect::Ask { .. } => {}
             }
         }
         if wakes.wakes.len() > limits::MAX_WAKES {
@@ -617,6 +700,8 @@ pub(super) fn history(
         .iter()
         .rev()
         .filter(|p| upto.is_none_or(|u| p.n <= u) && before.is_none_or(|b| p.n < b))
+        // Those of conversations are the agents' to remember.
+        .filter(|p| p.conversation.is_none())
         .peekable();
     let (mut posts, mut bytes) = (vec![], 0);
     while let Some(p) = fits.peek() {
@@ -684,29 +769,77 @@ fn ours(app: &AppHandle) -> Option<u64> {
     (lock(&state.plugins.inner).account == Some(generation)).then_some(generation)
 }
 
-fn shown(chat: &ChatFile) -> PluginChat {
-    PluginChat {
-        posts: chat
-            .posts
-            .iter()
-            .map(|p| PluginPost {
+/// The chat as shown: of a plugin that asks agents, with its conversations, and the answers coming as far as
+/// they came (`now`, see [`super::talk::Now`]).
+fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
+    let conversation = |key: &str| chat.conversations.iter().find(|c| c.key == key);
+    let posts = chat
+        .posts
+        .iter()
+        .map(|p| {
+            let coming = now.answers.get(&p.n);
+            let answer = p.answer.as_ref().map(|a| match (coming, a.state) {
+                (Some((_, state)), _) => *state,
+                // Begun and not ended here: Mostik closed meanwhile.
+                (None, AnswerState::Going | AnswerState::Waiting) => AnswerState::Lost,
+                (None, state) => state,
+            });
+            let parts = match coming {
+                Some((text, _)) => vec![PostPart::Text { text: text.clone() }],
+                None => p.parts(),
+            };
+            let forkable = p.answer.as_ref().is_some_and(|a| a.at.is_some())
+                && matches!(answer, Some(AnswerState::Done | AnswerState::Stopped))
+                && p.conversation
+                    .as_deref()
+                    .and_then(conversation)
+                    .is_some_and(|c| c.session.is_some() && now.forks(&c.agent));
+            PluginPost {
                 n: p.n,
                 ts: p.ts,
                 edited: p.edited,
                 rev: p.rev,
                 author: p.author,
-                parts: p.parts(),
-            })
-            .collect(),
+                parts,
+                conversation: p.conversation.clone(),
+                answer,
+                forkable,
+            }
+        })
+        .collect();
+    let conversations = chat
+        .conversations
+        .iter()
+        .map(|c| mostik_ipc::plugins::Conversation {
+            key: c.key.clone(),
+            title: c.title.clone(),
+            agent: c.agent.clone(),
+            agent_title: now.title(&c.agent),
+            model: c.model.clone(),
+            models: now.models(&c.agent),
+            origin: c.origin.clone(),
+            going: now.going.contains(&c.key),
+            unread: chat
+                .posts
+                .iter()
+                .any(|p| p.conversation.as_deref() == Some(c.key.as_str()) && chat.unseen(p)),
+        })
+        .collect();
+    PluginChat {
+        posts,
         read: chat.read,
+        conversations,
+        agents: now.asks,
     }
 }
 
-/// A plugin with its own chat: its approval, whether it is on, and whether the user writes there.
+/// A plugin with its own chat: its approval, whether it is on, whether the user writes there, and whether it asks
+/// agents.
 struct WithChat {
     install: u64,
     enabled: bool,
     input: bool,
+    agents: bool,
 }
 
 /// The plugin of `id` that has its own chat.
@@ -722,6 +855,7 @@ fn with_chat(app: &AppHandle, id: &str) -> Result<WithChat, String> {
         enabled: e.record.enabled,
         // Of the module approved: the approval it runs under is this one.
         input: e.plugin.as_ref().is_some_and(|p| p.manifest.chat_input),
+        agents: e.record.permissions.contains(&Permission::Agents),
     })
 }
 
@@ -748,11 +882,12 @@ async fn to_run(app: &AppHandle, id: &str) -> Result<(WithChat, u64), String> {
 }
 
 /// Plugin `id`'s chat as shown.
-fn shown_now(app: &AppHandle, id: &str) -> Result<PluginChat, String> {
+pub(super) fn shown_now(app: &AppHandle, id: &str) -> Result<PluginChat, String> {
     let (path, _) = paths(app, id)?;
+    let now = super::talk::now(app, id);
     let state = app.state::<AppState>();
     let _files = lock(&state.plugins.files);
-    Ok(shown(&read(&path, MAX_CHAT_FILE)))
+    Ok(shown(&read(&path, MAX_CHAT_FILE), &now))
 }
 
 /// A plugin's own chat, of the account whose the plugins' data are.
@@ -766,11 +901,12 @@ pub async fn plugin_chat(app: AppHandle, args: Args<cmd::PluginChat>) -> Result<
         return Ok(PluginChat::default());
     }
     let (path, _) = paths(&app, &id)?;
+    let now = super::talk::now(&app, &id);
     let _files = lock(&state.plugins.files);
     if lock(&state.plugins.inner).account != Some(generation) {
         return Ok(PluginChat::default());
     }
-    Ok(shown(&read(&path, MAX_CHAT_FILE)))
+    Ok(shown(&read(&path, MAX_CHAT_FILE), &now))
 }
 
 /// The user saw a plugin's chat up to message `n`.
@@ -779,13 +915,20 @@ pub async fn plugin_chat_read(
     app: AppHandle,
     args: Args<cmd::PluginChatRead>,
 ) -> Result<Out<cmd::PluginChatRead>, String> {
-    let PluginChatReadArgs { id, n } = args;
+    let PluginChatReadArgs { id, conversation, n } = args;
     with_chat(&app, &id)?;
     if let Some(generation) = ours(&app) {
         change(&app, &id, generation, By::User, |chat, _| {
             let chat = chat.get()?;
             let last = chat.posts.last().map_or(0, |p| p.n);
-            chat.read = chat.read.max(n.min(last));
+            match conversation {
+                Some(key) => {
+                    if let Some(c) = chat.conversations.iter_mut().find(|c| c.key == key) {
+                        c.read = c.read.max(n.min(last));
+                    }
+                }
+                None => chat.read = chat.read.max(n.min(last)),
+            }
             Ok(())
         })?;
     }
@@ -815,8 +958,13 @@ pub async fn plugin_chat_send(
     app: AppHandle,
     args: Args<cmd::PluginChatSend>,
 ) -> Result<Out<cmd::PluginChatSend>, String> {
-    let PluginChatSendArgs { id, text } = args;
-    let (WithChat { install, input, .. }, generation) = to_run(&app, &id).await?;
+    let PluginChatSendArgs { id, text, conversation } = args;
+    let (
+        WithChat {
+            install, input, agents, ..
+        },
+        generation,
+    ) = to_run(&app, &id).await?;
     // Of the approval it runs under: one with another field is another approval, and does not get it.
     if !input {
         return Err(t(
@@ -829,18 +977,47 @@ pub async fn plugin_chat_send(
     if text.trim().is_empty() {
         return Err("an empty message".into());
     }
+    // Of a plugin that asks agents, each message is of a conversation: a new one for none, its agent the
+    // runner's first.
+    let conversation = match (agents, conversation) {
+        (false, _) => None,
+        (true, Some(key)) => Some(conversations::open(&app, &id, generation, &key)?),
+        (true, None) => {
+            let agent = super::talk::first_agent(&app);
+            Some(conversations::start(&app, &id, generation, &text, &agent)?)
+        }
+    };
+    if let Some(key) = &conversation
+        && super::talk::busy(&app, &id, key)
+    {
+        return Err(t(
+            &app,
+            "Агент ещё отвечает: дождитесь или остановите".into(),
+            "The agent is still answering: wait or stop it".into(),
+        ));
+    }
     let pieces = vec![Piece::Text { text: text.clone() }];
     let n = change(&app, &id, generation, By::Run(install), |chat, _| {
         let chat = chat.get()?;
-        let n = chat.push(now_us(), PostAuthor::User, None, pieces);
+        let n = chat.push_in(conversation.as_deref(), now_us(), PostAuthor::User, None, pieces);
         // What the user wrote they saw, and what came before it.
-        chat.read = n;
+        match conversation
+            .as_deref()
+            .and_then(|k| chat.conversations.iter_mut().find(|c| c.key == k))
+        {
+            Some(c) => {
+                c.read = n;
+                c.last = now_us();
+            }
+            None => chat.read = n,
+        }
         Ok(n)
     })?;
     let _ = app.emit(PLUGINS_EVENT, PluginEvent::Chat { plugin_id: id.clone() });
     let call = PluginCall::Message {
         n,
         text,
+        conversation: conversation.clone(),
         now: Default::default(),
         lang: lang(&app),
     };
@@ -848,7 +1025,8 @@ pub async fn plugin_chat_send(
         let line = mostik_plugin_api::cleaned(&e, false, limits::MAX_NOTICE);
         let pieces = vec![Piece::Text { text: line }];
         let _ = change(&app, &id, generation, By::User, |chat, _| {
-            chat.get()?.push(now_us(), PostAuthor::Mostik, None, pieces);
+            chat.get()?
+                .push_in(conversation.as_deref(), now_us(), PostAuthor::Mostik, None, pieces);
             Ok(())
         });
         let _ = app.emit(PLUGINS_EVENT, PluginEvent::Chat { plugin_id: id.clone() });
@@ -883,7 +1061,7 @@ pub async fn plugin_chat_press(
 /// Notifies of what a wake run of plugin `id` under approval `install` in session `generation` wrote: its first
 /// new message, once a run, unless its chat is muted or Mostik shows no notifications now. Only while that
 /// session and approval last, looked at again as it is shown: never to an account signed in since.
-async fn notify(app: &AppHandle, (id, install, generation): (&str, u64, u64), name: &str, added: &[String]) {
+pub(super) async fn notify(app: &AppHandle, (id, install, generation): (&str, u64, u64), name: &str, added: &[String]) {
     let Some(first) = added.first() else { return };
     let state = app.state::<AppState>();
     let ours = || {
@@ -1124,6 +1302,8 @@ mod tests {
             author: PostAuthor::Plugin,
             key: None,
             pieces,
+            conversation: None,
+            answer: None,
         };
         // What the plugin reads back is what it wrote.
         assert_eq!(post.text(), written);
@@ -1170,6 +1350,8 @@ mod tests {
             author: PostAuthor::Plugin,
             key: None,
             pieces,
+            conversation: None,
+            answer: None,
         };
         assert_eq!(post.text(), written);
         let parts = post.parts();

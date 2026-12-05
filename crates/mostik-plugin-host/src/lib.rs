@@ -828,6 +828,10 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
     if effects.iter().filter(|e| matches!(e, Effect::OpenLink { .. })).count() > 1 {
         return Err("more than one link to open in a reply".into());
     }
+    // One turn of an agent a reply: each is a program run on the user's computer.
+    if effects.iter().filter(|e| matches!(e, Effect::Ask { .. })).count() > 1 {
+        return Err("more than one question to an agent in a reply".into());
+    }
     effects
         .into_iter()
         .map(|effect| match effect {
@@ -881,6 +885,57 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                     return Err(format!("bad tag of a wake-up {}", quoted(&tag)));
                 }
                 Ok(Effect::Unwake { tag })
+            }
+            Effect::Ask {
+                conversation,
+                title,
+                prompt,
+                shown,
+                system,
+                draft,
+            } => {
+                need(manifest, Permission::Agents)?;
+                if draft {
+                    need(manifest, Permission::Drafts)?;
+                }
+                if !key_ok(&conversation) {
+                    return Err(format!("bad conversation {}", quoted(&conversation)));
+                }
+                let title = match title {
+                    Some(t) if t.trim().is_empty() || t.chars().count() > limits::MAX_TITLE || t.contains('\n') => {
+                        return Err("bad title of a conversation".into());
+                    }
+                    Some(t) => match mostik_plugin_api::text_problem(&t, false) {
+                        Some(problem) => return Err(format!("bad title of a conversation: {problem}")),
+                        None => Some(t),
+                    },
+                    None => None,
+                };
+                // What goes to the agent is the agent's to read: only its length is checked. What is shown is
+                // checked as a message of the chat.
+                if prompt.trim().is_empty() || prompt.chars().count() > limits::MAX_ASK {
+                    return Err(format!("the question is empty, or over {} characters", limits::MAX_ASK));
+                }
+                if system
+                    .as_deref()
+                    .is_some_and(|s| s.chars().count() > limits::MAX_ASK_SYSTEM)
+                {
+                    return Err(format!(
+                        "the system prompt is over {} characters",
+                        limits::MAX_ASK_SYSTEM
+                    ));
+                }
+                let shown = shown
+                    .map(|t| checked_post(&t).map_err(|e| format!("bad message: {e}")))
+                    .transpose()?;
+                Ok(Effect::Ask {
+                    conversation,
+                    title,
+                    prompt,
+                    shown,
+                    system,
+                    draft,
+                })
             }
         })
         .collect()

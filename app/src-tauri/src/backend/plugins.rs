@@ -39,6 +39,7 @@ mod icon;
 mod peer;
 mod reads;
 pub mod sends;
+pub mod talk;
 mod window;
 
 use mostik_core::{ChatId, Message, Timestamp};
@@ -143,7 +144,7 @@ const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 30] = [
+const AUDIT_EVENTS: [&str; 32] = [
     "install",
     "enable",
     "disable",
@@ -174,6 +175,8 @@ const AUDIT_EVENTS: [&str; 30] = [
     "message",
     "post",
     "wake",
+    "ask",
+    "answer",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -494,6 +497,8 @@ pub struct State {
     kept: reads::Cache,
     /// The AI agents connected over MCP.
     agents: agents::Agents,
+    /// The runner of AI agents plugins ask, and the answers coming.
+    talk: talk::Talk,
     /// The chats that left sections of the sidebar, to be taken out of the plugins' access.
     departed: access::Departed,
     /// The messages they write.
@@ -527,6 +532,7 @@ impl Default for State {
             gate: gate::Gate::default(),
             kept: reads::Cache::default(),
             agents: agents::Agents::default(),
+            talk: talk::Talk::default(),
             departed: access::Departed::default(),
             sends: sends::Sends::default(),
             asks: asks::Asks::default(),
@@ -1823,12 +1829,19 @@ fn snapshot(app: &AppHandle) -> PluginsState {
             (id, info)
         })
         .collect();
+    // The runner, where a plugin that is on may ask agents.
+    let asks_agents = lock(&state.plugins.inner)
+        .plugins
+        .iter()
+        .any(|e| e.record.enabled && e.record.permissions.contains(&Permission::Agents));
+    let runner = talk::info(app, asks_agents);
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
         e.icon.draw(e.record.icon.as_deref());
     }
     PluginsState {
         catalog: catalog_info,
+        runner,
         revision,
         requests: dir(app).map(|d| state.plugins.gate.info(&d)).unwrap_or_default(),
         agent_command: agents::command(),
@@ -2186,6 +2199,7 @@ pub(super) fn end_session(state: &AppState) {
     let _notifying = lock(&state.plugins.notifying);
     state.plugins.kept.clear();
     state.plugins.agents.end_all();
+    talk::end_session(state);
     state.plugins.sends.end();
     state.plugins.asks.end();
     state.plugins.hints.end();
@@ -2736,6 +2750,14 @@ fn permission_text(lang: Lang, p: Permission, m: &Manifest) -> String {
             "запускаться само в выбранное им время, пока Мостик открыт",
             "run by itself at times it picks, while Mostik is open",
         ),
+        Permission::Agents => (
+            "спрашивать ИИ-агентов на компьютере (Claude Code): то, что он им передаёт, уходит их провайдеру",
+            "ask AI agents on this computer (Claude Code): what it passes them goes to their provider",
+        ),
+        Permission::Here => (
+            "читать чат или тред, где вы набрали его команду, и сообщение, на которое вы отвечаете",
+            "read the chat or thread where you typed its command, and the message you reply to",
+        ),
     };
     tl(lang, ru.into(), en.into())
 }
@@ -2756,6 +2778,8 @@ fn permission_name(lang: Lang, p: Permission) -> String {
         Permission::ReadFiles => ("чтение файлов", "reading files"),
         Permission::Chat => ("свой чат", "own chat"),
         Permission::Wake => ("запуск по времени", "runs on a schedule"),
+        Permission::Agents => ("ИИ-агенты", "AI agents"),
+        Permission::Here => ("чат команды", "the command's chat"),
     };
     tl(lang, ru.into(), en.into())
 }
@@ -2982,6 +3006,28 @@ fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
             "⚠ Всё, что он хранит, он может отдать агенту.".into(),
             "⚠ It can give an agent anything it stores.".into(),
         ));
+    }
+    if m.has(Permission::Agents) {
+        let what = match (m.has(Permission::ReadChats), m.has(Permission::Here)) {
+            (true, _) => tl(
+                lang,
+                "⚠ Разрешённые ему чаты и всё, что вы ему пишете, уходят ИИ-агенту и его провайдеру.".into(),
+                "⚠ The chats you allow it and all you write to it go to an AI agent and its provider.".into(),
+            ),
+            (false, true) => tl(
+                lang,
+                "⚠ Чат, где вы набрали его команду, и всё, что вы ему пишете, уходят ИИ-агенту и его провайдеру."
+                    .into(),
+                "⚠ The chat where you type its command and all you write to it go to an AI agent and its provider."
+                    .into(),
+            ),
+            (false, false) => tl(
+                lang,
+                "⚠ Всё, что вы ему пишете, уходит ИИ-агенту и его провайдеру.".into(),
+                "⚠ All you write to it goes to an AI agent and its provider.".into(),
+            ),
+        };
+        lines.push(what);
     }
     if m.has(Permission::ReadChats) && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks)) {
         lines.push(tl(
@@ -4886,7 +4932,12 @@ pub async fn run_plugin_command(
     state: tauri::State<'_, AppState>,
     args: Args<cmd::RunPluginCommand>,
 ) -> Result<Out<cmd::RunPluginCommand>, String> {
-    let PluginCommandArgs { chat_id, thread, text } = args;
+    let PluginCommandArgs {
+        chat_id,
+        thread,
+        text,
+        quote,
+    } = args;
     refuse_in_safe_mode(&app)?;
     let generation = state.session.current();
     // The account the command was typed under (see `same_account`).
@@ -4927,10 +4978,26 @@ pub async fn run_plugin_command(
         title: chat_title(&state, &chat_id.0).await,
         ..ChatView::default()
     };
+    // The message the field replied to, as the plugin sees a message: only one of this chat.
+    let quote = match quote.filter(|m| m.chat_id == chat_id) {
+        Some(m) => {
+            let view = match live(&state).await {
+                Ok(live) => message_view(&live, &m),
+                Err(_) => message_view_without_names(&m),
+            };
+            Some(mostik_plugin_api::QuoteView {
+                author: view.author,
+                text: view.text,
+            })
+        }
+        None => None,
+    };
     let call = PluginCall::Command {
         name: name.to_owned(),
         args: rest.to_owned(),
         chat,
+        thread,
+        quote,
         now: Default::default(),
         lang: lang(&app),
     };
@@ -5180,6 +5247,10 @@ impl Place<'_> {
             (Place::Wake, Effect::OpenLink { .. } | Effect::Notice { .. }) => {
                 Some("a link or a notice in a wake run, which nobody waits for")
             }
+            (Place::Wake, Effect::Ask { .. }) => Some("a question to an agent in a wake run, which nobody waits for"),
+            (Place::Own(_) | Place::Press(..), Effect::Ask { draft: true, .. }) => {
+                Some("an answer for a chat's field out of a chat")
+            }
             _ => None,
         }
     }
@@ -5215,7 +5286,7 @@ async fn run(
     if !dir(app).is_ok_and(|d| plugins_still_held(&d)) {
         return Err("another Mostik may be using this data directory: plugins do not run here".into());
     }
-    let key = {
+    let (key, here_allowed) = {
         let mut inner = lock(&state.plugins.inner);
         if !within_rate(inner.runs.entry(id.to_owned()).or_default(), RUNS_PER_MINUTE) {
             drop(inner);
@@ -5229,11 +5300,31 @@ async fn run(
         let e = inner
             .current(id, install)
             .ok_or("the plugin was turned off, removed or changed")?;
-        e.record.chat_key.clone()
+        (
+            e.record.chat_key.clone(),
+            e.record.permissions.contains(&Permission::Here),
+        )
     };
+    // The chat and thread of a command, for a plugin that may read them while it runs.
+    let mut here = None;
     // The plugin sees the chat by its own ID for it, never Telemost's.
     match &mut call {
-        PluginCall::Command { chat, .. } => chat.id = seen_as(&key, &chat.id),
+        PluginCall::Command {
+            chat, quote, thread, ..
+        } => {
+            let seen = seen_as(&key, &chat.id);
+            if here_allowed {
+                here = Some(Here {
+                    chat: chat.id.clone(),
+                    seen: seen.clone(),
+                    thread: *thread,
+                });
+            } else {
+                // The quoted message is the chat's: only for one that may read it.
+                *quote = None;
+            }
+            chat.id = seen;
+        }
         PluginCall::MessageAction { chat, message, .. } => {
             chat.id = seen_as(&key, &chat.id);
             message.chat = seen_as(&key, &message.chat);
@@ -5260,7 +5351,7 @@ async fn run(
         storage: changed_storage,
         turn,
         ..
-    } = execute(
+    } = execute_here(
         app,
         id,
         install,
@@ -5274,6 +5365,7 @@ async fn run(
             pressed,
         },
         None,
+        here,
     )
     .await?;
     let effects = match reply {
@@ -5413,6 +5505,28 @@ async fn run(
                 );
             }
             Effect::OpenLink { url } => open_link(app, id, install, generation, &manifest.name, &url).await,
+            Effect::Ask {
+                conversation,
+                title,
+                prompt,
+                shown,
+                system,
+                draft,
+            } => {
+                let draft = match (draft, &place) {
+                    (true, Place::Chat(chat_id, thread)) => Some(((*chat_id).clone(), *thread)),
+                    _ => None,
+                };
+                let question = talk::Question {
+                    conversation,
+                    title,
+                    prompt,
+                    shown,
+                    system,
+                    draft,
+                };
+                talk::ask(app, (id, install, generation), &manifest.name, question)?;
+            }
             // Carried out with the storage above.
             Effect::Post { .. } | Effect::Unpost { .. } | Effect::Wake { .. } | Effect::Unwake { .. } => {}
         }
@@ -5555,9 +5669,24 @@ async fn execute(
     id: &str,
     install: u64,
     generation: u64,
+    call: PluginCall,
+    patience: Patience,
+    agent: Option<ForAgent>,
+) -> Result<Ran, String> {
+    execute_here(app, id, install, generation, call, patience, agent, None).await
+}
+
+/// [`execute`] of a command typed in the chat and thread `here`.
+#[allow(clippy::too_many_arguments)]
+async fn execute_here(
+    app: &AppHandle,
+    id: &str,
+    install: u64,
+    generation: u64,
     mut call: PluginCall,
     patience: Patience,
     agent: Option<ForAgent>,
+    here: Option<Here>,
 ) -> Result<Ran, String> {
     let state = app.state::<AppState>();
     let of = |all: &StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>| {
@@ -5629,6 +5758,7 @@ async fn execute(
     let kept = Arc::new(StdMutex::new(None));
     let left = Arc::new(AtomicU32::new(0));
     let read = Arc::new(StdMutex::new(BTreeSet::new()));
+    let here = here.filter(|_| permissions.contains(&Permission::Here));
     let host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
@@ -5649,6 +5779,7 @@ async fn execute(
         },
         agent,
         own_upto: patience.own_upto,
+        here,
         dirty: false,
         kept: kept.clone(),
         left: left.clone(),
@@ -5821,6 +5952,17 @@ struct PluginHost {
     left: Arc<AtomicU32>,
     /// The chats it got something of.
     read: Arc<StdMutex<BTreeSet<String>>>,
+    /// Of a command's run with [`Permission::Here`], the chat and thread it was typed in.
+    here: Option<Here>,
+}
+
+/// The chat and thread a command was typed in: what a plugin with [`Permission::Here`] may read while it runs.
+#[derive(Debug, Clone)]
+struct Here {
+    /// Telemost's ID of the chat, and the plugin's.
+    chat: String,
+    seen: String,
+    thread: Option<u64>,
 }
 
 impl Drop for PluginHost {
@@ -5969,9 +6111,51 @@ impl PluginHost {
         (held, live.iter().map(|g| g.chat.clone()).collect())
     }
 
+    /// The chat a command was typed in, when `seen` names it and `page` is of it or of the thread the command
+    /// was typed in ([`Permission::Here`]).
+    fn here_of(&self, seen: &str, page: reads::Page) -> Option<Here> {
+        let here = self.here.as_ref().filter(|h| h.seen == seen)?;
+        match page {
+            reads::Page::Thread { parent, .. } if here.thread != Some(parent) => None,
+            _ => Some(here.clone()),
+        }
+    }
+
+    /// A page of the chat a command was typed in: the command is the user's word for it, no grant is needed.
+    fn here_page(&mut self, here: Here, page: reads::Page, limit: u16) -> HostReply {
+        let (app, budget) = (&self.app, &mut self.budget);
+        let read = tauri::async_runtime::block_on(reads::page(app, budget, &here.chat, page, limit));
+        let (read, mut more) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                self.log("read", Some(&here.chat), "failed");
+                return HostReply::Denied { reason: e };
+            }
+        };
+        let mut messages: Vec<MessageView> = read.into_iter().map(|m| viewed(m, &here.seen, &[]).0).collect();
+        let whole = messages.len();
+        let after = matches!(page, reads::Page::After(_));
+        if after {
+            messages.reverse();
+        }
+        reads::fit(&mut messages);
+        if messages.len() < whole {
+            more = messages.last().map(|m| m.ts);
+        }
+        if after {
+            messages.reverse();
+        }
+        lock(&self.read).insert(here.chat.clone());
+        self.log("read", Some(&here.chat), "ok");
+        HostReply::Messages { messages, more }
+    }
+
     fn read_page(&mut self, seen: String, page: reads::Page, limit: u16) -> HostReply {
         if let Some(denied) = self.spent() {
             return denied;
+        }
+        if let Some(here) = self.here_of(&seen, page) {
+            return self.here_page(here, page, limit.clamp(1, limits::MAX_HISTORY));
         }
         let limit = limit.clamp(1, limits::MAX_HISTORY);
         let Some(reserved) = self.reserve(&[seen], limit) else {
@@ -6360,7 +6544,8 @@ impl mostik_plugin_host::Host for PluginHost {
                 after,
                 limit,
             } => {
-                if !need(Permission::ReadChats) {
+                let here = self.here_of(&chat, reads::Page::Before(None)).is_some();
+                if !need(Permission::ReadChats) && !here {
                     return self.denied("no read_chats permission");
                 }
                 let page = match (before, after) {
@@ -6376,7 +6561,10 @@ impl mostik_plugin_host::Host for PluginHost {
                 before,
                 limit,
             } => {
-                if !need(Permission::ReadChats) {
+                let here = self
+                    .here_of(&chat, reads::Page::Thread { parent: thread, before })
+                    .is_some();
+                if !need(Permission::ReadChats) && !here {
                     return self.denied("no read_chats permission");
                 }
                 let page = reads::Page::Thread { parent: thread, before };

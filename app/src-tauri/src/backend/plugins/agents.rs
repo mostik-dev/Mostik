@@ -422,15 +422,21 @@ fn started(program: &str, named: Vec<String>) -> Vec<String> {
 /// connected are told their tools may be others.
 pub(super) fn sync(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let wanted = {
+    let (tools, asks) = {
         let inner = lock(&state.plugins.inner);
         let any = |e: &super::Entry| !tools_of(e).is_empty() || !prompts_of(e).is_empty();
-        inner.plugins.iter().any(any)
-    } && still_held(app);
-    if wanted {
+        // A plugin that asks agents waits for the runner on the same socket.
+        let asks = |e: &super::Entry| e.record.enabled && e.record.permissions.contains(&Permission::Agents);
+        (inner.plugins.iter().any(any), inner.plugins.iter().any(asks))
+    };
+    let held = still_held(app);
+    if (tools || asks) && held {
         socket::open(app);
     } else {
         socket::close(app);
+    }
+    if !(asks && held) {
+        super::talk::disconnect(app);
     }
     let list = list(app);
     state.plugins.agents.tell(&list);
@@ -1318,6 +1324,15 @@ mod socket {
         let mut read = BufReader::new(read);
         let hello = tokio::time::timeout(HELLO_WAIT, wire::read_line(&mut read, wire::MAX_HELLO)).await;
         let Ok(Ok(Some(line))) = hello else { return };
+        // A runner of agents, not a bridge: it says so in its hello.
+        let role = serde_json::from_str::<Value>(&line)
+            .ok()
+            .and_then(|v| v["role"].as_str().map(str::to_owned));
+        if role.as_deref() == Some(mostik_plugin_api::runner::ROLE) {
+            let programs = pid.map(crate::backend::plugins::peer::programs).unwrap_or_default();
+            super::super::talk::serve(app, read, write, programs, &line).await;
+            return;
+        }
         let Ok(Request {
             op: Op::Hello { version, client },
             id,
@@ -1488,7 +1503,7 @@ mod socket {
 
 /// What an agent calls itself, as the windows show it: one line, nothing hidden, no quotes to close
 /// the ones around it, no sign the windows mark their own lines with.
-fn client_name(given: &str) -> String {
+pub(super) fn client_name(given: &str) -> String {
     let name = mostik_plugin_api::cleaned(given, false, 200);
     let plain: String = name
         .chars()

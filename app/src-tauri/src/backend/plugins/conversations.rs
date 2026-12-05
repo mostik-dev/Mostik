@@ -1,0 +1,476 @@
+//! Conversations with AI agents in the chat of a plugin that asks them ([`Permission::Agents`]): each a tab of
+//! the chat, with its agent, model and the agent's session, kept in the chat's file. The answers come through the
+//! runner (see [`super::super::talk`]); here they are put and kept. At most [`limits::MAX_CONVERSATIONS`]: a new
+//! one past them closes the one left longest ago that has no answer coming. A conversation may begin from an
+//! answer of another ("Ответвить"): the agent goes on from there in a session of its own, the other one stays.
+
+use mostik_ipc::cmd::{ConversationArgs, ForkArgs, ModelArgs};
+use mostik_plugin_api::runner::Fork;
+
+use super::*;
+
+/// The longest a title made of a message is, in characters.
+const TITLE: usize = 40;
+
+/// What a turn needs of its conversation: the answer's number in the chat, the agent, its model and where it
+/// goes on from.
+pub(in crate::backend::plugins) struct Begun {
+    pub n: u64,
+    pub agent: String,
+    pub model: Option<String>,
+    pub session: Option<String>,
+    pub fork: Option<Fork>,
+    pub title: String,
+}
+
+/// A title of `text`: its first line, cut.
+fn title_of(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("…");
+    let line = mostik_plugin_api::cleaned(line, false, 200);
+    match line.chars().count() > TITLE {
+        true => format!("{}…", line.chars().take(TITLE - 1).collect::<String>().trim_end()),
+        false => line,
+    }
+}
+
+impl ChatFile {
+    fn conv(&mut self, key: &str) -> Option<&mut Conv> {
+        self.conversations.iter_mut().find(|c| c.key == key)
+    }
+
+    /// A key no conversation has.
+    fn new_key(&self) -> String {
+        let mut n = self.next.max(1);
+        loop {
+            let key = format!("c{n}");
+            if !self.conversations.iter().any(|c| c.key == key) {
+                return key;
+            }
+            n += 1;
+        }
+    }
+
+    /// Closes conversation `key` with its messages.
+    fn close(&mut self, key: &str) {
+        self.conversations.retain(|c| c.key != key);
+        self.posts.retain(|p| p.conversation.as_deref() != Some(key));
+    }
+
+    /// Makes room for one more conversation: closes the one left longest ago of those with no answer coming
+    /// (`busy`).
+    fn make_room(&mut self, busy: &[String]) -> Result<(), String> {
+        while self.conversations.len() >= limits::MAX_CONVERSATIONS {
+            let oldest = self
+                .conversations
+                .iter()
+                .filter(|c| !busy.contains(&c.key))
+                .min_by_key(|c| c.last)
+                .map(|c| c.key.clone())
+                .ok_or("every conversation has an answer coming")?;
+            self.close(&oldest);
+        }
+        Ok(())
+    }
+
+    /// Adds conversation `key`.
+    fn add(&mut self, key: String, title: String, agent: &str) -> &mut Conv {
+        self.conversations.push(Conv {
+            key,
+            title,
+            agent: agent.to_owned(),
+            model: None,
+            session: None,
+            fork: None,
+            origin: None,
+            read: 0,
+            last: now_us(),
+        });
+        let at = self.conversations.len() - 1;
+        &mut self.conversations[at]
+    }
+}
+
+fn chat_changed(app: &AppHandle, id: &str) {
+    let _ = app.emit(
+        PLUGINS_EVENT,
+        PluginEvent::Chat {
+            plugin_id: id.to_owned(),
+        },
+    );
+}
+
+/// A new conversation of plugin `id`'s chat with `agent`, titled by `text`, the user's first message in it: its key.
+pub(in crate::backend::plugins) fn start(
+    app: &AppHandle,
+    id: &str,
+    generation: u64,
+    text: &str,
+    agent: &str,
+) -> Result<String, String> {
+    let busy = super::super::talk::busy_keys(app, id);
+    change(app, id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        chat.make_room(&busy)?;
+        let key = chat.new_key();
+        chat.add(key.clone(), title_of(text), agent);
+        Ok(key)
+    })
+}
+
+/// Conversation `key` of plugin `id`'s chat, when it is there.
+pub(in crate::backend::plugins) fn open(
+    app: &AppHandle,
+    id: &str,
+    generation: u64,
+    key: &str,
+) -> Result<String, String> {
+    change(app, id, generation, By::User, |chat, _| match chat.get()?.conv(key) {
+        Some(_) => Ok(key.to_owned()),
+        None => Err(t(app, "Разговор закрыт".into(), "The conversation is closed".into())),
+    })
+}
+
+/// Puts a turn of conversation `key` of plugin `id`'s chat: the conversation made with `title` and `agent` when
+/// there is none, `shown` as the user's message, and the agent's answer, empty, `waiting` for its place or
+/// coming. Of a `draft`, the answer counts as seen: the user reads it above the field.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::backend::plugins) fn begin(
+    app: &AppHandle,
+    id: &str,
+    generation: u64,
+    key: &str,
+    title: Option<String>,
+    agent: &str,
+    shown: Option<String>,
+    waiting: bool,
+    draft: bool,
+) -> Result<Begun, String> {
+    let busy = super::super::talk::busy_keys(app, id);
+    let begun = change(app, id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        if chat.conv(key).is_none() {
+            chat.make_room(&busy)?;
+            chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
+        }
+        let now = now_us();
+        let mut seen = None;
+        if let Some(text) = shown {
+            seen = Some(chat.push_in(Some(key), now, PostAuthor::User, None, vec![Piece::Text { text }]));
+        }
+        let n = chat.push_in(Some(key), now, PostAuthor::Agent, None, vec![]);
+        let state = if waiting {
+            AnswerState::Waiting
+        } else {
+            AnswerState::Going
+        };
+        if let Some(p) = chat.posts.iter_mut().find(|p| p.n == n) {
+            p.answer = Some(Answer { state, at: None });
+        }
+        let c = chat.conv(key).ok_or("no conversation")?;
+        c.last = now;
+        if let Some(seen) = seen {
+            c.read = c.read.max(seen);
+        }
+        if draft {
+            c.read = c.read.max(n);
+        }
+        Ok(Begun {
+            n,
+            agent: c.agent.clone(),
+            model: c.model.clone(),
+            session: c.session.clone(),
+            fork: c.fork.clone(),
+            title: c.title.clone(),
+        })
+    })?;
+    chat_changed(app, id);
+    changed(app);
+    Ok(begun)
+}
+
+/// An answer that waited for its place is coming.
+pub(in crate::backend::plugins) fn going(app: &AppHandle, id: &str, generation: u64, n: u64) {
+    let _ = change(app, id, generation, By::User, |chat, _| {
+        if let Some(a) = chat
+            .get()?
+            .posts
+            .iter_mut()
+            .find(|p| p.n == n)
+            .and_then(|p| p.answer.as_mut())
+        {
+            a.state = AnswerState::Going;
+        }
+        Ok(())
+    });
+}
+
+/// Answer `n` of conversation `key` ended as `state` with `text`; at `at` in the agent's session `session`, which
+/// the conversation goes on with from now on, when there is one. An answer with no text and no reason to stay
+/// (it failed before it began) goes.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::backend::plugins) fn finish(
+    app: &AppHandle,
+    id: &str,
+    generation: u64,
+    key: &str,
+    n: u64,
+    text: String,
+    state: AnswerState,
+    at: Option<String>,
+    session: Option<String>,
+) -> Result<(), String> {
+    change(app, id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        let empty = text.trim().is_empty();
+        if empty && state == AnswerState::Lost {
+            chat.posts.retain(|p| p.n != n);
+        } else if let Some(p) = chat.posts.iter_mut().find(|p| p.n == n) {
+            p.pieces = match empty {
+                true => vec![],
+                false => vec![Piece::Text { text }],
+            };
+            p.answer = Some(Answer { state, at });
+        }
+        if let Some(c) = chat.conv(key) {
+            if let Some(session) = session {
+                c.session = Some(session);
+                c.fork = None;
+            }
+            c.last = now_us();
+        }
+        Ok(())
+    })?;
+    chat_changed(app, id);
+    changed(app);
+    Ok(())
+}
+
+/// Mostik's line `text` in conversation `key`: what became of an answer.
+pub(in crate::backend::plugins) fn say(app: &AppHandle, id: &str, generation: u64, key: &str, text: &str) {
+    let text = mostik_plugin_api::cleaned(text, false, limits::MAX_NOTICE);
+    let done = change(app, id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        if chat.conv(key).is_none() {
+            return Ok(());
+        }
+        chat.push_in(
+            Some(key),
+            now_us(),
+            PostAuthor::Mostik,
+            None,
+            vec![Piece::Text { text }],
+        );
+        Ok(())
+    });
+    if done.is_ok() {
+        chat_changed(app, id);
+        changed(app);
+    }
+}
+
+/// The user stops the answer coming in a conversation of a plugin's chat.
+#[tauri::command]
+pub async fn plugin_chat_stop(
+    app: AppHandle,
+    args: Args<cmd::PluginChatStop>,
+) -> Result<Out<cmd::PluginChatStop>, String> {
+    let ConversationArgs { id, conversation } = args;
+    with_chat(&app, &id)?;
+    super::super::talk::stop(&app, &id, &conversation);
+    shown_now(&app, &id)
+}
+
+/// The user closes a conversation: it goes from Mostik with its messages; the agent keeps its session.
+#[tauri::command]
+pub async fn plugin_chat_close(
+    app: AppHandle,
+    args: Args<cmd::PluginChatClose>,
+) -> Result<Out<cmd::PluginChatClose>, String> {
+    let ConversationArgs { id, conversation } = args;
+    with_chat(&app, &id)?;
+    let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
+    super::super::talk::stop(&app, &id, &conversation);
+    change(&app, &id, generation, By::User, |chat, _| {
+        chat.get()?.close(&conversation);
+        Ok(())
+    })?;
+    changed(&app);
+    shown_now(&app, &id)
+}
+
+/// The user sets the model of a conversation, for its next answers.
+#[tauri::command]
+pub async fn plugin_chat_model(
+    app: AppHandle,
+    args: Args<cmd::PluginChatModel>,
+) -> Result<Out<cmd::PluginChatModel>, String> {
+    let ModelArgs {
+        id,
+        conversation,
+        model,
+    } = args;
+    with_chat(&app, &id)?;
+    if model
+        .as_deref()
+        .is_some_and(|m| !mostik_plugin_api::runner::agent_id_ok(m))
+    {
+        return Err("bad model".into());
+    }
+    let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
+    change(&app, &id, generation, By::User, |chat, _| {
+        let c = chat.get()?.conv(&conversation).ok_or("no such conversation")?;
+        c.model = model;
+        Ok(())
+    })?;
+    shown_now(&app, &id)
+}
+
+/// The user goes on from answer `n` of a conversation in a new one, next to it: the agent remembers what came
+/// up to that answer, and nothing after. The new conversation's key.
+#[tauri::command]
+pub async fn plugin_chat_fork(
+    app: AppHandle,
+    args: Args<cmd::PluginChatFork>,
+) -> Result<Out<cmd::PluginChatFork>, String> {
+    let ForkArgs { id, conversation, n } = args;
+    let plugin = with_chat(&app, &id)?;
+    if !plugin.agents {
+        return Err("the plugin asks no agents".into());
+    }
+    let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
+    let busy = super::super::talk::busy_keys(&app, &id);
+    let cannot = t(
+        &app,
+        "От этого ответа ответвиться нельзя".into(),
+        "This answer cannot be branched from".into(),
+    );
+    let key = change(&app, &id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        let (from, quote) = {
+            let post = chat
+                .posts
+                .iter()
+                .find(|p| p.n == n && p.conversation.as_deref() == Some(conversation.as_str()))
+                .filter(|p| p.author == PostAuthor::Agent)
+                .ok_or(cannot.clone())?;
+            let at = post.answer.as_ref().and_then(|a| a.at.clone()).ok_or(cannot.clone())?;
+            (at, post.text())
+        };
+        let source = chat.conv(&conversation).ok_or(cannot.clone())?.clone();
+        let session = source.session.clone().ok_or(cannot.clone())?;
+        // Next to the one it comes from.
+        chat.make_room(&busy)?;
+        let key = chat.new_key();
+        let title: String = format!("↳ {}", source.title.trim_start_matches("↳ "))
+            .chars()
+            .take(limits::MAX_TITLE)
+            .collect();
+        let c = chat.add(key.clone(), title, &source.agent);
+        c.model = source.model.clone();
+        c.fork = Some(Fork {
+            session,
+            at: Some(from),
+        });
+        c.origin = Some((conversation.clone(), n));
+        let added = chat.conversations.pop().ok_or("no conversation")?;
+        let at = chat
+            .conversations
+            .iter()
+            .position(|c| c.key == conversation)
+            .map_or(chat.conversations.len(), |i| i + 1);
+        chat.conversations.insert(at, added);
+        // Its first line: the answer it goes on from.
+        let quote: String = quote.chars().take(300).collect();
+        let line = format!("↳ {}", quote.trim());
+        let n = chat.push_in(
+            Some(&key),
+            now_us(),
+            PostAuthor::Mostik,
+            None,
+            vec![Piece::Text { text: line }],
+        );
+        if let Some(c) = chat.conv(&key) {
+            c.read = n;
+        }
+        Ok(key)
+    })?;
+    chat_changed(&app, &id);
+    changed(&app);
+    Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(n: usize) -> ChatFile {
+        let mut chat = ChatFile::default();
+        for i in 0..n {
+            let key = chat.new_key();
+            chat.add(key.clone(), format!("t{i}"), "claude").last = i as u64;
+            chat.push_in(Some(&key), 1, PostAuthor::User, None, vec![]);
+        }
+        chat
+    }
+
+    #[test]
+    fn the_conversation_left_longest_ago_makes_room() {
+        let mut chat = with(limits::MAX_CONVERSATIONS);
+        let first = chat.conversations[0].key.clone();
+        let second = chat.conversations[1].key.clone();
+        // The first has an answer coming: the next one goes.
+        chat.make_room(std::slice::from_ref(&first)).unwrap();
+        assert!(chat.conversations.iter().any(|c| c.key == first));
+        assert!(!chat.conversations.iter().any(|c| c.key == second));
+        assert!(
+            !chat
+                .posts
+                .iter()
+                .any(|p| p.conversation.as_deref() == Some(second.as_str()))
+        );
+        // When each has an answer coming, none goes.
+        chat.add(chat.new_key(), "x".into(), "claude");
+        let busy: Vec<String> = chat.conversations.iter().map(|c| c.key.clone()).collect();
+        assert!(chat.make_room(&busy).is_err());
+    }
+
+    #[test]
+    fn keys_are_new_and_titles_short() {
+        let chat = with(3);
+        let keys: std::collections::BTreeSet<&String> = chat.conversations.iter().map(|c| &c.key).collect();
+        assert_eq!(keys.len(), 3);
+        assert!(keys.iter().all(|k| mostik_plugin_api::key_ok(k)));
+        assert_eq!(title_of("\n  Как настроить nginx?\nподробно"), "Как настроить nginx?");
+        let long = title_of(&"слово ".repeat(20));
+        assert!(long.ends_with('…') && long.chars().count() <= TITLE, "{long}");
+    }
+
+    #[test]
+    fn each_conversation_keeps_its_last_messages() {
+        let mut chat = with(2);
+        let (a, b) = (chat.conversations[0].key.clone(), chat.conversations[1].key.clone());
+        for _ in 0..limits::MAX_CHAT_KEPT + 3 {
+            chat.push_in(Some(&a), 1, PostAuthor::User, None, vec![]);
+        }
+        let of = |k: &str| {
+            chat.posts
+                .iter()
+                .filter(|p| p.conversation.as_deref() == Some(k))
+                .count()
+        };
+        assert_eq!((of(&a), of(&b)), (limits::MAX_CHAT_KEPT, 1));
+    }
+
+    #[test]
+    fn unread_is_of_each_conversation() {
+        let mut chat = with(2);
+        let a = chat.conversations[0].key.clone();
+        let n = chat.push_in(Some(&a), 1, PostAuthor::Agent, None, vec![]);
+        assert_eq!(chat.meta().unread, 1);
+        chat.conv(&a).unwrap().read = n;
+        assert_eq!(chat.meta().unread, 0);
+        // The chat's own messages by the chat's mark.
+        chat.push(1, PostAuthor::Plugin, None, vec![]);
+        assert_eq!(chat.meta().unread, 1);
+    }
+}

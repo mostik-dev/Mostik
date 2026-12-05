@@ -52,6 +52,8 @@ fn command() -> PluginCall {
             title: "t".into(),
             ..ChatView::default()
         },
+        thread: None,
+        quote: None,
         now: Default::default(),
         lang: mostik_plugin_api::Lang::En,
     }
@@ -668,6 +670,8 @@ fn the_example_plugin_runs() {
             title: "#dev".into(),
             ..ChatView::default()
         },
+        thread: None,
+        quote: None,
         now: Default::default(),
         lang: mostik_plugin_api::Lang::En,
     };
@@ -957,4 +961,40 @@ fn a_message_of_its_own_chat_and_a_wake_up_are_checked() {
     ] {
         assert!(checked_effects(&all, vec![bad.clone()]).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn a_question_to_an_agent_needs_its_permissions_and_is_checked() {
+    use mostik_plugin_api::Effect;
+    let mut m = Manifest {
+        id: "org.example.agent".into(),
+        name: "Agent".into(),
+        version: "1".into(),
+        description: String::new(),
+        permissions: vec![Permission::Chat],
+        ..Manifest::default()
+    };
+    let ask = |draft: bool, shown: Option<&str>| Effect::Ask {
+        conversation: "chat:1".into(),
+        title: Some("#dev".into()),
+        prompt: "messages\u{202e} of others".into(),
+        shown: shown.map(Into::into),
+        system: None,
+        draft,
+    };
+    assert!(checked_effects(&m, vec![ask(false, None)]).is_err());
+    m.permissions.push(Permission::Agents);
+    // What goes to the agent is not shown: its hidden characters are the agent's to read.
+    assert!(checked_effects(&m, vec![ask(false, None)]).is_ok());
+    assert!(checked_effects(&m, vec![ask(true, None)]).is_err());
+    m.permissions.push(Permission::Drafts);
+    assert!(checked_effects(&m, vec![ask(true, Some("/agent"))]).is_ok());
+    // What is shown is checked as a message.
+    assert!(checked_effects(&m, vec![ask(false, Some("a\u{202e}b"))]).is_err());
+    assert!(checked_effects(&m, vec![ask(false, None), ask(false, None)]).is_err());
+    let mut bad = ask(false, None);
+    if let Effect::Ask { conversation, .. } = &mut bad {
+        *conversation = "a b".into();
+    }
+    assert!(checked_effects(&m, vec![bad]).is_err());
 }

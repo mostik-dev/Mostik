@@ -47,6 +47,9 @@ pub struct PluginsState {
     /// Mostik's catalog of reviewed plugins, as last read.
     #[serde(default)]
     pub catalog: CatalogInfo,
+    /// The runner of AI agents, where a plugin may ask them.
+    #[serde(default)]
+    pub runner: Option<RunnerInfo>,
 }
 
 /// Mostik's catalog of reviewed plugins: what it offers and how it was read.
@@ -417,6 +420,55 @@ pub struct PluginChat {
     /// The last message the user saw.
     #[serde(default)]
     pub read: u64,
+    /// Its conversations with AI agents (`mostik_plugin_api::Effect::Ask`), as their tabs go: each message of
+    /// one names it ([`PluginPost::conversation`]).
+    #[serde(default)]
+    pub conversations: Vec<Conversation>,
+    /// It asks agents: its page has tabs.
+    #[serde(default)]
+    pub agents: bool,
+}
+
+/// A conversation with an AI agent in a plugin's chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub key: String,
+    pub title: String,
+    /// Its agent (`mostik_plugin_api::runner::AgentInfo::id`), and its name as the runner gave it.
+    pub agent: String,
+    pub agent_title: String,
+    /// The model, none for the agent's own default.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The models it may have, as the runner tells; none without one.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// It began from an answer of another conversation: that one's key and the answer's number.
+    #[serde(default)]
+    pub origin: Option<(String, u64)>,
+    /// An answer is coming, or waits for its place.
+    #[serde(default)]
+    pub going: bool,
+    /// It has an answer the user has not seen.
+    #[serde(default)]
+    pub unread: bool,
+}
+
+/// What became of an agent's answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnswerState {
+    /// It waits for its place: other answers are coming.
+    Waiting,
+    /// It is coming.
+    Going,
+    #[default]
+    Done,
+    /// The user stopped it.
+    Stopped,
+    /// It broke off: the runner went, or Mostik closed.
+    Lost,
 }
 
 /// A message of a plugin's own chat, as shown.
@@ -434,6 +486,14 @@ pub struct PluginPost {
     pub rev: u64,
     pub author: PostAuthor,
     pub parts: Vec<PostPart>,
+    /// The conversation it is of (see [`PluginChat::conversations`]).
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// Of an agent's answer, what became of it, and whether a conversation may go on from it.
+    #[serde(default)]
+    pub answer: Option<AnswerState>,
+    #[serde(default)]
+    pub forkable: bool,
 }
 
 /// A piece of a message of a plugin's own chat: its text, a link to a message of a chat, or a button of the
@@ -601,14 +661,18 @@ impl SectionRef {
 }
 
 /// Whether a plugin with `permissions` reads all the user's chats: it reads chats, and nothing it reads can
-/// leave Mostik by it, not to AI agents, not in a message, not in a link. What it shows, a draft or a notice,
-/// the user sees, and sends or not.
+/// leave Mostik by it, not to AI agents (those connected over MCP, or those it asks through the runner), not in a
+/// message, not in a link. What it shows, a draft or a notice, the user sees, and sends or not.
 pub fn may_read_all(permissions: &[Permission]) -> bool {
     permissions.contains(&Permission::ReadChats)
         && !permissions.iter().any(|p| {
             matches!(
                 p,
-                Permission::Tools | Permission::SendMessages | Permission::OpenLinks | Permission::AskAccess
+                Permission::Tools
+                    | Permission::SendMessages
+                    | Permission::OpenLinks
+                    | Permission::AskAccess
+                    | Permission::Agents
             )
         })
 }
@@ -693,6 +757,63 @@ pub enum PluginEvent {
     /// Open a plugin's own chat: its notification was clicked.
     #[serde(rename_all = "camelCase")]
     OpenChat { plugin_id: String },
+    /// More of an agent's answer, message `n` of a plugin's chat: `text` after its first `from` characters.
+    #[serde(rename_all = "camelCase")]
+    Stream {
+        plugin_id: String,
+        conversation: String,
+        n: u64,
+        from: u32,
+        text: String,
+    },
+    /// An agent's answer for the field of a chat or thread, all of it so far: the user inserts it once it is
+    /// done, or stops it before ([`crate::cmd::StopAnswer`]).
+    #[serde(rename_all = "camelCase")]
+    Answer {
+        plugin_id: String,
+        install: u64,
+        plugin: String,
+        /// The agent's name.
+        agent: String,
+        chat_id: ChatId,
+        thread: Option<Timestamp>,
+        turn: u64,
+        text: String,
+        state: AnswerState,
+        /// Why there is none, of one that failed.
+        #[serde(default)]
+        why: Option<String>,
+    },
+}
+
+/// The runner of AI agents (`mostik-agents`) as Preferences show it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerInfo {
+    /// It is connected and let in now.
+    pub connected: bool,
+    /// What it calls itself, and its program as the system tells.
+    #[serde(default)]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub program: Option<String>,
+    /// Programs let in once for all: they need no window again.
+    #[serde(default)]
+    pub remembered: Vec<String>,
+    /// Its agents: name, version, and why one is not ready.
+    #[serde(default)]
+    pub agents: Vec<RunnerAgent>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerAgent {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 #[cfg(test)]
@@ -771,9 +892,9 @@ mod tests {
     fn all_chats_are_read_by_plugins_whose_reads_stay_in_mostik() {
         use Permission::*;
         assert!(may_read_all(&[
-            ReadChats, Drafts, Notices, Storage, Commands, ReadFiles
+            ReadChats, Drafts, Notices, Storage, Commands, ReadFiles, Here
         ]));
-        for out in [Tools, SendMessages, OpenLinks, AskAccess] {
+        for out in [Tools, SendMessages, OpenLinks, AskAccess, Agents] {
             assert!(!may_read_all(&[ReadChats, out]), "{out:?}");
         }
         assert!(!may_read_all(&[Drafts]));

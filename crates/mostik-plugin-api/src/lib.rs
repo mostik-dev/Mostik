@@ -69,7 +69,9 @@ pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, 
 /// 5: a chat of the plugin's own in Mostik (its messages, the user's, their history), runs at the times
 /// it asks for, the time in every call, more effects in one reply.
 ///
-/// 6: settings that are a choice of one of a few values ([`Manifest::choices`]).
+/// 6: settings that are a choice of one of a few values ([`Manifest::choices`]); AI agents asked through a runner
+/// ([`Effect::Ask`]), their answers in conversations of the plugin's chat; the chat, thread and quoted message of
+/// a command ([`Permission::Here`]).
 pub const API_VERSION: u32 = 6;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
@@ -202,6 +204,14 @@ pub mod limits {
     /// the longest label of one, in characters.
     pub const MAX_POST_ACTIONS: usize = 24;
     pub const MAX_ACTION_LABEL: usize = 40;
+    /// The conversations of a plugin's chat ([`crate::Effect::Ask`]): a new one past them closes the one
+    /// left longest ago. Each keeps its last [`MAX_CHAT_KEPT`] messages.
+    pub const MAX_CONVERSATIONS: usize = 8;
+    /// The title of a conversation.
+    pub const MAX_TITLE: usize = 64;
+    /// What a plugin asks an agent, and adds to its system prompt.
+    pub const MAX_ASK: usize = crate::runner::MAX_PROMPT;
+    pub const MAX_ASK_SYSTEM: usize = crate::runner::MAX_SYSTEM;
 }
 
 /// A language of Mostik's interface. A plugin gives its texts in it: those of the manifest, which
@@ -309,10 +319,17 @@ pub enum Permission {
     Chat,
     /// Running at times it asks for ([`Effect::Wake`]), while Mostik runs: by itself, with no one asking.
     Wake,
+    /// Asking AI agents ([`Effect::Ask`]) through the runner the user let in: what it asks goes to the agent's
+    /// provider, the answer to a conversation of its own chat. Needs [`Permission::Chat`].
+    Agents,
+    /// Reading, while its command runs, the chat or thread the command was typed in and the message quoted
+    /// there ([`PluginCall::Command`]), without [`Permission::ReadChats`]: the command is the user's word for
+    /// that chat, once. Needs [`Permission::Commands`].
+    Here,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 13] = [
+    pub const ALL: [Permission; 15] = [
         Permission::Commands,
         Permission::MessageActions,
         Permission::Drafts,
@@ -326,6 +343,8 @@ impl Permission {
         Permission::ReadFiles,
         Permission::Chat,
         Permission::Wake,
+        Permission::Agents,
+        Permission::Here,
     ];
 }
 
@@ -459,6 +478,12 @@ impl Manifest {
         }
         if self.has(Permission::ReadFiles) && !self.has(Permission::ReadChats) {
             return Err("read_files needs the read_chats permission".into());
+        }
+        if self.has(Permission::Agents) && !self.has(Permission::Chat) {
+            return Err("agents needs the chat permission".into());
+        }
+        if self.has(Permission::Here) && !self.has(Permission::Commands) {
+            return Err("here needs the commands permission".into());
         }
         if self.commands.len() > MAX_COMMANDS
             || self.message_actions.len() > MAX_ACTIONS
@@ -771,11 +796,17 @@ pub enum PluginCall {
         #[serde(default)]
         lang: Lang,
     },
-    /// The user typed `/name args` in a chat.
+    /// The user typed `/name args` in a chat: in the thread under message `thread` when given, replying to
+    /// `quote` when the field had one. A plugin with [`Permission::Here`] may read that chat and thread while
+    /// this call runs.
     Command {
         name: String,
         args: String,
         chat: ChatView,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quote: Option<QuoteView>,
         #[serde(default)]
         now: Clock,
         #[serde(default)]
@@ -792,10 +823,13 @@ pub enum PluginCall {
         lang: Lang,
     },
     /// The user wrote `text` in the plugin's own chat ([`Permission::Chat`]): Mostik has put it there as
-    /// message `n` ([`PostView::n`]). Its history read in this call ends with it.
+    /// message `n` ([`PostView::n`]). Its history read in this call ends with it. Of a plugin with
+    /// [`Permission::Agents`], in its conversation `conversation` ([`Effect::Ask`]).
     Message {
         n: u64,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
         #[serde(default)]
         now: Clock,
         #[serde(default)]
@@ -1163,6 +1197,25 @@ pub enum Effect {
     Wake { tag: String, at: u64 },
     /// Cancels the wake-up of `tag`, when there is one ([`Permission::Wake`]).
     Unwake { tag: String },
+    /// Asks an AI agent ([`Permission::Agents`]): `prompt` goes to the agent of conversation `conversation`
+    /// ([`key_ok`]) of the plugin's chat, made with `title` when there is none, and its answer comes there as
+    /// the agent writes it. Mostik keeps the conversation's agent, model and session: the agent remembers the
+    /// turns before. `shown`, when given, is put in the conversation as the user's message in place of the
+    /// prompt (a message the user wrote there is in it already). `system` is added to the agent's system
+    /// prompt for this turn. With `draft`, of a command in a chat, the answer also comes into a card above
+    /// that chat's field ([`Permission::Drafts`]), for the user to insert. Nothing comes back to the plugin.
+    Ask {
+        conversation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        draft: bool,
+    },
 }
 
 /// A request from a plugin to Mostik while it handles a call.
@@ -1327,6 +1380,8 @@ pub enum PostAuthor {
     Plugin,
     /// Mostik: what became of a call, such as a run that failed.
     Mostik,
+    /// An AI agent: its answer ([`Effect::Ask`]).
+    Agent,
 }
 
 #[cfg(test)]
@@ -1842,6 +1897,8 @@ mod tests {
                     title: "#dev".into(),
                     ..ChatView::default()
                 },
+                thread: None,
+                quote: None,
                 now: Clock {
                     ts: 7,
                     utc_offset_min: 180,
@@ -1851,6 +1908,23 @@ mod tests {
             .unwrap(),
             json!({"call": "command", "name": "hello", "args": "Anna", "chat": {"id": "c", "title": "#dev"},
                 "now": {"ts": 7, "utcOffsetMin": 180}, "lang": "ru"})
+        );
+        // Typed in a thread, replying to a message.
+        assert_eq!(
+            serde_json::to_value(PluginCall::Command {
+                name: "agent".into(),
+                args: String::new(),
+                chat: ChatView::default(),
+                thread: Some(5),
+                quote: Some(QuoteView {
+                    author: "Anna".into(),
+                    text: "?".into(),
+                }),
+                now: Clock::default(),
+                lang: Lang::En,
+            })
+            .unwrap()["quote"],
+            json!({"author": "Anna", "text": "?"})
         );
         // An older Mostik gave no time: a plugin reads none.
         let old: PluginCall = serde_json::from_value(
@@ -1868,6 +1942,7 @@ mod tests {
             serde_json::to_value(PluginCall::Message {
                 n: 3,
                 text: "стоп 2".into(),
+                conversation: None,
                 now: Clock::default(),
                 lang: Lang::Ru,
             })

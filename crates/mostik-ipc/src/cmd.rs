@@ -673,6 +673,49 @@ pub struct OutgoingArgs {
 pub struct PluginChatSendArgs {
     pub id: String,
     pub text: String,
+    /// In this conversation of the chat; of a plugin that asks agents, a new one for none.
+    #[serde(default)]
+    pub conversation: Option<String>,
+}
+
+/// A conversation of a plugin's chat: to stop its answer, to close it, to set its model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationArgs {
+    pub id: String,
+    pub conversation: String,
+}
+
+/// A new conversation that goes on from answer `n` of `conversation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkArgs {
+    pub id: String,
+    pub conversation: String,
+    pub n: u64,
+}
+
+/// The model of a conversation from its next message: none for the agent's default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelArgs {
+    pub id: String,
+    pub conversation: String,
+    pub model: Option<String>,
+}
+
+/// An agent's answer for a chat's field ([`crate::plugins::PluginEvent::Answer`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnArgs {
+    pub turn: u64,
+}
+
+/// A program let in as a runner of agents once for all, to forget: it asks again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerArgs {
+    pub program: String,
 }
 
 /// The user pressed the button of `action` in the plugin's message `n` of its own chat written at `ts`, as
@@ -693,6 +736,9 @@ pub struct PluginChatPressArgs {
 #[serde(rename_all = "camelCase")]
 pub struct PluginChatReadArgs {
     pub id: String,
+    /// Of this conversation; the messages of none for none.
+    #[serde(default)]
+    pub conversation: Option<String>,
     pub n: u64,
 }
 
@@ -711,6 +757,9 @@ pub struct PluginCommandArgs {
     pub chat_id: ChatId,
     pub thread: Option<Timestamp>,
     pub text: String,
+    /// The message the field replies to, of the same chat, as the page has it.
+    #[serde(default)]
+    pub quote: Option<Message>,
 }
 
 /// A plugin's item picked in the menu of `message`.
@@ -925,6 +974,13 @@ commands! {
     PluginChatPress = "plugin_chat_press", PluginChatPressArgs => crate::plugins::PluginChat;
     PluginChatRead = "plugin_chat_read", PluginChatReadArgs => crate::plugins::PluginsState;
     PluginChatMute = "plugin_chat_mute", PluginChatMuteArgs => crate::plugins::PluginsState;
+    PluginChatStop = "plugin_chat_stop", ConversationArgs => crate::plugins::PluginChat;
+    PluginChatClose = "plugin_chat_close", ConversationArgs => crate::plugins::PluginChat;
+    /// The key of the new conversation.
+    PluginChatFork = "plugin_chat_fork", ForkArgs => String;
+    PluginChatModel = "plugin_chat_model", ModelArgs => crate::plugins::PluginChat;
+    StopAnswer = "stop_answer", TurnArgs => ();
+    ForgetRunner = "forget_runner", RunnerArgs => crate::plugins::PluginsState;
 
     // Updates.
     UpdateStatus = "update_status", () => crate::UpdateStatus;

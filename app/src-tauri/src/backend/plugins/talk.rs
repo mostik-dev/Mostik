@@ -1,0 +1,1001 @@
+//! AI agents asked by plugins ([`Permission::Agents`], [`Effect::Ask`]) through the runner: a program of the
+//! user's (`mostik-agents`) that runs the agents, so that Mostik itself starts none.
+//!
+//! The runner connects to the socket the bridges of agents use (see [`super::agents`]) and says it is a runner
+//! in its first line (see [`mostik_plugin_api::runner`]). The user lets it in in a window of the system, once for
+//! its program; one runner at a time. Then each question of a plugin is a turn: Mostik puts the answer, empty, in
+//! the conversation of the plugin's chat (see [`super::chat::conversations`]), asks the runner, and passes the
+//! pieces on to the page as they come, every [`FLUSH`]; only the answer ended is written. At most [`MAX_GOING`]
+//! answers come at once, the others wait. The user stops one with "Stop": the runner stops its agent, which keeps
+//! what it wrote. An answer for a chat's field (`draft`, of a command) comes into a card above it too. Nothing
+//! comes back to the plugin.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Mutex as StdMutex;
+use std::time::Duration;
+
+use mostik_core::{ChatId, Timestamp};
+use mostik_ipc::cmd::{self, Args, Out, RunnerArgs, TurnArgs};
+use mostik_ipc::plugins::{AnswerState, PluginEvent, RunnerAgent, RunnerInfo};
+use mostik_plugin_api::runner::{self, AgentInfo, FromRunner, ToRunner};
+use mostik_plugin_api::{Permission, limits};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+use super::chat::conversations;
+use super::window::{self, Part};
+use super::{AppState, PLUGINS_EVENT, audit_in, changed, dir, lang, lock, read_bounded, t, write_atomic};
+
+/// The most answers coming at once: each is a process of the agent's (Claude's takes some 230 MB).
+const MAX_GOING: usize = 3;
+/// The most turns waiting for their place.
+const MAX_WAITING: usize = 12;
+/// How often the pieces of answers are passed on to the page.
+const FLUSH: Duration = Duration::from_millis(50);
+/// The programs let in as runners once for all, in the plugins' directory.
+const RUNNERS: &str = "runners.json";
+const MAX_RUNNERS_FILE: usize = 64 * 1024;
+/// How many programs are remembered.
+const MAX_REMEMBERED: usize = 8;
+/// The agent of a conversation when no runner tells of one.
+const DEFAULT_AGENT: &str = "claude";
+
+/// The runner, and the turns of agents.
+#[derive(Default)]
+pub struct Talk(StdMutex<Inner>);
+
+#[derive(Default)]
+struct Inner {
+    /// The last number given to a turn or a runner.
+    last: u64,
+    runner: Option<Runner>,
+    /// A runner is asked about now.
+    asking: bool,
+    /// Programs the user did not let in, while Mostik runs.
+    refused: BTreeSet<String>,
+    turns: BTreeMap<u64, Turn>,
+    /// The turns waiting for their place, the first first.
+    waiting: VecDeque<u64>,
+    /// The pieces are being passed on.
+    flushing: bool,
+}
+
+struct Runner {
+    number: u64,
+    client: String,
+    program: Option<String>,
+    agents: Vec<AgentInfo>,
+    out: mpsc::Sender<Vec<u8>>,
+}
+
+struct Turn {
+    plugin: String,
+    install: u64,
+    generation: u64,
+    /// The plugin's name.
+    name: String,
+    conversation: String,
+    title: String,
+    /// The answer's number in the chat.
+    n: u64,
+    ask: runner::Ask,
+    agent_title: String,
+    /// The runner it went to.
+    sent: Option<u64>,
+    text: String,
+    chars: usize,
+    /// What of it the page has, in bytes and characters.
+    passed: usize,
+    passed_chars: usize,
+    /// For the field of this chat and thread.
+    draft: Option<(ChatId, Option<Timestamp>)>,
+    stopping: bool,
+    /// It came to [`runner::MAX_ANSWER`]: the rest is left out.
+    full: bool,
+}
+
+impl Inner {
+    fn going(&self) -> usize {
+        self.turns.values().filter(|t| t.sent.is_some()).count()
+    }
+
+    fn of(&self, plugin: &str, key: &str) -> Option<u64> {
+        self.turns
+            .iter()
+            .find(|(_, t)| t.plugin == plugin && t.conversation == key)
+            .map(|(id, _)| *id)
+    }
+
+    fn agent(&self, id: &str) -> Option<&AgentInfo> {
+        self.runner.as_ref()?.agents.iter().find(|a| a.id == id)
+    }
+}
+
+/// What the page shows of a plugin's chat beside what is written: the answers coming, as far as they came, the
+/// conversations they are of, and the runner's agents.
+#[derive(Default)]
+pub(super) struct Now {
+    pub(super) answers: BTreeMap<u64, (String, AnswerState)>,
+    pub(super) going: BTreeSet<String>,
+    agents: Vec<AgentInfo>,
+    /// The plugin asks agents.
+    pub(super) asks: bool,
+}
+
+impl Now {
+    pub(super) fn forks(&self, agent: &str) -> bool {
+        self.agents.iter().find(|a| a.id == agent).is_none_or(|a| a.fork)
+    }
+
+    pub(super) fn title(&self, agent: &str) -> String {
+        match self.agents.iter().find(|a| a.id == agent) {
+            Some(a) => a.title.clone(),
+            None if agent == DEFAULT_AGENT => "Claude".into(),
+            None => agent.to_owned(),
+        }
+    }
+
+    pub(super) fn models(&self, agent: &str) -> Vec<String> {
+        self.agents
+            .iter()
+            .find(|a| a.id == agent)
+            .map(|a| a.models.clone())
+            .unwrap_or_default()
+    }
+}
+
+pub(super) fn now(app: &AppHandle, id: &str) -> Now {
+    let state = app.state::<AppState>();
+    let asks = lock(&state.plugins.inner)
+        .entry(id)
+        .is_some_and(|e| e.record.permissions.contains(&Permission::Agents));
+    let inner = lock(&state.plugins.talk.0);
+    let mine = || inner.turns.values().filter(|t| t.plugin == id);
+    Now {
+        answers: mine()
+            .map(|t| {
+                let state = if t.sent.is_some() {
+                    AnswerState::Going
+                } else {
+                    AnswerState::Waiting
+                };
+                (t.n, (t.text.clone(), state))
+            })
+            .collect(),
+        going: mine().map(|t| t.conversation.clone()).collect(),
+        agents: inner.runner.as_ref().map(|r| r.agents.clone()).unwrap_or_default(),
+        asks,
+    }
+}
+
+/// The agent a new conversation has: the runner's first that is ready.
+pub(super) fn first_agent(app: &AppHandle) -> String {
+    let state = app.state::<AppState>();
+    let inner = lock(&state.plugins.talk.0);
+    let agents = inner.runner.as_ref().map(|r| r.agents.as_slice()).unwrap_or_default();
+    agents
+        .iter()
+        .find(|a| a.ready)
+        .or(agents.first())
+        .map_or(DEFAULT_AGENT.into(), |a| a.id.clone())
+}
+
+/// Whether an answer comes, or waits, in conversation `key` of plugin `id`.
+pub(super) fn busy(app: &AppHandle, id: &str, key: &str) -> bool {
+    lock(&app.state::<AppState>().plugins.talk.0).of(id, key).is_some()
+}
+
+/// The conversations of plugin `id` with an answer coming or waiting.
+pub(super) fn busy_keys(app: &AppHandle, id: &str) -> Vec<String> {
+    let state = app.state::<AppState>();
+    let inner = lock(&state.plugins.talk.0);
+    inner
+        .turns
+        .values()
+        .filter(|t| t.plugin == id)
+        .map(|t| t.conversation.clone())
+        .collect()
+}
+
+/// What plugin `id` asks with [`Effect::Ask`](mostik_plugin_api::Effect::Ask), from a run under approval
+/// `install` in session `generation`: a turn of the agent of the conversation, for the field of `draft` too.
+pub(super) struct Question {
+    pub(super) conversation: String,
+    pub(super) title: Option<String>,
+    pub(super) prompt: String,
+    pub(super) shown: Option<String>,
+    pub(super) system: Option<String>,
+    pub(super) draft: Option<(ChatId, Option<Timestamp>)>,
+}
+
+/// Begins the turn of question `q` of plugin `id` (its name `name`): why it cannot, for the user.
+pub(super) fn ask(
+    app: &AppHandle,
+    (id, install, generation): (&str, u64, u64),
+    name: &str,
+    q: Question,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let lang = lang(app);
+    let (agent, waiting) = {
+        let inner = lock(&state.plugins.talk.0);
+        let Some(r) = &inner.runner else {
+            return Err(t(
+                app,
+                "Исполнитель агентов не запущен: mostik-agents".into(),
+                "The agent runner is not running: mostik-agents".into(),
+            ));
+        };
+        if inner.of(id, &q.conversation).is_some() {
+            return Err(t(
+                app,
+                "Агент ещё отвечает: дождитесь или остановите".into(),
+                "The agent is still answering: wait or stop it".into(),
+            ));
+        }
+        if inner.waiting.len() >= MAX_WAITING {
+            return Err(t(
+                app,
+                "Слишком много вопросов сразу".into(),
+                "Too many questions at once".into(),
+            ));
+        }
+        let first = r.agents.iter().find(|a| a.ready).or(r.agents.first());
+        let agent = first.map_or(DEFAULT_AGENT.to_owned(), |a| a.id.clone());
+        (agent, inner.going() >= MAX_GOING)
+    };
+    let begun = conversations::begin(
+        app,
+        id,
+        generation,
+        &q.conversation,
+        q.title,
+        &agent,
+        q.shown,
+        waiting,
+        q.draft.is_some(),
+    )?;
+    let mut inner = lock(&state.plugins.talk.0);
+    let ready = inner
+        .agent(&begun.agent)
+        .map(|a| (a.ready, a.title.clone(), a.why.clone()));
+    let (ready, agent_title, why) = ready.unwrap_or((false, begun.agent.clone(), None));
+    inner.last += 1;
+    let turn_id = inner.last;
+    let ask = runner::Ask {
+        id: turn_id,
+        agent: begun.agent.clone(),
+        model: begun.model,
+        fork: if begun.session.is_none() { begun.fork } else { None },
+        session: begun.session,
+        system: q.system.filter(|s| !s.trim().is_empty()),
+        prompt: q.prompt,
+        lang,
+    };
+    let refused = if !ready {
+        Some(why.unwrap_or_else(|| {
+            t(
+                app,
+                format!("У исполнителя нет агента {agent_title}"),
+                format!("The runner has no agent {agent_title}"),
+            )
+        }))
+    } else if ask.problem().is_some() || runner::bounded_line(&ToRunner::Ask(ask.clone())).is_none() {
+        Some(t(
+            app,
+            "Вопрос слишком длинный".into(),
+            "The question is too long".into(),
+        ))
+    } else {
+        None
+    };
+    if let Some(why) = refused {
+        drop(inner);
+        let _ = conversations::finish(
+            app,
+            id,
+            generation,
+            &q.conversation,
+            begun.n,
+            String::new(),
+            AnswerState::Lost,
+            None,
+            None,
+        );
+        return Err(why);
+    }
+    inner.turns.insert(
+        turn_id,
+        Turn {
+            plugin: id.to_owned(),
+            install,
+            generation,
+            name: name.to_owned(),
+            conversation: q.conversation,
+            title: begun.title,
+            n: begun.n,
+            ask,
+            agent_title,
+            sent: None,
+            text: String::new(),
+            chars: 0,
+            passed: 0,
+            passed_chars: 0,
+            draft: q.draft,
+            stopping: false,
+            full: false,
+        },
+    );
+    inner.waiting.push_back(turn_id);
+    drop(inner);
+    audit_in(app, generation, id, "ask", None, "ok");
+    next(app);
+    Ok(())
+}
+
+/// Sends the turns waiting while there are places: a turn sent is coming.
+fn next(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut events = vec![];
+    let mut lost = vec![];
+    let mut sent = vec![];
+    {
+        let mut inner = lock(&state.plugins.talk.0);
+        while inner.going() < MAX_GOING {
+            let Some(id) = inner.waiting.pop_front() else { break };
+            let Some((number, out)) = inner.runner.as_ref().map(|r| (r.number, r.out.clone())) else {
+                lost.push(id);
+                continue;
+            };
+            let Some(turn) = inner.turns.get_mut(&id) else { continue };
+            let line = runner::line(&ToRunner::Ask(turn.ask.clone()));
+            if out.try_send(line).is_err() {
+                lost.push(id);
+                continue;
+            }
+            turn.sent = Some(number);
+            sent.push((turn.plugin.clone(), turn.generation, turn.n));
+            if let Some(e) = answer_event(turn, AnswerState::Going, None) {
+                events.push(e);
+            }
+        }
+        if !inner.turns.is_empty() && !inner.flushing {
+            inner.flushing = true;
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { flush(&app).await });
+        }
+    }
+    // Written outside the lock: the files' lock comes after it nowhere.
+    for (plugin, generation, n) in sent {
+        conversations::going(app, &plugin, generation, n);
+    }
+    for e in events {
+        let _ = app.emit(PLUGINS_EVENT, e);
+    }
+    let why = t(
+        app,
+        "Исполнитель агентов не запущен: mostik-agents".into(),
+        "The agent runner is not running: mostik-agents".into(),
+    );
+    for id in lost {
+        end(app, id, End::Lost(why.clone()));
+    }
+}
+
+/// The card above the field of a turn's chat, as it is now.
+fn answer_event(turn: &Turn, state: AnswerState, why: Option<String>) -> Option<PluginEvent> {
+    let (chat_id, thread) = turn.draft.clone()?;
+    Some(PluginEvent::Answer {
+        plugin_id: turn.plugin.clone(),
+        install: turn.install,
+        plugin: turn.name.clone(),
+        agent: turn.agent_title.clone(),
+        chat_id,
+        thread,
+        turn: turn.ask.id,
+        text: turn.text.clone(),
+        state,
+        why,
+    })
+}
+
+/// Passes on what came of the answers, every [`FLUSH`], while they come.
+async fn flush(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    loop {
+        tokio::time::sleep(FLUSH).await;
+        let mut events = vec![];
+        {
+            let mut inner = lock(&state.plugins.talk.0);
+            if inner.turns.is_empty() {
+                inner.flushing = false;
+                return;
+            }
+            for turn in inner.turns.values_mut() {
+                if turn.passed == turn.text.len() {
+                    continue;
+                }
+                events.push(PluginEvent::Stream {
+                    plugin_id: turn.plugin.clone(),
+                    conversation: turn.conversation.clone(),
+                    n: turn.n,
+                    from: u32::try_from(turn.passed_chars).unwrap_or(u32::MAX),
+                    text: turn.text[turn.passed..].to_owned(),
+                });
+                if let Some(e) = answer_event(turn, AnswerState::Going, None) {
+                    events.push(e);
+                }
+                turn.passed = turn.text.len();
+                turn.passed_chars = turn.chars;
+            }
+        }
+        for e in events {
+            let _ = app.emit(PLUGINS_EVENT, e);
+        }
+    }
+}
+
+/// How a turn ended.
+enum End {
+    Done {
+        session: Option<String>,
+        at: Option<String>,
+        stopped: bool,
+        text: Option<String>,
+    },
+    Failed {
+        why: String,
+        session: Option<String>,
+    },
+    /// The runner went, or never came.
+    Lost(String),
+}
+
+/// Ends turn `id`: its answer is written, the card above a field told, the next turn sent.
+fn end(app: &AppHandle, id: u64, how: End) {
+    let state = app.state::<AppState>();
+    let turn = {
+        let mut inner = lock(&state.plugins.talk.0);
+        inner.waiting.retain(|w| *w != id);
+        inner.turns.remove(&id)
+    };
+    let Some(turn) = turn else { return };
+    let (text, state_now, at, session, why) = match how {
+        End::Done {
+            session,
+            at,
+            stopped,
+            text,
+        } => {
+            let whole = text.filter(|t| !t.trim().is_empty() && !turn.full);
+            let text = runner::answer_cut(&whole.unwrap_or(turn.text.clone())).to_owned();
+            let state = if stopped || turn.stopping {
+                AnswerState::Stopped
+            } else {
+                AnswerState::Done
+            };
+            let why = turn.full.then(|| {
+                t(
+                    app,
+                    "Ответ обрезан: он слишком длинный".into(),
+                    "The answer is cut: it is too long".into(),
+                )
+            });
+            (text, state, at, session, why)
+        }
+        End::Failed { why, session } => (turn.text.clone(), AnswerState::Lost, None, session, Some(why)),
+        End::Lost(why) => (turn.text.clone(), AnswerState::Lost, None, None, Some(why)),
+    };
+    let written = conversations::finish(
+        app,
+        &turn.plugin,
+        turn.generation,
+        &turn.conversation,
+        turn.n,
+        text.clone(),
+        state_now,
+        at,
+        session,
+    );
+    if let Some(why) = &why {
+        conversations::say(app, &turn.plugin, turn.generation, &turn.conversation, why);
+    }
+    let mut shown = turn;
+    shown.text = text.clone();
+    if let Some(e) = answer_event(&shown, state_now, why.clone()) {
+        let _ = app.emit(PLUGINS_EVENT, e);
+    }
+    let outcome = match state_now {
+        AnswerState::Done => "ok",
+        AnswerState::Stopped => "cancelled",
+        _ => "failed",
+    };
+    audit_in(app, shown.generation, &shown.plugin, "answer", None, outcome);
+    if written.is_ok() && state_now == AnswerState::Done && shown.draft.is_none() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let said = format!("{}: {text}", shown.title);
+            let place = (shown.plugin.as_str(), shown.install, shown.generation);
+            super::chat::notify(&app, place, &shown.name, &[said]).await;
+        });
+    }
+    next(app);
+}
+
+/// Stops the answer of conversation `key` of plugin `id`, coming or waiting.
+pub(super) fn stop(app: &AppHandle, id: &str, key: &str) {
+    let turn = lock(&app.state::<AppState>().plugins.talk.0).of(id, key);
+    if let Some(turn) = turn {
+        stop_turn(app, turn);
+    }
+}
+
+fn stop_turn(app: &AppHandle, id: u64) {
+    let state = app.state::<AppState>();
+    let waiting = {
+        let mut inner = lock(&state.plugins.talk.0);
+        let out = inner.runner.as_ref().map(|r| (r.number, r.out.clone()));
+        let Some(turn) = inner.turns.get_mut(&id) else { return };
+        turn.stopping = true;
+        match (turn.sent, out) {
+            (Some(sent), Some((number, out))) if sent == number => {
+                let _ = out.try_send(runner::line(&ToRunner::Stop { id }));
+                false
+            }
+            _ => true,
+        }
+    };
+    // One not sent yet ends here.
+    if waiting {
+        end(
+            app,
+            id,
+            End::Done {
+                session: None,
+                at: None,
+                stopped: true,
+                text: None,
+            },
+        );
+    }
+}
+
+/// The user stops an answer for a chat's field.
+#[tauri::command]
+pub async fn stop_answer(app: AppHandle, args: Args<cmd::StopAnswer>) -> Result<Out<cmd::StopAnswer>, String> {
+    let TurnArgs { turn } = args;
+    stop_turn(&app, turn);
+    Ok(())
+}
+
+/// At the end of a session: the answers stop, and nothing of them is written.
+pub(super) fn end_session(state: &AppState) {
+    let mut inner = lock(&state.plugins.talk.0);
+    let out = inner.runner.as_ref().map(|r| r.out.clone());
+    for (id, turn) in std::mem::take(&mut inner.turns) {
+        if let (Some(_), Some(out)) = (turn.sent, &out) {
+            let _ = out.try_send(runner::line(&ToRunner::Stop { id }));
+        }
+    }
+    inner.waiting.clear();
+}
+
+/// What the runner said about turn `id`.
+fn heard(app: &AppHandle, number: u64, said: FromRunner) {
+    let state = app.state::<AppState>();
+    match said {
+        FromRunner::Delta { id, text } => {
+            let mut inner = lock(&state.plugins.talk.0);
+            let out = inner.runner.as_ref().map(|r| r.out.clone());
+            let Some(turn) = inner.turns.get_mut(&id).filter(|t| t.sent == Some(number)) else {
+                return;
+            };
+            if turn.full {
+                return;
+            }
+            let room = runner::MAX_ANSWER.saturating_sub(turn.chars);
+            let piece = runner::answer_cut(&text);
+            let piece: &str = match piece.char_indices().nth(room) {
+                Some((at, _)) => &piece[..at],
+                None => piece,
+            };
+            turn.text.push_str(piece);
+            turn.chars += piece.chars().count();
+            if turn.chars >= runner::MAX_ANSWER {
+                turn.full = true;
+                if let Some(out) = out {
+                    let _ = out.try_send(runner::line(&ToRunner::Stop { id }));
+                }
+            }
+        }
+        FromRunner::Done {
+            id,
+            session,
+            at,
+            stopped,
+            text,
+        } if sent_on(app, id, number) => end(
+            app,
+            id,
+            End::Done {
+                session,
+                at,
+                stopped,
+                text,
+            },
+        ),
+        FromRunner::Failed { id, why, session } if sent_on(app, id, number) => {
+            let why = mostik_plugin_api::cleaned(&why, false, runner::MAX_WHY);
+            end(app, id, End::Failed { why, session });
+        }
+        FromRunner::Agents { agents } => {
+            {
+                let mut inner = lock(&state.plugins.talk.0);
+                if let Some(r) = inner.runner.as_mut().filter(|r| r.number == number) {
+                    r.agents = cleaned_agents(agents);
+                }
+            }
+            changed(app);
+        }
+        _ => {}
+    }
+}
+
+fn sent_on(app: &AppHandle, id: u64, number: u64) -> bool {
+    let state = app.state::<AppState>();
+    let inner = lock(&state.plugins.talk.0);
+    inner.turns.get(&id).is_some_and(|t| t.sent == Some(number))
+}
+
+/// The agents as a runner told of them, its texts cleaned, those of bad IDs left out.
+fn cleaned_agents(agents: Vec<AgentInfo>) -> Vec<AgentInfo> {
+    let line = |s: &str, max: usize| mostik_plugin_api::cleaned(s, false, max);
+    agents
+        .into_iter()
+        .filter(|a| runner::agent_id_ok(&a.id))
+        .take(runner::MAX_AGENTS)
+        .map(|a| AgentInfo {
+            title: Some(line(&a.title, limits::MAX_NAME))
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| a.id.clone()),
+            version: a.version.map(|v| line(&v, limits::MAX_VERSION)),
+            why: a.why.map(|w| line(&w, runner::MAX_WHY)),
+            models: a
+                .models
+                .into_iter()
+                .filter(|m| runner::agent_id_ok(m))
+                .take(runner::MAX_MODELS)
+                .collect(),
+            ..a
+        })
+        .collect()
+}
+
+/// The programs let in once for all.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Remembered {
+    #[serde(default)]
+    programs: Vec<String>,
+}
+
+fn remembered(app: &AppHandle) -> Remembered {
+    let Ok(path) = dir(app).map(|d| d.join(RUNNERS)) else {
+        return Remembered::default();
+    };
+    read_bounded(&path, MAX_RUNNERS_FILE)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn remember(app: &AppHandle, f: impl FnOnce(&mut Vec<String>)) -> Result<(), String> {
+    let path = dir(app)?.join(RUNNERS);
+    let mut r = remembered(app);
+    f(&mut r.programs);
+    r.programs.truncate(MAX_REMEMBERED);
+    write_atomic(&path, &serde_json::to_vec(&r).map_err(|e| e.to_string())?)
+}
+
+/// The runner as Preferences show it: where a plugin that is on may ask agents.
+pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
+    if !any {
+        return None;
+    }
+    let remembered = remembered(app).programs;
+    let state = app.state::<AppState>();
+    let inner = lock(&state.plugins.talk.0);
+    let r = inner.runner.as_ref();
+    Some(RunnerInfo {
+        connected: r.is_some(),
+        client: r.map(|r| r.client.clone()),
+        program: r.and_then(|r| r.program.clone()),
+        remembered,
+        agents: r
+            .map(|r| {
+                r.agents
+                    .iter()
+                    .map(|a| RunnerAgent {
+                        id: a.id.clone(),
+                        title: a.title.clone(),
+                        version: a.version.clone(),
+                        why: a.why.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+/// The user forgets a program let in as a runner: it asks again, and goes now if it is connected.
+#[tauri::command]
+pub async fn forget_runner(app: AppHandle, args: Args<cmd::ForgetRunner>) -> Result<Out<cmd::ForgetRunner>, String> {
+    let RunnerArgs { program } = args;
+    remember(&app, |list| list.retain(|p| *p != program))?;
+    let gone = {
+        let state = app.state::<AppState>();
+        let mut inner = lock(&state.plugins.talk.0);
+        match inner
+            .runner
+            .as_ref()
+            .is_some_and(|r| r.program.as_deref() == Some(program.as_str()))
+        {
+            true => inner.runner.take(),
+            false => None,
+        }
+    };
+    if let Some(r) = gone {
+        runner_gone(&app, r.number);
+    }
+    Ok(changed(&app))
+}
+
+/// No plugin asks agents any more: the runner goes.
+pub(super) fn disconnect(app: &AppHandle) {
+    let gone = lock(&app.state::<AppState>().plugins.talk.0).runner.take();
+    if let Some(r) = gone {
+        runner_gone(app, r.number);
+    }
+}
+
+/// The runner of `number` went: its answers coming broke off.
+fn runner_gone(app: &AppHandle, number: u64) {
+    let state = app.state::<AppState>();
+    let broken: Vec<u64> = {
+        let inner = lock(&state.plugins.talk.0);
+        inner
+            .turns
+            .iter()
+            .filter(|(_, t)| t.sent == Some(number))
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let why = t(
+        app,
+        "Исполнитель агентов отключился".into(),
+        "The agent runner disconnected".into(),
+    );
+    for id in broken {
+        end(app, id, End::Lost(why.clone()));
+    }
+    changed(app);
+    // Those waiting go to the next runner, or are told there is none.
+    next(app);
+}
+
+/// A connection of a runner: `hello` its first line. Let in by the user, it takes turns until it ends.
+pub(super) async fn serve<R, W>(app: &AppHandle, mut read: R, mut write: W, programs: Vec<String>, hello: &str)
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let Ok(FromRunner::Hello {
+        version,
+        client,
+        agents,
+        ..
+    }) = serde_json::from_str::<FromRunner>(hello)
+    else {
+        return;
+    };
+    let refuse = |why: String| runner::line(&ToRunner::Refused { why });
+    if version != runner::VERSION {
+        let why = format!("this Mostik speaks version {} to runners", runner::VERSION);
+        let _ = write.write_all(&refuse(why)).await;
+        return;
+    }
+    let client = super::agents::client_name(&client);
+    let agents = cleaned_agents(agents);
+    let program = programs.first().cloned();
+    if let Err(why) = let_in(app, &client, program.as_deref(), &agents).await {
+        let _ = write.write_all(&refuse(why)).await;
+        return;
+    }
+    let (out, mut lines) = mpsc::channel::<Vec<u8>>(256);
+    let taken = {
+        let state = app.state::<AppState>();
+        let mut inner = lock(&state.plugins.talk.0);
+        match inner.runner.is_some() {
+            true => None,
+            false => {
+                inner.last += 1;
+                let number = inner.last;
+                inner.runner = Some(Runner {
+                    number,
+                    client,
+                    program,
+                    agents,
+                    out: out.clone(),
+                });
+                Some(number)
+            }
+        }
+    };
+    let Some(number) = taken else {
+        let why = t(
+            app,
+            "Уже подключён другой исполнитель".into(),
+            "Another runner is connected".into(),
+        );
+        let _ = write.write_all(&refuse(why)).await;
+        return;
+    };
+    let writer = tauri::async_runtime::spawn(async move {
+        while let Some(line) = lines.recv().await {
+            if write.write_all(&line).await.is_err() {
+                break;
+            }
+        }
+    });
+    let _ = out
+        .send(runner::line(&ToRunner::Welcome {
+            version: runner::VERSION,
+        }))
+        .await;
+    changed(app);
+    next(app);
+    while let Ok(Some(line)) = crate::mcp::wire::read_line(&mut read, runner::MAX_LINE).await {
+        let Ok(said) = serde_json::from_str::<FromRunner>(&line) else {
+            continue;
+        };
+        // Gone meanwhile: the user forgot it, or no plugin asks.
+        if !lock(&app.state::<AppState>().plugins.talk.0)
+            .runner
+            .as_ref()
+            .is_some_and(|r| r.number == number)
+        {
+            break;
+        }
+        heard(app, number, said);
+    }
+    writer.abort();
+    let gone = {
+        let state = app.state::<AppState>();
+        let mut inner = lock(&state.plugins.talk.0);
+        match inner.runner.as_ref().is_some_and(|r| r.number == number) {
+            true => inner.runner.take(),
+            false => None,
+        }
+    };
+    if gone.is_some() {
+        runner_gone(app, number);
+    }
+}
+
+/// Whether the user lets program `program`, calling itself `client`, in as the runner: once for all, asked in a
+/// window of the system the first time.
+async fn let_in(app: &AppHandle, client: &str, program: Option<&str>, agents: &[AgentInfo]) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let place = program.unwrap_or("?").to_owned();
+    if remembered(app).programs.contains(&place) && program.is_some() {
+        return Ok(());
+    }
+    {
+        let mut inner = lock(&state.plugins.talk.0);
+        if inner.refused.contains(&place) {
+            return Err(t(
+                app,
+                "Пользователь не впустил исполнитель".into(),
+                "The user did not let the runner in".into(),
+            ));
+        }
+        if inner.asking {
+            return Err(t(
+                app,
+                "Мостик уже спрашивает о другом исполнителе".into(),
+                "Mostik is asking about another runner".into(),
+            ));
+        }
+        inner.asking = true;
+    }
+    let listed: Vec<String> = agents
+        .iter()
+        .map(|a| match &a.version {
+            Some(v) => format!("{} {v}", a.title),
+            None => a.title.clone(),
+        })
+        .collect();
+    let mut parts = vec![
+        Part::Line(t(
+            app,
+            format!("«{client}» хочет запускать ИИ-агентов для плагинов."),
+            format!("“{client}” wants to run AI agents for plugins."),
+        )),
+        Part::Small(place.clone()),
+    ];
+    if !listed.is_empty() {
+        parts.push(Part::Line(t(
+            app,
+            format!("Агенты: {}", listed.join(", ")),
+            format!("Agents: {}", listed.join(", ")),
+        )));
+    }
+    parts.push(Part::Line(t(
+        app,
+        "Плагины с правом «ИИ-агенты» смогут их спрашивать.".into(),
+        "Plugins with the AI agents permission will ask them.".into(),
+    )));
+    let ask = window::Ask {
+        title: t(app, "Исполнитель агентов".into(), "Agent runner".into()),
+        about: None,
+        parts,
+        first: t(app, "Не впускать".into(), "Refuse".into()),
+        second: t(app, "Впустить".into(), "Let in".into()),
+    };
+    let choice = window::ask(app, ask).await;
+    let allowed = choice == window::Choice::Second;
+    {
+        let mut inner = lock(&state.plugins.talk.0);
+        inner.asking = false;
+        if !allowed {
+            inner.refused.insert(place.clone());
+        }
+    }
+    if !allowed {
+        return Err(t(
+            app,
+            "Пользователь не впустил исполнитель".into(),
+            "The user did not let the runner in".into(),
+        ));
+    }
+    if program.is_some() {
+        let _ = remember(app, |list| {
+            list.retain(|p| *p != place);
+            list.insert(0, place);
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_runner_tells_of_its_agents_is_cleaned() {
+        let agents = cleaned_agents(vec![
+            AgentInfo {
+                id: "claude".into(),
+                title: "Claude\u{202e}".into(),
+                models: vec!["opus".into(), "--help".into(), "a b".into()],
+                ready: true,
+                ..AgentInfo::default()
+            },
+            AgentInfo {
+                id: "-x".into(),
+                title: "X".into(),
+                ..AgentInfo::default()
+            },
+            AgentInfo {
+                id: "empty".into(),
+                title: " ".into(),
+                ..AgentInfo::default()
+            },
+        ]);
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[0].title, "Claude");
+        assert_eq!(agents[0].models, ["opus"]);
+        assert_eq!(agents[1].title, "empty");
+    }
+}

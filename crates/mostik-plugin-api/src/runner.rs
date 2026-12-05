@@ -401,8 +401,14 @@ mod tests {
 
     #[test]
     fn kinds_of_later_versions_are_nothing_and_lines_are_bounded() {
-        assert_eq!(serde_json::from_str::<ToRunner>(r#"{"kind":"later","x":1}"#).unwrap(), ToRunner::Other);
-        assert_eq!(serde_json::from_str::<FromRunner>(r#"{"op":"later"}"#).unwrap(), FromRunner::Other);
+        assert_eq!(
+            serde_json::from_str::<ToRunner>(r#"{"kind":"later","x":1}"#).unwrap(),
+            ToRunner::Other
+        );
+        assert_eq!(
+            serde_json::from_str::<FromRunner>(r#"{"op":"later"}"#).unwrap(),
+            FromRunner::Other
+        );
         // A known kind that is not well formed is an error still.
         assert!(serde_json::from_str::<ToRunner>(r#"{"kind":"stop"}"#).is_err());
         // Any turn well formed fits, its every character escaped.

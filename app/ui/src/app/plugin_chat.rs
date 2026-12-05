@@ -166,6 +166,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     };
+    // A message that did not go back in the field.
+    let back = RwSignal::new(None::<String>);
     let send = move |text: String| {
         let id = id.get_untracked();
         if sending.get_untracked() || text.trim().is_empty() {
@@ -197,6 +199,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 }
                 Err(e) => {
                     error.try_set(Some(e));
+                    back.try_set(Some(text));
                 }
             }
             sending.try_set(false);
@@ -353,7 +356,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
         {move || match (on(), input()) {
             (true, true) => view! {
-                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop/>
+                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop back=back/>
             }.into_any(),
             // It answers only its buttons.
             (true, false) => ().into_any(),
@@ -686,9 +689,21 @@ fn Field(
     /// An agent's answer comes: the button stops it, and Enter sends nothing; what is typed stays.
     going: Signal<bool>,
     stop: Callback<()>,
+    /// A message that did not go: it comes back, unless something else was typed meanwhile.
+    back: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let field = NodeRef::<leptos::html::Textarea>::new();
+    Effect::new(move |_| {
+        let Some(again) = back.get() else { return };
+        back.set(None);
+        if text.get_untracked().is_empty() {
+            if let Some(el) = field.get_untracked() {
+                el.set_value(&again);
+            }
+            text.set(again);
+        }
+    });
     let go = move || {
         if send(text.get_untracked()) {
             text.set(String::new());

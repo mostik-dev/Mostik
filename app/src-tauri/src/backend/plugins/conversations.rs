@@ -78,6 +78,17 @@ impl ChatFile {
         }
     }
 
+    /// A turn of conversation `key` begins, the conversation held for it (nothing else comes in it): whether
+    /// the agent missed a question of it since its last whole one, made up for by this one when it is `whole`.
+    /// A turn that began and never ended (Mostik or its session ended meanwhile) was missed.
+    fn turn_begins(&mut self, key: &str, whole: bool) -> bool {
+        self.lose_left(key);
+        let Some(c) = self.conv(key) else { return false };
+        c.missed |= c.asking;
+        c.asking = true;
+        c.took(whole)
+    }
+
     /// Closes conversation `key` with its messages.
     fn close(&mut self, key: &str) {
         self.conversations.retain(|c| c.key != key);
@@ -113,6 +124,7 @@ impl ChatFile {
             read: 0,
             last: now_us(),
             missed: false,
+            asking: false,
         });
         let at = self.conversations.len() - 1;
         &mut self.conversations[at]
@@ -130,7 +142,7 @@ impl Conv {
     }
 }
 
-fn chat_changed(app: &AppHandle, id: &str) {
+pub(in crate::backend::plugins) fn chat_changed(app: &AppHandle, id: &str) {
     let _ = app.emit(
         PLUGINS_EVENT,
         PluginEvent::Chat {
@@ -194,8 +206,7 @@ pub(in crate::backend::plugins) fn begin(
             chat.make_room(&busy)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
         }
-        // The conversation is held for this turn: nothing else comes in it.
-        chat.lose_left(key);
+        let missed = chat.turn_begins(key, whole);
         let now = now_us();
         let mut seen = None;
         if let Some(text) = shown {
@@ -212,7 +223,6 @@ pub(in crate::backend::plugins) fn begin(
         }
         let c = chat.conv(key).ok_or("no conversation")?;
         c.last = now;
-        let missed = c.took(whole);
         if let Some(seen) = seen {
             c.read = c.read.max(seen);
         }
@@ -283,6 +293,7 @@ pub(in crate::backend::plugins) fn finish(
             chat.miss(key);
         }
         if let Some(c) = chat.conv(key) {
+            c.asking = false;
             if let Some(session) = session {
                 c.session = Some(session);
                 c.fork = None;
@@ -519,6 +530,14 @@ mod tests {
         chat.lose_left(&other);
         assert_eq!(answer(&mut chat).unwrap().state, AnswerState::Lost);
         assert!(chat.conv(&other).unwrap().missed);
+        // A turn that began and did not end, its answer trimmed of the chat: missed all the same.
+        let ends = |chat: &mut ChatFile| chat.conv(&key).unwrap().asking = false;
+        assert!(!chat.turn_begins(&key, true));
+        assert!(chat.turn_begins(&key, false));
+        ends(&mut chat);
+        assert!(chat.turn_begins(&key, true));
+        ends(&mut chat);
+        assert!(!chat.turn_begins(&key, true));
     }
 
     #[test]

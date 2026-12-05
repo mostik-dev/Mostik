@@ -106,6 +106,9 @@ struct Conv {
     /// since then misses it, the next one goes whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     missed: bool,
+    /// A turn of it began and did not end yet: kept here, as its answer may be trimmed of the chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    asking: bool,
 }
 
 /// What became of an agent's answer, and where it is in the agent's session.

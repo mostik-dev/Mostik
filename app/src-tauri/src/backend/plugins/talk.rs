@@ -183,7 +183,11 @@ pub(super) fn now(app: &AppHandle, id: &str) -> Now {
                 (t.n, (t.text.clone(), state))
             })
             .collect(),
-        going: mine().map(|t| t.conversation.clone()).collect(),
+        // One held is going too: what the user sends there now would be refused.
+        going: mine()
+            .map(|t| t.conversation.clone())
+            .chain(inner.held.iter().filter(|(p, _)| p == id).map(|(_, k)| k.clone()))
+            .collect(),
         agents: inner.runner.as_ref().map(|r| r.agents.clone()).unwrap_or_default(),
         asks,
     }
@@ -221,9 +225,10 @@ pub(super) fn busy_keys(app: &AppHandle, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Conversation `key` of plugin `id` may have a turn again.
+/// Conversation `key` of plugin `id` may have a turn again: the page learns it may send there.
 fn release(app: &AppHandle, id: &str, key: &str) {
     lock(&app.state::<AppState>().plugins.talk.0).release(id, key);
+    conversations::chat_changed(app, id);
 }
 
 /// What plugin `id` asks with [`Effect::Ask`](mostik_plugin_api::Effect::Ask), from a run under approval
@@ -300,8 +305,9 @@ pub(super) fn ask(
     let begun = match begun {
         Ok(begun) => begun,
         Err(why) => {
-            release(app, id, &q.conversation);
+            // Before another turn may begin: it must know.
             conversations::missed(app, id, generation, &q.conversation);
+            release(app, id, &q.conversation);
             return Err(why);
         }
     };

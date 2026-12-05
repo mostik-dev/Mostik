@@ -149,6 +149,14 @@ pub(super) fn PluginChatView() -> impl IntoView {
             spawn_local(async move {
                 if let Ok(state) = bridge::plugin_chat_read(&id_now, key.as_deref(), last).await {
                     ops::set_plugins(c, state);
+                    // Its tab loses the dot of what was unread: the chat is not read again for it.
+                    if let Some(k) = key {
+                        chat.try_update(|ch| {
+                            if let Some(conv) = ch.conversations.iter_mut().find(|cv| cv.key == k && !cv.going) {
+                                conv.unread = false;
+                            }
+                        });
+                    }
                 }
             });
         }
@@ -158,6 +166,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
     let input = move || info.with(|p| p.as_ref().and_then(|p| p.chat.as_ref()).is_some_and(|ch| ch.input));
     let muted = move || info.with(|p| p.as_ref().and_then(|p| p.chat.as_ref()).is_some_and(|ch| ch.muted));
     let icon = move || info.with(|p| p.as_ref().and_then(icon_of));
+    let field_is = Memo::new(move |_| (on(), input()));
     let mute = move |_| {
         let (id, muted) = (id.get_untracked(), !muted());
         spawn_local(async move {
@@ -166,28 +175,16 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     };
-    // A message that did not go: the plugin's chat and conversation it was written in, and its text. It comes back
-    // in the field there, and only there.
-    let unsent = RwSignal::new(None::<(String, Option<String>, String)>);
-    let back = RwSignal::new(None::<String>);
-    Effect::new(move |_| {
-        let here = (id.get(), tab.get().filter(|_| agents.get()));
-        let Some((plugin, key, text)) = unsent.get() else {
-            return;
-        };
-        if plugin == here.0 && key == here.1 {
-            unsent.set(None);
-            back.set(Some(text));
-        }
-    });
+    // A message that went: the field lets it go, when it still holds it. One that did not stays there.
+    let sent = RwSignal::new(None::<String>);
     let send = move |text: String| {
         let id = id.get_untracked();
         if sending.get_untracked() || text.trim().is_empty() {
-            return false;
+            return;
         }
         if !c.live {
             error.set(Some(tr().only_in_app_plugins.into()));
-            return false;
+            return;
         }
         sending.set(true);
         error.set(None);
@@ -208,15 +205,14 @@ pub(super) fn PluginChatView() -> impl IntoView {
                         }
                         take_chat(chat, tab, got);
                     }
+                    sent.try_set(Some(text));
                 }
                 Err(e) => {
                     error.try_set(Some(e));
-                    unsent.try_set(Some((id, key, text)));
                 }
             }
             sending.try_set(false);
         });
-        true
     };
     let (now, failed) = (
         RwSignal::new(None::<(u64, String)>),
@@ -366,9 +362,10 @@ pub(super) fn PluginChatView() -> impl IntoView {
             />
         </div>
         {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
-        {move || match (on(), input()) {
+        // Made again only when these change, not with every state of the plugins: the field keeps what is typed.
+        {move || match field_is.get() {
             (true, true) => view! {
-                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop back=back/>
+                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent/>
             }.into_any(),
             // It answers only its buttons.
             (true, false) => ().into_any(),
@@ -695,35 +692,29 @@ fn Post(
 /// Where the user writes to the plugin: plain text, Enter sends, Shift+Enter breaks the line.
 #[component]
 fn Field(
-    send: impl Fn(String) -> bool + Copy + Send + Sync + 'static,
+    send: impl Fn(String) + Copy + Send + Sync + 'static,
     sending: RwSignal<bool>,
     placeholder: Signal<String>,
     /// An agent's answer comes: the button stops it, and Enter sends nothing; what is typed stays.
     going: Signal<bool>,
     stop: Callback<()>,
-    /// A message that did not go: it comes back, unless something else was typed meanwhile.
-    back: RwSignal<Option<String>>,
+    /// A message that went: it leaves the field, unless something else was typed meanwhile. Until then, and
+    /// when it does not go, it stays.
+    sent: RwSignal<Option<String>>,
 ) -> impl IntoView {
-    let text = RwSignal::new(String::new());
     let field = NodeRef::<leptos::html::Textarea>::new();
+    // What the field holds, read from it: a field made again keeps it.
+    let typed = move || field.get_untracked().map(|el| el.value()).unwrap_or_default();
     Effect::new(move |_| {
-        let Some(again) = back.get() else { return };
-        back.set(None);
-        if text.get_untracked().is_empty() {
-            if let Some(el) = field.get_untracked() {
-                el.set_value(&again);
-            }
-            text.set(again);
+        let Some(went) = sent.get() else { return };
+        sent.set(None);
+        if typed() == went
+            && let Some(el) = field.get_untracked()
+        {
+            el.set_value("");
         }
     });
-    let go = move || {
-        if send(text.get_untracked()) {
-            text.set(String::new());
-            if let Some(el) = field.get_untracked() {
-                el.set_value("");
-            }
-        }
-    };
+    let go = move || send(typed());
     let keydown = move |e: ev::KeyboardEvent| {
         if e.key() == "Enter" && !e.shift_key() && !e.is_composing() {
             e.prevent_default();
@@ -737,7 +728,6 @@ fn Field(
             <div class="composer plugin-chat-field">
                 <textarea node_ref=field rows="2" maxlength="4000"
                     placeholder=move || placeholder.get()
-                    on:input=move |e| text.set(event_target_value(&e))
                     on:keydown=keydown></textarea>
                 <div class="composer-bottom">
                     {move || sending.get().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}

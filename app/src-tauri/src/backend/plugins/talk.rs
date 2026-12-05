@@ -396,6 +396,8 @@ pub(super) fn ask(
         .get(&turn_id)
         .and_then(|t| answer_event(t, AnswerState::Waiting, None));
     drop(inner);
+    // The page may have read the chat before the turn was there: now it may be stopped, not sent to.
+    conversations::chat_changed(app, id);
     if let Some(e) = card {
         let _ = app.emit(PLUGINS_EVENT, e);
     }
@@ -603,6 +605,10 @@ fn end(app: &AppHandle, id: u64, how: End) {
         conversations::say(app, &turn.plugin, turn.generation, &turn.conversation, why);
     }
     release(app, &turn.plugin, &turn.conversation);
+    if written.is_err() {
+        // Not written, and so not told: the page still shows it coming.
+        conversations::chat_changed(app, &turn.plugin);
+    }
     let mut shown = turn;
     shown.text = text.clone();
     if let Some(e) = answer_event(&shown, state_now, why.clone()) {

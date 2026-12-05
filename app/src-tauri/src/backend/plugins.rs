@@ -2088,6 +2088,7 @@ fn approved_manifest(e: &Entry) -> Option<&Manifest> {
 
 fn changed(app: &AppHandle) -> PluginsState {
     agents::sync(app);
+    talk::sweep(app);
     heard::note_access(app);
     let state = snapshot(app);
     let _ = app.emit(

@@ -30,6 +30,10 @@ use super::{AppState, PLUGINS_EVENT, audit_in, changed, dir, lang, lock, read_bo
 
 /// The most answers coming at once: each is a process of the agent's (Claude's takes some 230 MB).
 const MAX_GOING: usize = 3;
+/// How long a runner has to end an answer the user stopped: then it ends without it.
+const STOP_GRACE: Duration = Duration::from_secs(15);
+/// The most programs refused as runners that are remembered until Mostik exits.
+const MAX_REFUSED: usize = 32;
 /// The most turns waiting for their place.
 const MAX_WAITING: usize = 12;
 /// How often the pieces of answers are passed on to the page.
@@ -576,6 +580,15 @@ fn end(app: &AppHandle, id: u64, how: End) {
         turn
     };
     let Some(turn) = turn else { return };
+    // Of a plugin turned off, removed or changed since it asked, or of a session that ended, nothing is
+    // written or shown: the answer is not for the plugin that is there now.
+    let ours = state.session.is_current(turn.generation)
+        && lock(&state.plugins.inner).current(&turn.plugin, turn.install).is_some();
+    if !ours {
+        release(app, &turn.plugin, &turn.conversation);
+        next(app);
+        return;
+    }
     let (text, state_now, at, session, why) = match how {
         End::Done {
             session,
@@ -680,6 +693,23 @@ fn stop_turn(app: &AppHandle, id: u64) {
         match (turn.sent, out) {
             (Some(sent), Some((number, out))) if sent == number => {
                 let _ = out.try_send(runner::line(&ToRunner::Stop { id }));
+                // A runner that does not end it in time loses it: it holds a place of the few that may go.
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(STOP_GRACE).await;
+                    let still = lock(&app.state::<AppState>().plugins.talk.0)
+                        .turns
+                        .get(&id)
+                        .is_some_and(|t| t.stopping && t.sent == Some(sent));
+                    if still {
+                        let why = t(
+                            &app,
+                            "Исполнитель не остановил ответ".into(),
+                            "The runner did not stop the answer".into(),
+                        );
+                        end(&app, id, End::Lost(why));
+                    }
+                });
                 false
             }
             _ => true,
@@ -697,6 +727,28 @@ fn stop_turn(app: &AppHandle, id: u64) {
                 text: None,
             },
         );
+    }
+}
+
+/// Stops the turns of plugins turned off, removed or changed since they asked (see [`end`]): their places go
+/// to the others.
+pub(super) fn sweep(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let turns: Vec<(u64, String, u64)> = lock(&state.plugins.talk.0)
+        .turns
+        .iter()
+        .map(|(id, t)| (*id, t.plugin.clone(), t.install))
+        .collect();
+    let gone: Vec<u64> = {
+        let inner = lock(&state.plugins.inner);
+        turns
+            .into_iter()
+            .filter(|(_, plugin, install)| inner.current(plugin, *install).is_none())
+            .map(|(id, ..)| id)
+            .collect()
+    };
+    for id in gone {
+        stop_turn(app, id);
     }
 }
 
@@ -959,6 +1011,11 @@ where
     let client = super::agents::client_name(&client);
     let agents = cleaned_agents(agents);
     let program = programs.first().cloned();
+    // Nothing is asked of the user while no plugin would ask agents, or while a runner is connected already.
+    if let Some(why) = no_room(app) {
+        let _ = write.write_all(&refuse(why)).await;
+        return;
+    }
     if let Err(why) = let_in(app, &client, program.as_deref(), &agents).await {
         let _ = write.write_all(&refuse(why)).await;
         return;
@@ -1053,12 +1110,42 @@ where
     }
 }
 
+/// Why a runner may not connect now: no plugin that is on asks agents, or another runner is connected.
+fn no_room(app: &AppHandle) -> Option<String> {
+    let state = app.state::<AppState>();
+    let asks = lock(&state.plugins.inner)
+        .plugins
+        .iter()
+        .any(|e| e.record.enabled && e.record.permissions.contains(&mostik_plugin_api::Permission::Agents));
+    if !asks {
+        return Some(t(
+            app,
+            "Ни один включённый плагин не спрашивает ИИ-агентов".into(),
+            "No plugin that is on asks AI agents".into(),
+        ));
+    }
+    lock(&state.plugins.talk.0).runner.is_some().then(|| {
+        t(
+            app,
+            "Уже подключён другой исполнитель".into(),
+            "Another runner is connected".into(),
+        )
+    })
+}
+
 /// Whether the user lets program `program`, calling itself `client`, in as the runner: once for all, asked in a
-/// window of the system the first time.
+/// window of the system the first time. A program Mostik cannot tell is not let in: it could not be named in
+/// the window, nor forgotten later.
 async fn let_in(app: &AppHandle, client: &str, program: Option<&str>, agents: &[AgentInfo]) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let place = program.unwrap_or("?").to_owned();
-    if remembered(app).programs.contains(&place) && program.is_some() {
+    let Some(place) = program.map(str::to_owned) else {
+        return Err(t(
+            app,
+            "Мостик не может узнать программу исполнителя".into(),
+            "Mostik cannot tell the runner's program".into(),
+        ));
+    };
+    if remembered(app).programs.contains(&place) {
         return Ok(());
     }
     {
@@ -1113,14 +1200,26 @@ async fn let_in(app: &AppHandle, client: &str, program: Option<&str>, agents: &[
         first: t(app, "Не впускать".into(), "Refuse".into()),
         second: t(app, "Впустить".into(), "Let in".into()),
     };
-    let choice = window::ask(app, ask).await;
-    let allowed = choice == window::Choice::Second;
+    // One window of the plugins at a time, not queued behind another: it would come up in its place and take
+    // a click meant for that one.
+    let choice = match state.plugins.lifecycle.try_lock() {
+        Ok(_one) => Some(window::ask(app, ask).await),
+        Err(_) => None,
+    };
+    let allowed = choice == Some(window::Choice::Second);
     {
         let mut inner = lock(&state.plugins.talk.0);
         inner.asking = false;
-        if !allowed {
+        if choice.is_some() && !allowed && inner.refused.len() < MAX_REFUSED {
             inner.refused.insert(place.clone());
         }
+    }
+    if choice.is_none() {
+        return Err(t(
+            app,
+            "Мостик сейчас спрашивает о другом: подключитесь позже".into(),
+            "Mostik is asking about something else: connect later".into(),
+        ));
     }
     if !allowed {
         return Err(t(
@@ -1129,12 +1228,10 @@ async fn let_in(app: &AppHandle, client: &str, program: Option<&str>, agents: &[
             "The user did not let the runner in".into(),
         ));
     }
-    if program.is_some() {
-        let _ = remember(app, |list| {
-            list.retain(|p| *p != place);
-            list.insert(0, place);
-        });
-    }
+    let _ = remember(app, |list| {
+        list.retain(|p| *p != place);
+        list.insert(0, place);
+    });
     Ok(())
 }
 

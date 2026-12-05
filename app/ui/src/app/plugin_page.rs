@@ -10,6 +10,7 @@ use crate::bridge::{self, Permission, PluginInfo, PluginTool, PluginToolParam, W
 use crate::i18n::{plugin_version, tr};
 use crate::icons::{I, Icon};
 use crate::time;
+use mostik_ipc::plugins::RunnerAgent;
 
 use super::info_sign::InfoSign;
 use super::plugin_access::PluginAccess;
@@ -343,15 +344,15 @@ type Defaults = (Option<String>, Option<String>);
 /// though it no longer tells it, which may be set back to the default.
 fn agent_defaults(page: Page) -> impl IntoView {
     let c = page.c;
-    // The runner's first ready agent: the one a new conversation is with.
+    // The runner's first ready agent: the one a new conversation is with. None while no runner is connected: then
+    // nothing saved is missing.
     let lists = Memo::new(move |_| {
         c.plugins.with(|s| {
-            s.runner
-                .as_ref()
-                .filter(|r| r.connected)
-                .and_then(|r| r.agents.iter().find(|a| a.ready).or(r.agents.first()))
-                .map(|a| (a.profiles.clone(), a.models.clone()))
-                .unwrap_or_default()
+            let r = s.runner.as_ref().filter(|r| r.connected)?;
+            let a = r.agents.iter().find(|a| a.ready).or(r.agents.first());
+            // Profiles only of a runner that takes them: else a conversation of one would never be asked.
+            let profiles = |a: &RunnerAgent| if a.profile { a.profiles.clone() } else { vec![] };
+            Some(a.map(|a| (profiles(a), a.models.clone())).unwrap_or_default())
         })
     });
     let chosen = Memo::new(move |_| {
@@ -365,12 +366,13 @@ fn agent_defaults(page: Page) -> impl IntoView {
     // The lists, each with what is saved though not in it: the rows are made again only when these change, and
     // what is chosen follows in place.
     let rows = Memo::new(move |_| {
-        let (profiles, models) = lists.get();
+        let connected = lists.with(Option::is_some);
+        let (profiles, models) = lists.get().unwrap_or_default();
         let (profile, model) = chosen.get();
         let with = |mut list: Vec<String>, now: Option<String>| -> (Vec<String>, Option<String>) {
             let gone = now.filter(|n| !list.contains(n));
             list.extend(gone.clone());
-            (list, gone)
+            (list, gone.filter(|_| connected))
         };
         (with(profiles, profile), with(models, model))
     });

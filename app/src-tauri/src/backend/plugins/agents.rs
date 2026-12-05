@@ -1213,8 +1213,10 @@ mod socket {
 
     /// How long a new connection may take to say what it is.
     const HELLO_WAIT: Duration = Duration::from_secs(5);
-    /// The longest first line of a runner of agents.
-    const MAX_RUNNER_HELLO: usize = 64 * 1024;
+    /// The longest first line of a runner of agents: its agents, each with its picture in base64.
+    const MAX_RUNNER_HELLO: usize = 64 * 1024
+        + mostik_plugin_api::runner::MAX_AGENTS
+            * (mostik_plugin_api::limits::MAX_ICON_BYTES.div_ceil(3) * 4 + 8 * 1024);
     /// The most connections, those that have not said what they are included. Past it they end at
     /// once, so whatever a program of the user's opens takes neither files nor memory of Mostik's.
     const MAX_STREAMS: usize = MAX_CONNECTIONS + 16;

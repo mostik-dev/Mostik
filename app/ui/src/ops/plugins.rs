@@ -192,7 +192,12 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
             }
         }
         PluginEvent::Notice { plugin, text, .. } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
-        PluginEvent::Chat { .. } => c.plugin_chat_news.update(|n| *n += 1),
+        // Only the chat open is read again: of another plugin's, nothing is shown.
+        PluginEvent::Chat { plugin_id } => {
+            if c.plugin_chat.get_untracked().as_deref() == Some(plugin_id.as_str()) {
+                c.plugin_chat_news.update(|n| *n += 1);
+            }
+        }
         PluginEvent::OpenChat { plugin_id } => crate::app::open_plugin_chat(c, plugin_id),
         PluginEvent::Sent { .. } if c.phase.get_untracked() != crate::app::Phase::Ready => {}
         PluginEvent::Sent { plugin, client, title } => {

@@ -879,7 +879,7 @@ fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
             }
         })
         .collect();
-    let conversations = chat
+    let conversations: Vec<mostik_ipc::plugins::Conversation> = chat
         .conversations
         .iter()
         .filter(|c| !gone(Some(&c.key)))
@@ -898,11 +898,17 @@ fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
                 .any(|p| p.conversation.as_deref() == Some(c.key.as_str()) && chat.unseen(p)),
         })
         .collect();
+    // Of each agent once, not of each conversation.
+    let faces = conversations
+        .iter()
+        .filter_map(|c| Some((c.agent.clone(), now.face(&c.agent)?)))
+        .collect();
     PluginChat {
         posts,
         read: chat.read,
         conversations,
         agents: now.asks,
+        faces,
     }
 }
 

@@ -1,5 +1,7 @@
 //! Plugins as the UI sees them (see `mostik_plugin_api` for the plugins' own contract).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use mostik_core::{ChatId, Timestamp};
@@ -441,6 +443,10 @@ pub struct PluginChat {
     /// It asks agents: its page has tabs.
     #[serde(default)]
     pub agents: bool,
+    /// The pictures of the agents of its conversations ([`Conversation::agent`]), drawn by Mostik as a `data:`
+    /// address, and whether each is only a shape.
+    #[serde(default)]
+    pub faces: BTreeMap<String, (String, bool)>,
 }
 
 /// A conversation with an AI agent in a plugin's chat.
@@ -840,6 +846,9 @@ pub struct RunnerAgent {
     /// Whether it answers now: a new conversation is with the first that does.
     #[serde(default)]
     pub ready: bool,
+    /// A turn may ask for one of [`RunnerAgent::profiles`]: a runner without this has none to offer.
+    #[serde(default)]
+    pub profile: bool,
     /// The models and profiles a conversation may have (see `mostik_plugin_api::runner::AgentInfo`).
     #[serde(default)]
     pub models: Vec<String>,

@@ -66,10 +66,17 @@ pub struct AgentInfo {
     /// The models a turn may ask for ([`Ask::model`]); without one the agent's own default answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// A turn may ask for a profile ([`Ask::profile`]): one of [`AgentInfo::profiles`], or one it had before.
+    /// A runner without this would run it under its own sign-in.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub profile: bool,
     /// Its profiles, the folders of its settings and sign-in in the home folder (`~/.claude`, `~/.claude-team`,
     /// see [`profile_ok`]), a turn may ask for ([`Ask::profile`]); without one it runs as the runner was started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<String>,
+    /// Its picture beside its answers: a square PNG in base64, as a plugin's is ([`crate::icon_problem`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {

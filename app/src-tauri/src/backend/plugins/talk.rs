@@ -25,6 +25,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use super::chat::conversations;
+use super::icon::Drawn;
 use super::window::{self, Part};
 use super::{AppState, PLUGINS_EVENT, audit_in, changed, dir, lang, lock, read_bounded, t, write_atomic};
 
@@ -45,6 +46,8 @@ const MAX_RUNNERS_FILE: usize = 64 * 1024;
 const MAX_REMEMBERED: usize = 8;
 /// The agent of a conversation when no runner tells of one.
 const DEFAULT_AGENT: &str = "claude";
+/// The most pictures of agents kept, of those runners told of since Mostik started.
+const MAX_FACES: usize = 2 * runner::MAX_AGENTS;
 
 /// The runner, and the turns of agents.
 #[derive(Default)]
@@ -69,6 +72,9 @@ struct Inner {
     marking: Vec<(String, String)>,
     /// The pieces are being passed on.
     flushing: bool,
+    /// The pictures of agents (by ID) drawn anew: kept while Mostik runs, so that a conversation has its agent's
+    /// while no runner is connected too.
+    faces: BTreeMap<String, Drawn>,
 }
 
 struct Runner {
@@ -177,6 +183,20 @@ impl Inner {
     fn agent(&self, id: &str) -> Option<&AgentInfo> {
         self.runner.as_ref()?.agents.iter().find(|a| a.id == id)
     }
+
+    /// Draws the pictures of the runner's agents, only one not drawn before. Of agents the runner no longer has,
+    /// at most [`MAX_FACES`] in all are kept.
+    fn draw_faces(&mut self) {
+        let Some(runner) = &self.runner else {
+            return;
+        };
+        for a in &runner.agents {
+            self.faces.entry(a.id.clone()).or_default().draw(a.icon.as_deref());
+        }
+        if self.faces.len() > MAX_FACES {
+            self.faces.retain(|id, _| runner.agents.iter().any(|a| &a.id == id));
+        }
+    }
 }
 
 /// What the page shows of a plugin's chat beside what is written: the answers coming, as far as they came, the
@@ -186,6 +206,8 @@ pub(super) struct Now {
     pub(super) answers: BTreeMap<u64, (String, AnswerState)>,
     pub(super) going: BTreeSet<String>,
     agents: Vec<AgentInfo>,
+    /// The pictures of agents drawn, and whether each is only a shape.
+    faces: BTreeMap<String, (String, bool)>,
     /// The plugin asks agents.
     pub(super) asks: bool,
 }
@@ -201,6 +223,11 @@ impl Now {
             None if agent == DEFAULT_AGENT => "Claude".into(),
             None => agent.to_owned(),
         }
+    }
+
+    /// The picture of `agent`, drawn, and whether it is only a shape.
+    pub(super) fn face(&self, agent: &str) -> Option<(String, bool)> {
+        self.faces.get(agent).cloned()
     }
 
     pub(super) fn models(&self, agent: &str) -> Vec<String> {
@@ -243,6 +270,11 @@ pub(super) fn now(app: &AppHandle, id: &str) -> Now {
         // and comes back in the field.
         going: mine().map(|t| t.conversation.clone()).collect(),
         agents: inner.runner.as_ref().map(|r| r.agents.clone()).unwrap_or_default(),
+        faces: inner
+            .faces
+            .iter()
+            .filter_map(|(id, d)| Some((id.clone(), (d.shown()?, d.plain()))))
+            .collect(),
         asks,
     }
 }
@@ -380,7 +412,7 @@ pub(super) fn ask(
     let mut inner = lock(&state.plugins.talk.0);
     let ready = inner
         .agent(&begun.agent)
-        .map(|a| (a.ready, a.title.clone(), a.why.clone(), !a.profiles.is_empty()));
+        .map(|a| (a.ready, a.title.clone(), a.why.clone(), a.profile));
     let (ready, agent_title, why, profiles) = ready.unwrap_or((false, begun.agent.clone(), None, false));
     inner.last += 1;
     let turn_id = inner.last;
@@ -411,12 +443,7 @@ pub(super) fn ask(
             )
         }))
     } else if ask.profile.is_some() && !profiles {
-        // A runner older than profiles would answer with its own sign-in.
-        Some(t(
-            app,
-            "Исполнитель не знает профилей: обновите его".into(),
-            "The runner knows no profiles: update it".into(),
-        ))
+        Some(no_profiles(app))
     } else if ask.problem().is_some() || runner::bounded_line(&ToRunner::Ask(ask.clone())).is_none() {
         Some(t(
             app,
@@ -485,10 +512,20 @@ pub(super) fn ask(
 }
 
 /// Sends the turns waiting while there are places: a turn sent is coming.
+/// Why a turn of a profile is not sent: the runner, older than profiles, would answer with its own sign-in.
+fn no_profiles(app: &AppHandle) -> String {
+    t(
+        app,
+        "Исполнитель не знает профилей: обновите его".into(),
+        "The runner knows no profiles: update it".into(),
+    )
+}
+
 fn next(app: &AppHandle) {
     let state = app.state::<AppState>();
     let mut events = vec![];
     let mut lost = vec![];
+    let mut unprofiled = vec![];
     let mut sent = vec![];
     // The approvals and session the turns were asked under, which must last: a plugin turned off, removed or
     // approved anew, or a session that ended, sends nothing more.
@@ -504,7 +541,7 @@ fn next(app: &AppHandle) {
                 lost.push(id);
                 continue;
             };
-            let Some(turn) = inner.turns.get_mut(&id) else { continue };
+            let Some(turn) = inner.turns.get(&id) else { continue };
             // Stopped meanwhile: it ends as such, by whoever stopped it.
             if turn.stopping {
                 continue;
@@ -513,11 +550,17 @@ fn next(app: &AppHandle) {
                 obsolete.push(id);
                 continue;
             }
+            // Of the runner it goes to now: another may have come since it was asked.
+            if turn.ask.profile.is_some() && !inner.agent(&turn.ask.agent).is_some_and(|a| a.profile) {
+                unprofiled.push(id);
+                continue;
+            }
             let line = runner::line(&ToRunner::Ask(turn.ask.clone()));
             if out.try_send(line).is_err() {
                 lost.push(id);
                 continue;
             }
+            let Some(turn) = inner.turns.get_mut(&id) else { continue };
             turn.sent = Some(number);
             sent.push((turn.plugin.clone(), turn.generation, turn.n));
             if let Some(e) = answer_event(turn, AnswerState::Going, None) {
@@ -542,6 +585,9 @@ fn next(app: &AppHandle) {
         for id in lost {
             end(app, id, End::Lost(why.clone()));
         }
+    }
+    for id in unprofiled {
+        end(app, id, End::Lost(no_profiles(app)));
     }
     let gone = t(
         app,
@@ -891,6 +937,7 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
                 match inner.runner.as_mut().filter(|r| r.number == number) {
                     Some(r) if r.agents != agents => {
                         r.agents = agents;
+                        inner.draw_faces();
                         true
                     }
                     _ => false,
@@ -898,9 +945,28 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
             };
             if new {
                 changed(app);
+                agent_chats_changed(app);
             }
         }
         _ => {}
+    }
+}
+
+/// The chats of plugins that ask agents are shown again: the runner came, went, or has other agents, and so
+/// their models and pictures.
+fn agent_chats_changed(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let asking: Vec<String> = {
+        let inner = lock(&state.plugins.inner);
+        inner
+            .plugins
+            .iter()
+            .filter(|e| e.record.permissions.contains(&Permission::Agents))
+            .map(|e| e.record.id.clone())
+            .collect()
+    };
+    for id in asking {
+        conversations::chat_changed(app, &id);
     }
 }
 
@@ -935,6 +1001,7 @@ fn cleaned_agents(agents: Vec<AgentInfo>) -> Vec<AgentInfo> {
                 .filter(|p| runner::profile_ok(p))
                 .take(runner::MAX_PROFILES)
                 .collect(),
+            icon: a.icon.filter(|i| mostik_plugin_api::icon_problem(i).is_none()),
             ..a
         })
         .collect()
@@ -1015,6 +1082,7 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
                         version: a.version.clone(),
                         why: a.why.clone(),
                         ready: a.ready,
+                        profile: a.profile,
                         models: a.models.clone(),
                         profiles: a.profiles.clone(),
                     })
@@ -1078,6 +1146,7 @@ fn runner_gone(app: &AppHandle, number: u64) {
         end(app, id, End::Lost(why.clone()));
     }
     changed(app);
+    agent_chats_changed(app);
     // Those waiting go to the next runner, or are told there is none.
     next(app);
 }
@@ -1133,6 +1202,7 @@ where
                     out: out.clone(),
                     end: ended.clone(),
                 });
+                inner.draw_faces();
                 Some(number)
             }
         }
@@ -1159,6 +1229,7 @@ where
         }))
         .await;
     changed(app);
+    agent_chats_changed(app);
     next(app);
     // Lines come from a task of their own: a line half read is not lost when the runner is ended meanwhile.
     let (lines_in, mut heard_lines) = mpsc::channel::<String>(64);
@@ -1345,6 +1416,7 @@ mod tests {
                 title: "Claude\u{202e}".into(),
                 models: vec!["opus".into(), "--help".into(), "a b".into()],
                 ready: true,
+                icon: Some("bm90IGEgUE5H".into()),
                 ..AgentInfo::default()
             },
             AgentInfo {
@@ -1361,6 +1433,7 @@ mod tests {
         assert_eq!(agents.len(), 2);
         assert_eq!(agents[0].title, "Claude");
         assert_eq!(agents[0].models, ["opus"]);
+        assert_eq!(agents[0].icon, None);
         assert_eq!(agents[1].title, "empty");
     }
 }

@@ -66,6 +66,11 @@ pub(super) fn PluginChatView() -> impl IntoView {
         let key = tab.get()?;
         chat.with(|ch| ch.conversations.iter().find(|c| c.key == key).cloned())
     });
+    // Its agent's picture: one for all its answers, which change only when it does.
+    let picture = Memo::new(move |_| {
+        let agent = conversation.with(|c| c.as_ref().map(|c| c.agent.clone()))?;
+        chat.with(|ch| ch.faces.get(&agent).cloned())
+    });
     // The day of today, which changes once a day: "Today" and "Yesterday" follow it.
     let today = Memo::new(move |_| time::day_key((c.now.get() * 1000.0) as u64));
     let error = RwSignal::new(None::<String>);
@@ -391,7 +396,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 children=move |l: Line| view! {
                     <Post line=l name=Signal::derive(name) icon=Signal::derive(icon) today=today
                         pressing=pressing on=Signal::derive(move || on() && !sending.get()) fork=fork stop=stop
-                        agent=Signal::derive(move || conversation.with(|c| c.as_ref().map(|c| c.agent_title.clone()).unwrap_or_default()))/>
+                        agent=Signal::derive(move || conversation.with(|c| c.as_ref().map(|c| c.agent_title.clone()).unwrap_or_default()))
+                        picture=picture.into()/>
                 }
             />
         </div>
@@ -415,12 +421,27 @@ fn take_chat(
     chat: RwSignal<PluginChat>,
     tab: RwSignal<Option<String>>,
     (order, ticket): (Order, u64),
-    got: PluginChat,
+    mut got: PluginChat,
 ) {
     // One asked for before the chat shown is older than it.
     if !order.fresh(ticket) {
         return;
     }
+    // An answer coming keeps what came of it since the chat was read: no piece of it comes again.
+    chat.with_untracked(|now| {
+        let coming = |p: &PluginPost| matches!(p.answer, Some(AnswerState::Going | AnswerState::Waiting));
+        for post in got.posts.iter_mut().filter(|p| coming(p)) {
+            // The same answer: a chat begun anew may number another one so.
+            let same = |p: &&PluginPost| p.n == post.n && p.ts == post.ts && p.conversation == post.conversation;
+            let Some(had) = now.posts.iter().find(same) else {
+                continue;
+            };
+            let (had_text, got_text) = (text_of(had), text_of(post));
+            if had_text.len() > got_text.len() && had_text.starts_with(&got_text) {
+                post.parts = had.parts.clone();
+            }
+        }
+    });
     let shown = tab.get_untracked();
     let keys: Vec<&String> = got.conversations.iter().map(|c| &c.key).collect();
     match shown {
@@ -643,6 +664,8 @@ fn Post(
     stop: Callback<()>,
     /// The agent's name, of its answers.
     agent: Signal<String>,
+    /// The agent's picture, when the runner gave one: else the first letter of its name.
+    picture: Signal<Option<(String, bool)>>,
 ) -> impl IntoView {
     let c = ctx();
     let Line {
@@ -681,7 +704,10 @@ fn Post(
             }
             .into_any(),
             PostAuthor::Agent => view! {
-                <span class="plugin-chat-face agent">{move || agent.get().chars().next().unwrap_or('✳').to_string()}</span>
+                <span class="plugin-chat-face agent">{move || match picture.get() {
+                    Some(picture) => plugin_icon(Some(&picture), 26),
+                    None => agent.get().chars().next().unwrap_or('✳').to_string().into_any(),
+                }}</span>
             }
             .into_any(),
         }

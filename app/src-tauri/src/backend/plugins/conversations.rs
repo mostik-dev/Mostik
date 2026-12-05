@@ -268,7 +268,7 @@ pub(in crate::backend::plugins) fn begin(
 
 /// An answer that waited for its place is coming.
 pub(in crate::backend::plugins) fn going(app: &AppHandle, id: &str, generation: u64, n: u64) {
-    let _ = change(app, id, generation, By::User, |chat, _| {
+    let went = change(app, id, generation, By::User, |chat, _| {
         // Only one that still waits: the answer may have ended meanwhile.
         let answer = chat
             .get()?
@@ -281,6 +281,10 @@ pub(in crate::backend::plugins) fn going(app: &AppHandle, id: &str, generation: 
         }
         Ok(())
     });
+    // Its chat open shows it coming, not waiting, whatever was written: what comes of it only adds to its text.
+    if went.is_ok() {
+        chat_changed(app, id);
+    }
 }
 
 /// Answer `n` of conversation `key` ended as `state` with `text`; at `at` in the agent's session `session`, which

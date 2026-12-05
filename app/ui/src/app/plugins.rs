@@ -650,9 +650,12 @@ fn PluginLog() -> impl IntoView {
                 .with_untracked(|s| s.plugins.iter().find(|p| p.id == e.plugin).map(|p| p.name.clone()))
                 .unwrap_or_else(|| e.plugin.clone())
         };
+        // A channel's "#" stays with its name when the line wraps.
         let chat = e.chat_id.as_ref().and_then(|id| {
-            c.snap
-                .with_untracked(|s| s.chat(id).map(|ch| bridge::cleaned(&place_title(s, ch), false, 80)))
+            c.snap.with_untracked(|s| {
+                s.chat(id)
+                    .map(|ch| bridge::cleaned(&place_title(s, ch), false, 80).replacen("# ", "#\u{a0}", 1))
+            })
         });
         let what = match (chat, &e.chat_id) {
             (Some(chat), _) => format!("{}: {chat}", tr().plugin_event(&e.event)),
@@ -660,20 +663,37 @@ fn PluginLog() -> impl IntoView {
             (None, Some(_)) => format!("{}: {}", tr().plugin_event(&e.event), tr().chat_left),
             (None, None) => tr().plugin_event(&e.event),
         };
+        // What went as asked is most of the log: quiet, so that what was refused or failed stands out.
         let tone = match e.outcome.as_str() {
-            "denied" | "failed" => "bad",
-            "cancelled" => "muted",
-            _ => "",
+            "denied" | "failed" => "outcome bad",
+            "ok" | "cancelled" => "outcome muted",
+            _ => "outcome",
         };
         let at = e.at_ms.saturating_mul(1000);
         view! {
             <tr>
-                <td class="time" title=time::full(at)>{time::relative(at)}</td>
-                <td>{plugin}</td>
-                <td>{what}</td>
+                <td class="time" title=time::full(at)>{time::hm(at)}</td>
+                <td class="plugin">{plugin}</td>
+                <td class="what">{what}</td>
                 <td class=tone>{tr().plugin_outcome(&e.outcome)}</td>
             </tr>
         }
+    };
+    // The lines of a day under its name ("Сегодня", "Вторник, 1 декабря"), each with its time only: the day on
+    // every line took a third of the row.
+    let lines = move |list: Vec<AuditEntry>| {
+        let mut last = None;
+        list.into_iter()
+            .map(|e| {
+                let at = e.at_ms.saturating_mul(1000);
+                let day = time::day_key(at);
+                let head = (last != Some(day)).then(|| {
+                    view! { <tr class="day"><td colspan="4">{time::day_label(at)}</td></tr> }
+                });
+                last = Some(day);
+                view! { {head}{line(e)} }
+            })
+            .collect_view()
     };
     view! {
         <h3 class="pref-h">
@@ -691,7 +711,7 @@ fn PluginLog() -> impl IntoView {
                 Some(Ok(list)) => Some(view! {
                     <div class="plugin-log-wrap">
                         <table class="plugin-log">
-                            <tbody>{list.into_iter().map(line).collect_view()}</tbody>
+                            <tbody>{lines(list)}</tbody>
                         </table>
                     </div>
                 }.into_any()),

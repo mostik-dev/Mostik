@@ -238,7 +238,15 @@
 .plugin-log-toggle { display: inline-flex; align-items: center; gap: 6px; color: inherit; font: inherit; }
 .plugin-log-wrap { margin-top: 8px; overflow-x: auto; }
 .plugin-log { width: 100%; border-collapse: collapse; font-size: 12px; }
-.plugin-log td { padding: 4px 10px 4px 0; border-bottom: 1px solid var(--border-soft); vertical-align: top; overflow-wrap: anywhere; }
-.plugin-log td.time { white-space: nowrap; color: var(--text-muted); }
+/* Time and outcome as narrow as their words, never broken; the plugin's name and what happened wrap, and break
+   anywhere only past their width (an ID or a chat's title may be one long word). Breaking every cell anywhere let
+   the table squeeze the outcome to a letter or two a line. */
+.plugin-log td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.4; }
+.plugin-log td.time { width: 1%; white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.plugin-log td.plugin { width: 30%; overflow-wrap: anywhere; }
+.plugin-log td.what { overflow-wrap: anywhere; }
+.plugin-log td.outcome { width: 1%; padding-right: 0; white-space: nowrap; text-align: right; }
 .plugin-log td.bad { color: var(--badge); }
 .plugin-log td.muted { color: var(--text-muted); }
+.plugin-log tr.day td { padding: 14px 0 4px; border-bottom: 1px solid var(--border); color: var(--text); font-weight: 700; }
+.plugin-log tr.day:first-child td { padding-top: 0; }

@@ -432,8 +432,8 @@ fn said(app: &AppHandle, became: Became) -> Result<String, String> {
             let list = chats.join("\n");
             Ok(super::agents::wrapped(&t(
                 app,
-                format!("Пользователь дал доступ (весь список: list_sources):\n{list}"),
-                format!("The user granted access (full list: list_sources):\n{list}"),
+                format!("Пользователь дал доступ:\n{list}"),
+                format!("The user granted access:\n{list}"),
             )))
         }
         Became::Refused => Err(t(

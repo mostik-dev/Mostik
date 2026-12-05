@@ -1139,7 +1139,9 @@ pub enum PluginReply {
     /// chat `chat` (by its ID for the plugin), in the thread under message `thread` when given, at most
     /// [`limits::MAX_OUTGOING`] characters. The plugin does not see what becomes of it: Mostik checks the
     /// text as a draft's and the user's right for that chat, puts the words the user set before it
-    /// (not before a draft), asks the user where they want that, and tells the agent itself.
+    /// (not before a draft), asks the user where they want that, and tells the agent itself. Of a message
+    /// sent, the agent gets a reference to it, `[<chat>:<ts>]` or `[<chat>:<thread>.<ts>]` with the chat's ID
+    /// for the plugin: one its tools may take back.
     Message {
         chat: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

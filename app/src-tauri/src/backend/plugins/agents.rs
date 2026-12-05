@@ -718,7 +718,7 @@ async fn call(
         },
         Ok(PluginReply::Error { message }) => {
             goes_out()?;
-            return failed(wrapped(&mostik_plugin_api::cleaned(&message, true, 2000)));
+            return failed(as_data(&manifest, &mostik_plugin_api::cleaned(&message, true, 2000)));
         }
         Ok(PluginReply::Message { chat, thread, text }) if decl.writes.is_some() && !heard_already => {
             wanted = Some(super::sends::Wanted { chat, thread, text });
@@ -781,7 +781,18 @@ async fn call(
     let text = with_links(&text, |seen| granted_chat(app, &id, install, generation, seen));
     goes_out()?;
     audit_in(app, generation, &id, "tool", None, "ok");
-    Ok(wrapped(&text))
+    Ok(as_data(&manifest, &text))
+}
+
+/// What a plugin answers an agent: marked as what other people wrote ([`wrapped`]) when it may read chats or
+/// their files, so that it may have their words in it; as it is otherwise (a plugin that counts, converts,
+/// keeps notes), when nothing of a chat can be in it.
+fn as_data(manifest: &mostik_plugin_api::Manifest, text: &str) -> String {
+    if manifest.has(Permission::ReadChats) || manifest.has(Permission::ReadFiles) {
+        wrapped(text)
+    } else {
+        text.to_owned()
+    }
 }
 
 pub(super) fn now() -> Clock {

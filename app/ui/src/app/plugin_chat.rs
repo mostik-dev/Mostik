@@ -346,6 +346,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
                         .count();
                     (n, (replies, t.going || t.unread))
                 })
+                // A thread of none (its first message did not go) is no thread: the answer offers one again.
+                .filter(|(_, (replies, active))| *replies > 0 || *active)
                 .collect::<HashMap<u64, (usize, bool)>>()
         })
     });

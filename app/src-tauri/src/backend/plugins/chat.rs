@@ -261,7 +261,7 @@ impl ChatFile {
         let stale: Vec<&str> = self
             .conversations
             .iter()
-            .filter(|c| self.stale(c, now))
+            .filter(|c| !self.stays(c, now, |_| false))
             .map(|c| c.key.as_str())
             .collect();
         let unread = self
@@ -845,7 +845,7 @@ fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
     let time = now_us();
     let gone = |key: Option<&str>| {
         key.and_then(conversation)
-            .is_some_and(|c| chat.stale(c, time) && !now.going.contains(&c.key))
+            .is_some_and(|c| !chat.stays(c, time, |k| now.going.contains(k)))
     };
     let posts = chat
         .posts
@@ -1051,11 +1051,11 @@ pub async fn plugin_chat_keep(
     let busy = super::talk::busy_keys(&app, &id);
     change(&app, &id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
-        // Those that stayed the days chosen so far go first: a longer time brings none back.
-        let now = now_us();
-        chat.close_stale(now, &busy);
+        // Those that stayed the days chosen so far go first: a longer time brings none back. Those past a
+        // shorter one are hidden now and go at the next sweep: a choice changed back soon (an arrow key went
+        // through the list, a slip) loses nothing.
+        chat.close_stale(now_us(), &busy);
         chat.keep = Some(days);
-        chat.close_stale(now, &busy);
         Ok(())
     })?;
     // The open chat loses the tabs that went.
@@ -1175,8 +1175,14 @@ pub async fn plugin_chat_send(
         let line = mostik_plugin_api::cleaned(&e, false, limits::MAX_NOTICE);
         let pieces = vec![Piece::Text { text: line }];
         let _ = change(&app, &id, generation, By::User, |chat, _| {
-            chat.get()?
-                .push_in(conversation.as_deref(), now_us(), PostAuthor::Mostik, None, pieces);
+            let chat = chat.get()?;
+            // Not in a conversation closed meanwhile: it would stay there, of none.
+            if conversation
+                .as_deref()
+                .is_none_or(|k| chat.conversations.iter().any(|c| c.key == k))
+            {
+                chat.push_in(conversation.as_deref(), now_us(), PostAuthor::Mostik, None, pieces);
+            }
             Ok(())
         });
         let _ = app.emit(PLUGINS_EVENT, PluginEvent::Chat { plugin_id: id.clone() });

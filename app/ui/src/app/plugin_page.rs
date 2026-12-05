@@ -437,7 +437,9 @@ fn keep(page: Page) -> impl IntoView {
         page.info.with(|p| {
             p.as_ref()
                 .and_then(|p| p.chat.as_ref())
-                .map_or(mostik_ipc::plugins::KEEP_DAYS_DEFAULT, |c| c.keep)
+                .map(|c| c.keep)
+                .filter(|d| mostik_ipc::plugins::KEEP_DAYS.contains(d))
+                .unwrap_or(mostik_ipc::plugins::KEEP_DAYS_DEFAULT)
         })
     });
     let pick = move |e: ev::Event| {

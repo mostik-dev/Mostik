@@ -113,6 +113,13 @@ impl ChatFile {
             .filter(move |c| c.thread && c.origin.as_ref().is_some_and(|(of, _)| of == key))
     }
 
+    /// Whether conversation `c` stays: it did not stay its time, or has an answer coming (`busy`), itself or
+    /// one of its threads.
+    pub(super) fn stays(&self, c: &Conv, now: u64, busy: impl Fn(&str) -> bool) -> bool {
+        let one = |c: &Conv| !self.stale(c, now) || busy(&c.key);
+        one(c) || self.threads_of(&c.key).any(one)
+    }
+
     /// Whether conversation `c` has an answer coming (`busy`), in itself or in a thread of its.
     fn busy_with(&self, c: &Conv, busy: &[String]) -> bool {
         busy.contains(&c.key) || self.threads_of(&c.key).any(|t| busy.contains(&t.key))
@@ -124,10 +131,7 @@ impl ChatFile {
         let gone: Vec<String> = self
             .conversations
             .iter()
-            .filter(|c| {
-                let stays = |c: &Conv| !self.stale(c, now) || busy.contains(&c.key);
-                !stays(c) && !self.threads_of(&c.key).any(stays)
-            })
+            .filter(|c| !self.stays(c, now, |k| busy.iter().any(|b| b == k)))
             .map(|c| c.key.clone())
             .collect();
         for key in gone {
@@ -153,7 +157,8 @@ impl ChatFile {
                 .conversations
                 .iter()
                 .filter(|c| c.thread == thread && !self.busy_with(c, busy))
-                .min_by_key(|c| c.last)
+                // Left by its last word, in itself or in a thread of its.
+                .min_by_key(|c| self.threads_of(&c.key).map(|t| t.last).chain([c.last]).max())
                 .map(|c| c.key.clone())
                 .ok_or("every conversation has an answer coming")?;
             self.close(&oldest);
@@ -248,6 +253,10 @@ pub(in crate::backend::plugins) fn begin(
         // (`own`): that is writing in it.
         let kept: Vec<String> = busy.iter().filter(|k| own || k.as_str() != key).cloned().collect();
         chat.close_stale(now_us(), &kept);
+        // One the user wrote in and closed while the plugin ran is not made again, as a tab of its key.
+        if chat.conv(key).is_none() && own {
+            return Err(t(app, "Разговор закрыт".into(), "The conversation is closed".into()));
+        }
         if chat.conv(key).is_none() {
             chat.make_room(&busy, false)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
@@ -427,10 +436,17 @@ pub async fn plugin_chat_close(
     with_chat(&app, &id)?;
     let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
     super::super::talk::stop(&app, &id, &conversation);
+    // Its threads go with it, and so do the answers coming in them.
+    let mut threads = vec![];
     change(&app, &id, generation, By::User, |chat, _| {
-        chat.get()?.close(&conversation);
+        let chat = chat.get()?;
+        threads = chat.threads_of(&conversation).map(|t| t.key.clone()).collect();
+        chat.close(&conversation);
         Ok(())
     })?;
+    for thread in &threads {
+        super::super::talk::stop(&app, &id, thread);
+    }
     changed(&app);
     shown_now(&app, &id)
 }
@@ -495,6 +511,8 @@ pub async fn plugin_chat_fork(
     };
     let key = change(&app, &id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
+        // Not a thread that stayed its time: it is not shown, and a new one begins in its place.
+        chat.close_stale(now_us(), &busy);
         // Its thread, when it has one already.
         let origin = Some((conversation.clone(), n));
         if thread && let Some(had) = chat.conversations.iter().find(|c| c.thread && c.origin == origin) {

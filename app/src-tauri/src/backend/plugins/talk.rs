@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mostik_core::{ChatId, Timestamp};
 use mostik_ipc::cmd::{self, Args, Out, RunnerArgs, TurnArgs};
@@ -31,6 +31,8 @@ use super::{AppState, PLUGINS_EVENT, audit_in, changed, dir, lang, lock, read_bo
 
 /// The most answers coming at once: each is a process of the agent's (Claude's takes some 230 MB).
 const MAX_GOING: usize = 3;
+/// How many times a minute a runner may tell of other agents: more are not taken.
+const AGENTS_PER_MINUTE: usize = 6;
 /// How long a runner has to end an answer the user stopped: then it ends without it.
 const STOP_GRACE: Duration = Duration::from_secs(15);
 /// The most programs refused as runners that are remembered until Mostik exits.
@@ -82,6 +84,8 @@ struct Runner {
     client: String,
     program: Option<String>,
     agents: Vec<AgentInfo>,
+    /// When it told of other agents in the last minute: each time their pictures are drawn again.
+    told: std::collections::VecDeque<Instant>,
     out: mpsc::Sender<Vec<u8>>,
     /// Ends its connection: it was forgotten, or no plugin asks any more.
     end: Arc<tokio::sync::Notify>,
@@ -746,15 +750,20 @@ fn end(app: &AppHandle, id: u64, how: End) {
     let mut shown = turn;
     shown.text = text.clone();
     // An answer for a message field goes there only as the user's own words may: the card says why not.
-    let why = match shown.draft.is_some() && state_now != AnswerState::Lost && !text.trim().is_empty() {
+    // A part of one lost on the way too: it may be inserted as well.
+    let why = match shown.draft.is_some() && !text.trim().is_empty() {
         true => match super::answer_draft_problem(app, &text) {
             Some(problem) => {
                 shown.text = String::new();
-                Some(t(
+                let refused = t(
                     app,
                     format!("Ответ нельзя вставить в поле: {problem}"),
                     format!("The answer cannot go in the field: {problem}"),
-                ))
+                );
+                Some(match why {
+                    Some(why) => format!("{why}. {refused}"),
+                    None => refused,
+                })
             }
             None => why,
         },
@@ -931,14 +940,25 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
         }
         FromRunner::Agents { agents } => {
             // The page is told only of a change: a runner saying the same again and again costs nothing.
+            // Checked before the lock is taken; taken in at most AGENTS_PER_MINUTE a minute: each change has
+            // the pictures drawn again.
+            let agents = cleaned_agents(agents);
             let new = {
                 let mut inner = lock(&state.plugins.talk.0);
-                let agents = cleaned_agents(agents);
                 match inner.runner.as_mut().filter(|r| r.number == number) {
                     Some(r) if r.agents != agents => {
-                        r.agents = agents;
-                        inner.draw_faces();
-                        true
+                        while r.told.front().is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+                            r.told.pop_front();
+                        }
+                        match r.told.len() < AGENTS_PER_MINUTE {
+                            true => {
+                                r.told.push_back(Instant::now());
+                                r.agents = agents;
+                                inner.draw_faces();
+                                true
+                            }
+                            false => false,
+                        }
                     }
                     _ => false,
                 }
@@ -1199,6 +1219,7 @@ where
                     client,
                     program,
                     agents,
+                    told: std::collections::VecDeque::new(),
                     out: out.clone(),
                     end: ended.clone(),
                 });

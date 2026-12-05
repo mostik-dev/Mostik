@@ -6,7 +6,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::bridge::{self, PluginInfo, PluginTool, PluginToolParam, Writes};
+use crate::bridge::{self, Permission, PluginInfo, PluginTool, PluginToolParam, Writes};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::time;
@@ -236,6 +236,49 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
         {for_agents.then(|| agents_now(page))}
         {shape.chats.then(|| view! { <PluginAccess id=page.id() info=page.info busy=page.busy error=page.error/> })}
         {for_agents.then(|| connecting(page))}
+        {move || page.info.with(|p| p.as_ref().is_some_and(|p| p.permissions.contains(&Permission::Agents))).then(|| runner(page))}
+    }
+}
+
+/// The runner of AI agents the plugin asks: whether it is connected, its agents, and the programs let in once for
+/// all, each of which may be forgotten.
+fn runner(page: Page) -> impl IntoView {
+    let c = page.c;
+    let runner = Memo::new(move |_| c.plugins.with(|s| s.runner.clone()));
+    view! {
+        <h3 class="pref-h">{tr().runner_title}</h3>
+        {move || runner.get().map(|r| {
+            let status = match (r.connected, r.client.as_deref()) {
+                (true, Some(client)) => tr().runner_on(client),
+                _ => tr().runner_off.to_owned(),
+            };
+            let agents = r.agents.iter().map(|a| {
+                let line = match (&a.version, &a.why) {
+                    (_, Some(why)) => format!("{}: {why}", a.title),
+                    (Some(v), None) => format!("{} {v}", a.title),
+                    (None, None) => a.title.clone(),
+                };
+                view! { <p class="pref-hint flush">{line}</p> }
+            }).collect_view();
+            let programs = r.remembered.clone();
+            let remembered = (!programs.is_empty()).then(|| {
+                let rows = programs.into_iter().map(|program| {
+                    let forget = program.clone();
+                    let go = move |_| {
+                        let program = forget.clone();
+                        act(c, page.busy, page.error, async move { bridge::forget_runner(&program).await }, |_| {});
+                    };
+                    view! {
+                        <div class="runner-program">
+                            <code>{program}</code>
+                            <button class="btn small" disabled=move || page.busy.get() on:click=go>{tr().runner_forget}</button>
+                        </div>
+                    }
+                }).collect_view();
+                view! { <p class="pref-hint flush">{tr().runner_let_in}</p>{rows} }
+            });
+            view! { <p class="pref-hint flush">{status}</p>{agents}{remembered} }
+        })}
     }
 }
 

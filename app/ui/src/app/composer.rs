@@ -450,9 +450,11 @@ fn MessageField(thread: bool) -> impl IntoView {
         let chat = c.current.get_untracked();
         let thread_parent = parent();
         let key = DraftKey::field(chat.clone(), thread_parent);
+        // The message the field replies to goes with the command: it stays, for the answer to reply to it too.
+        let quote = reply.get_untracked().map(|r| r.msg.clone());
         running.update(|r| r.push(key.clone()));
         spawn_local(async move {
-            let result = bridge::run_plugin_command(&chat, thread_parent, &typed).await;
+            let result = bridge::run_plugin_command(&chat, thread_parent, &typed, quote).await;
             running.try_update(|r| {
                 if let Some(i) = r.iter().position(|k| *k == key) {
                     r.remove(i);
@@ -845,6 +847,9 @@ fn MessageField(thread: bool) -> impl IntoView {
 /// it after what the field has, "Hide" lets it go. Never sent by itself.
 #[component]
 fn OfferBar(offer: ops::Offer, still: RwSignal<bool>, insert: Callback<ops::Offer>) -> impl IntoView {
+    if offer.answer.is_some() {
+        return view! { <AnswerBar offer=offer still=still insert=insert/> }.into_any();
+    }
     let c = ctx();
     let hide = offer.clone();
     let head = tr().plugin_offers(&offer.plugin);
@@ -871,6 +876,61 @@ fn OfferBar(offer: ops::Offer, still: RwSignal<bool>, insert: Callback<ops::Offe
             <div class="plugin-offer-text">{text}</div>
         </div>
     }
+    .into_any()
+}
+
+/// An agent's answer for the field above it (`mostik_plugin_api::Effect::Ask` of a command), as it comes:
+/// "×" stops it while it comes; once it came, "Insert" puts it after what the field has. Never sent by itself.
+#[component]
+fn AnswerBar(offer: ops::Offer, still: RwSignal<bool>, insert: Callback<ops::Offer>) -> impl IntoView {
+    use bridge::AnswerState;
+    let c = ctx();
+    let Some(answer) = offer.answer.clone() else {
+        return ().into_any();
+    };
+    let coming = matches!(answer.state, AnswerState::Going | AnswerState::Waiting);
+    let head = tr().answer_head(&answer.agent, !coming);
+    let can_insert = !coming && !offer.text.trim().is_empty();
+    let hide = offer.clone();
+    let close = move |_| {
+        if coming {
+            let turn = answer.turn;
+            spawn_local(async move {
+                if let Err(e) = bridge::stop_answer(turn).await {
+                    leptos::logging::warn!("stop: {e}");
+                }
+            });
+        } else {
+            ops::drop_offer(c, &hide);
+        }
+    };
+    let text = offer.text.clone();
+    let why = answer.why.clone();
+    let icon = c.plugins.with_untracked(|s| {
+        s.plugins
+            .iter()
+            .find(|p| p.id == offer.plugin_id)
+            .and_then(|p| Some((p.icon.clone()?, p.icon_plain)))
+    });
+    view! {
+        <div class="plugin-offer agent-answer" class:coming=coming aria-busy=coming.to_string()>
+            <div class="plugin-offer-head">
+                <span class="plugin-offer-from">{super::plugins::plugin_icon(icon.as_ref(), 16)}<span>{head}</span></span>
+                <span class="spacer"></span>
+                {can_insert.then(|| view! {
+                    <button class="btn small" disabled=still on:mousedown=|e: ev::MouseEvent| e.prevent_default()
+                        on:click=move |_| insert.run(offer.clone())>{tr().offer_insert}</button>
+                })}
+                <button class="btn small" title=if coming { tr().answer_stop } else { tr().offer_hide }
+                    on:mousedown=|e: ev::MouseEvent| e.prevent_default() on:click=close>
+                    {if coming { tr().answer_stop } else { tr().offer_hide }}
+                </button>
+            </div>
+            <div class="plugin-offer-text">{text}</div>
+            {why.map(|w| view! { <div class="plugin-chat-error">{w}</div> })}
+        </div>
+    }
+    .into_any()
 }
 
 /// The largest picture shown as itself in the card of an attached file: a photo of many

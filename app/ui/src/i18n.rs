@@ -690,6 +690,22 @@ pub struct Tr {
     pub plugin_chat_mostik: &'static str,
     pub plugin_chat_to_message: &'static str,
     pub plugin_chat_mute: &'static str,
+    pub conv_new: &'static str,
+    pub conv_close: &'static str,
+    pub conv_stop: &'static str,
+    pub conv_fork: &'static str,
+    pub conv_model_default: &'static str,
+    pub conv_waiting: &'static str,
+    pub conv_writing: &'static str,
+    pub conv_stopped: &'static str,
+    pub conv_lost: &'static str,
+    pub conv_to_answer: &'static str,
+    pub conv_empty: &'static str,
+    pub answer_stop: &'static str,
+    pub runner_title: &'static str,
+    pub runner_off: &'static str,
+    pub runner_forget: &'static str,
+    pub runner_let_in: &'static str,
     pub plugin_chat_unmute: &'static str,
     pub plugin_chats: &'static str,
     pub err_plugin_command: &'static str,
@@ -1362,6 +1378,22 @@ pub static RU: Tr = Tr {
     plugin_chat_mostik: "Мостик",
     plugin_chat_to_message: "к сообщению",
     plugin_chat_mute: "Не уведомлять о новых сообщениях",
+    conv_new: "Новый разговор",
+    conv_close: "Закрыть разговор",
+    conv_stop: "Стоп",
+    conv_fork: "Ответвить",
+    conv_model_default: "Модель по умолчанию",
+    conv_waiting: "Ждёт очереди",
+    conv_writing: "Пишет…",
+    conv_stopped: "Остановлено",
+    conv_lost: "Прервано",
+    conv_to_answer: "К ответу",
+    conv_empty: "Напишите, чтобы начать разговор",
+    answer_stop: "Остановить",
+    runner_title: "Исполнитель агентов",
+    runner_off: "Не запущен: mostik-agents",
+    runner_forget: "Забыть",
+    runner_let_in: "Впущены",
     plugin_chat_unmute: "Уведомлять о новых сообщениях",
     plugin_chats: "Чаты плагинов",
     err_plugin_command: "Команда не выполнена",
@@ -2034,6 +2066,22 @@ pub static EN: Tr = Tr {
     plugin_chat_mostik: "Mostik",
     plugin_chat_to_message: "to the message",
     plugin_chat_mute: "Do not notify of new messages",
+    conv_new: "New conversation",
+    conv_close: "Close conversation",
+    conv_stop: "Stop",
+    conv_fork: "Branch off",
+    conv_model_default: "Default model",
+    conv_waiting: "Waiting",
+    conv_writing: "Writing…",
+    conv_stopped: "Stopped",
+    conv_lost: "Broken off",
+    conv_to_answer: "To the answer",
+    conv_empty: "Write to start a conversation",
+    answer_stop: "Stop",
+    runner_title: "Agent runner",
+    runner_off: "Not running: mostik-agents",
+    runner_forget: "Forget",
+    runner_let_in: "Let in",
     plugin_chat_unmute: "Notify of new messages",
     plugin_chats: "Plugin chats",
     err_plugin_command: "The command failed",
@@ -2701,6 +2749,14 @@ impl Tr {
                 "читать текстовые файлы из сообщений чатов, которые вы разрешите",
                 "read text files attached to messages in the chats you allow",
             ),
+            Permission::Agents => (
+                "спрашивать ИИ-агентов на компьютере (Claude Code): то, что он им передаёт, уходит их провайдеру",
+                "ask AI agents on this computer (Claude Code): what it passes them goes to their provider",
+            ),
+            Permission::Here => (
+                "читать чат или тред, где вы набрали его команду, и сообщение, на которое вы отвечаете",
+                "read the chat or thread where you typed its command, and the message you reply to",
+            ),
         };
         match self.lang {
             Lang::Ru => ru,
@@ -2738,6 +2794,8 @@ impl Tr {
             "prefix" => ("начало сообщений", "message prefix"),
             "ask_access" => ("запрос доступа", "access request"),
             "withdrawn" => ("отозван каталогом", "withdrawn by the catalog"),
+            "ask" => ("вопрос агенту", "question to an agent"),
+            "answer" => ("ответ агента", "agent's answer"),
             _ => return event.to_owned(),
         };
         match self.lang {
@@ -3045,6 +3103,32 @@ impl Tr {
     }
 
     /// The hint of the field of a plugin's own chat.
+    /// The field of a conversation with an agent.
+    pub fn conv_placeholder(&self, agent: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Сообщение для {agent}"),
+            Lang::En => format!("Message to {agent}"),
+        }
+    }
+
+    /// The head of an agent's answer for the field, as it comes and once it came.
+    pub fn answer_head(&self, agent: &str, done: bool) -> String {
+        match (self.lang, done) {
+            (Lang::Ru, false) => format!("{agent} готовит ответ…"),
+            (Lang::Ru, true) => format!("Ответ {agent}:"),
+            (Lang::En, false) => format!("{agent} is writing…"),
+            (Lang::En, true) => format!("{agent}'s answer:"),
+        }
+    }
+
+    /// The runner of agents connected.
+    pub fn runner_on(&self, client: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Подключён: {client}"),
+            Lang::En => format!("Connected: {client}"),
+        }
+    }
+
     pub fn plugin_chat_placeholder(&self, name: &str) -> String {
         match self.lang {
             Lang::Ru => format!("Сообщение плагину «{name}»"),

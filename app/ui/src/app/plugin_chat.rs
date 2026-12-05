@@ -6,6 +6,11 @@
 //! plugin's message runs it, one press at a time, and so does each message the user writes, when the plugin
 //! has a field for them (`mostik_plugin_api::Manifest::chat_input`); what failed of a press shows by its
 //! message.
+//!
+//! The chat of a plugin that asks AI agents (`mostik_plugin_api::Permission::Agents`) is of conversations: a tab
+//! each above the messages, "+" for a new one. An agent's answer grows as it comes, with the markup of Telemost's
+//! messages; while it comes, "Send" is "Stop", and the text typed stays in the field. "Branch off" on an answer
+//! opens a conversation next to it that goes on from there; the model of a conversation is picked in its head.
 
 use leptos::ev;
 use leptos::html::Div;
@@ -13,7 +18,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
-use crate::bridge::{self, PluginChat, PluginPost, PostAuthor, PostPart};
+use crate::bridge::{self, AnswerState, PluginChat, PluginPost, PostAuthor, PostPart};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::{ops, time};
@@ -52,6 +57,14 @@ pub(super) fn PluginChatView() -> impl IntoView {
         c.plugins.with(|s| s.plugins.iter().find(|p| p.id == id).cloned())
     });
     let chat = RwSignal::new(PluginChat::default());
+    // Of a plugin that asks agents, the conversation shown; a new one for none.
+    let tab = RwSignal::new(None::<String>);
+    let agents = Memo::new(move |_| chat.with(|ch| ch.agents));
+    // The conversation shown as it is now.
+    let conversation = Memo::new(move |_| {
+        let key = tab.get()?;
+        chat.with(|ch| ch.conversations.iter().find(|c| c.key == key).cloned())
+    });
     // The day of today, which changes once a day: "Today" and "Yesterday" follow it.
     let today = Memo::new(move |_| time::day_key((c.now.get() * 1000.0) as u64));
     let error = RwSignal::new(None::<String>);
@@ -70,15 +83,54 @@ pub(super) fn PluginChatView() -> impl IntoView {
             if let Ok(got) = bridge::plugin_chat(&id).await
                 && c.plugin_chat.get_untracked().as_deref() == Some(id.as_str())
             {
-                chat.try_set(got);
+                take_chat(chat, tab, got);
             }
         });
     });
-    // What is shown is seen, and the list shows its newest when one comes.
+    // Another plugin's chat opened: its conversation shown is its last.
     Effect::new(move |_| {
-        let (last, read) = chat.with(|ch| (ch.posts.last().map(|p| p.n), ch.read));
+        id.track();
+        tab.set(None);
+        chat.set(PluginChat::default());
+    });
+    // The pieces of answers as they come; one that does not fit what is shown has the chat read again.
+    Effect::new(move |_| {
+        c.plugin_stream.track();
+        let pieces = c.plugin_stream.try_update_untracked(std::mem::take).unwrap_or_default();
+        let id = id.get_untracked();
+        let mut stale = false;
+        for piece in pieces.into_iter().filter(|p| p.plugin_id == id) {
+            chat.update(|ch| match ch.posts.iter_mut().find(|p| p.n == piece.n) {
+                Some(post) => stale |= !grow(post, piece.from, &piece.text),
+                None => stale = true,
+            });
+        }
+        if stale {
+            c.plugin_chat_news.update(|n| *n += 1);
+        }
+    });
+    // What is shown is seen, and the list shows its newest when one comes, or as an answer grows.
+    Effect::new(move |_| {
+        let key = tab.get();
+        let (last, read, size) = chat.with(|ch| {
+            let shown = || ch.posts.iter().filter(|p| !ch.agents || p.conversation == key);
+            let read = match (&key, ch.agents) {
+                (Some(k), true) => ch
+                    .conversations
+                    .iter()
+                    .find(|c| &c.key == k)
+                    .map_or(u64::MAX, |c| if c.unread { 0 } else { u64::MAX }),
+                (None, true) => u64::MAX,
+                (_, false) => ch.read,
+            };
+            let size: usize = shown().last().map_or(0, |p| p.parts.len() + text_of(p).len());
+            (shown().last().map(|p| p.n), read, size)
+        });
         let shown = Some((id.get_untracked(), last.unwrap_or(0)));
-        if newest.get_value() != shown {
+        let near = list
+            .get_untracked()
+            .is_some_and(|el| el.scroll_height() - el.scroll_top() - el.client_height() < 80);
+        if newest.get_value() != shown || (size > 0 && near) {
             newest.set_value(shown);
             request_animation_frame(move || {
                 if let Some(el) = list.get_untracked() {
@@ -89,7 +141,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         if let Some(last) = last.filter(|l| *l > read) {
             let id = id.get_untracked();
             spawn_local(async move {
-                if let Ok(state) = bridge::plugin_chat_read(&id, last).await {
+                if let Ok(state) = bridge::plugin_chat_read(&id, key.as_deref(), last).await {
                     ops::set_plugins(c, state);
                 }
             });
@@ -119,11 +171,22 @@ pub(super) fn PluginChatView() -> impl IntoView {
         }
         sending.set(true);
         error.set(None);
+        let key = tab.get_untracked().filter(|_| agents.get_untracked());
+        let before: Vec<String> = chat.with_untracked(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect());
         spawn_local(async move {
-            match bridge::plugin_chat_send(&id, &text).await {
+            match bridge::plugin_chat_send(&id, &text, key.as_deref()).await {
                 Ok(got) => {
                     if c.plugin_chat.get_untracked().as_deref() == Some(id.as_str()) {
-                        chat.try_set(got);
+                        // A new conversation is shown once it is made.
+                        let made = got
+                            .conversations
+                            .iter()
+                            .find(|c| !before.contains(&c.key))
+                            .map(|c| c.key.clone());
+                        if key.is_none() && made.is_some() {
+                            tab.set(made);
+                        }
+                        take_chat(chat, tab, got);
                     }
                 }
                 Err(e) => {
@@ -154,7 +217,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
             if c.plugin_chat.get_untracked().as_deref() == Some(id.as_str()) {
                 match got {
                     Ok(got) => {
-                        chat.try_set(got);
+                        take_chat(chat, tab, got);
                     }
                     Err(e) => {
                         failed.try_set(Some((n, e)));
@@ -173,6 +236,48 @@ pub(super) fn PluginChatView() -> impl IntoView {
         });
     });
     let pressing = Pressing { now, failed, press };
+    // Of a plugin that asks agents, the messages of the conversation shown.
+    let shown = move || {
+        chat.with(|ch| {
+            let key = tab.get();
+            let posts = ch.posts.iter().filter(|p| !ch.agents || p.conversation == key);
+            posts.cloned().collect::<Vec<_>>()
+        })
+    };
+    let going = Memo::new(move |_| conversation.with(|c| c.as_ref().is_some_and(|c| c.going)));
+    let stop = Callback::new(move |()| {
+        let (id, Some(key)) = (id.get_untracked(), tab.get_untracked()) else {
+            return;
+        };
+        spawn_local(async move {
+            match bridge::plugin_chat_stop(&id, &key).await {
+                Ok(got) => take_chat(chat, tab, got),
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    });
+    let fork = Callback::new(move |n: u64| {
+        let (id, Some(key)) = (id.get_untracked(), tab.get_untracked()) else {
+            return;
+        };
+        spawn_local(async move {
+            match bridge::plugin_chat_fork(&id, &key, n).await {
+                Ok(new) => {
+                    tab.set(Some(new));
+                    c.plugin_chat_news.update(|n| *n += 1);
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    });
+    let placeholder = Signal::derive(move || match (agents.get(), conversation.get()) {
+        (true, Some(c)) => tr().conv_placeholder(&c.agent_title),
+        _ => tr().plugin_chat_placeholder(&name()),
+    });
     view! {
         <header class="ch-header">
             <div class="ch-title-row">
@@ -180,33 +285,160 @@ pub(super) fn PluginChatView() -> impl IntoView {
                     <span class="ch-kind">{move || plugin_icon(icon().as_ref(), 18)}</span>
                     <span>{name}</span>
                 </div>
+                {move || conversation.get().filter(|c| !c.models.is_empty()).map(|c| {
+                    let models = c.models.clone();
+                    let now = c.model.clone().unwrap_or_default();
+                    let pick = move |e: ev::Event| {
+                        let model = Some(event_target_value(&e)).filter(|m| !m.is_empty());
+                        let (id, key) = (id.get_untracked(), c.key.clone());
+                        spawn_local(async move {
+                            match bridge::plugin_chat_model(&id, &key, model).await {
+                                Ok(got) => take_chat(chat, tab, got),
+                                Err(e) => {
+                                    error.try_set(Some(e));
+                                }
+                            }
+                        });
+                    };
+                    view! {
+                        <select class="conv-model" title=tr().conv_model_default on:change=pick>
+                            <option value="" selected=now.is_empty()>{tr().conv_model_default}</option>
+                            {models.into_iter().map(|m| {
+                                let on = m == now;
+                                view! { <option value=m.clone() selected=on>{m.clone()}</option> }
+                            }).collect_view()}
+                        </select>
+                    }
+                })}
                 <button class="icon-btn" title=move || if muted() { tr().plugin_chat_unmute } else { tr().plugin_chat_mute }
                     on:click=mute>
                     {move || if muted() { view! { <Icon icon=I::BellOff size=16/> } } else { view! { <Icon icon=I::Bell size=16/> } }}
                 </button>
             </div>
-            <div class="plugin-chat-note">{tr().plugin_chat_note}</div>
+            {move || (!agents.get()).then(|| view! { <div class="plugin-chat-note">{tr().plugin_chat_note}</div> })}
+            {move || agents.get().then(|| view! { <Tabs chat=chat tab=tab id=id/> })}
         </header>
         <div class="messages plugin-chat" node_ref=list>
-            {move || chat.with(|ch| ch.posts.is_empty()).then(|| view! {
-                <div class="empty-state"><h3>{tr().plugin_chat_empty}</h3></div>
+            {move || shown().is_empty().then(|| {
+                let empty = if agents.get() { tr().conv_empty } else { tr().plugin_chat_empty };
+                view! { <div class="empty-state"><h3>{empty}</h3></div> }
+            })}
+            {move || conversation.get().and_then(|c| c.origin).filter(|(key, _)| {
+                chat.with(|ch| ch.conversations.iter().any(|c| &c.key == key))
+            }).map(|(key, n)| view! {
+                <button class="msg-link plugin-chat-link conv-origin" on:click=move |_| {
+                    tab.set(Some(key.clone()));
+                    request_animation_frame(move || reveal(list, n));
+                }>{format!("↳ {}", tr().conv_to_answer)}</button>
             })}
             <For
-                each=move || lines(chat.get().posts)
-                key=|l| (l.post.n, l.post.ts, l.post.rev, l.post.edited, l.together, l.new_day)
+                each=move || lines(shown())
+                key=|l| (l.post.n, l.post.ts, l.post.rev, l.post.edited, l.together, l.new_day, l.post.answer)
                 children=move |l: Line| view! {
                     <Post line=l name=Signal::derive(name) icon=Signal::derive(icon) today=today
-                        pressing=pressing on=Signal::derive(move || on() && !sending.get())/>
+                        pressing=pressing on=Signal::derive(move || on() && !sending.get()) fork=fork
+                        agent=Signal::derive(move || conversation.with(|c| c.as_ref().map(|c| c.agent_title.clone()).unwrap_or_default()))/>
                 }
             />
         </div>
         {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
         {move || match (on(), input()) {
-            (true, true) => view! { <Field send=send sending=sending name=Signal::derive(name)/> }.into_any(),
+            (true, true) => view! {
+                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop/>
+            }.into_any(),
             // It answers only its buttons.
             (true, false) => ().into_any(),
             (false, _) => view! { <div class="read-only-note">{tr().plugin_chat_off}</div> }.into_any(),
         }}
+    }
+}
+
+/// Takes the chat as the backend gave it: the conversation shown stays where it still is, the last one otherwise.
+fn take_chat(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, got: PluginChat) {
+    let shown = tab.get_untracked();
+    let keys: Vec<&String> = got.conversations.iter().map(|c| &c.key).collect();
+    match shown {
+        Some(key) if keys.contains(&&key) => {}
+        // A new one (`None`) stays new, unless there was nothing to show yet.
+        None if chat.with_untracked(|ch| !ch.conversations.is_empty() || !ch.posts.is_empty()) => {}
+        _ => tab.set(keys.last().map(|k| (*k).clone())),
+    }
+    chat.try_set(got);
+}
+
+/// The text of a message, its pieces of text together.
+fn text_of(post: &PluginPost) -> String {
+    post.parts
+        .iter()
+        .filter_map(|p| match p {
+            PostPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Puts `piece` after the first `from` characters of `post`, an answer coming: whether it fits what the post has.
+fn grow(post: &mut PluginPost, from: u32, piece: &str) -> bool {
+    let text = text_of(post);
+    let had = text.chars().count();
+    if had > from as usize {
+        // Had already: an answer read again meanwhile.
+        return had >= from as usize + piece.chars().count();
+    }
+    if had < from as usize {
+        return false;
+    }
+    post.parts = vec![PostPart::Text { text: text + piece }];
+    true
+}
+
+/// Brings message `n` of `list` into view.
+fn reveal(list: NodeRef<Div>, n: u64) {
+    let Some(el) = list.get_untracked() else { return };
+    if let Ok(Some(post)) = el.query_selector(&format!("[data-post=\"{n}\"]")) {
+        post.scroll_into_view();
+    }
+}
+
+/// The tabs of the conversations of a plugin's chat with agents: a dot where an answer comes or one is unread,
+/// "×" closes one, "+" begins a new one.
+#[component]
+fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<String>) -> impl IntoView {
+    let close = move |key: String| {
+        let id = id.get_untracked();
+        spawn_local(async move {
+            if let Ok(got) = bridge::plugin_chat_close(&id, &key).await {
+                if tab.get_untracked().as_deref() == Some(key.as_str()) {
+                    tab.set(got.conversations.last().map(|c| c.key.clone()));
+                }
+                chat.try_set(got);
+            }
+        });
+    };
+    view! {
+        <div class="conv-tabs" role="tablist">
+            <For
+                each=move || chat.with(|ch| ch.conversations.clone())
+                key=|c| (c.key.clone(), c.title.clone(), c.going, c.unread)
+                children=move |conv| {
+                    let key = conv.key.clone();
+                    let (pick, gone) = (key.clone(), key.clone());
+                    let on = Memo::new(move |_| tab.get().as_deref() == Some(key.as_str()));
+                    let dot = conv.going || conv.unread;
+                    view! {
+                        <div class="conv-tab" class:active=move || on.get() role="tab" aria-selected=move || on.get().to_string()>
+                            <button class="conv-tab-title" title=conv.title.clone() on:click=move |_| tab.set(Some(pick.clone()))>
+                                {dot.then(|| view! { <span class="conv-dot" class:going=conv.going></span> })}
+                                <span>{conv.title.clone()}</span>
+                            </button>
+                            <button class="conv-close" title=tr().conv_close on:click=move |_| close(gone.clone())>"×"</button>
+                        </div>
+                    }
+                }
+            />
+            <button class="conv-tab conv-new" class:active=move || tab.get().is_none() title=tr().conv_new
+                on:click=move |_| tab.set(None)>"+"</button>
+        </div>
     }
 }
 
@@ -262,6 +494,10 @@ fn Post(
     pressing: Pressing,
     /// Its buttons may be pressed: the plugin is on, and runs nothing the user waits for.
     on: Signal<bool>,
+    /// Of an agent's answer: a conversation that goes on from it.
+    fork: Callback<u64>,
+    /// The agent's name, of its answers.
+    agent: Signal<String>,
 ) -> impl IntoView {
     let c = ctx();
     let Line {
@@ -269,6 +505,8 @@ fn Post(
         together,
         new_day,
     } = line;
+    let answer = post.answer;
+    let forkable = post.forkable;
     let me = Memo::new(move |_| c.snap.with(|s| s.user(&s.me).map(face)));
     let author = move || match post.author {
         PostAuthor::Plugin => name.get(),
@@ -276,6 +514,7 @@ fn Post(
             .get()
             .map_or_else(|| tr().plugin_chat_you.to_owned(), |u| u.display_name),
         PostAuthor::Mostik => tr().plugin_chat_mostik.to_owned(),
+        PostAuthor::Agent => agent.get(),
     };
     let (ts, n, rev) = (post.ts, post.n, post.rev);
     let gutter = move || {
@@ -295,12 +534,29 @@ fn Post(
                 <img class="plugin-chat-face mostik" src="app-icon.png" width="36" height="36" alt="" draggable="false"/>
             }
             .into_any(),
+            PostAuthor::Agent => view! {
+                <span class="plugin-chat-face agent">{move || agent.get().chars().next().unwrap_or('✳').to_string()}</span>
+            }
+            .into_any(),
         }
     };
+    // An agent's answer has the markup of Telemost's messages; its state follows it.
+    let markup = post.author == PostAuthor::Agent;
+    let state = answer.and_then(|a| match a {
+        AnswerState::Waiting => Some(tr().conv_waiting),
+        AnswerState::Going => Some(tr().conv_writing),
+        AnswerState::Stopped => Some(tr().conv_stopped),
+        AnswerState::Lost => Some(tr().conv_lost),
+        AnswerState::Done => None,
+    });
     let parts = post
         .parts
         .into_iter()
         .map(|part| match part {
+            PostPart::Text { text } if markup => {
+                let me = mostik_core::markup::Me { id: "", name: "" };
+                super::text::render_text(&text, &mostik_core::markup::Mentionable::default(), me, false)
+            }
             PostPart::Text { text } => view! { <span>{text}</span> }.into_any(),
             PostPart::Link { chat_id, ts, thread } => view! {
                 <button class="msg-link plugin-chat-link" on:click=move |_| {
@@ -349,7 +605,8 @@ fn Post(
                 time::day_label(ts)
             }}</span></div>
         })}
-        <div class="msg" class:grouped=together class:plugin-chat-mostik=post.author == PostAuthor::Mostik>
+        <div class="msg" class:grouped=together class:plugin-chat-mostik=post.author == PostAuthor::Mostik
+            class:plugin-chat-agent=markup data-post=n.to_string()>
             <div class="msg-row">
                 <div class="msg-gutter">{gutter}</div>
                 <div class="msg-content">
@@ -365,6 +622,12 @@ fn Post(
                         // Without its head, a message changed says so after its text.
                         {(together && edited.is_some()).then(|| view! { <span class="msg-time edited-after">{tr().edited}</span> })}
                     </div>
+                    {state.map(|s| view! {
+                        <div class="answer-state" class:coming=matches!(answer, Some(AnswerState::Going | AnswerState::Waiting))>{s}</div>
+                    })}
+                    {forkable.then(|| view! {
+                        <button class="msg-fork" title=tr().conv_fork on:click=move |_| fork.run(n)>{format!("↳ {}", tr().conv_fork)}</button>
+                    })}
                     {failed}
                 </div>
             </div>
@@ -375,9 +638,12 @@ fn Post(
 /// Where the user writes to the plugin: plain text, Enter sends, Shift+Enter breaks the line.
 #[component]
 fn Field(
-    send: impl Fn(String) -> bool + Copy + 'static,
+    send: impl Fn(String) -> bool + Copy + Send + Sync + 'static,
     sending: RwSignal<bool>,
-    name: Signal<String>,
+    placeholder: Signal<String>,
+    /// An agent's answer comes: the button stops it, and Enter sends nothing; what is typed stays.
+    going: Signal<bool>,
+    stop: Callback<()>,
 ) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let field = NodeRef::<leptos::html::Textarea>::new();
@@ -392,22 +658,31 @@ fn Field(
     let keydown = move |e: ev::KeyboardEvent| {
         if e.key() == "Enter" && !e.shift_key() && !e.is_composing() {
             e.prevent_default();
-            go();
+            if !going.get_untracked() {
+                go();
+            }
         }
     };
     view! {
         <div class="composer-wrap">
             <div class="composer plugin-chat-field">
                 <textarea node_ref=field rows="2" maxlength="4000"
-                    placeholder=move || tr().plugin_chat_placeholder(&name.get())
+                    placeholder=move || placeholder.get()
                     on:input=move |e| text.set(event_target_value(&e))
                     on:keydown=keydown></textarea>
                 <div class="composer-bottom">
                     {move || sending.get().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}
                     <span class="spacer"></span>
-                    <button class="cb" title=tr().send disabled=move || sending.get() on:click=move |_| go()>
-                        <Icon icon=I::Send size=16/>
-                    </button>
+                    {move || match going.get() {
+                        true => view! {
+                            <button class="btn small conv-stop" title=tr().conv_stop on:click=move |_| stop.run(())>{tr().conv_stop}</button>
+                        }.into_any(),
+                        false => view! {
+                            <button class="cb" title=tr().send disabled=move || sending.get() on:click=move |_| go()>
+                                <Icon icon=I::Send size=16/>
+                            </button>
+                        }.into_any(),
+                    }}
                 </div>
             </div>
         </div>

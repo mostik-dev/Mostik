@@ -194,6 +194,7 @@ pub fn App() -> impl IntoView {
         plugins: RwSignal::new(Default::default()),
         plugin_chat: RwSignal::new(None),
         plugin_chat_news: RwSignal::new(0),
+        plugin_stream: RwSignal::new(Vec::new()),
         plugins_known: RwSignal::new(!live),
         offers: RwSignal::new(vec![]),
     };

@@ -497,7 +497,8 @@ fn PluginCard(
 /// Whether a plugin has a page of its own in Preferences: it is on, and has switches, something for
 /// AI agents, or chats to read.
 pub(super) fn has_page(p: &PluginInfo) -> bool {
-    p.enabled && (!p.settings.is_empty() || !p.tools.is_empty() || has_chats(p))
+    let asks = p.permissions.contains(&Permission::Agents);
+    p.enabled && (!p.settings.is_empty() || !p.tools.is_empty() || has_chats(p) || asks)
 }
 
 /// Whether plugin `p` is on and may read or write in the chats the user lets it. One that reads all chats has

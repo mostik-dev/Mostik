@@ -27,6 +27,27 @@ pub struct Offer {
     /// The parent of the thread whose field it is for; `None` for the chat's own field.
     pub thread: Option<Timestamp>,
     pub text: String,
+    /// Of an agent's answer: the turn, the agent, what became of it so far, and why it failed.
+    pub answer: Option<OfferAnswer>,
+}
+
+/// An agent's answer above a field, as it comes (`PluginEvent::Answer`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferAnswer {
+    pub turn: u64,
+    pub agent: String,
+    pub state: bridge::AnswerState,
+    pub why: Option<String>,
+}
+
+/// A piece of an agent's answer in a plugin's chat (`PluginEvent::Stream`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub plugin_id: String,
+    pub conversation: String,
+    pub n: u64,
+    pub from: u32,
+    pub text: String,
 }
 
 thread_local! {
@@ -75,6 +96,9 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
         }
         | PluginEvent::Notice {
             ref plugin_id, install, ..
+        }
+        | PluginEvent::Answer {
+            ref plugin_id, install, ..
         } if !c.plugins.with_untracked(|s| current(s, plugin_id, install))
             || c.phase.get_untracked() != crate::app::Phase::Ready => {}
         PluginEvent::Draft {
@@ -94,9 +118,67 @@ pub fn plugin_event(c: Ctx, ev: PluginEvent) {
                     chat: chat_id,
                     thread,
                     text,
+                    answer: None,
                 },
             )
         }),
+        PluginEvent::Answer {
+            plugin_id,
+            install,
+            plugin,
+            agent,
+            chat_id,
+            thread,
+            turn,
+            text,
+            state,
+            why,
+        } => c.offers.update(|list| {
+            let new = Offer {
+                plugin,
+                plugin_id,
+                install,
+                chat: chat_id,
+                thread,
+                text,
+                answer: Some(OfferAnswer {
+                    turn,
+                    agent,
+                    state,
+                    why,
+                }),
+            };
+            // The same answer in its place; a dismissed one does not come back.
+            match list
+                .iter_mut()
+                .find(|o| o.answer.as_ref().is_some_and(|a| a.turn == turn))
+            {
+                Some(o) => *o = new,
+                None if state == bridge::AnswerState::Going || state == bridge::AnswerState::Waiting => {
+                    offer(list, new)
+                }
+                None => {}
+            }
+        }),
+        // Only for the chat that is open: another one is read again when it opens.
+        PluginEvent::Stream {
+            plugin_id,
+            conversation,
+            n,
+            from,
+            text,
+        } => {
+            if c.plugin_chat.get_untracked().as_deref() == Some(plugin_id.as_str()) {
+                let piece = Piece {
+                    plugin_id,
+                    conversation,
+                    n,
+                    from,
+                    text,
+                };
+                c.plugin_stream.update(|q| q.push(piece));
+            }
+        }
         PluginEvent::Notice { plugin, text, .. } => c.notice.set(Some(tr().plugin_notice(&plugin, &text))),
         PluginEvent::Chat { .. } => c.plugin_chat_news.update(|n| *n += 1),
         PluginEvent::OpenChat { plugin_id } => crate::app::open_plugin_chat(c, plugin_id),
@@ -147,6 +229,7 @@ pub fn take_outgoing(c: Ctx, m: bridge::Outgoing) {
         chat: m.chat_id,
         thread: m.thread,
         text: m.body,
+        answer: None,
     };
     c.offers.update(|list| offer(list, new));
 }
@@ -210,6 +293,7 @@ mod tests {
             chat: ChatId(chat.into()),
             thread,
             text: text.into(),
+            answer: None,
         }
     }
 

@@ -456,7 +456,7 @@ pub struct Conversation {
 }
 
 /// What became of an agent's answer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AnswerState {
     /// It waits for its place: other answers are coming.

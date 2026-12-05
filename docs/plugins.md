@@ -52,6 +52,8 @@ message in its own chat, the next time to run.
 | `ask_access` | ask you for access to chats, when an agent asks |
 | `chat` | keep a chat of its own in Mostik, with buttons in its messages (and, if it says so, get what you write there) |
 | `wake` | run by itself at times it picks, while Mostik is open |
+| `agents` | ask AI agents on this computer through the runner; answers come to its chat |
+| `here` | read, while its command runs, the chat or thread it was typed in and the message quoted there |
 
 ## Its own chat and its times
 
@@ -78,6 +80,26 @@ in its header).
 `chat` and `wake` let nothing leave Mostik: a plugin that otherwise sends nothing anywhere still reads all
 chats.
 
+## Asking AI agents
+
+A plugin with `agents` asks AI agents installed on your computer (Claude Code for now). Mostik does not start
+them: the runner `mostik-agents` does, a program of yours that connects to Mostik's socket. The first time it
+connects, a window of the system asks whether to let it in, with its path; once let in, its program needs no
+window again until you *Forget* it on the plugin's page.
+
+- **Conversations.** The plugin's chat has a tab per conversation, `+` for a new one, at most 8 (a ninth closes
+  the one left longest ago). An answer grows as the agent writes it; *Stop* ends it and keeps what came. *Branch
+  off* on an answer opens a conversation next to it that goes on from there, while the first stays as it was.
+  The model is picked in the conversation's head.
+- **Answers for a chat.** A command such as `/agent` may ask for an answer for the message field: it grows in a
+  card above the field, *Insert* puts it there, nothing is sent by itself.
+- **Only talk.** The agent has no tools, files, commands, network or MCP: text in the chats it reads can only
+  spoil an answer you see before it goes.
+- **What leaves.** What the plugin passes the agent goes to its provider (Anthropic for Claude). A plugin with
+  `agents` never reads all chats; with `here` it reads only the chat where you typed its command, that once.
+- At most 3 answers come at once, the rest wait. The log has a line for each question and answer, never their
+  text.
+
 ## Chat access
 
 On the plugin's page, *Chat access* lists your chats by the sections of the sidebar, each with *Read* and
@@ -86,7 +108,7 @@ is shown to you first (*asking each time*) or goes at once (*without asking*). *
 it in one window of the system. A section you made may be given as a whole; a chat that joins it later waits
 for your approval.
 
-A plugin with `read_chats` and none of `tools`, `send_messages`, `open_links` and `ask_access` reads all your
+A plugin with `read_chats` and none of `tools`, `send_messages`, `open_links`, `ask_access` and `agents` reads all your
 chats while it is on, those you join later too: nothing it reads can leave Mostik, and what it shows you see.
 The window that installs or turns it on says so, and its page has no *Chat access*: there is nothing to pick.
 To make it stop reading, turn it off or remove it. An update that adds any of those permissions ends this, and

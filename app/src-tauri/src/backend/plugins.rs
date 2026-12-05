@@ -2965,8 +2965,17 @@ fn consent_parts(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Op
 
 /// The plugin a consent window is about, at its top: its name and version, and its picture.
 fn consent_about(m: &Manifest) -> Option<(String, Option<Vec<u8>>)> {
-    let name = format!("{} {}", m.name, m.version);
+    let name = format!("{} {}", m.name, shown_version(&m.version));
     Some((name, m.icon.as_deref().and_then(icon::for_window)))
+}
+
+/// A plugin's version as the windows show it: `v1.2.0`, as Preferences does. One its author already began with a "v"
+/// stays as it is.
+fn shown_version(version: &str) -> String {
+    match version.is_empty() || version.starts_with(['v', 'V']) {
+        true => version.to_owned(),
+        false => format!("v{version}"),
+    }
 }
 
 /// How many commands and menu items the consent window lists; the rest are counted.
@@ -3917,12 +3926,17 @@ fn update_parts(
     let mut groups: Vec<Vec<Part>> = vec![];
     let mut head = vec![tl(
         lang,
-        format!("«{}»: версия {} вместо {}.", old.name_in(lang), m.version, old.version),
         format!(
-            "“{}”: version {} replaces {}.",
+            "«{}»: {} вместо {}.",
             old.name_in(lang),
-            m.version,
-            old.version
+            shown_version(&m.version),
+            shown_version(&old.version)
+        ),
+        format!(
+            "“{}”: {} replaces {}.",
+            old.name_in(lang),
+            shown_version(&m.version),
+            shown_version(&old.version)
         ),
     )];
     match compare_versions(&m.version, &old.version) {
@@ -7304,7 +7318,7 @@ mod tests {
         let en = text(Lang::En);
         let groups: Vec<&str> = en.split("\n\n").collect();
         assert!(
-            groups[0].starts_with("“X”: version 1.1 replaces 1.0.\n⚠ The plugin is off now"),
+            groups[0].starts_with("“X”: v1.1 replaces v1.0.\n⚠ The plugin is off now"),
             "{en}"
         );
         // What is new, with the warnings only it brings.
@@ -7323,7 +7337,7 @@ mod tests {
                 && groups[3].contains("same publisher")
         );
         assert_eq!(groups[4], format!("ID: org.example.x\nSHA-256: {}…", "ab".repeat(16)));
-        assert!(text(Lang::Ru).starts_with("«X»: версия 1.1 вместо 1.0."));
+        assert!(text(Lang::Ru).starts_with("«X»: v1.1 вместо v1.0."));
         assert!(!en.contains(['→', '←', '—']));
     }
 

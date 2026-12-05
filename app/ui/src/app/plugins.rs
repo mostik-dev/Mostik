@@ -14,7 +14,7 @@ use mostik_core::*;
 use crate::bridge::{
     self, AuditEntry, CatalogPlugin, ChatRight, Permission, PluginInfo, PluginsState, RequestsLimit, may_read_all,
 };
-use crate::i18n::tr;
+use crate::i18n::{plugin_version, tr};
 use crate::icons::{I, Icon};
 use crate::{ops, time};
 
@@ -232,7 +232,7 @@ fn PluginCatalog(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl 
                 return tr().catalog_checking.to_owned();
             }
             let when = |ms: Option<u64>| ms.map(|ms| time::relative(ms.saturating_mul(1000)));
-            tr().catalog_state(when(k.signed_ms).as_deref(), when(k.checked_ms).as_deref())
+            tr().catalog_state(k.signed_ms.is_some(), when(k.checked_ms).as_deref())
         })
     };
     view! {
@@ -309,7 +309,9 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
     let installed_note = move || {
         let (no_update, version) = ours()?;
         let listed = item.with(|p| p.as_ref().and_then(|p| p.version.clone()));
-        no_update.then(|| match listed.as_deref() == Some(version.as_str()) {
+        // As they are shown: "1.2.0" and "v1.2.0" are one version.
+        let same = listed.is_some_and(|listed| plugin_version(&listed) == plugin_version(&version));
+        no_update.then(|| match same {
             true => tr().catalog_installed.to_owned(),
             false => tr().catalog_installed_version(&version),
         })
@@ -350,7 +352,7 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
                     <div class="plugin-title">
                         <span class="plugin-name">{p.name.clone()}</span>
                         <span class="plugin-about">
-                            <span class="plugin-version">{p.version.clone().unwrap_or_default()}</span>
+                            <span class="plugin-version">{plugin_version(p.version.as_deref().unwrap_or_default())}</span>
                             // Every plugin of the catalog is reviewed: only Mostik's own say more.
                             {p.official.then(|| origin_badge(true, true, true))}
                             {move || installed_note().map(|note| view! { <span class="plugin-version">{note}</span> })}
@@ -580,7 +582,7 @@ fn plugin_about(
             <div class="plugin-title">
                 <span class="plugin-name">{p.name.clone()}</span>
                 <span class="plugin-about">
-                    <span class="plugin-version">{p.version.clone()}</span>
+                    <span class="plugin-version">{plugin_version(&p.version)}</span>
                     {move || origin_badge(official, reviewed, loaded())}
                     <PluginFacts info/>
                 </span>

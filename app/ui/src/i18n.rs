@@ -3331,18 +3331,17 @@ impl Tr {
         }
     }
 
-    /// When the catalog of plugins was signed and last read (as `time::relative` puts it), as far as
-    /// either is known.
-    pub fn catalog_state(&self, signed: Option<&str>, checked: Option<&str>) -> String {
-        match (self.lang, signed, checked) {
-            (Lang::Ru, Some(s), Some(c)) => format!("Подписан {s}, проверен {c}."),
-            (Lang::Ru, Some(s), None) => format!("Подписан {s}."),
-            (Lang::Ru, None, Some(c)) => format!("Не загружен, проверен {c}."),
-            (Lang::En, Some(s), Some(c)) => format!("Signed {s}, checked {c}."),
-            (Lang::En, Some(s), None) => format!("Signed {s}."),
-            (Lang::En, None, Some(c)) => format!("Not loaded; checked {c}."),
-            (Lang::Ru, None, None) => "Ещё не загружен.".into(),
-            (Lang::En, None, None) => "Not loaded yet.".into(),
+    /// When the catalog of plugins was last read in this run (as `time::relative` puts it), and whether one is
+    /// loaded; nothing for one loaded and not read yet, beside its "Check".
+    pub fn catalog_state(&self, loaded: bool, checked: Option<&str>) -> String {
+        match (self.lang, loaded, checked) {
+            (Lang::Ru, true, Some(c)) => format!("Проверен {c}."),
+            (Lang::En, true, Some(c)) => format!("Checked {c}."),
+            (_, true, None) => String::new(),
+            (Lang::Ru, false, Some(c)) => format!("Не загружен, проверен {c}."),
+            (Lang::En, false, Some(c)) => format!("Not loaded; checked {c}."),
+            (Lang::Ru, false, None) => "Ещё не загружен.".into(),
+            (Lang::En, false, None) => "Not loaded yet.".into(),
         }
     }
 
@@ -3350,23 +3349,23 @@ impl Tr {
     /// Beside a catalog plugin's version when another version of it is installed.
     pub fn catalog_installed_version(&self, version: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Установлена версия {version}"),
-            Lang::En => format!("Version {version} installed"),
+            Lang::Ru => format!("Установлена {}", plugin_version(version)),
+            Lang::En => format!("{} installed", plugin_version(version)),
         }
     }
 
     pub fn catalog_update(&self, version: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Обновить до {version}"),
-            Lang::En => format!("Update to {version}"),
+            Lang::Ru => format!("Обновить до {}", plugin_version(version)),
+            Lang::En => format!("Update to {}", plugin_version(version)),
         }
     }
 
     /// The permissions the newer version of an installed plugin asks for beyond those it has.
     pub fn update_adds(&self, version: &str, permissions: &str) -> String {
         match self.lang {
-            Lang::Ru => format!("Версия {version} просит новые права: {permissions}."),
-            Lang::En => format!("Version {version} asks for new permissions: {permissions}."),
+            Lang::Ru => format!("{} просит новые права: {permissions}.", plugin_version(version)),
+            Lang::En => format!("{} asks for new permissions: {permissions}.", plugin_version(version)),
         }
     }
 
@@ -3409,6 +3408,15 @@ impl Tr {
             Lang::Ru => format!("Плагин «{plugin}»: {text}"),
             Lang::En => format!("Plugin “{plugin}”: {text}"),
         }
+    }
+}
+
+/// A plugin's version as it is shown: `v1.2.0`. One its author already began with a "v" stays as it is, and none
+/// stays none.
+pub fn plugin_version(version: &str) -> String {
+    match version.is_empty() || version.starts_with(['v', 'V']) {
+        true => version.to_owned(),
+        false => format!("v{version}"),
     }
 }
 
@@ -3572,14 +3580,15 @@ mod tests {
         assert_eq!(RU.plugin_event("grant"), "доступ к чату");
         assert_eq!(EN.plugin_event("withdrawn"), "withdrawn by the catalog");
         assert_eq!(
-            RU.catalog_state(Some("вчера в 10:00"), Some("сегодня в 12:00")),
-            "Подписан вчера в 10:00, проверен сегодня в 12:00."
+            RU.catalog_state(true, Some("сегодня в 12:00")),
+            "Проверен сегодня в 12:00."
         );
-        assert_eq!(EN.catalog_update("1.2.0"), "Update to 1.2.0");
+        assert_eq!(EN.catalog_update("1.2.0"), "Update to v1.2.0");
         assert_eq!(
-            RU.update_adds("1.2.0", "a, b"),
-            "Версия 1.2.0 просит новые права: a, b."
+            ["0.2.0", "v1.0", "V2", "", "beta", "v-next"].map(plugin_version),
+            ["v0.2.0", "v1.0", "V2", "", "vbeta", "v-next"]
         );
+        assert_eq!(RU.update_adds("1.2.0", "a, b"), "v1.2.0 просит новые права: a, b.");
         // A new event of the backend shows as it came.
         assert_eq!(EN.plugin_event("something_new"), "something_new");
         assert_eq!(EN.plugin_outcome("denied"), "denied");

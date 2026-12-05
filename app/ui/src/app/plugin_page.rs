@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::bridge::{self, Permission, PluginInfo, PluginTool, PluginToolParam, Writes};
-use crate::i18n::tr;
+use crate::i18n::{plugin_version, tr};
 use crate::icons::{I, Icon};
 use crate::time;
 
@@ -228,7 +228,7 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
             <div class="plugin-title">
                 <span class="plugin-name">{shape.name}</span>
                 <span class="plugin-about">
-                    <span class="plugin-version">{shape.version}</span>
+                    <span class="plugin-version">{plugin_version(&shape.version)}</span>
                     <PluginFacts info=page.info/>
                 </span>
             </div>

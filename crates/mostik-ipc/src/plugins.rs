@@ -786,22 +786,15 @@ pub enum PluginEvent {
 }
 
 /// What starts the runner in a terminal: the program let in last, `shown` as Mostik shows it (`~/` for the home
-/// directory), quoted for a POSIX shell when it needs it; the runner's name when that is not its path as it is
-/// (cut short, a character put in place of another, not a path of a POSIX system).
+/// directory, which the shell puts back), when it is a path of a POSIX system of plain characters only: such a
+/// one is shown as it is. Else (cut short, a character put in place or spaces joined, a path of Windows) the
+/// runner's name.
 pub fn runner_command(shown: Option<&str>) -> String {
     const NAME: &str = "mostik-agents";
-    let Some(shown) = shown.filter(|s| !s.contains(['?', '…'])) else {
-        return NAME.into();
-    };
-    // `~/` unquoted: the shell puts the home directory there.
-    let (home, rest) = match shown.strip_prefix("~/") {
-        Some(rest) => ("~/", rest),
-        None if shown.starts_with('/') => ("", shown),
-        None => return NAME.into(),
-    };
-    match rest.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c)) {
-        true => format!("{home}{rest}"),
-        false => format!("{home}'{rest}'"),
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c));
+    match shown {
+        Some(s) if s.strip_prefix("~/").is_some_and(plain) || (s.starts_with('/') && plain(s)) => s.into(),
+        _ => NAME.into(),
     }
 }
 
@@ -850,13 +843,10 @@ mod tests {
             runner_command(Some("~/.local/bin/mostik-agents")),
             "~/.local/bin/mostik-agents"
         );
-        assert_eq!(
-            runner_command(Some("~/my bin (1)/mostik-agents")),
-            "~/'my bin (1)/mostik-agents'"
-        );
-        assert_eq!(runner_command(Some("/home/a b/x")), "'/home/a b/x'");
-        // Not its path as it is: cut, a character put in place, a path of Windows.
+        // Not surely its path as it is: spaces (joined when shown), cut, a character put in place, Windows.
         for shown in [
+            "~/my bin (1)/mostik-agents",
+            "/home/a b/x",
             "…/bin/mostik-agents",
             "/home/a?b/x",
             r"C:\Program Files\mostik-agents.exe",

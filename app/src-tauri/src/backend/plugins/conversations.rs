@@ -228,7 +228,14 @@ pub(in crate::backend::plugins) fn begin(
     let busy = super::super::talk::busy_keys(app, id);
     let begun = change(app, id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
-        chat.close_stale(now_us(), &busy);
+        // Of a plugin's question (a title given: `/agent`) its own conversation goes too when it stayed its days:
+        // it begins anew. One the user writes in stays: that is writing in it.
+        let kept: Vec<String> = busy
+            .iter()
+            .filter(|k| title.is_none() || k.as_str() != key)
+            .cloned()
+            .collect();
+        chat.close_stale(now_us(), &kept);
         if chat.conv(key).is_none() {
             chat.make_room(&busy)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
@@ -332,6 +339,22 @@ pub(in crate::backend::plugins) fn finish(
     chat_changed(app, id);
     changed(app);
     Ok(())
+}
+
+/// Closes the conversations of plugin `id`'s chat that stayed their days, but those with an answer coming; the
+/// page and the sidebar learn of those that went.
+pub(in crate::backend::plugins) fn sweep(app: &AppHandle, id: &str, generation: u64) {
+    let busy = super::super::talk::busy_keys(app, id);
+    let closed = change(app, id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        let before = chat.conversations.len();
+        chat.close_stale(now_us(), &busy);
+        Ok(chat.conversations.len() != before)
+    });
+    if closed == Ok(true) {
+        chat_changed(app, id);
+        changed(app);
+    }
 }
 
 /// The agent did not get a question of conversation `key`: it was refused before it was put.

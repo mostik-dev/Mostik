@@ -1026,10 +1026,15 @@ pub async fn plugin_chat_keep(
     let busy = super::talk::busy_keys(&app, &id);
     change(&app, &id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
+        // Those that stayed the days chosen so far go first: a longer time brings none back.
+        let now = now_us();
+        chat.close_stale(now, &busy);
         chat.keep = Some(days);
-        chat.close_stale(now_us(), &busy);
+        chat.close_stale(now, &busy);
         Ok(())
     })?;
+    // The open chat loses the tabs that went.
+    conversations::chat_changed(&app, &id);
     Ok(changed(&app))
 }
 
@@ -1211,6 +1216,8 @@ struct Schedule {
     started: BTreeMap<String, VecDeque<Instant>>,
     greeted: BTreeMap<String, VecDeque<Instant>>,
     woke: BTreeMap<String, VecDeque<Instant>>,
+    /// When the conversations that stayed their days were last closed.
+    swept: Option<Instant>,
 }
 
 /// Whether one more of what was done at times `done` in the last hour may be done now.
@@ -1247,6 +1254,7 @@ struct On {
     name: String,
     wakes: bool,
     chat: bool,
+    agents: bool,
 }
 
 /// One look: of each plugin on with its own chat, its welcome when due; of each that may wake, its start or
@@ -1269,6 +1277,7 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
                 name: e.record.name_in(lang(app)).to_owned(),
                 wakes: e.record.permissions.contains(&Permission::Wake),
                 chat: e.record.permissions.contains(&Permission::Chat),
+                agents: e.record.permissions.contains(&Permission::Agents),
             })
             .filter(|p| p.wakes || p.chat)
             .collect();
@@ -1282,6 +1291,13 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
         inner.hellos.retain(|id| on.iter().any(|p| p.chat && p.id == *id));
         on
     };
+    // Once an hour: conversations go when they stayed their days, also while nobody looks at the chat.
+    if schedule.swept.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600)) {
+        schedule.swept = Some(Instant::now());
+        for p in on.iter().filter(|p| p.agents) {
+            conversations::sweep(app, &p.id, generation);
+        }
+    }
     let now = now_us();
     for On {
         id,

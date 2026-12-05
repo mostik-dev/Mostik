@@ -1201,14 +1201,18 @@ pub enum Effect {
     /// ([`key_ok`]) of the plugin's chat, made with `title` when there is none, and its answer comes there as
     /// the agent writes it. Mostik keeps the conversation's agent, model and session: the agent remembers the
     /// turns before. `shown`, when given, is put in the conversation as the user's message in place of the
-    /// prompt (a message the user wrote there is in it already). `system` is added to the agent's system
-    /// prompt for this turn. With `draft`, of a command in a chat, the answer also comes into a card above
+    /// prompt (a message the user wrote there is in it already). `whole`, when given, goes in place of `prompt`
+    /// when the agent has nothing of the conversation yet (it is new, or was closed and is made again): what the
+    /// prompt takes for known, such as the messages of a chat sent before. `system` is added to the agent's
+    /// system prompt for this turn. With `draft`, of a command in a chat, the answer also comes into a card above
     /// that chat's field ([`Permission::Drafts`]), for the user to insert. Nothing comes back to the plugin.
     Ask {
         conversation: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        whole: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shown: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

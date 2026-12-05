@@ -978,6 +978,7 @@ fn a_question_to_an_agent_needs_its_permissions_and_is_checked() {
         conversation: "chat:1".into(),
         title: Some("#dev".into()),
         prompt: "messages\u{202e} of others".into(),
+        whole: None,
         shown: shown.map(Into::into),
         system: None,
         draft,

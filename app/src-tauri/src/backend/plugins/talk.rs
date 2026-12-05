@@ -205,6 +205,8 @@ pub(super) struct Question {
     pub(super) conversation: String,
     pub(super) title: Option<String>,
     pub(super) prompt: String,
+    /// In place of `prompt` when the agent has nothing of the conversation yet.
+    pub(super) whole: Option<String>,
     pub(super) shown: Option<String>,
     pub(super) system: Option<String>,
     pub(super) draft: Option<(ChatId, Option<Timestamp>)>,
@@ -264,6 +266,12 @@ pub(super) fn ask(
     let (ready, agent_title, why) = ready.unwrap_or((false, begun.agent.clone(), None));
     inner.last += 1;
     let turn_id = inner.last;
+    // A conversation the agent has nothing of: new, or made again after it was closed.
+    let fresh = begun.session.is_none() && begun.fork.is_none();
+    let prompt = match (fresh, q.whole) {
+        (true, Some(whole)) => whole,
+        _ => q.prompt,
+    };
     let ask = runner::Ask {
         id: turn_id,
         agent: begun.agent.clone(),
@@ -271,7 +279,7 @@ pub(super) fn ask(
         fork: if begun.session.is_none() { begun.fork } else { None },
         session: begun.session,
         system: q.system.filter(|s| !s.trim().is_empty()),
-        prompt: q.prompt,
+        prompt,
         lang,
     };
     let refused = if !ready {

@@ -890,6 +890,7 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                 conversation,
                 title,
                 prompt,
+                whole,
                 shown,
                 system,
                 draft,
@@ -913,7 +914,8 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                 };
                 // What goes to the agent is the agent's to read: only its length is checked. What is shown is
                 // checked as a message of the chat.
-                if prompt.trim().is_empty() || prompt.chars().count() > limits::MAX_ASK {
+                let long = |p: &str| p.trim().is_empty() || p.chars().count() > limits::MAX_ASK;
+                if long(&prompt) || whole.as_deref().is_some_and(long) {
                     return Err(format!("the question is empty, or over {} characters", limits::MAX_ASK));
                 }
                 if system
@@ -932,6 +934,7 @@ pub fn checked_effects(manifest: &Manifest, effects: Vec<Effect>) -> Result<Vec<
                     conversation,
                     title,
                     prompt,
+                    whole,
                     shown,
                     system,
                     draft,

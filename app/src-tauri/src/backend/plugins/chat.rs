@@ -1075,15 +1075,10 @@ pub async fn plugin_chat_send(
             Some(conversations::start(&app, &id, generation, &text, &agent)?)
         }
     };
-    if let Some(key) = &conversation
-        && super::talk::busy(&app, &id, key)
-    {
-        return Err(t(
-            &app,
-            "Агент ещё отвечает: дождитесь или остановите".into(),
-            "The agent is still answering: wait or stop it".into(),
-        ));
-    }
+    // Said only of a conversation that is still there (one closed may still be stopping its answer).
+    let busy = conversation
+        .as_ref()
+        .is_some_and(|key| super::talk::busy(&app, &id, key));
     let pieces = vec![Piece::Text { text: text.clone() }];
     let n = change(&app, &id, generation, By::Run(install), |chat, _| {
         let chat = chat.get()?;
@@ -1092,6 +1087,13 @@ pub async fn plugin_chat_send(
             && !chat.conversations.iter().any(|c| c.key == k)
         {
             return Err(t(&app, "Разговор закрыт".into(), "The conversation is closed".into()));
+        }
+        if busy {
+            return Err(t(
+                &app,
+                "Агент ещё отвечает: дождитесь или остановите".into(),
+                "The agent is still answering: wait or stop it".into(),
+            ));
         }
         let n = chat.push_in(conversation.as_deref(), now_us(), PostAuthor::User, None, pieces);
         // What the user wrote they saw, and what came before it.

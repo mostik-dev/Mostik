@@ -750,6 +750,14 @@ pub struct PluginChatMuteArgs {
     pub muted: bool,
 }
 
+/// The profile and the model of the agent a new conversation of a plugin's chat has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginChatAgentArgs {
+    pub id: String,
+    pub profile: Option<String>,
+    pub model: Option<String>,
+}
+
 /// How many days the conversations of a plugin's chat stay: one of [`crate::plugins::KEEP_DAYS`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginChatKeepArgs {
@@ -982,6 +990,7 @@ commands! {
     PluginChatRead = "plugin_chat_read", PluginChatReadArgs => crate::plugins::PluginsState;
     PluginChatMute = "plugin_chat_mute", PluginChatMuteArgs => crate::plugins::PluginsState;
     PluginChatKeep = "plugin_chat_keep", PluginChatKeepArgs => crate::plugins::PluginsState;
+    PluginChatAgent = "plugin_chat_agent", PluginChatAgentArgs => crate::plugins::PluginsState;
     PluginChatStop = "plugin_chat_stop", ConversationArgs => crate::plugins::PluginChat;
     PluginChatClose = "plugin_chat_close", ConversationArgs => crate::plugins::PluginChat;
     /// The key of the new conversation.

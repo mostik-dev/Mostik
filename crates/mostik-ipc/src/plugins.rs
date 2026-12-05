@@ -413,6 +413,11 @@ pub struct PluginChatInfo {
     /// How many days a conversation with an agent stays after it was last written in: one of [`KEEP_DAYS`].
     #[serde(default)]
     pub keep: u8,
+    /// The profile and the model of the agent a new conversation has; the runner's and the agent's own for none.
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// How long the user may keep conversations with agents, in days: they are closed after, always (a chat holds
@@ -832,6 +837,14 @@ pub struct RunnerAgent {
     pub version: Option<String>,
     #[serde(default)]
     pub why: Option<String>,
+    /// Whether it answers now: a new conversation is with the first that does.
+    #[serde(default)]
+    pub ready: bool,
+    /// The models and profiles a conversation may have (see `mostik_plugin_api::runner::AgentInfo`).
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub profiles: Vec<String>,
 }
 
 #[cfg(test)]

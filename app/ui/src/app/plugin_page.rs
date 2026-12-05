@@ -205,6 +205,11 @@ pub(super) fn PrefPluginPage(id: String) -> impl IntoView {
 fn whole(page: Page, shape: Shape) -> impl IntoView {
     let (prompts, tools): (Vec<PluginTool>, Vec<PluginTool>) = shape.tools.into_iter().partition(PluginTool::is_prompt);
     let for_agents = !tools.is_empty() || !prompts.is_empty();
+    // Only this: what else changes of the plugin would make the section again, and take the focus off its lists.
+    let asks_agents = Memo::new(move |_| {
+        page.info
+            .with(|p| p.as_ref().is_some_and(|p| p.permissions.contains(&Permission::Agents)))
+    });
     let switches = (!shape.settings.is_empty()).then(|| {
         let rows = shape
             .settings
@@ -242,7 +247,7 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
         {for_agents.then(|| agents_now(page))}
         {shape.chats.then(|| view! { <PluginAccess id=page.id() info=page.info busy=page.busy error=page.error/> })}
         {for_agents.then(|| connecting(page))}
-        {move || page.info.with(|p| p.as_ref().is_some_and(|p| p.permissions.contains(&Permission::Agents))).then(|| runner(page))}
+        {move || asks_agents.get().then(|| runner(page))}
     }
 }
 
@@ -326,7 +331,101 @@ fn runner(page: Page) -> impl IntoView {
             });
             view! { <p class="pref-hint flush">{status}</p>{start}{agents}{remembered} }
         })}
+        {agent_defaults(page)}
         {keep(page)}
+    }
+}
+
+/// The saved profile and model of a new conversation's agent.
+type Defaults = (Option<String>, Option<String>);
+
+/// The profile and the model of the agent a new conversation has: of those the runner tells, and the one saved
+/// though it no longer tells it, which may be set back to the default.
+fn agent_defaults(page: Page) -> impl IntoView {
+    let c = page.c;
+    // The runner's first ready agent: the one a new conversation is with.
+    let lists = Memo::new(move |_| {
+        c.plugins.with(|s| {
+            s.runner
+                .as_ref()
+                .filter(|r| r.connected)
+                .and_then(|r| r.agents.iter().find(|a| a.ready).or(r.agents.first()))
+                .map(|a| (a.profiles.clone(), a.models.clone()))
+                .unwrap_or_default()
+        })
+    });
+    let chosen = Memo::new(move |_| {
+        page.info.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.chat.as_ref())
+                .map(|c| (c.profile.clone(), c.model.clone()))
+                .unwrap_or_default()
+        })
+    });
+    // The lists, each with what is saved though not in it: the rows are made again only when these change, and
+    // what is chosen follows in place.
+    let rows = Memo::new(move |_| {
+        let (profiles, models) = lists.get();
+        let (profile, model) = chosen.get();
+        let with = |mut list: Vec<String>, now: Option<String>| -> (Vec<String>, Option<String>) {
+            let gone = now.filter(|n| !list.contains(n));
+            list.extend(gone.clone());
+            (list, gone)
+        };
+        (with(profiles, profile), with(models, model))
+    });
+    let set = move |profile: Option<String>, model: Option<String>| {
+        let id = page.id();
+        act(
+            c,
+            page.busy,
+            page.error,
+            async move { bridge::plugin_chat_agent(&id, profile, model).await },
+            |_| {},
+        );
+    };
+    // `of` gives the saved value of the row from both; `pick` saves its new one.
+    let select = move |title: &'static str,
+                       (options, gone): (Vec<String>, Option<String>),
+                       of: fn(&Defaults) -> &Option<String>,
+                       pick: fn(&Defaults, Option<String>) -> Defaults| {
+        let change = move |e: ev::Event| {
+            let value = event_target_value(&e);
+            let now = chosen.get_untracked();
+            // The list follows the backend: back to what it has until that answers.
+            event_target::<web_sys::HtmlSelectElement>(&e).set_value(of(&now).as_deref().unwrap_or(""));
+            let (profile, model) = pick(&now, Some(value).filter(|v| !v.is_empty()));
+            set(profile, model);
+        };
+        let items = options
+            .into_iter()
+            .map(|o| {
+                let text = match gone.as_deref() == Some(o.as_str()) {
+                    true => format!("{o} ({})", tr().agent_missing),
+                    false => o.clone(),
+                };
+                let value = o.clone();
+                let on = move || chosen.with(|c| of(c).as_deref() == Some(o.as_str()));
+                view! { <option value=value prop:selected=on>{text}</option> }
+            })
+            .collect_view();
+        view! {
+            <label class="pref-choice">
+                <span>{title}</span>
+                <select class="pref-select" on:change=change>
+                    <option value="" prop:selected=move || chosen.with(|c| of(c).is_none())>{tr().agent_default}</option>
+                    {items}
+                </select>
+            </label>
+        }
+    };
+    move || {
+        let (profiles, models) = rows.get();
+        let profile_row =
+            (!profiles.0.is_empty()).then(|| select(tr().agent_profile, profiles, |c| &c.0, |c, p| (p, c.1.clone())));
+        let model_row =
+            (!models.0.is_empty()).then(|| select(tr().agent_model, models, |c| &c.1, |c, m| (c.0.clone(), m)));
+        view! { {profile_row}{model_row} }
     }
 }
 

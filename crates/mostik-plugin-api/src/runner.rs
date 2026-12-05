@@ -40,6 +40,8 @@ pub const MAX_MODELS: usize = 16;
 /// The longest ID of an agent, of a model, of a session or of a place in it, and the longest reason.
 pub const MAX_ID: usize = 128;
 pub const MAX_WHY: usize = 500;
+/// How many profiles of an agent a runner tells at most.
+pub const MAX_PROFILES: usize = 16;
 
 /// An agent a runner can run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +66,10 @@ pub struct AgentInfo {
     /// The models a turn may ask for ([`Ask::model`]); without one the agent's own default answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// Its profiles, the folders of its settings and sign-in in the home folder (`~/.claude`, `~/.claude-team`,
+    /// see [`profile_ok`]), a turn may ask for ([`Ask::profile`]); without one it runs as the runner was started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -78,6 +84,19 @@ pub fn agent_id_ok(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/' | '[' | ']'))
+}
+
+/// Whether `profile` may be a profile of an agent: a folder right in the home folder, `~/` and its name of Latin
+/// letters, digits, `-`, `_` and `.`, at most [`MAX_ID`] in all.
+pub fn profile_ok(profile: &str) -> bool {
+    profile.len() <= MAX_ID
+        && profile.strip_prefix("~/").is_some_and(|n| {
+            !n.is_empty()
+                && n != "."
+                && n != ".."
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
 }
 
 /// Whether `id` may be the ID of a session or of a place in it: as the agents write them (a UUID, an ID of
@@ -166,6 +185,9 @@ pub struct Ask {
     /// One of [`AgentInfo::models`]; the agent's default for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// One of [`AgentInfo::profiles`]: the session is of it too; as the runner was started for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// The session to go on with (that of [`FromRunner::Done`]); a new one for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -203,6 +225,8 @@ impl Ask {
             .is_none_or(|f| session_ok(&f.session) && f.at.as_deref().is_none_or(session_ok));
         if !agent_id_ok(&self.agent) || self.model.as_deref().is_some_and(|m| !agent_id_ok(m)) {
             Some("bad agent or model")
+        } else if self.profile.as_deref().is_some_and(|p| !profile_ok(p)) {
+            Some("bad profile")
         } else if self.session.as_deref().is_some_and(|s| !session_ok(s)) || !fork_ok {
             Some("bad session")
         } else if self.session.is_some() && self.fork.is_some() {
@@ -339,6 +363,25 @@ pub mod places {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_is_a_folder_right_in_the_home_folder() {
+        for ok in ["~/.claude", "~/.claude-team", "~/claude_2"] {
+            assert!(profile_ok(ok), "{ok}");
+        }
+        for bad in [
+            "~/",
+            "~/..",
+            "~/.",
+            "/etc",
+            "~/a/b",
+            "~/.claude team",
+            ".claude",
+            "~/-x;rm",
+        ] {
+            assert!(!profile_ok(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn a_hello_is_a_line_of_its_role() {

@@ -953,6 +953,19 @@ pub async fn plugin_chat_mute(id: &str, muted: bool) -> Result<PluginsState, Str
     call::<cmd::PluginChatMute>(cmd::PluginChatMuteArgs { id: id.into(), muted }).await
 }
 
+pub async fn plugin_chat_agent(
+    id: &str,
+    profile: Option<String>,
+    model: Option<String>,
+) -> Result<PluginsState, String> {
+    call::<cmd::PluginChatAgent>(cmd::PluginChatAgentArgs {
+        id: id.into(),
+        profile,
+        model,
+    })
+    .await
+}
+
 pub async fn plugin_chat_keep(id: &str, days: u8) -> Result<PluginsState, String> {
     call::<cmd::PluginChatKeep>(cmd::PluginChatKeepArgs { id: id.into(), days }).await
 }

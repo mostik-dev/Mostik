@@ -380,8 +380,8 @@ pub(super) fn ask(
     let mut inner = lock(&state.plugins.talk.0);
     let ready = inner
         .agent(&begun.agent)
-        .map(|a| (a.ready, a.title.clone(), a.why.clone()));
-    let (ready, agent_title, why) = ready.unwrap_or((false, begun.agent.clone(), None));
+        .map(|a| (a.ready, a.title.clone(), a.why.clone(), !a.profiles.is_empty()));
+    let (ready, agent_title, why, profiles) = ready.unwrap_or((false, begun.agent.clone(), None, false));
     inner.last += 1;
     let turn_id = inner.last;
     // A conversation the agent has nothing of (new, or made again after it was closed), or one it missed a
@@ -395,6 +395,7 @@ pub(super) fn ask(
         id: turn_id,
         agent: begun.agent.clone(),
         model: begun.model,
+        profile: begun.profile,
         fork: if begun.session.is_none() { begun.fork } else { None },
         session: begun.session,
         system: q.system.filter(|s| !s.trim().is_empty()),
@@ -409,6 +410,13 @@ pub(super) fn ask(
                 format!("The runner has no agent {agent_title}"),
             )
         }))
+    } else if ask.profile.is_some() && !profiles {
+        // A runner older than profiles would answer with its own sign-in.
+        Some(t(
+            app,
+            "Исполнитель не знает профилей: обновите его".into(),
+            "The runner knows no profiles: update it".into(),
+        ))
     } else if ask.problem().is_some() || runner::bounded_line(&ToRunner::Ask(ask.clone())).is_none() {
         Some(t(
             app,
@@ -921,6 +929,12 @@ fn cleaned_agents(agents: Vec<AgentInfo>) -> Vec<AgentInfo> {
                 .filter(|m| runner::agent_id_ok(m))
                 .take(runner::MAX_MODELS)
                 .collect(),
+            profiles: a
+                .profiles
+                .into_iter()
+                .filter(|p| runner::profile_ok(p))
+                .take(runner::MAX_PROFILES)
+                .collect(),
             ..a
         })
         .collect()
@@ -1000,6 +1014,9 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
                         title: a.title.clone(),
                         version: a.version.clone(),
                         why: a.why.clone(),
+                        ready: a.ready,
+                        models: a.models.clone(),
+                        profiles: a.profiles.clone(),
                     })
                     .collect()
             })

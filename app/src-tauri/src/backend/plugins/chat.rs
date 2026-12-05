@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 
 use mostik_core::ChatId;
 use mostik_ipc::cmd::{
-    self, Args, Out, PluginChatKeepArgs, PluginChatMuteArgs, PluginChatPressArgs, PluginChatReadArgs,
-    PluginChatSendArgs, PluginIdArgs,
+    self, Args, Out, PluginChatAgentArgs, PluginChatKeepArgs, PluginChatMuteArgs, PluginChatPressArgs,
+    PluginChatReadArgs, PluginChatSendArgs, PluginIdArgs,
 };
 use mostik_ipc::plugins::{AnswerState, PluginChat, PluginChatInfo, PluginEvent, PluginPost, PostPart};
 use mostik_plugin_api::{Effect, HostReply, Permission, PluginCall, PostAuthor, PostView, START, limits};
@@ -80,6 +80,11 @@ struct ChatFile {
     /// How many days a conversation stays after it was last written in, as the user chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keep: Option<u8>,
+    /// The profile and the model of the agent a new conversation has, as the user chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 /// A conversation with an AI agent: what goes on with it, its agent's session included. Its messages are those
@@ -92,6 +97,9 @@ struct Conv {
     agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// The agent's profile: its session is of it, so it stays the conversation's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
     /// The agent's session it goes on with; none before its first answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<String>,
@@ -234,11 +242,13 @@ struct WakeAt {
 }
 
 /// What the sidebar shows of a plugin's chat, kept in memory (see `Inner::chats`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Meta {
     unread: u32,
     muted: bool,
     keep: u8,
+    profile: Option<String>,
+    model: Option<String>,
 }
 
 impl ChatFile {
@@ -260,6 +270,8 @@ impl ChatFile {
             unread: u32::try_from(unread).unwrap_or(u32::MAX),
             muted: self.muted,
             keep: self.keep_days(),
+            profile: self.profile.clone(),
+            model: self.model.clone(),
         }
     }
 
@@ -464,7 +476,7 @@ fn change<R>(
 /// Plugin `id`'s chat for the sidebar, from memory or read once.
 pub(super) fn info(app: &AppHandle, id: &str, generation: Option<u64>) -> PluginChatInfo {
     let state = app.state::<AppState>();
-    let cached = lock(&state.plugins.inner).chats.get(id).copied();
+    let cached = lock(&state.plugins.inner).chats.get(id).cloned();
     let meta = match cached {
         Some(meta) => meta,
         None => {
@@ -482,7 +494,7 @@ pub(super) fn info(app: &AppHandle, id: &str, generation: Option<u64>) -> Plugin
             if inner.account != generation {
                 return PluginChatInfo::default();
             }
-            *inner.chats.entry(id.to_owned()).or_insert(meta)
+            inner.chats.entry(id.to_owned()).or_insert(meta).clone()
         }
     };
     PluginChatInfo {
@@ -490,6 +502,8 @@ pub(super) fn info(app: &AppHandle, id: &str, generation: Option<u64>) -> Plugin
         muted: meta.muted,
         input: with_chat(app, id).is_ok_and(|c| c.input),
         keep: meta.keep,
+        profile: meta.profile,
+        model: meta.model,
     }
 }
 
@@ -1035,6 +1049,34 @@ pub async fn plugin_chat_keep(
     })?;
     // The open chat loses the tabs that went.
     conversations::chat_changed(&app, &id);
+    Ok(changed(&app))
+}
+
+/// The profile and the model of the agent a new conversation of a plugin's chat has: those going on keep theirs
+/// (a session is of its profile).
+#[tauri::command]
+pub async fn plugin_chat_agent(
+    app: AppHandle,
+    args: Args<cmd::PluginChatAgent>,
+) -> Result<Out<cmd::PluginChatAgent>, String> {
+    let PluginChatAgentArgs { id, profile, model } = args;
+    if profile
+        .as_deref()
+        .is_some_and(|p| !mostik_plugin_api::runner::profile_ok(p))
+        || model
+            .as_deref()
+            .is_some_and(|m| !mostik_plugin_api::runner::agent_id_ok(m))
+    {
+        return Err("bad profile or model".into());
+    }
+    with_chat(&app, &id)?;
+    let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
+    change(&app, &id, generation, By::User, |chat, _| {
+        let chat = chat.get()?;
+        chat.profile = profile;
+        chat.model = model;
+        Ok(())
+    })?;
     Ok(changed(&app))
 }
 

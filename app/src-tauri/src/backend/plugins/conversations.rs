@@ -20,6 +20,7 @@ pub(in crate::backend::plugins) struct Begun {
     pub model: Option<String>,
     pub session: Option<String>,
     pub fork: Option<Fork>,
+    pub profile: Option<String>,
     pub title: String,
     /// The agent did not get a question of it since its last one that went whole.
     pub missed: bool,
@@ -136,13 +137,15 @@ impl ChatFile {
         Ok(())
     }
 
-    /// Adds conversation `key`.
+    /// Adds conversation `key`, with the profile and the model chosen for new ones.
     fn add(&mut self, key: String, title: String, agent: &str) -> &mut Conv {
+        let (profile, model) = (self.profile.clone(), self.model.clone());
         self.conversations.push(Conv {
             key,
             title,
             agent: agent.to_owned(),
-            model: None,
+            model,
+            profile,
             session: None,
             fork: None,
             origin: None,
@@ -253,6 +256,7 @@ pub(in crate::backend::plugins) fn begin(
             model: c.model.clone(),
             session: c.session.clone(),
             fork: c.fork.clone(),
+            profile: c.profile.clone(),
             title: c.title.clone(),
             missed,
         })
@@ -472,6 +476,8 @@ pub async fn plugin_chat_fork(
             .collect();
         let c = chat.add(key.clone(), title, &source.agent);
         c.model = source.model.clone();
+        // Its session begins as one of the source's profile.
+        c.profile = source.profile.clone();
         c.fork = Some(Fork {
             session,
             at: Some(from),

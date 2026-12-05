@@ -321,6 +321,13 @@ impl ChatFile {
         self.push_in(None, ts, author, key, pieces)
     }
 
+    /// The number the next message gets.
+    fn next_n(&self) -> u64 {
+        self.next
+            .max(self.posts.last().map_or(0, |p| p.n.saturating_add(1)))
+            .max(1)
+    }
+
     /// Adds a message to `conversation` (to none for none), the oldest of it going past
     /// [`limits::MAX_CHAT_KEPT`]; its number.
     fn push_in(
@@ -331,10 +338,7 @@ impl ChatFile {
         key: Option<String>,
         pieces: Vec<Piece>,
     ) -> u64 {
-        let n = self
-            .next
-            .max(self.posts.last().map_or(0, |p| p.n.saturating_add(1)))
-            .max(1);
+        let n = self.next_n();
         self.next = n.saturating_add(1);
         self.posts.push(Post {
             n,
@@ -469,14 +473,15 @@ fn change<R>(
     if wakes != wakes_before {
         write_atomic(&wakes_path, &serde_json::to_vec(&wakes).map_err(|e| e.to_string())?)?;
     }
-    let mut gone = vec![];
+    let (mut gone, mut upto) = (vec![], 0);
     if let Some((before, mut chat)) = chat.chat
         && chat != before
     {
         write_atomic(&chat_path, &chat_bytes(&mut chat)?)?;
         inner.chats.insert(id.to_owned(), chat.meta());
+        upto = chat.next_n();
         // Conversations that went with this write (closed, made room for, a thread with its answer trimmed off):
-        // what comes in them stops, also a turn being put meanwhile.
+        // what comes in them stops, also a turn being put meanwhile; not one begun after, in one made again.
         gone = before
             .conversations
             .iter()
@@ -488,7 +493,7 @@ fn change<R>(
     drop(inner);
     drop(files);
     for key in gone {
-        super::talk::stop(app, id, &key);
+        super::talk::stop_gone(app, id, &key, upto);
     }
     Ok(out)
 }

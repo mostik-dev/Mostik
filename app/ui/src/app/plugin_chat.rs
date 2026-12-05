@@ -212,7 +212,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
     let input = move || info.with(|p| p.as_ref().and_then(|p| p.chat.as_ref()).is_some_and(|ch| ch.input));
     let muted = move || info.with(|p| p.as_ref().and_then(|p| p.chat.as_ref()).is_some_and(|ch| ch.muted));
     let icon = move || info.with(|p| p.as_ref().and_then(icon_of));
-    let field_is = Memo::new(move |_| (on(), input()));
+    // Of another plugin, a field of its own: what was typed for one is not shown in another's.
+    let field_is = Memo::new(move |_| (id.get(), on(), input()));
     // The same for the thread's field: its drafts stay while the plugin's state changes.
     let thread_on = Memo::new(move |_| on() && input());
     let mute = move |_| {
@@ -459,14 +460,14 @@ pub(super) fn PluginChatView() -> impl IntoView {
         {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
         // Made again only when these change, not with every state of the plugins: the field keeps what is typed.
         {move || match field_is.get() {
-            (true, true) => view! {
+            (_, true, true) => view! {
                 <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent
                     to=Signal::derive(move || tab.get().filter(|_| agents.get()))
                     live=Signal::derive(move || chat.with(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect()))/>
             }.into_any(),
             // It answers only its buttons.
-            (true, false) => ().into_any(),
-            (false, _) => view! { <div class="read-only-note">{tr().plugin_chat_off}</div> }.into_any(),
+            (_, true, false) => ().into_any(),
+            (_, false, _) => view! { <div class="read-only-note">{tr().plugin_chat_off}</div> }.into_any(),
         }}
         </div>
         {move || pane_made.get().then(|| view! {
@@ -1240,17 +1241,16 @@ fn Field(
             return;
         };
         let text = el.value();
-        // Of one that went, to "+" when nothing is typed there; not while it goes, as it may. Not to another
-        // conversation or thread: it was not written for it.
-        let went = was.as_ref().is_some_and(|k| !live.with_untracked(|l| l.contains(k)));
-        let to_new = went && now.is_none() && !sending.get_untracked();
-        let at = match to_new && drafts.with_value(|d| !d.contains_key(&None)) {
-            true => None,
-            false => was.clone(),
+        // Of one that went, to "+" when nothing is typed there, else dropped: not to another conversation or
+        // thread, it was not written for it, nor to one made again with its key. Kept while it goes, as it may.
+        let went = !sending.get_untracked() && was.as_ref().is_some_and(|k| !live.with_untracked(|l| l.contains(k)));
+        let at = match went {
+            false => Some(was.clone()),
+            true => (now.is_none() && drafts.with_value(|d| !d.contains_key(&None))).then_some(None),
         };
         drafts.update_value(|d| {
             d.remove(&was);
-            if !text.is_empty() {
+            if let Some(at) = at.filter(|_| !text.is_empty()) {
                 d.insert(at, text);
             }
         });

@@ -73,8 +73,9 @@ struct Inner {
     /// The same of a refused question being marked as missed: no turn begins, but nothing to keep open either.
     marking: Vec<(String, String)>,
     /// Of those held, the conversations closed meanwhile (by the user, or a thread with its answer trimmed off):
-    /// the turn being put is not asked.
-    cancelled: Vec<(String, String)>,
+    /// the turn being put is not asked. With the number its chat gave next as it went, when it went with a write:
+    /// a turn begun after that has the conversation made again, and is asked.
+    cancelled: Vec<(String, String, Option<u64>)>,
     /// The pieces are being passed on.
     flushing: bool,
     /// The pictures of agents (by ID) drawn anew: kept while Mostik runs, so that a conversation has its agent's
@@ -189,7 +190,7 @@ impl Inner {
         if let Some(at) = self.held.iter().position(|(p, k)| p == plugin && k == key) {
             self.held.remove(at);
         }
-        self.cancelled.retain(|(p, k)| p != plugin || k != key);
+        self.cancelled.retain(|(p, k, _)| p != plugin || k != key);
     }
 
     fn agent(&self, id: &str) -> Option<&AgentInfo> {
@@ -446,12 +447,12 @@ pub(super) fn ask(
         prompt,
         lang,
     };
+    // Closed while it was put; not before it was made again for it.
     let closed = inner
         .cancelled
         .iter()
-        .position(|(p, k)| p == id && k == &q.conversation);
-    let refused = if let Some(at) = closed {
-        inner.cancelled.remove(at);
+        .any(|(p, k, upto)| p == id && k == &q.conversation && upto.is_none_or(|u| begun.n < u));
+    let refused = if closed {
         Some(t(app, "Разговор закрыт".into(), "The conversation is closed".into()))
     } else if !ready {
         Some(why.unwrap_or_else(|| {
@@ -475,7 +476,7 @@ pub(super) fn ask(
     if let Some(why) = refused {
         drop(inner);
         // Closed while it was put, and made again for it by a command: it goes again.
-        if closed.is_some() && begun.made {
+        if closed && begun.made {
             conversations::unmake(app, id, generation, &q.conversation);
         }
         let _ = conversations::finish(
@@ -810,14 +811,28 @@ fn end(app: &AppHandle, id: u64, how: End) {
 
 /// Stops the answer of conversation `key` of plugin `id`, coming or waiting.
 pub(super) fn stop(app: &AppHandle, id: &str, key: &str) {
+    stop_upto(app, id, key, None);
+}
+
+/// The same of conversation `key` gone with a write of its chat, after which the chat gives number `upto`: only
+/// an answer begun before. One begun after has it made again.
+pub(super) fn stop_gone(app: &AppHandle, id: &str, key: &str, upto: u64) {
+    stop_upto(app, id, key, Some(upto));
+}
+
+fn stop_upto(app: &AppHandle, id: &str, key: &str, upto: Option<u64>) {
     let state = app.state::<AppState>();
     let turn = {
         let mut inner = lock(&state.plugins.talk.0);
-        let turn = inner.of(id, key);
+        let any = inner.of(id, key);
+        let turn = any.filter(|t| upto.is_none_or(|u| inner.turns.get(t).is_some_and(|t| t.n < u)));
         // One being put, not a turn yet: it is not asked.
         let held = inner.held.iter().any(|(p, k)| p == id && k == key);
-        if turn.is_none() && held && !inner.cancelled.iter().any(|(p, k)| p == id && k == key) {
-            inner.cancelled.push((id.to_owned(), key.to_owned()));
+        if any.is_none() && held {
+            match inner.cancelled.iter_mut().find(|(p, k, _)| p == id && k == key) {
+                Some((_, _, had)) => *had = had.zip(upto).map(|(a, b)| a.max(b)),
+                None => inner.cancelled.push((id.to_owned(), key.to_owned(), upto)),
+            }
         }
         turn
     };

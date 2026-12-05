@@ -473,18 +473,13 @@ pub async fn plugin_chat_close(
     let ConversationArgs { id, conversation } = args;
     with_chat(&app, &id)?;
     let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
+    // Also a turn being put, made again for it or not: closed is closed.
     super::super::talk::stop(&app, &id, &conversation);
-    // Its threads go with it, and so do the answers coming in them.
-    let mut threads = vec![];
+    // Its threads go with it, and so do the answers coming in them (see `change`).
     change(&app, &id, generation, By::User, |chat, _| {
-        let chat = chat.get()?;
-        threads = chat.threads_of(&conversation).map(|t| t.key.clone()).collect();
-        chat.close(&conversation);
+        chat.get()?.close(&conversation);
         Ok(())
     })?;
-    for thread in &threads {
-        super::super::talk::stop(&app, &id, thread);
-    }
     changed(&app);
     shown_now(&app, &id)
 }

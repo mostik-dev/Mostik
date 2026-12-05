@@ -66,8 +66,8 @@ manifest (`chatInput`): each message you write there runs it once. Once it is tu
 start of each session, it may put its welcome there, which says what it can do: that run only writes in its chat
 and keeps its data, and raises no notification. Who wrote each message (the plugin, you, Mostik about a run that
 failed) the page says itself, never the plugin. A link in a plugin's message leads to a message of a chat it may
-read. The last 500 messages are kept; the chat goes with the plugin's data (sign-out, removal, an update that
-does not keep them).
+read. The last 500 messages are kept (of each conversation with an agent too, 8 MB in all); the chat goes with
+the plugin's data (sign-out, removal, an update that does not keep them).
 
 A plugin with `wake` asks Mostik to run it at a time, at least 5 minutes ahead, at most 32 times waiting, and
 runs by itself at most 12 times an hour (one due past that waits its turn). Mostik
@@ -116,8 +116,9 @@ To make it stop reading, turn it off or remove it. An update that adds any of th
 its window says so: such a version gets chats as any other plugin.
 
 Access ends when its term runs out, when you take it away, sign out, leave the chat, or remove the plugin.
-Access for a while also ends when the plugin is turned off or updated; access forever, when all plugins are
-turned off at once or an update comes from another publisher.
+Access for a while also ends when the plugin is turned off or updated, and when Mostik closes; access forever,
+when all plugins are turned off at once, when the catalog withdraws the plugin, or with an update of a plugin
+that is not signed (an update of a signed one comes only from its publisher).
 
 ## AI agents
 
@@ -130,7 +131,8 @@ Mostik over a socket (a named pipe on Windows) open to your account alone.
   at most. Before that the agent sees only the tools and prompts of the plugins that are on, nothing of chats.
 - Each tool has a switch on the plugin's page; a tool that is off is not shown to agents.
 - What a plugin reads goes to the agent, and so to whoever runs its model. People in those chats may write
-  instructions meant for agents: Mostik marks every answer as untrusted data, but watch what the agent does.
+  instructions meant for agents: Mostik marks every answer of a plugin that can get such texts as untrusted
+  data, but watch what the agent does.
 - **Messages in your name** go only where you allowed writing, begin with the words you set on the plugin's
   page (`AI:` at first), mention nobody, and are limited in number (5 a minute, 30 an hour, 100 a day for all
   plugins). With *asking each time* you see each one before it goes.
@@ -153,8 +155,9 @@ Mostik over a socket (a named pipe on Windows) open to your account alone.
 - **Apart.** Each plugin has its own storage, settings and chat IDs, and cannot call or read another.
 - **Limits.** Requests to Telemost of all plugins and agents together are limited (the limit is on the
   *Plugins* page), as are runs, links and messages. One run of a command or a menu item makes at most 5 of
-  them, one of a message in the plugin's own chat or of a wake-up at most 12. A plugin learns when each chat it
-  reads had its newest message, so it reads again only those that changed.
+  them (reads of files included), one of a message or a button in the plugin's own chat or of a wake-up at most
+  12, one call of an agent's tool at most 14. A plugin runs by itself at most 12 times an hour. A plugin learns
+  when each chat it reads had its newest message, so it reads again only those that changed.
 - **Log.** The *Plugins* page shows what plugins did: when, which plugin, which chat, the outcome. Never the text
   of a message or a file.
 

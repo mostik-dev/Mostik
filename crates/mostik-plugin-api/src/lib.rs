@@ -50,8 +50,8 @@ use text::{name_problem, own_row_name, reserved_name};
 use tools::tool_name_ok;
 pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes};
 
-/// The version of this contract. A plugin built for another one is refused, with whether it needs
-/// a newer Mostik or a rebuild.
+/// The version of this contract. A plugin built for one from [`MIN_API_VERSION`] to this one runs; one
+/// built for another is refused, with whether it needs a newer Mostik or a rebuild.
 ///
 /// Raised by every change a released plugin could rely on: a new field of the manifest or of what
 /// a plugin sends, a new call, effect or host call. A field added to what a plugin reads needs no
@@ -118,9 +118,9 @@ pub mod limits {
     pub const MAX_ACTIONS: usize = 12;
     /// The longest command name and action ID.
     pub const MAX_COMMAND: usize = 32;
-    /// How many switches a plugin may have in its section of Preferences.
+    /// How many settings (switches and choices together) a plugin may have in its section of Preferences.
     pub const MAX_SETTINGS: usize = 16;
-    /// The most values of a setting that is a choice ([`SettingDecl::choices`](crate::SettingDecl::choices)).
+    /// The most values of a setting that is a choice ([`ChoiceDecl::values`](crate::ChoiceDecl::values)).
     pub const MAX_SETTING_CHOICES: usize = 8;
     /// How many effects one reply may have.
     pub const MAX_EFFECTS: usize = 8;
@@ -129,7 +129,7 @@ pub mod limits {
     pub const MAX_NOTICE: usize = 300;
     /// The longest link.
     pub const MAX_URL: usize = 2048;
-    /// Storage: the longest key and value, how many keys, and all values together.
+    /// Storage: the longest key and value, how many keys, and all of it as kept (keys and values written out).
     pub const MAX_STORAGE_KEY: usize = 128;
     pub const MAX_STORAGE_VALUE: usize = 64 * 1024;
     pub const MAX_STORAGE_KEYS: usize = 1024;
@@ -152,7 +152,7 @@ pub mod limits {
     pub const MAX_PROMPT: usize = 10_000;
     /// The longest text of a prompt with its parameters filled in, in bytes.
     pub const MAX_FILLED: usize = 128 * 1024;
-    /// The longest argument of a call, and the most items of a list, in characters.
+    /// The longest argument of a call, in characters, and the most items of a list.
     pub const MAX_ARGUMENT: usize = 1000;
     pub const MAX_ARGUMENT_ITEMS: usize = 24;
     /// The longest argument of kind [`ParamKind::LongText`](crate::ParamKind::LongText), and message
@@ -856,7 +856,8 @@ pub enum PluginCall {
     },
     /// The user wrote `text` in the plugin's own chat ([`Permission::Chat`]): Mostik has put it there as
     /// message `n` ([`PostView::n`]). Its history read in this call ends with it. Of a plugin with
-    /// [`Permission::Agents`], in its conversation `conversation` ([`Effect::Ask`]).
+    /// [`Permission::Agents`], in its conversation `conversation` ([`Effect::Ask`]): the messages of
+    /// conversations are the agent's to remember, and its history ([`HostCall::OwnChat`]) has none of them.
     Message {
         n: u64,
         text: String,
@@ -870,7 +871,7 @@ pub enum PluginCall {
     /// A wake-up the plugin asked for ([`Effect::Wake`]) came: `tag` is its tag and `due` the time it was
     /// for, earlier than `now` when Mostik was not running then. Mostik also wakes a plugin with
     /// [`Permission::Wake`] by itself, with the tag [`START`] and `due` now: once it is turned on (installed,
-    /// updated, switched on), when the user changes one of its switches, and at the start of each session, so
+    /// updated, switched on), when the user changes one of its settings, and at the start of each session, so
     /// that it may ask for its first wake-up.
     Wake {
         tag: String,

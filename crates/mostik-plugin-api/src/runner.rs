@@ -2,7 +2,7 @@
 //!
 //! A runner is a program of the user's that runs AI agents (Claude Code, Codex, Cursor) for Mostik, so that
 //! Mostik itself starts none of them. It connects to the socket of the running Mostik that the bridges of agents
-//! use (on Windows a named pipe, see [`places`]), says in its first line that it is a runner ([`ROLE`]) and which
+//! use (on Windows a named pipe, see `places`), says in its first line that it is a runner ([`ROLE`]) and which
 //! agents it has, and once the user let it in, Mostik asks it for turns of the conversations of plugins that may
 //! ask agents ([`Permission::Agents`](crate::Permission::Agents)). The answer comes back in pieces as the agent
 //! writes it. A runner keeps nothing of a conversation but what the agent itself keeps: a turn names the agent's

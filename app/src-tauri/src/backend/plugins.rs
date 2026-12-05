@@ -478,7 +478,7 @@ pub struct State {
     /// One run of a plugin at a time: a run reads its storage once and writes it back whole. A
     /// second run while one goes is refused, not queued: waiting runs would hold threads.
     runs: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Runs of all plugins at once: each holds a thread and up to 32 MB. Runs for AI agents have
+    /// Runs of all plugins at once: each holds a thread and up to 64 MB. Runs for AI agents have
     /// places of their own, so however many of them wait, the user's commands find theirs.
     slots: Arc<tokio::sync::Semaphore>,
     agent_slots: Arc<tokio::sync::Semaphore>,
@@ -4515,14 +4515,19 @@ pub async fn set_plugin_setting(
     }
     let records = records_with(&inner, &id, record.clone());
     let saved = save_records(&app, &mut inner, records, None);
-    // One that runs at times it picks picks again: what it does may have changed.
-    if before != Some(on) && record.enabled && record.permissions.contains(&Permission::Wake) {
+    // One that runs at times it picks picks again, at once: what it does may have changed.
+    let starts =
+        saved.is_ok() && before != Some(on) && record.enabled && record.permissions.contains(&Permission::Wake);
+    if starts {
         inner.starts.insert(id.clone());
     }
     if saved.is_ok() {
         set(&mut inner, record);
     }
     drop(inner);
+    if starts {
+        state.plugins.look.notify_one();
+    }
     if before != Some(on) {
         audit(&app, &id, "setting", None, if saved.is_ok() { "ok" } else { "failed" });
     }

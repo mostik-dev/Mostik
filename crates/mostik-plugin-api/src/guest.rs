@@ -456,7 +456,7 @@ pub fn settings() -> Result<BTreeMap<String, bool>, String> {
     }
 }
 
-/// The values of the plugin's choices (see [`SettingDecl::choices`](crate::SettingDecl::choices)), as the
+/// The values of the plugin's choices (see [`Manifest::choices`](crate::Manifest::choices)), as the
 /// user picked them in Preferences.
 pub fn choices() -> Result<BTreeMap<String, String>, String> {
     match call(&HostCall::Settings) {

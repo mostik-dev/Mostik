@@ -82,8 +82,8 @@ pub trait Host {
 pub enum Error {
     /// The module breaks the contract: size, imports, exports, manifest.
     Invalid(String),
-    /// The module is built for contract version `.0`, not [`API_VERSION`]: higher needs a newer
-    /// Mostik, lower a rebuild of the plugin.
+    /// The module is built for contract version `.0`, outside [`MIN_API_VERSION`]..=[`API_VERSION`]: higher
+    /// needs a newer Mostik, lower a rebuild of the plugin.
     Version(u32),
     /// The plugin used up its fuel: an endless loop or too much work.
     OutOfFuel,

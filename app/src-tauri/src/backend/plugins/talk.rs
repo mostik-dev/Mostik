@@ -72,6 +72,9 @@ struct Inner {
     held: Vec<(String, String)>,
     /// The same of a refused question being marked as missed: no turn begins, but nothing to keep open either.
     marking: Vec<(String, String)>,
+    /// Of those held, the conversations closed meanwhile (by the user, or a thread with its answer trimmed off):
+    /// the turn being put is not asked.
+    cancelled: Vec<(String, String)>,
     /// The pieces are being passed on.
     flushing: bool,
     /// The pictures of agents (by ID) drawn anew: kept while Mostik runs, so that a conversation has its agent's
@@ -86,6 +89,10 @@ struct Runner {
     agents: Vec<AgentInfo>,
     /// When it told of other agents in the last minute: each time their pictures are drawn again.
     told: std::collections::VecDeque<Instant>,
+    /// What it told last past those: taken in once the minute allows, as nothing else may come.
+    later: Option<Vec<AgentInfo>>,
+    /// That is waited for: one wait at a time.
+    waits: bool,
     out: mpsc::Sender<Vec<u8>>,
     /// Ends its connection: it was forgotten, or no plugin asks any more.
     end: Arc<tokio::sync::Notify>,
@@ -182,6 +189,7 @@ impl Inner {
         if let Some(at) = self.held.iter().position(|(p, k)| p == plugin && k == key) {
             self.held.remove(at);
         }
+        self.cancelled.retain(|(p, k)| p != plugin || k != key);
     }
 
     fn agent(&self, id: &str) -> Option<&AgentInfo> {
@@ -438,7 +446,14 @@ pub(super) fn ask(
         prompt,
         lang,
     };
-    let refused = if !ready {
+    let closed = inner
+        .cancelled
+        .iter()
+        .position(|(p, k)| p == id && k == &q.conversation);
+    let refused = if let Some(at) = closed {
+        inner.cancelled.remove(at);
+        Some(t(app, "Разговор закрыт".into(), "The conversation is closed".into()))
+    } else if !ready {
         Some(why.unwrap_or_else(|| {
             t(
                 app,
@@ -791,7 +806,17 @@ fn end(app: &AppHandle, id: u64, how: End) {
 
 /// Stops the answer of conversation `key` of plugin `id`, coming or waiting.
 pub(super) fn stop(app: &AppHandle, id: &str, key: &str) {
-    let turn = lock(&app.state::<AppState>().plugins.talk.0).of(id, key);
+    let state = app.state::<AppState>();
+    let turn = {
+        let mut inner = lock(&state.plugins.talk.0);
+        let turn = inner.of(id, key);
+        // One being put, not a turn yet: it is not asked.
+        let held = inner.held.iter().any(|(p, k)| p == id && k == key);
+        if turn.is_none() && held && !inner.cancelled.iter().any(|(p, k)| p == id && k == key) {
+            inner.cancelled.push((id.to_owned(), key.to_owned()));
+        }
+        turn
+    };
     if let Some(turn) = turn {
         stop_turn(app, turn);
     }
@@ -941,34 +966,97 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
         FromRunner::Agents { agents } => {
             // The page is told only of a change: a runner saying the same again and again costs nothing.
             // Checked before the lock is taken; taken in at most AGENTS_PER_MINUTE a minute: each change has
-            // the pictures drawn again.
+            // the pictures drawn again. One past them is kept, and taken in once the minute allows.
             let agents = cleaned_agents(agents);
-            let new = {
+            let (new, wait) = {
                 let mut inner = lock(&state.plugins.talk.0);
                 match inner.runner.as_mut().filter(|r| r.number == number) {
-                    Some(r) if r.agents != agents => {
-                        while r.told.front().is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
-                            r.told.pop_front();
+                    Some(r) if r.agents != agents => match r.take(agents) {
+                        Ok(()) => {
+                            inner.draw_faces();
+                            (true, None)
                         }
-                        match r.told.len() < AGENTS_PER_MINUTE {
-                            true => {
-                                r.told.push_back(Instant::now());
-                                r.agents = agents;
-                                inner.draw_faces();
-                                true
-                            }
-                            false => false,
-                        }
+                        Err(wait) => (false, wait),
+                    },
+                    // The same as those it has: what was kept for later is older.
+                    Some(r) => {
+                        r.later = None;
+                        (false, None)
                     }
-                    _ => false,
+                    None => (false, None),
                 }
             };
             if new {
                 changed(app);
                 agent_chats_changed(app);
             }
+            if let Some(wait) = wait {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    take_later(&app, number);
+                });
+            }
         }
         _ => {}
+    }
+}
+
+impl Runner {
+    /// Takes in `agents` the runner told of, when the minute allows; else keeps them for later, and says how long
+    /// to wait when nothing waits yet.
+    fn take(&mut self, agents: Vec<AgentInfo>) -> Result<(), Option<Duration>> {
+        const MINUTE: Duration = Duration::from_secs(60);
+        while self.told.front().is_some_and(|t| t.elapsed() > MINUTE) {
+            self.told.pop_front();
+        }
+        if self.told.len() < AGENTS_PER_MINUTE {
+            self.told.push_back(Instant::now());
+            self.agents = agents;
+            self.later = None;
+            return Ok(());
+        }
+        self.later = Some(agents);
+        let first = !std::mem::replace(&mut self.waits, true);
+        let wait = self
+            .told
+            .front()
+            .map_or(Duration::ZERO, |t| MINUTE.saturating_sub(t.elapsed()));
+        Err(first.then_some(wait + Duration::from_millis(50)))
+    }
+}
+
+/// Takes in what runner `number` told of its agents past the minute's, when it is still connected.
+fn take_later(app: &AppHandle, number: u64) {
+    let state = app.state::<AppState>();
+    let (new, wait) = {
+        let mut inner = lock(&state.plugins.talk.0);
+        let Some(r) = inner.runner.as_mut().filter(|r| r.number == number) else {
+            return;
+        };
+        r.waits = false;
+        let Some(agents) = r.later.take() else { return };
+        match r.agents != agents {
+            true => match r.take(agents) {
+                Ok(()) => {
+                    inner.draw_faces();
+                    (true, None)
+                }
+                Err(wait) => (false, wait),
+            },
+            false => (false, None),
+        }
+    };
+    if new {
+        changed(app);
+        agent_chats_changed(app);
+    }
+    if let Some(wait) = wait {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(wait).await;
+            take_later(&app, number);
+        });
     }
 }
 
@@ -1220,6 +1308,8 @@ where
                     program,
                     agents,
                     told: std::collections::VecDeque::new(),
+                    later: None,
+                    waits: false,
                     out: out.clone(),
                     end: ended.clone(),
                 });

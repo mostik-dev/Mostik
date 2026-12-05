@@ -359,6 +359,7 @@ impl ChatFile {
             over -= usize::from(gone);
             !gone
         });
+        self.close_orphans();
         n
     }
 }
@@ -397,6 +398,7 @@ fn chat_bytes(chat: &mut ChatFile) -> Result<Vec<u8>, String> {
             .div_ceil(bytes.len() / chat.posts.len())
             .max(1);
         chat.posts.drain(..over.min(chat.posts.len()));
+        chat.close_orphans();
     }
 }
 
@@ -444,7 +446,7 @@ fn change<R>(
     let state = app.state::<AppState>();
     let base = dir(app)?;
     let (chat_path, wakes_path) = paths(app, id)?;
-    let _files = lock(&state.plugins.files);
+    let files = lock(&state.plugins.files);
     let mut inner = lock(&state.plugins.inner);
     let there = match by {
         By::Run(install) => inner.current(id, install).is_some(),
@@ -467,11 +469,25 @@ fn change<R>(
     if wakes != wakes_before {
         write_atomic(&wakes_path, &serde_json::to_vec(&wakes).map_err(|e| e.to_string())?)?;
     }
+    let mut gone = vec![];
     if let Some((before, mut chat)) = chat.chat
         && chat != before
     {
         write_atomic(&chat_path, &chat_bytes(&mut chat)?)?;
         inner.chats.insert(id.to_owned(), chat.meta());
+        // Threads that went with their answer, trimmed off: what comes in them stops, as in a conversation closed.
+        gone = before
+            .conversations
+            .iter()
+            .filter(|c| c.thread && !chat.conversations.iter().any(|k| k.key == c.key))
+            .map(|c| c.key.clone())
+            .collect();
+    }
+    // Outside the locks: the turns' lock comes before the files' everywhere.
+    drop(inner);
+    drop(files);
+    for key in gone {
+        super::talk::stop(app, id, &key);
     }
     Ok(out)
 }

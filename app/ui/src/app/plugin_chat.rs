@@ -80,6 +80,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let list = NodeRef::<Div>::new();
+    let list_seen = seen(list);
     // The newest message shown: the list goes down to a new one, not to one changed in place.
     let newest = StoredValue::new(None::<(String, u64)>);
     // Read again when a plugin's chat changes, and when another one is opened.
@@ -100,11 +101,20 @@ pub(super) fn PluginChatView() -> impl IntoView {
     });
     // The thread open beside the conversation: of answer `n` of conversation `key`.
     let pane = RwSignal::new(None::<(String, u64)>);
+    let pane_open = Memo::new(move |_| pane.with(Option::is_some));
+    // Made once a thread opens, and kept closed: its field keeps what was typed in each thread.
+    let pane_made = RwSignal::new(false);
+    Effect::new(move |_| {
+        if pane_open.get() && !pane_made.get_untracked() {
+            pane_made.set(true);
+        }
+    });
     // Another plugin's chat opened: its conversation shown is its last.
     Effect::new(move |_| {
         id.track();
         tab.set(None);
         pane.set(None);
+        pane_made.set(false);
         chat.set(PluginChat::default());
     });
     // The pieces of answers as they come; one that does not fit what is shown has the chat read again.
@@ -128,6 +138,9 @@ pub(super) fn PluginChatView() -> impl IntoView {
     // What is shown is seen, and the list shows its newest when one comes, or as an answer grows.
     Effect::new(move |_| {
         let key = tab.get();
+        // Seen only while shown: in a narrow window a thread takes its place, and gives it back as it closes or
+        // the window widens.
+        let seen = list_seen.get();
         let (last, read, size) = chat.with(|ch| {
             let shown = || ch.posts.iter().filter(|p| !ch.agents || p.conversation == key);
             let read = match (&key, ch.agents) {
@@ -156,10 +169,22 @@ pub(super) fn PluginChatView() -> impl IntoView {
         }
         let id_now = id.get_untracked();
         let mark = (id_now.clone(), key.clone(), last.unwrap_or(0));
-        if let Some(last) = last.filter(|l| *l > read)
-            && acked.get_value() != Some(mark.clone())
-        {
-            acked.set_value(Some(mark));
+        let Some(last) = last.filter(|l| *l > read) else { return };
+        if !seen || acked.get_value() == Some(mark.clone()) {
+            return;
+        }
+        // Once laid out: hidden meanwhile (a thread opened in its place), or another one shown, it is not seen.
+        request_animation_frame(move || {
+            let shown = list
+                .try_get_untracked()
+                .flatten()
+                .is_some_and(|el| el.client_width() > 0)
+                && id.try_get_untracked().as_ref() == Some(&id_now)
+                && tab.try_get_untracked().as_ref() == Some(&key);
+            if !shown || acked.try_get_value() == Some(Some(mark.clone())) {
+                return;
+            }
+            acked.try_set_value(Some(mark));
             spawn_local(async move {
                 if let Ok(state) = bridge::plugin_chat_read(&id_now, key.as_deref(), last).await {
                     ops::set_plugins(c, state);
@@ -180,7 +205,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                     }
                 }
             });
-        }
+        });
     });
     let name = move || info.with(|p| p.as_ref().map(|p| p.name.clone()).unwrap_or_default());
     let on = move || info.with(|p| p.as_ref().is_some_and(|p| p.enabled));
@@ -359,7 +384,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         _ => tr().plugin_chat_placeholder(&name()),
     });
     view! {
-        <div class="plugin-chat-split">
+        <div class="plugin-chat-split" class:with-thread=move || pane_open.get()>
         <div class="plugin-chat-col">
         <header class="ch-header">
             <div class="ch-title-row">
@@ -442,7 +467,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
             (false, _) => view! { <div class="read-only-note">{tr().plugin_chat_off}</div> }.into_any(),
         }}
         </div>
-        {move || pane.with(Option::is_some).then(|| view! {
+        {move || pane_made.get().then(|| view! {
             <Thread chat=chat tab=tab id=id order=order open=pane today=today pressing=pressing
                 name=Signal::derive(name) icon=Signal::derive(icon)
                 on=Signal::derive(move || on() && input())/>
@@ -702,7 +727,7 @@ fn Thread(
     });
     // Gone with its conversation, or its answer. It opens only from an answer shown, so the chat is read by then.
     Effect::new(move |_| {
-        if root.with(Option::is_none) {
+        if open.with(Option::is_some) && root.with(Option::is_none) {
             open.set(None);
         }
     });
@@ -731,21 +756,41 @@ fn Thread(
         let agent = parent.with(|c| c.as_ref().map(|c| c.agent.clone()))?;
         chat.with(|ch| ch.faces.get(&agent).cloned())
     });
-    let (sending, error) = (RwSignal::new(false), RwSignal::new(None::<String>));
+    // What failed, and of which answer's thread: another one opened does not show it.
+    let (sending, error) = (RwSignal::new(false), RwSignal::new(None::<((String, u64), String)>));
     let sent = RwSignal::new(None::<(Option<String>, String)>);
-    // What the field writes in: the answer's thread, made or not yet.
-    let to = Signal::derive(move || open.get().map(|(key, n)| format!("{key}#{n}")));
+    // What the field writes in: the answer's thread, made or not yet. The last one opened, while the pane is closed
+    // too: what was typed there stays for it.
+    let last_open = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        let now = open.get().map(|(key, n)| format!("{key}#{n}"));
+        if now.is_some() && now != last_open.get_untracked() {
+            last_open.set(now);
+        }
+    });
+    let to = Signal::derive(move || last_open.get());
+    // The answers there are: what was typed for one gone goes on in the next.
+    let answers = Signal::derive(move || {
+        chat.with(|ch| {
+            ch.posts
+                .iter()
+                .filter(|p| p.author == PostAuthor::Agent)
+                .filter_map(|p| Some(format!("{}#{}", p.conversation.as_ref()?, p.n)))
+                .collect::<Vec<_>>()
+        })
+    });
     let send = move |text: String| {
         if sending.get_untracked() || text.trim().is_empty() {
-            return;
-        }
-        if !c.live {
-            error.set(Some(tr().only_in_app_plugins.into()));
             return;
         }
         let Some((parent, n)) = open.get_untracked() else {
             return;
         };
+        let at = (parent.clone(), n);
+        if !c.live {
+            error.set(Some((at, tr().only_in_app_plugins.into())));
+            return;
+        }
         let (id, had, field) = (id.get_untracked(), key(), to.get_untracked());
         sending.set(true);
         error.set(None);
@@ -767,7 +812,7 @@ fn Thread(
                     sent.try_set(Some((field, text)));
                 }
                 Err(e) => {
-                    error.try_set(Some(e));
+                    error.try_set(Some((at, e)));
                 }
             }
             sending.try_set(false);
@@ -775,7 +820,7 @@ fn Thread(
     };
     let going = Signal::derive(move || thread.with(|t| t.as_ref().is_some_and(|t| t.going)));
     let stop = Callback::new(move |()| {
-        let (id, Some(key)) = (id.get_untracked(), key()) else {
+        let (id, Some(key), Some(at)) = (id.get_untracked(), key(), open.get_untracked()) else {
             return;
         };
         let ticket = order.ask();
@@ -783,7 +828,7 @@ fn Thread(
             match bridge::plugin_chat_stop(&id, &key).await {
                 Ok(got) => take_chat(chat, tab, (order, ticket), got),
                 Err(e) => {
-                    error.try_set(Some(e));
+                    error.try_set(Some((at, e)));
                 }
             }
         });
@@ -839,7 +884,7 @@ fn Thread(
         }
     };
     view! {
-        <aside class="thread-pane plugin-thread">
+        <aside class="thread-pane plugin-thread" class:closed=move || open.with(Option::is_none)>
             <header class="tp-header">
                 <div>
                     <div class="tp-title">{tr().thread}</div>
@@ -862,13 +907,56 @@ fn Thread(
                     children=move |l: Line| post(l)
                 />
             </div>
-            {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
+            {move || {
+                let at = open.get();
+                error.get().filter(|(of, _)| Some(of) == at.as_ref()).map(|(_, e)| view! { <div class="plugin-chat-error">{e}</div> })
+            }}
             {move || on.get().then(|| view! {
                 <Field send=send sending=sending placeholder=placeholder going=going stop=stop sent=sent to=to
-                    live=Signal::derive(move || to.get().into_iter().collect()) in_thread=true/>
+                    live=answers in_thread=true/>
             })}
         </aside>
     }
+}
+
+/// Whether `el` is laid out with a width, as that changes: a conversation that a thread hides in a narrow window
+/// is not seen.
+fn seen(el: NodeRef<Div>) -> RwSignal<bool> {
+    let seen = RwSignal::new(true);
+    type Observer = (
+        web_sys::ResizeObserver,
+        wasm_bindgen::closure::Closure<dyn Fn(js_sys::Array)>,
+    );
+    let observer = std::rc::Rc::new(std::cell::RefCell::new(None::<Observer>));
+    on_cleanup({
+        let observer = leptos::__reexports::send_wrapper::SendWrapper::new(observer.clone());
+        move || {
+            if let Some((o, _)) = observer.take().borrow_mut().take() {
+                o.disconnect();
+            }
+        }
+    });
+    let observer = leptos::__reexports::send_wrapper::SendWrapper::new(observer);
+    Effect::new(move |attached: Option<bool>| {
+        if attached == Some(true) {
+            return true;
+        }
+        let Some(node) = el.get() else { return false };
+        let on_resize = wasm_bindgen::closure::Closure::<dyn Fn(js_sys::Array)>::new(move |_: js_sys::Array| {
+            if let Some(node) = el.try_get_untracked().flatten() {
+                let now = node.client_width() > 0;
+                if seen.try_get_untracked() != Some(now) {
+                    seen.try_set(now);
+                }
+            }
+        });
+        if let Ok(o) = web_sys::ResizeObserver::new(on_resize.as_ref().unchecked_ref()) {
+            o.observe(&node);
+            *observer.borrow_mut() = Some((o, on_resize));
+        }
+        true
+    });
+    seen
 }
 
 /// Focuses button `action` of message `n` in `list`, or, when the press took it away, the first one the message
@@ -1124,10 +1212,10 @@ fn Field(
             return;
         };
         let text = el.value();
-        // Of one that went, to "+" when nothing is typed there.
+        // Of one that went, to the one shown next when nothing is typed there; not while it goes, as it may.
         let went = was.as_ref().is_some_and(|k| !live.with_untracked(|l| l.contains(k)));
-        let at = match went && now.is_none() && drafts.with_value(|d| !d.contains_key(&None)) {
-            true => None,
+        let at = match went && !sending.get_untracked() && drafts.with_value(|d| !d.contains_key(&now)) {
+            true => now.clone(),
             false => was.clone(),
         };
         drafts.update_value(|d| {

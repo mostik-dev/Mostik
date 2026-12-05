@@ -139,6 +139,28 @@ impl ChatFile {
         }
     }
 
+    /// Closes the threads whose answer is gone from the chat (the oldest messages go past its size): the answer
+    /// was their only way in.
+    pub(super) fn close_orphans(&mut self) {
+        let gone: Vec<String> = self
+            .conversations
+            .iter()
+            .filter(|t| {
+                t.thread
+                    && t.origin.as_ref().is_some_and(|(of, n)| {
+                        !self
+                            .posts
+                            .iter()
+                            .any(|p| p.n == *n && p.conversation.as_deref() == Some(of.as_str()))
+                    })
+            })
+            .map(|t| t.key.clone())
+            .collect();
+        for key in gone {
+            self.close(&key);
+        }
+    }
+
     /// Closes conversation `key` with its messages, and its threads with theirs.
     fn close(&mut self, key: &str) {
         let threads: Vec<String> = self.threads_of(key).map(|t| t.key.clone()).collect();
@@ -297,6 +319,8 @@ pub(in crate::backend::plugins) fn begin(
     })?;
     chat_changed(app, id);
     changed(app);
+    // Written, the chat may have been trimmed to its size, a thread with its answer: its turn, held, is
+    // cancelled then (see `talk::stop`), and not asked.
     Ok(begun)
 }
 
@@ -647,6 +671,13 @@ mod tests {
         }
         assert!(chat.make_room(&busy, false).is_ok());
         assert!(chat.conv(&parent).is_some());
+        // Its answer gone from the chat, it goes too: nothing leads to it.
+        let other = chat.new_key();
+        let o = chat.add(other.clone(), "↳ t1".into(), "claude");
+        o.thread = true;
+        o.origin = Some((parent.clone(), 999));
+        chat.close_orphans();
+        assert!(chat.conv(&other).is_none());
         chat.close(&parent);
         assert!(chat.conv(&thread).is_none());
         assert!(

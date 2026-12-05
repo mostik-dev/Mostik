@@ -809,26 +809,45 @@ fn end(app: &AppHandle, id: u64, how: End) {
     next(app);
 }
 
+/// Why an answer stops.
+enum Halt {
+    /// The user stops it: one being put is not stopped, it was not shown coming.
+    Stop,
+    /// The user closes its conversation: also one being put, made again for it or not.
+    Closed,
+    /// Its conversation went with a write of its chat, after which the chat gives this number: only an answer
+    /// begun before. One begun after has it made again.
+    Gone(u64),
+}
+
 /// Stops the answer of conversation `key` of plugin `id`, coming or waiting.
 pub(super) fn stop(app: &AppHandle, id: &str, key: &str) {
-    stop_upto(app, id, key, None);
+    halt(app, id, key, Halt::Stop);
 }
 
-/// The same of conversation `key` gone with a write of its chat, after which the chat gives number `upto`: only
-/// an answer begun before. One begun after has it made again.
+/// The same as the user closes conversation `key`, and of one being put in it.
+pub(super) fn stop_closed(app: &AppHandle, id: &str, key: &str) {
+    halt(app, id, key, Halt::Closed);
+}
+
+/// The same of conversation `key` gone with a write of its chat, after which the chat gives number `upto`.
 pub(super) fn stop_gone(app: &AppHandle, id: &str, key: &str, upto: u64) {
-    stop_upto(app, id, key, Some(upto));
+    halt(app, id, key, Halt::Gone(upto));
 }
 
-fn stop_upto(app: &AppHandle, id: &str, key: &str, upto: Option<u64>) {
+fn halt(app: &AppHandle, id: &str, key: &str, why: Halt) {
     let state = app.state::<AppState>();
+    let upto = match why {
+        Halt::Gone(upto) => Some(upto),
+        Halt::Stop | Halt::Closed => None,
+    };
     let turn = {
         let mut inner = lock(&state.plugins.talk.0);
         let any = inner.of(id, key);
         let turn = any.filter(|t| upto.is_none_or(|u| inner.turns.get(t).is_some_and(|t| t.n < u)));
-        // One being put, not a turn yet: it is not asked.
+        // One being put, not a turn yet: it is not asked, its conversation gone.
         let held = inner.held.iter().any(|(p, k)| p == id && k == key);
-        if any.is_none() && held {
+        if any.is_none() && held && !matches!(why, Halt::Stop) {
             match inner.cancelled.iter_mut().find(|(p, k, _)| p == id && k == key) {
                 Some((_, _, had)) => *had = had.zip(upto).map(|(a, b)| a.max(b)),
                 None => inner.cancelled.push((id.to_owned(), key.to_owned(), upto)),

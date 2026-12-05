@@ -459,7 +459,9 @@ pub(super) fn PluginChatView() -> impl IntoView {
         </div>
         {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
         // Made again only when these change, not with every state of the plugins: the field keeps what is typed.
-        {move || match field_is.get() {
+        // Made anew, not rebuilt in place: the field of another plugin does not show what was typed in this one.
+        <For each=move || [field_is.get()] key=Clone::clone let:is>
+        {match is {
             (_, true, true) => view! {
                 <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent
                     to=Signal::derive(move || tab.get().filter(|_| agents.get()))
@@ -469,6 +471,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
             (_, true, false) => ().into_any(),
             (_, false, _) => view! { <div class="read-only-note">{tr().plugin_chat_off}</div> }.into_any(),
         }}
+        </For>
         </div>
         {move || pane_made.get().then(|| view! {
             <Thread chat=chat tab=tab id=id order=order open=pane today=today pressing=pressing
@@ -1240,7 +1243,12 @@ fn Field(
         let Some(el) = field.get_untracked().filter(|_| now != was) else {
             return;
         };
+        // A message that just went from there is not kept: the effect below has not taken it yet.
         let text = el.value();
+        let text = match sent.with_untracked(|s| s.as_ref().is_some_and(|(k, t)| *k == was && *t == text)) {
+            true => String::new(),
+            false => text,
+        };
         // Of one that went, to "+" when nothing is typed there, else dropped: not to another conversation or
         // thread, it was not written for it, nor to one made again with its key. Kept while it goes, as it may.
         let went = !sending.get_untracked() && was.as_ref().is_some_and(|k| !live.with_untracked(|l| l.contains(k)));
@@ -1256,6 +1264,10 @@ fn Field(
         });
         el.set_value(&drafts.with_value(|d| d.get(&now).cloned()).unwrap_or_default());
         shown.set_value(now);
+    });
+    // What was typed in one that went while another was shown goes with it: not to one made again with its key.
+    Effect::new(move |_| {
+        live.with(|l| drafts.update_value(|d| d.retain(|k, _| k.as_ref().is_none_or(|k| l.contains(k)))));
     });
     Effect::new(move |_| {
         let Some((key, went)) = sent.get() else { return };

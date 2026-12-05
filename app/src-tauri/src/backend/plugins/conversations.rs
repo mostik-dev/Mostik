@@ -474,7 +474,7 @@ pub async fn plugin_chat_close(
     with_chat(&app, &id)?;
     let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
     // Also a turn being put, made again for it or not: closed is closed.
-    super::super::talk::stop(&app, &id, &conversation);
+    super::super::talk::stop_closed(&app, &id, &conversation);
     // Its threads go with it, and so do the answers coming in them (see `change`).
     change(&app, &id, generation, By::User, |chat, _| {
         chat.get()?.close(&conversation);

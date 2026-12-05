@@ -9,8 +9,12 @@
 //!
 //! The chat of a plugin that asks AI agents (`mostik_plugin_api::Permission::Agents`) is of conversations: a tab
 //! each above the messages, "+" for a new one. An agent's answer grows as it comes, with the markup of Telemost's
-//! messages; while it comes, "Send" is "Stop", and the text typed stays in the field. "Branch off" on an answer
-//! opens a conversation next to it that goes on from there; the model of a conversation is picked in its head.
+//! messages; while it comes, "Send" is "Stop", and the text typed stays in the field. "Reply in thread" on an answer
+//! opens its thread beside the conversation, as in Telemost's chats: a conversation that goes on from there, the
+//! answer and the replies, with a field of its own. One level: a thread's answers have none. The model of a
+//! conversation is picked in its head.
+
+use std::collections::HashMap;
 
 use leptos::ev;
 use leptos::html::Div;
@@ -94,10 +98,13 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     });
+    // The thread open beside the conversation: of answer `n` of conversation `key`.
+    let pane = RwSignal::new(None::<(String, u64)>);
     // Another plugin's chat opened: its conversation shown is its last.
     Effect::new(move |_| {
         id.track();
         tab.set(None);
+        pane.set(None);
         chat.set(PluginChat::default());
     });
     // The pieces of answers as they come; one that does not fit what is shown has the chat read again.
@@ -232,7 +239,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                         let made = got
                             .conversations
                             .iter()
-                            .find(|c| !before.contains(&c.key))
+                            .find(|c| !c.thread && !before.contains(&c.key))
                             .map(|c| c.key.clone());
                         if key.is_none() {
                             made_new.try_set(made.map(|k| (id.clone(), k)));
@@ -313,21 +320,34 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     });
-    let fork = Callback::new(move |n: u64| {
-        let (id, Some(key)) = (id.get_untracked(), tab.get_untracked()) else {
-            return;
-        };
-        spawn_local(async move {
-            match bridge::plugin_chat_fork(&id, &key, n).await {
-                Ok(new) => {
-                    tab.set(Some(new));
-                    c.plugin_chat_news.update(|n| *n += 1);
-                }
-                Err(e) => {
-                    error.try_set(Some(e));
-                }
-            }
-        });
+    // "Reply in thread": the thread of answer `n` opens beside it; it is made with its first message.
+    let reply = Callback::new(move |n: u64| {
+        if let Some(key) = tab.get_untracked() {
+            pane.set(Some((key, n)));
+        }
+    });
+    // Of the conversation shown, the threads of its answers: by the answer, how many replies, and whether one
+    // comes or is unread.
+    let threads = Memo::new(move |_| {
+        let key = tab.get();
+        chat.with(|ch| {
+            ch.conversations
+                .iter()
+                .filter(|t| t.thread)
+                .filter_map(|t| {
+                    let (of, n) = t.origin.as_ref()?;
+                    (Some(of) == key.as_ref()).then_some((t, *n))
+                })
+                .map(|(t, n)| {
+                    let replies = ch
+                        .posts
+                        .iter()
+                        .filter(|p| p.conversation.as_ref() == Some(&t.key) && p.author != PostAuthor::Mostik)
+                        .count();
+                    (n, (replies, t.going || t.unread))
+                })
+                .collect::<HashMap<u64, (usize, bool)>>()
+        })
     });
     // A new conversation is with the agent the runner offers first.
     let first_agent = move || c.plugins.with(|s| s.runner.as_ref().and_then(|r| r.first.clone()));
@@ -337,6 +357,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
         _ => tr().plugin_chat_placeholder(&name()),
     });
     view! {
+        <div class="plugin-chat-split">
+        <div class="plugin-chat-col">
         <header class="ch-header">
             <div class="ch-title-row">
                 <div class="ch-title">
@@ -393,11 +415,15 @@ pub(super) fn PluginChatView() -> impl IntoView {
             <For
                 each=move || lines(shown())
                 key=|l| (l.post.n, l.post.ts, l.post.rev, l.post.edited, l.together, l.new_day, l.post.answer, l.size)
-                children=move |l: Line| view! {
-                    <Post line=l name=Signal::derive(name) icon=Signal::derive(icon) today=today
-                        pressing=pressing on=Signal::derive(move || on() && !sending.get()) fork=fork stop=stop
-                        agent=Signal::derive(move || conversation.with(|c| c.as_ref().map(|c| c.agent_title.clone()).unwrap_or_default()))
-                        picture=picture.into()/>
+                children=move |l: Line| {
+                    let n = l.post.n;
+                    view! {
+                        <Post line=l name=Signal::derive(name) icon=Signal::derive(icon) today=today
+                            pressing=pressing on=Signal::derive(move || on() && !sending.get()) reply=reply stop=stop
+                            replies=Signal::derive(move || threads.with(|t| t.get(&n).copied()))
+                            agent=Signal::derive(move || conversation.with(|c| c.as_ref().map(|c| c.agent_title.clone()).unwrap_or_default()))
+                            picture=picture.into()/>
+                    }
                 }
             />
         </div>
@@ -413,6 +439,13 @@ pub(super) fn PluginChatView() -> impl IntoView {
             (true, false) => ().into_any(),
             (false, _) => view! { <div class="read-only-note">{tr().plugin_chat_off}</div> }.into_any(),
         }}
+        </div>
+        {move || pane.with(Option::is_some).then(|| view! {
+            <Thread chat=chat tab=tab id=id order=order open=pane today=today pressing=pressing
+                name=Signal::derive(name) icon=Signal::derive(icon)
+                on=Signal::derive(move || on() && input())/>
+        })}
+        </div>
     }
 }
 
@@ -443,7 +476,8 @@ fn take_chat(
         }
     });
     let shown = tab.get_untracked();
-    let keys: Vec<&String> = got.conversations.iter().map(|c| &c.key).collect();
+    // Tabs: a thread is shown by its answer.
+    let keys: Vec<&String> = got.conversations.iter().filter(|c| !c.thread).map(|c| &c.key).collect();
     match shown {
         Some(key) if keys.contains(&&key) => {}
         // The one shown went (it stayed its days, say): a new one, where what was typed in it goes on.
@@ -549,7 +583,7 @@ fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<Stri
                 && order.fresh(ticket)
             {
                 if tab.get_untracked().as_deref() == Some(key.as_str()) {
-                    tab.set(got.conversations.last().map(|c| c.key.clone()));
+                    tab.set(got.conversations.iter().rfind(|c| !c.thread).map(|c| c.key.clone()));
                 }
                 chat.try_set(got);
             }
@@ -558,7 +592,15 @@ fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<Stri
     // The open tab in view: a new one may be past the end of the bar. Only when the tabs change, not as an
     // answer grows: the user may be looking along the bar.
     let bar = NodeRef::<Div>::new();
-    let keys = Memo::new(move |_| chat.with(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect::<Vec<_>>()));
+    let keys = Memo::new(move |_| {
+        chat.with(|ch| {
+            ch.conversations
+                .iter()
+                .filter(|c| !c.thread)
+                .map(|c| c.key.clone())
+                .collect::<Vec<_>>()
+        })
+    });
     Effect::new(move |_| {
         tab.track();
         keys.track();
@@ -576,18 +618,31 @@ fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<Stri
     });
     view! {
         <div class="conv-tabs" role="tablist" node_ref=bar>
+            // Each with whether an answer comes, or one is unread, in it or in a thread of its.
             <For
-                each=move || chat.with(|ch| ch.conversations.clone())
-                key=|c| (c.key.clone(), c.title.clone(), c.going, c.unread)
-                children=move |conv| {
+                each=move || chat.with(|ch| {
+                    let of = |key: &str, what: fn(&mostik_ipc::plugins::Conversation) -> bool| {
+                        ch.conversations
+                            .iter()
+                            .any(|t| t.thread && t.origin.as_ref().is_some_and(|(o, _)| o == key) && what(t))
+                    };
+                    ch.conversations
+                        .iter()
+                        .filter(|c| !c.thread)
+                        .map(|c| (c.clone(), of(&c.key, |t| t.going), of(&c.key, |t| t.unread)))
+                        .collect::<Vec<_>>()
+                })
+                key=|(c, going, unread)| (c.key.clone(), c.title.clone(), c.going || *going, c.unread || *unread)
+                children=move |(conv, going, unread)| {
                     let key = conv.key.clone();
                     let (pick, gone) = (key.clone(), key.clone());
                     let on = Memo::new(move |_| tab.get().as_deref() == Some(key.as_str()));
-                    let dot = conv.going || conv.unread;
+                    let going = conv.going || going;
+                    let dot = going || conv.unread || unread;
                     view! {
                         <div class="conv-tab" class:active=move || on.get() role="tab" aria-selected=move || on.get().to_string()>
                             <button class="conv-tab-title" title=conv.title.clone() on:click=move |_| tab.set(Some(pick.clone()))>
-                                {dot.then(|| view! { <span class="conv-dot" class:going=conv.going></span> })}
+                                {dot.then(|| view! { <span class="conv-dot" class:going=going></span> })}
                                 <span>{conv.title.clone()}</span>
                             </button>
                             <button class="conv-close" title=tr().conv_close on:click=move |_| close(gone.clone())>"×"</button>
@@ -598,6 +653,219 @@ fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<Stri
             <button class="conv-tab conv-new" class:active=move || tab.get().is_none() title=tr().conv_new
                 on:click=move |_| tab.set(None)>"+"</button>
         </div>
+    }
+}
+
+/// The thread of an agent's answer, beside its conversation, as a thread of Telemost's chats: the answer, the
+/// replies and a field of its own. Its conversation is made with its first message; it closes with the
+/// conversation of its answer.
+#[component]
+#[allow(clippy::too_many_arguments)]
+fn Thread(
+    chat: RwSignal<PluginChat>,
+    tab: RwSignal<Option<String>>,
+    id: Memo<String>,
+    order: Order,
+    /// The answer: its conversation's key and its number.
+    open: RwSignal<Option<(String, u64)>>,
+    today: Memo<(u32, u32, u32)>,
+    pressing: Pressing,
+    name: Signal<String>,
+    icon: Signal<Option<(String, bool)>>,
+    /// The user may write: the plugin is on and has a field.
+    on: Signal<bool>,
+) -> impl IntoView {
+    let c = ctx();
+    let parent = Memo::new(move |_| {
+        let (key, _) = open.get()?;
+        chat.with(|ch| ch.conversations.iter().find(|c| c.key == key).cloned())
+    });
+    let thread = Memo::new(move |_| {
+        let at = open.get()?;
+        chat.with(|ch| {
+            ch.conversations
+                .iter()
+                .find(|c| c.thread && c.origin.as_ref() == Some(&at))
+                .cloned()
+        })
+    });
+    let root = Memo::new(move |_| {
+        let (key, n) = open.get()?;
+        chat.with(|ch| {
+            ch.posts
+                .iter()
+                .find(|p| p.n == n && p.conversation.as_deref() == Some(key.as_str()))
+                .cloned()
+        })
+    });
+    // Gone with its conversation, or its answer. It opens only from an answer shown, so the chat is read by then.
+    Effect::new(move |_| {
+        if root.with(Option::is_none) {
+            open.set(None);
+        }
+    });
+    let key = move || thread.with(|t| t.as_ref().map(|t| t.key.clone()));
+    let replies = move || {
+        let key = key();
+        chat.with(|ch| {
+            ch.posts
+                .iter()
+                .filter(|p| key.is_some() && p.conversation == key)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    };
+    let count = move || {
+        let key = key();
+        chat.with(|ch| {
+            ch.posts
+                .iter()
+                .filter(|p| key.is_some() && p.conversation == key && p.author != PostAuthor::Mostik)
+                .count()
+        })
+    };
+    let agent = Signal::derive(move || parent.with(|c| c.as_ref().map(|c| c.agent_title.clone()).unwrap_or_default()));
+    let picture = Signal::derive(move || {
+        let agent = parent.with(|c| c.as_ref().map(|c| c.agent.clone()))?;
+        chat.with(|ch| ch.faces.get(&agent).cloned())
+    });
+    let (sending, error) = (RwSignal::new(false), RwSignal::new(None::<String>));
+    let sent = RwSignal::new(None::<(Option<String>, String)>);
+    // What the field writes in: the answer's thread, made or not yet.
+    let to = Signal::derive(move || open.get().map(|(key, n)| format!("{key}#{n}")));
+    let send = move |text: String| {
+        if sending.get_untracked() || text.trim().is_empty() {
+            return;
+        }
+        if !c.live {
+            error.set(Some(tr().only_in_app_plugins.into()));
+            return;
+        }
+        let Some((parent, n)) = open.get_untracked() else {
+            return;
+        };
+        let (id, had, field) = (id.get_untracked(), key(), to.get_untracked());
+        sending.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let made = match had {
+                Some(key) => Ok(key),
+                None => bridge::plugin_chat_fork(&id, &parent, n, true).await,
+            };
+            let ticket = order.ask();
+            let got = match made {
+                Ok(key) => bridge::plugin_chat_send(&id, &text, Some(&key)).await,
+                Err(e) => Err(e),
+            };
+            match got {
+                Ok(got) => {
+                    if c.plugin_chat.get_untracked().as_deref() == Some(id.as_str()) {
+                        take_chat(chat, tab, (order, ticket), got);
+                    }
+                    sent.try_set(Some((field, text)));
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+            sending.try_set(false);
+        });
+    };
+    let going = Signal::derive(move || thread.with(|t| t.as_ref().is_some_and(|t| t.going)));
+    let stop = Callback::new(move |()| {
+        let (id, Some(key)) = (id.get_untracked(), key()) else {
+            return;
+        };
+        let ticket = order.ask();
+        spawn_local(async move {
+            match bridge::plugin_chat_stop(&id, &key).await {
+                Ok(got) => take_chat(chat, tab, (order, ticket), got),
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    });
+    // Seen as it is shown: its replies read, the list at its newest.
+    let body = NodeRef::<Div>::new();
+    let acked = StoredValue::new(None::<(String, u64)>);
+    let shown_last = StoredValue::new(None::<u64>);
+    Effect::new(move |_| {
+        // Of its newest message also the length: the list follows an answer as it grows, while the user is at its
+        // bottom, and goes down to a new message.
+        let newest = replies().last().map(|p| (p.n, text_of(p).len()));
+        let unread = thread.with(|t| t.as_ref().is_some_and(|t| t.unread));
+        let last = newest.map(|(n, _)| n);
+        let near = body
+            .get_untracked()
+            .is_none_or(|el| el.scroll_height() - el.scroll_top() - el.client_height() < 80);
+        if near || shown_last.get_value() != last {
+            shown_last.set_value(last);
+            request_animation_frame(move || {
+                if let Some(el) = body.try_get_untracked().flatten() {
+                    el.set_scroll_top(el.scroll_height());
+                }
+            });
+        }
+        let (Some(key), Some(last)) = (key(), last) else { return };
+        if unread && acked.get_value() != Some((key.clone(), last)) {
+            acked.set_value(Some((key.clone(), last)));
+            let id = id.get_untracked();
+            spawn_local(async move {
+                if let Ok(state) = bridge::plugin_chat_read(&id, Some(&key), last).await {
+                    ops::set_plugins(c, state);
+                    chat.try_update(|ch| {
+                        let newer = ch
+                            .posts
+                            .iter()
+                            .any(|p| p.conversation.as_ref() == Some(&key) && p.n > last);
+                        if let Some(t) = ch.conversations.iter_mut().find(|t| t.key == key && !t.going)
+                            && !newer
+                        {
+                            t.unread = false;
+                        }
+                    });
+                }
+            });
+        }
+    });
+    let placeholder = Signal::derive(move || tr().conv_placeholder(&agent.get()));
+    let post = move |l: Line| {
+        view! {
+            <Post line=l name=name icon=icon today=today pressing=pressing on=on
+                reply=Callback::new(|_| {}) stop=stop agent=agent picture=picture/>
+        }
+    };
+    view! {
+        <aside class="thread-pane plugin-thread">
+            <header class="tp-header">
+                <div>
+                    <div class="tp-title">{tr().thread}</div>
+                    <div class="tp-sub">{move || parent.with(|p| p.as_ref().map(|p| p.title.clone()).unwrap_or_default())}</div>
+                </div>
+                <button class="icon-btn" title=tr().close on:click=move |_| open.set(None)>
+                    <Icon icon=I::X/>
+                </button>
+            </header>
+            <div class="tp-scroll" node_ref=body>
+                {move || root.get().map(|p| {
+                    // The answer as it is: not a reply of the thread, and with no thread of its own.
+                    let p = PluginPost { forkable: false, ..p };
+                    post(Line { post: p, together: false, new_day: false, size: 0 })
+                })}
+                {move || (count() > 0).then(|| view! { <div class="tp-divider"><span>{tr().replies(count() as u32)}</span></div> })}
+                <For
+                    each=move || lines(replies())
+                    key=|l| (l.post.n, l.post.ts, l.post.rev, l.post.edited, l.together, l.new_day, l.post.answer, l.size)
+                    children=move |l: Line| post(l)
+                />
+            </div>
+            {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
+            {move || on.get().then(|| view! {
+                <Field send=send sending=sending placeholder=placeholder going=going stop=stop sent=sent to=to
+                    live=Signal::derive(move || to.get().into_iter().collect()) in_thread=true/>
+            })}
+        </aside>
     }
 }
 
@@ -658,8 +926,11 @@ fn Post(
     pressing: Pressing,
     /// Its buttons may be pressed: the plugin is on, and runs nothing the user waits for.
     on: Signal<bool>,
-    /// Of an agent's answer: a conversation that goes on from it.
-    fork: Callback<u64>,
+    /// Of an agent's answer: opens its thread.
+    reply: Callback<u64>,
+    /// Of an answer with a thread: how many replies it has, and whether one comes or is unread.
+    #[prop(optional, into)]
+    replies: Signal<Option<(usize, bool)>>,
     /// Of one coming: stops it.
     stop: Callback<()>,
     /// The agent's name, of its answers.
@@ -802,9 +1073,15 @@ fn Post(
                             </div>
                         }
                     })}
-                    {forkable.then(|| view! {
-                        <button class="msg-fork" title=tr().conv_fork on:click=move |_| fork.run(n)>{format!("↳ {}", tr().conv_fork)}</button>
-                    })}
+                    {move || match replies.get() {
+                        Some((count, new)) => Some(view! {
+                            <button class="msg-link plugin-chat-link thread-replies" class:unread=new
+                                on:click=move |_| reply.run(n)>{tr().replies(count as u32)}</button>
+                        }.into_any()),
+                        None => forkable.then(|| view! {
+                            <button class="msg-fork" on:click=move |_| reply.run(n)>{tr().reply_in_thread}</button>
+                        }.into_any()),
+                    }}
                     {failed}
                 </div>
             </div>
@@ -828,6 +1105,9 @@ fn Field(
     to: Signal<Option<String>>,
     /// The conversations there are: what was typed in one that went goes on in a new one.
     live: Signal<Vec<String>>,
+    /// It is a thread's, in its pane.
+    #[prop(optional)]
+    in_thread: bool,
 ) -> impl IntoView {
     let field = NodeRef::<leptos::html::Textarea>::new();
     // What the field holds, read from it: a field made again keeps it.
@@ -884,7 +1164,7 @@ fn Field(
         }
     };
     view! {
-        <div class="composer-wrap">
+        <div class="composer-wrap" class:in-thread=in_thread>
             <div class="composer plugin-chat-field">
                 // Read only while a message goes: what is typed meanwhile would stay in the conversation it left.
                 <textarea node_ref=field rows="2" maxlength="4000" prop:readOnly=move || sending.get()

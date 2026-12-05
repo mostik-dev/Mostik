@@ -693,6 +693,9 @@ pub struct ForkArgs {
     pub id: String,
     pub conversation: String,
     pub n: u64,
+    /// The answer's thread, the one it has already when there is: else a conversation of its own, a tab.
+    #[serde(default)]
+    pub thread: bool,
 }
 
 /// The model of a conversation from its next message: none for the agent's default.

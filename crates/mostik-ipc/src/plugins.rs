@@ -467,6 +467,9 @@ pub struct Conversation {
     /// It began from an answer of another conversation: that one's key and the answer's number.
     #[serde(default)]
     pub origin: Option<(String, u64)>,
+    /// It is the thread of that answer: shown by it, not as a tab.
+    #[serde(default)]
+    pub thread: bool,
     /// An answer is coming, or waits for its place.
     #[serde(default)]
     pub going: bool,

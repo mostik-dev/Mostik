@@ -90,10 +90,12 @@ window again until you *Forget* it on the plugin's page. While it is not running
 that starts it, and the one that starts it when you log in (`--autostart on`).
 
 - **Conversations.** The plugin's chat has a tab per conversation, `+` for a new one, at most 8 (a ninth closes
-  the one left longest ago). An answer grows as the agent writes it; *Stop* ends it and keeps what came. *Branch
-  off* on an answer opens a conversation next to it that goes on from there, while the first stays as it was.
-  The model is picked in the conversation's head. A conversation nobody wrote in for 7 days closes (1 or 3 days:
-  *Keep conversations* on the plugin's page); one with an answer coming stays.
+  the one left longest ago). An answer grows as the agent writes it; *Stop* ends it and keeps what came. *Reply in
+  thread* on an answer opens its thread beside the conversation, as in Telemost's chats: the agent goes on from
+  that answer there, while the conversation stays as it was. One level: a thread's answers have no threads. A
+  thread is no tab and is not in Mostik's *Threads*; it closes with its conversation. The model is picked in the
+  conversation's head. A conversation nobody wrote in for 7 days closes (1 or 3 days: *Keep conversations* on the
+  plugin's page); one with an answer coming, or a thread written in, stays.
 - **Profile and model.** The plugin's page picks those of new conversations: a profile is a folder of the agent's
   settings and sign-in in your home folder (`~/.claude`, `~/.claude-team`). A turn of a profile signs in as that
   profile, not with a key or token the runner was started with. The agent's answers have its picture.

@@ -109,6 +109,9 @@ struct Conv {
     /// That conversation's key and the answer's number, as long as they are there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<(String, u64)>,
+    /// It is the thread of that answer: shown by it, not as a tab, and closed with that conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    thread: bool,
     /// The last of its messages the user saw.
     #[serde(default)]
     read: u64,
@@ -865,7 +868,8 @@ fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
                 && p.conversation
                     .as_deref()
                     .and_then(conversation)
-                    .is_some_and(|c| c.session.is_some() && now.forks(&c.agent));
+                    // A thread has none of its own: one level, as threads are.
+                    .is_some_and(|c| c.session.is_some() && !c.thread && now.forks(&c.agent));
             PluginPost {
                 n: p.n,
                 ts: p.ts,
@@ -891,6 +895,7 @@ fn shown(chat: &ChatFile, now: &super::talk::Now) -> PluginChat {
             model: c.model.clone(),
             models: now.models(&c.agent),
             origin: c.origin.clone(),
+            thread: c.thread,
             going: now.going.contains(&c.key),
             unread: chat
                 .posts

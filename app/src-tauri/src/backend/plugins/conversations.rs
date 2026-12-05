@@ -1,8 +1,10 @@
 //! Conversations with AI agents in the chat of a plugin that asks them ([`Permission::Agents`]): each a tab of
 //! the chat, with its agent, model and the agent's session, kept in the chat's file. The answers come through the
 //! runner (see [`super::super::talk`]); here they are put and kept. At most [`limits::MAX_CONVERSATIONS`]: a new
-//! one past them closes the one left longest ago that has no answer coming. A conversation may begin from an
-//! answer of another ("Ответвить"): the agent goes on from there in a session of its own, the other one stays.
+//! one past them closes the one left longest ago that has no answer coming. An answer may have a thread ("Ответить
+//! в треде"): a conversation that goes on from it in a session of its own, shown by the answer and not as a tab,
+//! at most [`MAX_THREADS`] in a chat; it closes with the conversation of its answer. One level: a thread's answers
+//! have none.
 
 use mostik_ipc::cmd::{ConversationArgs, ForkArgs, ModelArgs};
 use mostik_plugin_api::runner::Fork;
@@ -11,6 +13,8 @@ use super::*;
 
 /// The longest a title made of a message is, in characters.
 const TITLE: usize = 40;
+/// The most threads of a chat: a new one past them closes the one left longest ago that has no answer coming.
+const MAX_THREADS: usize = 16;
 
 /// What a turn needs of its conversation: the answer's number in the chat, the agent, its model and where it
 /// goes on from.
@@ -102,12 +106,28 @@ impl ChatFile {
         now.saturating_sub(c.last) > u64::from(self.keep_days()) * 86_400 * 1_000_000
     }
 
-    /// Closes the conversations that stayed their time, but those with an answer coming (`busy`).
+    /// The threads of the answers of conversation `key`.
+    fn threads_of<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a Conv> + 'a {
+        self.conversations
+            .iter()
+            .filter(move |c| c.thread && c.origin.as_ref().is_some_and(|(of, _)| of == key))
+    }
+
+    /// Whether conversation `c` has an answer coming (`busy`), in itself or in a thread of its.
+    fn busy_with(&self, c: &Conv, busy: &[String]) -> bool {
+        busy.contains(&c.key) || self.threads_of(&c.key).any(|t| busy.contains(&t.key))
+    }
+
+    /// Closes the conversations that stayed their time, but those with an answer coming (`busy`). A conversation
+    /// stays as long as one of its threads does.
     pub(super) fn close_stale(&mut self, now: u64, busy: &[String]) {
         let gone: Vec<String> = self
             .conversations
             .iter()
-            .filter(|c| self.stale(c, now) && !busy.contains(&c.key))
+            .filter(|c| {
+                let stays = |c: &Conv| !self.stale(c, now) || busy.contains(&c.key);
+                !stays(c) && !self.threads_of(&c.key).any(stays)
+            })
             .map(|c| c.key.clone())
             .collect();
         for key in gone {
@@ -115,20 +135,24 @@ impl ChatFile {
         }
     }
 
-    /// Closes conversation `key` with its messages.
+    /// Closes conversation `key` with its messages, and its threads with theirs.
     fn close(&mut self, key: &str) {
-        self.conversations.retain(|c| c.key != key);
-        self.posts.retain(|p| p.conversation.as_deref() != Some(key));
+        let threads: Vec<String> = self.threads_of(key).map(|t| t.key.clone()).collect();
+        for k in threads.iter().map(String::as_str).chain([key]) {
+            self.conversations.retain(|c| c.key != k);
+            self.posts.retain(|p| p.conversation.as_deref() != Some(k));
+        }
     }
 
-    /// Makes room for one more conversation: closes the one left longest ago of those with no answer coming
-    /// (`busy`).
-    fn make_room(&mut self, busy: &[String]) -> Result<(), String> {
-        while self.conversations.len() >= limits::MAX_CONVERSATIONS {
+    /// Makes room for one more conversation, or thread (`thread`): closes the one left longest ago of those with
+    /// no answer coming (`busy`).
+    fn make_room(&mut self, busy: &[String], thread: bool) -> Result<(), String> {
+        let max = if thread { MAX_THREADS } else { limits::MAX_CONVERSATIONS };
+        while self.conversations.iter().filter(|c| c.thread == thread).count() >= max {
             let oldest = self
                 .conversations
                 .iter()
-                .filter(|c| !busy.contains(&c.key))
+                .filter(|c| c.thread == thread && !self.busy_with(c, busy))
                 .min_by_key(|c| c.last)
                 .map(|c| c.key.clone())
                 .ok_or("every conversation has an answer coming")?;
@@ -149,6 +173,7 @@ impl ChatFile {
             session: None,
             fork: None,
             origin: None,
+            thread: false,
             read: 0,
             last: now_us(),
             missed: false,
@@ -191,7 +216,7 @@ pub(in crate::backend::plugins) fn start(
     change(app, id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
         chat.close_stale(now_us(), &busy);
-        chat.make_room(&busy)?;
+        chat.make_room(&busy, false)?;
         let key = chat.new_key();
         chat.add(key.clone(), title_of(text), agent);
         Ok(key)
@@ -224,7 +249,7 @@ pub(in crate::backend::plugins) fn begin(
         let kept: Vec<String> = busy.iter().filter(|k| own || k.as_str() != key).cloned().collect();
         chat.close_stale(now_us(), &kept);
         if chat.conv(key).is_none() {
-            chat.make_room(&busy)?;
+            chat.make_room(&busy, false)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
         }
         let missed = chat.turn_begins(key, whole);
@@ -444,20 +469,37 @@ pub async fn plugin_chat_fork(
     app: AppHandle,
     args: Args<cmd::PluginChatFork>,
 ) -> Result<Out<cmd::PluginChatFork>, String> {
-    let ForkArgs { id, conversation, n } = args;
+    let ForkArgs {
+        id,
+        conversation,
+        n,
+        thread,
+    } = args;
     let plugin = with_chat(&app, &id)?;
     if !plugin.agents {
         return Err("the plugin asks no agents".into());
     }
     let generation = ours(&app).ok_or("plugins do not run until Mostik knows your account")?;
     let busy = super::super::talk::busy_keys(&app, &id);
-    let cannot = t(
-        &app,
-        "От этого ответа ответвиться нельзя".into(),
-        "This answer cannot be branched from".into(),
-    );
+    let cannot = match thread {
+        true => t(
+            &app,
+            "У этого ответа треда быть не может".into(),
+            "This answer cannot have a thread".into(),
+        ),
+        false => t(
+            &app,
+            "От этого ответа ответвиться нельзя".into(),
+            "This answer cannot be branched from".into(),
+        ),
+    };
     let key = change(&app, &id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
+        // Its thread, when it has one already.
+        let origin = Some((conversation.clone(), n));
+        if thread && let Some(had) = chat.conversations.iter().find(|c| c.thread && c.origin == origin) {
+            return Ok(had.key.clone());
+        }
         let (from, quote) = {
             let post = chat
                 .posts
@@ -469,10 +511,14 @@ pub async fn plugin_chat_fork(
             (at, post.text())
         };
         let source = chat.conv(&conversation).ok_or(cannot.clone())?.clone();
+        // One level: a thread's answers have none.
+        if source.thread {
+            return Err(cannot.clone());
+        }
         let session = source.session.clone().ok_or(cannot.clone())?;
         // Next to the one it comes from, which stays.
         let keep: Vec<String> = busy.iter().cloned().chain([conversation.clone()]).collect();
-        chat.make_room(&keep)?;
+        chat.make_room(&keep, thread)?;
         let key = chat.new_key();
         let title: String = format!("↳ {}", source.title.trim_start_matches("↳ "))
             .chars()
@@ -486,7 +532,12 @@ pub async fn plugin_chat_fork(
             session,
             at: Some(from),
         });
-        c.origin = Some((conversation.clone(), n));
+        c.origin = origin;
+        c.thread = thread;
+        // A thread shows the answer it goes on from by itself.
+        if thread {
+            return Ok(key);
+        }
         let added = chat.conversations.pop().ok_or("no conversation")?;
         let at = chat
             .conversations
@@ -535,7 +586,7 @@ mod tests {
         let first = chat.conversations[0].key.clone();
         let second = chat.conversations[1].key.clone();
         // The first has an answer coming: the next one goes.
-        chat.make_room(std::slice::from_ref(&first)).unwrap();
+        chat.make_room(std::slice::from_ref(&first), false).unwrap();
         assert!(chat.conversations.iter().any(|c| c.key == first));
         assert!(!chat.conversations.iter().any(|c| c.key == second));
         assert!(
@@ -547,7 +598,45 @@ mod tests {
         // When each has an answer coming, none goes.
         chat.add(chat.new_key(), "x".into(), "claude");
         let busy: Vec<String> = chat.conversations.iter().map(|c| c.key.clone()).collect();
-        assert!(chat.make_room(&busy).is_err());
+        assert!(chat.make_room(&busy, false).is_err());
+    }
+
+    #[test]
+    fn a_thread_is_of_its_answer_and_goes_with_its_conversation() {
+        const DAY: u64 = 86_400 * 1_000_000;
+        let mut chat = with(limits::MAX_CONVERSATIONS - 1);
+        let parent = chat.conversations[0].key.clone();
+        let thread = chat.new_key();
+        let t = chat.add(thread.clone(), "↳ t0".into(), "claude");
+        t.thread = true;
+        t.origin = Some((parent.clone(), 1));
+        t.last = now_us() + 100;
+        chat.push_in(Some(&thread), 2, PostAuthor::User, None, vec![]);
+        // Not a tab: one more tab closes none.
+        assert!(chat.make_room(&[], false).is_ok());
+        assert_eq!(chat.conversations.len(), limits::MAX_CONVERSATIONS);
+        // A conversation stays while its thread does; they go together.
+        let now = now_us() + 30 * DAY;
+        chat.conv(&thread).unwrap().last = now - DAY;
+        chat.close_stale(now, &[]);
+        assert!(chat.conv(&parent).is_some() && chat.conv(&thread).is_some());
+        // With an answer coming in its thread, another one makes room, though it was left longest ago.
+        let busy = [thread.clone()];
+        chat.conversations.retain(|c| c.key == parent || c.key == thread);
+        chat.conv(&parent).unwrap().last = 0;
+        for _ in 1..limits::MAX_CONVERSATIONS {
+            chat.add(chat.new_key(), "x".into(), "claude");
+        }
+        assert!(chat.make_room(&busy, false).is_ok());
+        assert!(chat.conv(&parent).is_some());
+        chat.close(&parent);
+        assert!(chat.conv(&thread).is_none());
+        assert!(
+            !chat
+                .posts
+                .iter()
+                .any(|p| p.conversation.as_deref() == Some(thread.as_str()))
+        );
     }
 
     #[test]

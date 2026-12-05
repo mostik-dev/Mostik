@@ -666,6 +666,19 @@ pub struct PluginChatSendArgs {
     pub text: String,
 }
 
+/// The user pressed the button of `action` in the plugin's message `n` of its own chat written at `ts`, as
+/// it was at revision `rev` ([`crate::plugins::PluginPost::rev`]). The time tells the message from one of the
+/// same number in a chat that replaced that one (an update without the plugin's data).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChatPressArgs {
+    pub id: String,
+    pub n: u64,
+    pub ts: u64,
+    pub rev: u64,
+    pub action: String,
+}
+
 /// The user saw a plugin's own chat up to message `n`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -899,6 +912,7 @@ commands! {
     RunPluginAction = "run_plugin_action", PluginActionArgs => ();
     PluginChat = "plugin_chat", PluginIdArgs => crate::plugins::PluginChat;
     PluginChatSend = "plugin_chat_send", PluginChatSendArgs => crate::plugins::PluginChat;
+    PluginChatPress = "plugin_chat_press", PluginChatPressArgs => crate::plugins::PluginChat;
     PluginChatRead = "plugin_chat_read", PluginChatReadArgs => crate::plugins::PluginsState;
     PluginChatMute = "plugin_chat_mute", PluginChatMuteArgs => crate::plugins::PluginsState;
 

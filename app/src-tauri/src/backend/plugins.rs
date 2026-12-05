@@ -228,6 +228,9 @@ struct Record {
     /// The plugin's picture, as its manifest has it: shown while the module is not loaded too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
+    /// Its own chat has a field the user writes in ([`Manifest::chat_input`]): an update that adds one says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chat_input: bool,
     /// The publisher's minisign key, from the first install of a signed module on: only a module
     /// signed by it replaces this one.
     #[serde(default)]
@@ -365,8 +368,23 @@ struct Inner {
     account: Option<u64>,
     /// What the sidebar shows of the plugins' own chats, as read or last written (see `chat::info`).
     chats: BTreeMap<String, chat::Meta>,
-    /// The plugins to start by a wake run: turned on or updated since (see `chat::note_start`).
+    /// The plugins to start by a wake run, and those to put their welcome in their chats: turned on or
+    /// updated since (see `chat::tick`).
     starts: BTreeSet<String>,
+    hellos: BTreeSet<String>,
+}
+
+impl Inner {
+    /// Plugin `record` was turned on, installed or updated: it starts, and puts its welcome in its chat,
+    /// at the scheduler's next look, which is now ([`State::look`]).
+    fn turned_on(&mut self, record: &Record) {
+        if record.permissions.contains(&Permission::Wake) {
+            self.starts.insert(record.id.clone());
+        }
+        if record.permissions.contains(&Permission::Chat) {
+            self.hellos.insert(record.id.clone());
+        }
+    }
 }
 
 impl Inner {
@@ -445,6 +463,9 @@ pub struct State {
     /// Held while a notification of a plugin's chat is checked and shown, and by the end of a session
     /// before it ends: none shows once its account is gone.
     notifying: StdMutex<()>,
+    /// Has the scheduler look now rather than at its next tick (see `chat::start_scheduler`): a plugin was
+    /// turned on, or the account of the plugins' data became known.
+    look: tokio::sync::Notify,
     /// One run of a plugin at a time: a run reads its storage once and writes it back whole. A
     /// second run while one goes is refused, not queued: waiting runs would hold threads.
     runs: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -492,6 +513,7 @@ impl Default for State {
             inner: Arc::default(),
             files: StdMutex::default(),
             notifying: StdMutex::default(),
+            look: tokio::sync::Notify::new(),
             runs: StdMutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
             agent_slots: Arc::new(tokio::sync::Semaphore::new(MAX_AGENT_RUNNING)),
@@ -818,6 +840,9 @@ fn record_mac(key: &str, record: &Record) -> String {
     }
     if let Some(withdrawn) = &record.withdrawn {
         fields["withdrawn"] = serde_json::json!(withdrawn);
+    }
+    if record.chat_input {
+        fields["chatInput"] = serde_json::json!(true);
     }
     hmac_hex(key, fields.to_string().as_bytes())
 }
@@ -1662,6 +1687,7 @@ fn approve(record: &mut Record, plugin: &Plugin) {
     record.commands.clone_from(&m.commands);
     record.message_actions.clone_from(&m.message_actions);
     record.icon.clone_from(&m.icon);
+    record.chat_input = m.chat_input;
     record.texts = other_texts(plugin);
     record.tools_sha = plugin_tools_sha(plugin);
     record.agent_names = agent_names(m).map(str::to_owned).collect();
@@ -2437,6 +2463,8 @@ async fn own_session(state: &AppState, me: &str, generation: u64, so: impl FnOnc
     }
     if state.session.is_current(generation) && slot.as_ref().is_some_and(|l| l.me.0 == me) {
         lock(&state.plugins.inner).account = Some(generation);
+        // Their welcomes and starts of the session are due.
+        state.plugins.look.notify_one();
     }
     true
 }
@@ -2608,9 +2636,10 @@ fn tl(lang: Lang, ru: String, en: String) -> String {
     }
 }
 
-/// What permission `p` lets a plugin do; of one that reads `all` chats (see [`may_read_all`]) its reading is of
-/// them all, those the user joins later too.
-fn permission_text(lang: Lang, p: Permission, all: bool) -> String {
+/// What permission `p` lets the plugin of manifest `m` do; of one that reads all chats (see [`may_read_all`])
+/// its reading is of them all, those the user joins later too.
+fn permission_text(lang: Lang, p: Permission, m: &Manifest) -> String {
+    let all = may_read_all(&m.permissions);
     let (ru, en) = match p {
         Permission::ReadChats if all => (
             "читать все ваши чаты, и те, куда вас добавят позже, и видеть, кто в них есть: прочитанное он никуда не \
@@ -2660,9 +2689,14 @@ fn permission_text(lang: Lang, p: Permission, all: bool) -> String {
             "читать текстовые файлы из сообщений чатов, которые вы разрешите",
             "read text files attached to messages in the chats you allow",
         ),
-        Permission::Chat => (
+        Permission::Chat if m.chat_input => (
             "вести свой чат в Мостике: писать туда и получать то, что вы там пишете (в Телемост он не уходит)",
             "keep a chat of its own in Mostik: write there and get what you write there (it does not go to Telemost)",
+        ),
+        Permission::Chat => (
+            "вести свой чат в Мостике: писать туда и узнавать, какие его кнопки вы нажали (в Телемост он не уходит)",
+            "keep a chat of its own in Mostik: write there and learn which of its buttons you press (it does not go \
+             to Telemost)",
         ),
         Permission::Wake => (
             "запускаться само в выбранное им время, пока Мостик открыт",
@@ -2719,7 +2753,7 @@ fn consent_parts(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Op
         lines: m
             .permissions
             .iter()
-            .map(|p| format!("• {}", permission_text(lang(app), *p, all)))
+            .map(|p| format!("• {}", permission_text(lang(app), *p, m)))
             .collect(),
         open: false,
     }];
@@ -3590,6 +3624,7 @@ async fn install_module(
             _ => new_chat_key(),
         },
         withdrawn: None,
+        chat_input: false,
         mac: String::new(),
     };
     approve(&mut record, &plugin);
@@ -3621,9 +3656,8 @@ async fn install_module(
         inner.chats.remove(&m.id);
     }
     let _ = std::fs::remove_file(plugin_dir.join(chat::WAKES));
-    if record.permissions.contains(&Permission::Wake) {
-        inner.starts.insert(m.id.clone());
-    }
+    inner.turned_on(&record);
+    state.plugins.look.notify_one();
     inner.plugins.retain(|e| e.record.id != m.id);
     inner.end_access(&m.id);
     inner.unverified.remove(&m.id);
@@ -3742,10 +3776,15 @@ fn update_parts(
         .filter(|w| !had.contains(w))
         .collect();
     let all = may_read_all(&m.permissions);
-    let new: Vec<&Permission> = m.permissions.iter().filter(|p| !old.permissions.contains(p)).collect();
+    // Its chat getting a field the user writes in is new too.
+    let new: Vec<&Permission> = m
+        .permissions
+        .iter()
+        .filter(|p| !old.permissions.contains(p) || (**p == Permission::Chat && m.chat_input && !old.chat_input))
+        .collect();
     let added: Vec<String> = new
         .iter()
-        .map(|p| format!("• {}", permission_text(lang, **p, all)))
+        .map(|p| format!("• {}", permission_text(lang, **p, m)))
         .collect();
     // It read chats before: whether it reads all of them is what changes.
     let read = old.permissions.contains(&Permission::ReadChats) && m.permissions.contains(&Permission::ReadChats);
@@ -4220,9 +4259,8 @@ pub async fn set_plugin_enabled(
     let records = records_with(&inner, &id, record.clone());
     save_records(&app, &mut inner, records, Some(&id))?;
     inner.unverified.remove(&id);
-    if record.permissions.contains(&Permission::Wake) {
-        inner.starts.insert(id.clone());
-    }
+    inner.turned_on(&record);
+    state.plugins.look.notify_one();
     if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
         e.record = record;
         e.plugin = Some(plugin);
@@ -5002,11 +5040,14 @@ fn one_line(s: &str, max: usize) -> String {
 }
 
 /// Where a run's answer goes: a chat or thread of Telemost, the plugin's own chat (a message the user wrote
-/// there, by its number), or nowhere (a wake run: nobody is waiting for it).
+/// there, by its number, or a button of its message `n` written at `ts`, at revision `rev`, the user pressed
+/// there, or its welcome there), or nowhere (a wake run: nobody is waiting for it).
 #[derive(Clone, Copy)]
 enum Place<'a> {
     Chat(&'a ChatId, Option<Timestamp>),
     Own(u64),
+    Press(u64, u64, u64),
+    Hello,
     Wake,
 }
 
@@ -5015,33 +5056,40 @@ impl Place<'_> {
     fn chat(&self) -> Option<&str> {
         match self {
             Place::Chat(chat, _) => Some(&chat.0),
-            Place::Own(_) | Place::Wake => None,
+            Place::Own(_) | Place::Press(..) | Place::Hello | Place::Wake => None,
         }
     }
 
     /// How long a run waits for the plugin's run before it: the user's command only a moment, a message
-    /// in its chat as long as a run takes, a wake run longer (nobody waits for it).
+    /// or a button in its chat as long as a run takes, a wake run and a welcome longer (nobody waits for
+    /// them).
     fn turn(&self) -> Duration {
         match self {
             Place::Chat(..) => COMMAND_TURN,
-            Place::Own(_) => RUN_WAIT,
-            Place::Wake => RUN_WAIT * 4,
+            Place::Own(_) | Place::Press(..) => RUN_WAIT,
+            Place::Hello | Place::Wake => RUN_WAIT * 4,
         }
     }
 
-    /// How many requests to Telemost the run may make: fewer where the user waits in a chat for it.
+    /// How many requests to Telemost the run may make: fewer where the user waits in a chat for it, none
+    /// for a welcome.
     fn reads(&self) -> u32 {
         match self {
             Place::Chat(..) => limits::MAX_READS,
-            Place::Own(_) | Place::Wake => limits::MAX_OWN_READS,
+            Place::Own(_) | Place::Press(..) | Place::Wake => limits::MAX_OWN_READS,
+            Place::Hello => 0,
         }
     }
 
-    /// Why `effect` is not for this place, when it is not: a draft needs a message field, and a wake run
-    /// has nobody to offer it, a link or a notice to.
+    /// Why `effect` is not for this place, when it is not: a draft needs a message field, a wake run
+    /// has nobody to offer it, a link or a notice to, and a welcome only writes in its chat.
     fn refuses(&self, effect: &Effect) -> Option<&'static str> {
         match (self, effect) {
-            (Place::Own(_) | Place::Wake, Effect::Draft { .. }) => Some("a draft out of a chat's message field"),
+            (Place::Hello, Effect::Post { .. } | Effect::Unpost { .. }) => None,
+            (Place::Hello, _) => Some("anything but a message of its chat in a welcome"),
+            (Place::Own(_) | Place::Press(..) | Place::Wake, Effect::Draft { .. }) => {
+                Some("a draft out of a chat's message field")
+            }
             (Place::Wake, Effect::OpenLink { .. } | Effect::Notice { .. }) => {
                 Some("a link or a notice in a wake run, which nobody waits for")
             }
@@ -5107,11 +5155,17 @@ async fn run(
         | PluginCall::Tool { .. }
         | PluginCall::Heard { .. }
         | PluginCall::Message { .. }
-        | PluginCall::Wake { .. } => {}
+        | PluginCall::Wake { .. }
+        | PluginCall::Press { .. }
+        | PluginCall::Hello { .. } => {}
     }
     let own_upto = match place {
         Place::Own(n) => Some(n),
-        Place::Chat(..) | Place::Wake => None,
+        Place::Chat(..) | Place::Press(..) | Place::Hello | Place::Wake => None,
+    };
+    let pressed = match place {
+        Place::Press(n, ts, rev) => Some((n, ts, rev)),
+        _ => None,
     };
     let Ran {
         reply,
@@ -5130,6 +5184,7 @@ async fn run(
             until: Instant::now() + place.turn() + RUN_WAIT,
             turn: place.turn(),
             own_upto,
+            pressed,
         },
         None,
     )
@@ -5209,12 +5264,9 @@ async fn run(
             }
         }
     }
-    // Its own chat changed: what a wake-up asked for alone is no message.
-    let posted = own
-        .iter()
-        .any(|e| matches!(e, Effect::Post { .. } | Effect::Unpost { .. }));
-    let added = match chat::commit(app, id, install, generation, own) {
-        Ok(added) => added,
+    // Its own chat changed: what a wake-up asked for alone, or a message put again as it was, is no message.
+    let (added, posted) = match chat::commit(app, id, install, generation, own) {
+        Ok(done) => done,
         Err(e) => {
             audit_in(app, generation, id, "post", None, "failed");
             return Err(t(
@@ -5282,14 +5334,16 @@ async fn run(
 }
 
 /// How many requests a run may make, and until when it may wait; how long it waits for the plugin's run
-/// before it (a tool's waits as long as it may); and of a message's run, the last message of the plugin's
-/// chat it may read.
+/// before it (a tool's waits as long as it may); of a message's run, the last message of the plugin's chat
+/// it may read; and of a button's, the message (its number and time) and its revision it was pressed in,
+/// looked at under the turn.
 #[derive(Clone, Copy)]
 struct Patience {
     reads: u32,
     until: Instant,
     turn: Duration,
     own_upto: Option<u64>,
+    pressed: Option<(u64, u64, u64)>,
 }
 
 impl Patience {
@@ -5459,6 +5513,10 @@ async fn execute(
     if let PluginCall::Wake { tag, due, .. } = &call {
         chat::take(app, id, install, generation, tag, *due)?;
     }
+    // So is a button: of a message changed or gone meanwhile it does not run.
+    if let (PluginCall::Press { action, .. }, Some((n, ts, rev))) = (&call, patience.pressed) {
+        chat::pressable(app, id, install, generation, (n, ts, rev, action))?;
+    }
     // The time is the run's: after its wait for its turn.
     match &mut call {
         PluginCall::Command { now, .. }
@@ -5466,7 +5524,9 @@ async fn execute(
         | PluginCall::Tool { now, .. }
         | PluginCall::Heard { now, .. }
         | PluginCall::Message { now, .. }
-        | PluginCall::Wake { now, .. } => *now = agents::now(),
+        | PluginCall::Wake { now, .. }
+        | PluginCall::Press { now, .. }
+        | PluginCall::Hello { now, .. } => *now = agents::now(),
         PluginCall::Manifest { .. } => {}
     }
     let kept = Arc::new(StdMutex::new(None));
@@ -6752,6 +6812,7 @@ mod tests {
             agent_names: vec![],
             icon: None,
             publisher: None,
+            chat_input: false,
             install: 1,
             chat_key: String::new(),
             withdrawn: None,
@@ -7184,6 +7245,7 @@ mod tests {
         assert!(!verified_records(&file(nonce.clone(), vec![glued]), &key, &marks).0);
         // A record that did not verify is in the signature whole: its commands do not change unseen.
         let unsigned = Record {
+            chat_input: false,
             mac: String::new(),
             ..b.clone()
         };

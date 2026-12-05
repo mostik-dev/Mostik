@@ -404,6 +404,9 @@ pub struct PluginChatInfo {
     /// Its new messages raise no notification.
     #[serde(default)]
     pub muted: bool,
+    /// It has a field to write in (`mostik_plugin_api::Manifest::chat_input`): otherwise only its buttons.
+    #[serde(default)]
+    pub input: bool,
 }
 
 /// A plugin's own chat: its messages, oldest first.
@@ -426,11 +429,15 @@ pub struct PluginPost {
     pub ts: Timestamp,
     #[serde(default)]
     pub edited: Option<Timestamp>,
+    /// How many times it was changed: a button pressed is of the message as it was shown.
+    #[serde(default)]
+    pub rev: u64,
     pub author: PostAuthor,
     pub parts: Vec<PostPart>,
 }
 
-/// A piece of a message of a plugin's own chat: its text, or a link to a message of a chat.
+/// A piece of a message of a plugin's own chat: its text, a link to a message of a chat, or a button of the
+/// plugin's (`mostik_plugin_api::action_mark`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PostPart {
@@ -444,6 +451,10 @@ pub enum PostPart {
         /// The message the thread is under, of a reply.
         #[serde(default)]
         thread: Option<Timestamp>,
+    },
+    Action {
+        action: String,
+        label: String,
     },
 }
 

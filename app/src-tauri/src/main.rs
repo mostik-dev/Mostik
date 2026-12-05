@@ -516,6 +516,7 @@ fn main() {
             backend::plugins::run_plugin_action,
             backend::plugins::chat::plugin_chat,
             backend::plugins::chat::plugin_chat_send,
+            backend::plugins::chat::plugin_chat_press,
             backend::plugins::chat::plugin_chat_read,
             backend::plugins::chat::plugin_chat_mute,
             update::update_status,

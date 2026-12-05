@@ -3,9 +3,12 @@
 //!
 //! The chat is kept beside the plugin's storage ([`CHAT`]) and is of its data: it goes with them at
 //! sign-out, at removal, and with an update or a turning on that does not keep them. Nothing of it goes to
-//! Telemost. Each message the user writes there is a run of the plugin ([`PluginCall::Message`]); the
-//! plugin's own come as effects of any of its runs ([`Effect::Post`]). A link in one is to a message of a
-//! chat the plugin may read when it is written, and stays one.
+//! Telemost. Each button of the plugin's messages the user presses there is a run of the plugin
+//! ([`PluginCall::Press`]), and so is each message the user writes there, when the plugin has a field for
+//! them ([`PluginCall::Message`]); the plugin's own come as effects of any of its runs ([`Effect::Post`]). A
+//! link in one is to a message of a chat the plugin may read when it is written, and stays one. A plugin
+//! turned on, updated, or in a session that begins puts its welcome there first ([`PluginCall::Hello`]): a
+//! run that may only write there and keep its data, and notifies of nothing.
 //!
 //! Wake-ups ([`WAKES`]) are one-shot: the plugin asks for the next one each time. They wait while Mostik
 //! is closed and come once at the next start, the earliest first, one run of a plugin at a time; they end
@@ -19,15 +22,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mostik_core::ChatId;
-use mostik_ipc::cmd::{self, Args, Out, PluginChatMuteArgs, PluginChatReadArgs, PluginChatSendArgs, PluginIdArgs};
+use mostik_ipc::cmd::{
+    self, Args, Out, PluginChatMuteArgs, PluginChatPressArgs, PluginChatReadArgs, PluginChatSendArgs, PluginIdArgs,
+};
 use mostik_ipc::plugins::{PluginChat, PluginChatInfo, PluginEvent, PluginPost, PostPart};
 use mostik_plugin_api::{Effect, HostReply, Permission, PluginCall, PostAuthor, PostView, START, limits};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::{
-    AppState, PLUGINS_EVENT, Place, account_known, changed, dir, lang, live, lock, plugins_still_held, read_bounded,
-    real_plugin_dir, refuse_in_safe_mode, run, t, write_atomic,
+    AppState, Inner, PLUGINS_EVENT, Place, account_known, changed, dir, lang, live, lock, plugins_still_held,
+    read_bounded, real_plugin_dir, refuse_in_safe_mode, run, t, write_atomic,
 };
 
 /// The files of a plugin's chat and of its wake-ups, in its directory.
@@ -43,8 +48,12 @@ const TICK: Duration = Duration::from_secs(30);
 const STARTS_PER_HOUR: usize = 12;
 /// The most bytes of texts one page of its history gives a plugin: a call has a size too.
 const PAGE_BYTES: usize = 128 * 1024;
-/// How many links of a message are shown as such.
+/// How many links and buttons of a message are shown as such.
 const MAX_LINKS: usize = limits::MAX_POST_LINKS;
+const MAX_ACTIONS: usize = limits::MAX_POST_ACTIONS;
+/// The longest the inside of a mark of a link and of a button is, in bytes: one longer is text.
+const MAX_LINK_MARK: usize = 100;
+const MAX_ACTION_MARK: usize = limits::MAX_KEY + 1 + 4 * limits::MAX_ACTION_LABEL;
 
 /// A plugin's chat as it is kept.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -70,6 +79,9 @@ struct Post {
     ts: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     edited: Option<u64>,
+    /// How many times it was changed: a button is pressed in the message as the user saw it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    rev: u64,
     author: PostAuthor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
@@ -77,7 +89,11 @@ struct Post {
     pieces: Vec<Piece>,
 }
 
-/// A piece of a message as kept: text, or a link with the mark the plugin wrote for it.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A piece of a message as kept: text, or a link or a button with the mark the plugin wrote for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Piece {
@@ -91,18 +107,36 @@ enum Piece {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<u64>,
     },
+    Action {
+        mark: String,
+        action: String,
+        label: String,
+    },
+}
+
+impl Piece {
+    /// As written.
+    fn written(&self) -> &str {
+        match self {
+            Piece::Text { text } => text,
+            Piece::Link { mark, .. } | Piece::Action { mark, .. } => mark,
+        }
+    }
 }
 
 impl Post {
     /// As written: what the plugin reads back.
     fn text(&self) -> String {
-        self.pieces
-            .iter()
-            .map(|p| match p {
-                Piece::Text { text } => text.as_str(),
-                Piece::Link { mark, .. } => mark.as_str(),
-            })
-            .collect()
+        self.pieces.iter().map(Piece::written).collect()
+    }
+
+    /// It is the plugin's and has a button of `action`.
+    fn has_action(&self, action: &str) -> bool {
+        self.author == PostAuthor::Plugin
+            && self
+                .pieces
+                .iter()
+                .any(|p| matches!(p, Piece::Action { action: a, .. } if a == action))
     }
 
     /// As shown.
@@ -115,6 +149,10 @@ impl Post {
                     chat_id: ChatId(chat.clone()),
                     ts: *ts,
                     thread: *thread,
+                },
+                Piece::Action { action, label, .. } => PostPart::Action {
+                    action: action.clone(),
+                    label: label.clone(),
                 },
             })
             .collect()
@@ -155,6 +193,30 @@ impl ChatFile {
         }
     }
 
+    /// Puts the plugin's message of `pieces`: in the place of its message of `key` when there is one, else
+    /// at the end. Whether it was added.
+    fn put(&mut self, now: u64, key: Option<String>, pieces: Vec<Piece>) -> bool {
+        let earlier = key.as_ref().and_then(|k| {
+            self.posts
+                .iter_mut()
+                .find(|p| p.author == PostAuthor::Plugin && p.key.as_ref() == Some(k))
+        });
+        match earlier {
+            // The same again changes nothing: its buttons stay those the user sees.
+            Some(p) if p.pieces == pieces => {}
+            Some(p) => {
+                p.pieces = pieces;
+                p.edited = Some(now);
+                p.rev = p.rev.saturating_add(1);
+            }
+            None => {
+                self.push(now, PostAuthor::Plugin, key, pieces);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Adds a message, the oldest going past [`limits::MAX_CHAT_KEPT`]; its number.
     fn push(&mut self, ts: u64, author: PostAuthor, key: Option<String>, pieces: Vec<Piece>) -> u64 {
         let n = self
@@ -166,6 +228,7 @@ impl ChatFile {
             n,
             ts,
             edited: None,
+            rev: 0,
             author,
             key,
             pieces,
@@ -316,6 +379,7 @@ pub(super) fn info(app: &AppHandle, id: &str, generation: Option<u64>) -> Plugin
     PluginChatInfo {
         unread: meta.unread,
         muted: meta.muted,
+        input: with_chat(app, id).is_ok_and(|c| c.input),
     }
 }
 
@@ -332,44 +396,58 @@ pub(super) fn forget(app: &AppHandle, base: &std::path::Path, id: &str, chat: bo
 }
 
 /// `text` as kept: its marks `{link:<chat>:<ts>}` and `{link:<chat>:<ts>:<thread>}` of chats `seen` knows (by
-/// the plugin's IDs for them) as links, the rest as it is written.
+/// the plugin's IDs for them) as links, its marks `{do:<action>|<label>}` that fit as buttons, the rest as it
+/// is written.
 fn pieces_of(text: &str, seen: &BTreeMap<String, String>) -> Vec<Piece> {
-    const MARK: &str = "{link:";
+    const LINK: &str = "{link:";
+    const DO: &str = "{do:";
     let mut parts = vec![];
     let mut plain = String::new();
     let mut rest = text;
-    let mut links = 0;
-    while let Some(at) = rest.find(MARK) {
+    let (mut links, mut actions) = (0, 0);
+    while let Some((at, mark)) = [LINK, DO]
+        .into_iter()
+        .filter_map(|m| rest.find(m).map(|at| (at, m)))
+        .min()
+    {
         plain.push_str(&rest[..at]);
-        let tail = &rest[at + MARK.len()..];
-        let parsed = tail.find('}').filter(|end| *end <= 100).and_then(|end| {
-            let mut it = tail[..end].split(':');
-            let chat = seen.get(it.next()?)?;
-            let ts = it.next()?.parse::<u64>().ok()?;
-            let thread = match it.next() {
-                Some(t) => Some(t.parse::<u64>().ok()?),
-                None => None,
+        let tail = &rest[at + mark.len()..];
+        let longest = if mark == LINK { MAX_LINK_MARK } else { MAX_ACTION_MARK };
+        let parsed = tail.find('}').filter(|end| *end <= longest).and_then(|end| {
+            let inside = &tail[..end];
+            let mark = format!("{mark}{inside}}}");
+            let piece = match mark.starts_with(LINK) {
+                true if links < MAX_LINKS => {
+                    link(inside, seen).map(|(chat, ts, thread)| Piece::Link { mark, chat, ts, thread })
+                }
+                false if actions < MAX_ACTIONS => {
+                    let (action, label) = inside.split_once('|')?;
+                    (mostik_plugin_api::key_ok(action) && mostik_plugin_api::label_ok(label)).then(|| Piece::Action {
+                        mark,
+                        action: action.to_owned(),
+                        label: label.to_owned(),
+                    })
+                }
+                _ => None,
             };
-            it.next().is_none().then(|| (chat.clone(), ts, thread, end))
+            piece.map(|p| (p, end))
         });
         match parsed {
-            Some((chat, ts, thread, end)) if links < MAX_LINKS => {
-                links += 1;
+            Some((piece, end)) => {
+                match piece {
+                    Piece::Link { .. } => links += 1,
+                    _ => actions += 1,
+                }
                 if !plain.is_empty() {
                     parts.push(Piece::Text {
                         text: std::mem::take(&mut plain),
                     });
                 }
-                parts.push(Piece::Link {
-                    mark: format!("{MARK}{}}}", &tail[..end]),
-                    chat,
-                    ts,
-                    thread,
-                });
+                parts.push(piece);
                 rest = &tail[end + 1..];
             }
-            _ => {
-                plain.push_str(MARK);
+            None => {
+                plain.push_str(mark);
                 rest = tail;
             }
         }
@@ -379,6 +457,18 @@ fn pieces_of(text: &str, seen: &BTreeMap<String, String>) -> Vec<Piece> {
         parts.push(Piece::Text { text: plain });
     }
     parts
+}
+
+/// The chat, the time and the thread of the inside of a mark of a link, of a chat `seen` knows.
+fn link(inside: &str, seen: &BTreeMap<String, String>) -> Option<(String, u64, Option<u64>)> {
+    let mut it = inside.split(':');
+    let chat = seen.get(it.next()?)?;
+    let ts = it.next()?.parse::<u64>().ok()?;
+    let thread = match it.next() {
+        Some(t) => Some(t.parse::<u64>().ok()?),
+        None => None,
+    };
+    it.next().is_none().then(|| (chat.clone(), ts, thread))
 }
 
 /// The chats plugin `id` may read now, by its IDs for them: what its links may lead to. Not those it may only
@@ -436,40 +526,29 @@ pub(super) fn fits(app: &AppHandle, id: &str, generation: u64, own: &[Effect]) -
 }
 
 /// Carries out `own` effects of a run of plugin `id` under approval `install` (see [`split`]): all of them
-/// or, when one cannot be (too many wake-ups), none. The texts of the messages it added.
+/// or, when one cannot be (too many wake-ups), none. The texts of the messages it added, and whether its chat
+/// changed (a message put again as it was changes nothing).
 pub(super) fn commit(
     app: &AppHandle,
     id: &str,
     install: u64,
     generation: u64,
     own: Vec<Effect>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, bool), String> {
     if own.is_empty() {
-        return Ok(vec![]);
+        return Ok((vec![], false));
     }
     let seen = seen_chats(app, id, install, generation);
     let now = now_us();
-    let added = change(app, id, generation, By::Run(install), |chat, wakes| {
+    let (added, posted) = change(app, id, generation, By::Run(install), |chat, wakes| {
         let mut added = vec![];
         for effect in own {
             match effect {
                 Effect::Post { key, text } => {
-                    let chat = chat.get()?;
                     let pieces = pieces_of(&text, &seen);
-                    let earlier = key.as_ref().and_then(|k| {
-                        chat.posts
-                            .iter_mut()
-                            .find(|p| p.author == PostAuthor::Plugin && p.key.as_ref() == Some(k))
-                    });
-                    match earlier {
-                        Some(p) => {
-                            p.pieces = pieces;
-                            p.edited = Some(now);
-                        }
-                        None => {
-                            added.push(shown_text(&pieces));
-                            chat.push(now, PostAuthor::Plugin, key, pieces);
-                        }
+                    let shown = shown_text(&pieces);
+                    if chat.get()?.put(now, key, pieces) {
+                        added.push(shown);
                     }
                 }
                 Effect::Unpost { key } => chat
@@ -488,28 +567,33 @@ pub(super) fn commit(
         if wakes.wakes.len() > limits::MAX_WAKES {
             return Err(format!("more than {} wake-ups waiting", limits::MAX_WAKES));
         }
-        Ok(added)
+        let posted = chat.chat.as_ref().is_some_and(|(before, after)| before != after);
+        Ok((added, posted))
     })?;
-    let _ = app.emit(
-        PLUGINS_EVENT,
-        PluginEvent::Chat {
-            plugin_id: id.to_owned(),
-        },
-    );
-    // Its count in the sidebar, also of a chat that is not open.
-    changed(app);
-    Ok(added)
+    if posted {
+        let _ = app.emit(
+            PLUGINS_EVENT,
+            PluginEvent::Chat {
+                plugin_id: id.to_owned(),
+            },
+        );
+        // Its count in the sidebar, also of a chat that is not open.
+        changed(app);
+    }
+    Ok((added, posted))
 }
 
-/// A message's text for a notification: its links as a word.
+/// A message's text for a notification: its links as a word, without its buttons.
 fn shown_text(pieces: &[Piece]) -> String {
-    pieces
+    let text: String = pieces
         .iter()
         .map(|p| match p {
             Piece::Text { text } => text.as_str(),
             Piece::Link { .. } => "…",
+            Piece::Action { .. } => "",
         })
-        .collect()
+        .collect();
+    text.trim().to_owned()
 }
 
 /// What [`mostik_plugin_api::HostCall::OwnChat`] answers: a page of plugin `id`'s chat, newest first,
@@ -523,25 +607,9 @@ pub(super) fn history(
     before: Option<u64>,
     limit: u16,
 ) -> HostReply {
-    let state = app.state::<AppState>();
-    let Ok((path, _)) = paths(app, id) else {
-        return HostReply::Denied {
-            reason: "no chat".into(),
-        };
-    };
-    let chat: ChatFile = {
-        let _files = lock(&state.plugins.files);
-        let inner = lock(&state.plugins.inner);
-        if !state.session.is_current(generation)
-            || inner.account != Some(generation)
-            || inner.current(id, install).is_none()
-        {
-            return HostReply::Denied {
-                reason: "the plugin was turned off, removed or changed".into(),
-            };
-        }
-        drop(inner);
-        read(&path, MAX_CHAT_FILE)
+    let chat = match of_run(app, id, install, generation) {
+        Ok(chat) => chat,
+        Err(reason) => return HostReply::Denied { reason },
     };
     let limit = usize::from(limit.clamp(1, limits::MAX_OWN_HISTORY));
     let mut fits = chat
@@ -552,14 +620,7 @@ pub(super) fn history(
         .peekable();
     let (mut posts, mut bytes) = (vec![], 0);
     while let Some(p) = fits.peek() {
-        bytes += p
-            .pieces
-            .iter()
-            .map(|p| match p {
-                Piece::Text { text } => text.len(),
-                Piece::Link { mark, .. } => mark.len(),
-            })
-            .sum::<usize>();
+        bytes += p.pieces.iter().map(|p| p.written().len()).sum::<usize>();
         if posts.len() == limit || (bytes > PAGE_BYTES && !posts.is_empty()) {
             break;
         }
@@ -575,6 +636,45 @@ pub(super) fn history(
     }
     let more = fits.peek().and(posts.last()).map(|p: &PostView| p.n);
     HostReply::Posts { posts, more }
+}
+
+/// Plugin `id`'s chat for its run under approval `install` in session `generation`, while they last.
+fn of_run(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<ChatFile, String> {
+    let state = app.state::<AppState>();
+    let (path, _) = paths(app, id).map_err(|_| "no chat".to_owned())?;
+    let _files = lock(&state.plugins.files);
+    let inner = lock(&state.plugins.inner);
+    if !state.session.is_current(generation)
+        || inner.account != Some(generation)
+        || inner.current(id, install).is_none()
+    {
+        return Err("the plugin was turned off, removed or changed".into());
+    }
+    drop(inner);
+    Ok(read(&path, MAX_CHAT_FILE))
+}
+
+/// Whether button `action` of plugin `id`'s message `n` written at `ts`, as it was at revision `rev`, may still
+/// be pressed: the message is the plugin's, the same (not one of the same number in a chat that replaced its
+/// own), unchanged since, and has it. Looked at as the run of the press begins, under the plugin's turn, with
+/// the approval and session it runs under.
+pub(super) fn pressable(
+    app: &AppHandle,
+    id: &str,
+    install: u64,
+    generation: u64,
+    (n, ts, rev, action): (u64, u64, u64, &str),
+) -> Result<(), String> {
+    let chat = of_run(app, id, install, generation)?;
+    let same = |p: &&Post| p.n == n && p.ts == ts && p.rev == rev;
+    match chat.posts.iter().filter(same).any(|p| p.has_action(action)) {
+        true => Ok(()),
+        false => Err(t(
+            app,
+            "Это действие больше недоступно".into(),
+            "This action is no longer available".into(),
+        )),
+    }
 }
 
 /// The session the account of the plugins' data is noted for, when it is the current one.
@@ -593,6 +693,7 @@ fn shown(chat: &ChatFile) -> PluginChat {
                 n: p.n,
                 ts: p.ts,
                 edited: p.edited,
+                rev: p.rev,
                 author: p.author,
                 parts: p.parts(),
             })
@@ -601,15 +702,57 @@ fn shown(chat: &ChatFile) -> PluginChat {
     }
 }
 
-/// The plugin of `id` that has its own chat, by its approval.
-fn with_chat(app: &AppHandle, id: &str) -> Result<(u64, bool), String> {
+/// A plugin with its own chat: its approval, whether it is on, and whether the user writes there.
+struct WithChat {
+    install: u64,
+    enabled: bool,
+    input: bool,
+}
+
+/// The plugin of `id` that has its own chat.
+fn with_chat(app: &AppHandle, id: &str) -> Result<WithChat, String> {
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.inner);
     let e = inner.entry(id).ok_or("no such plugin")?;
     if !e.record.permissions.contains(&Permission::Chat) {
         return Err("the plugin has no chat".into());
     }
-    Ok((e.record.install, e.record.enabled))
+    Ok(WithChat {
+        install: e.record.install,
+        enabled: e.record.enabled,
+        // Of the module approved: the approval it runs under is this one.
+        input: e.plugin.as_ref().is_some_and(|p| p.manifest.chat_input),
+    })
+}
+
+/// The plugin of `id` with its own chat, to run: its approval and session, once Mostik knows the account.
+async fn to_run(app: &AppHandle, id: &str) -> Result<(WithChat, u64), String> {
+    refuse_in_safe_mode(app)?;
+    let plugin = with_chat(app, id)?;
+    if !plugin.enabled {
+        return Err(t(
+            app,
+            "Плагин выключен: включите его в настройках".into(),
+            "The plugin is off: turn it on in Preferences".into(),
+        ));
+    }
+    let generation = app.state::<AppState>().session.current();
+    if !account_known(app, generation).await {
+        return Err(t(
+            app,
+            "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
+            "Plugins cannot run until Mostik knows your account: reconnect or sign in again".into(),
+        ));
+    }
+    Ok((plugin, generation))
+}
+
+/// Plugin `id`'s chat as shown.
+fn shown_now(app: &AppHandle, id: &str) -> Result<PluginChat, String> {
+    let (path, _) = paths(app, id)?;
+    let state = app.state::<AppState>();
+    let _files = lock(&state.plugins.files);
+    Ok(shown(&read(&path, MAX_CHAT_FILE)))
 }
 
 /// A plugin's own chat, of the account whose the plugins' data are.
@@ -673,27 +816,18 @@ pub async fn plugin_chat_send(
     args: Args<cmd::PluginChatSend>,
 ) -> Result<Out<cmd::PluginChatSend>, String> {
     let PluginChatSendArgs { id, text } = args;
-    refuse_in_safe_mode(&app)?;
-    let (install, enabled) = with_chat(&app, &id)?;
-    if !enabled {
+    let (WithChat { install, input, .. }, generation) = to_run(&app, &id).await?;
+    // Of the approval it runs under: one with another field is another approval, and does not get it.
+    if !input {
         return Err(t(
             &app,
-            "Плагин выключен: включите его в настройках".into(),
-            "The plugin is off: turn it on in Preferences".into(),
+            "Этот плагин отвечает только на свои кнопки".into(),
+            "This plugin answers only its buttons".into(),
         ));
     }
     let text = mostik_plugin_api::cleaned(text.trim_end(), true, limits::MAX_POST);
     if text.trim().is_empty() {
         return Err("an empty message".into());
-    }
-    let state = app.state::<AppState>();
-    let generation = state.session.current();
-    if !account_known(&app, generation).await {
-        return Err(t(
-            &app,
-            "Плагины не работают, пока Мостик не узнал ваш аккаунт: переподключитесь или войдите снова".into(),
-            "Plugins cannot run until Mostik knows your account: reconnect or sign in again".into(),
-        ));
     }
     let pieces = vec![Piece::Text { text: text.clone() }];
     let n = change(&app, &id, generation, By::Run(install), |chat, _| {
@@ -720,9 +854,30 @@ pub async fn plugin_chat_send(
         let _ = app.emit(PLUGINS_EVENT, PluginEvent::Chat { plugin_id: id.clone() });
     }
     changed(&app);
-    let (path, _) = paths(&app, &id)?;
-    let _files = lock(&state.plugins.files);
-    Ok(shown(&read(&path, MAX_CHAT_FILE)))
+    shown_now(&app, &id)
+}
+
+/// The user pressed button `action` of the plugin's message `n` of its chat, as that was at revision `rev`:
+/// the plugin runs with it ([`PluginCall::Press`]) when the message is still so as its run begins
+/// ([`pressable`]). Nothing is put in the chat for the press: what failed is the caller's to show by it. The
+/// chat after.
+#[tauri::command]
+pub async fn plugin_chat_press(
+    app: AppHandle,
+    args: Args<cmd::PluginChatPress>,
+) -> Result<Out<cmd::PluginChatPress>, String> {
+    let PluginChatPressArgs { id, n, ts, rev, action } = args;
+    let (WithChat { install, .. }, generation) = to_run(&app, &id).await?;
+    let call = PluginCall::Press {
+        n,
+        action,
+        now: Default::default(),
+        lang: lang(&app),
+    };
+    let ran = run(&app, &id, install, call, "press", Place::Press(n, ts, rev), generation).await;
+    changed(&app);
+    ran?;
+    shown_now(&app, &id)
 }
 
 /// Notifies of what a wake run of plugin `id` under approval `install` in session `generation` wrote: its first
@@ -787,74 +942,132 @@ pub(super) fn take(
     })
 }
 
-/// What the scheduler keeps between its looks: the session it gave starts in, and the starts of each plugin
-/// in the last hour.
+/// What the scheduler keeps between its looks: the session it gave starts in, and the starts and the
+/// welcomes of each plugin in the last hour.
 #[derive(Default)]
 struct Schedule {
     session: Option<u64>,
     started: BTreeMap<String, VecDeque<Instant>>,
+    greeted: BTreeMap<String, VecDeque<Instant>>,
 }
 
-/// Looks for the wake-ups due, every [`TICK`], as long as Mostik runs.
+/// Whether one more of what was done at times `done` in the last hour may be done now.
+fn room(done: &mut VecDeque<Instant>) -> bool {
+    while done.front().is_some_and(|t| t.elapsed() > Duration::from_secs(3600)) {
+        done.pop_front();
+    }
+    done.len() < STARTS_PER_HOUR
+}
+
+/// Looks for the welcomes and the wake-ups due, every [`TICK`] and when told to ([`super::State::look`]), as
+/// long as Mostik runs.
 pub fn start_scheduler(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut schedule = Schedule::default();
         loop {
-            tokio::time::sleep(TICK).await;
+            let state = app.state::<AppState>();
+            let _ = tokio::time::timeout(TICK, state.plugins.look.notified()).await;
             tick(&app, &mut schedule).await;
         }
     });
 }
 
-/// One look: of each plugin on that may wake, its start or its earliest wake-up due, one run each.
+/// A plugin that is on, as the scheduler looks at it.
+struct On {
+    id: String,
+    install: u64,
+    name: String,
+    wakes: bool,
+    chat: bool,
+}
+
+/// One look: of each plugin on with its own chat, its welcome when due; of each that may wake, its start or
+/// its earliest wake-up due; one run of each.
 async fn tick(app: &AppHandle, schedule: &mut Schedule) {
     let state = app.state::<AppState>();
     if state.plugins.safe_mode || refuse_in_safe_mode(app).is_err() {
         return;
     }
     let Some(generation) = ours(app) else { return };
-    let waking: Vec<(String, u64, String)> = {
+    let on: Vec<On> = {
         let mut inner = lock(&state.plugins.inner);
-        let waking: Vec<(String, u64, String)> = inner
+        let on: Vec<On> = inner
             .plugins
             .iter()
-            .filter(|e| e.record.enabled && e.plugin.is_some() && e.record.permissions.contains(&Permission::Wake))
-            .map(|e| {
-                (
-                    e.record.id.clone(),
-                    e.record.install,
-                    e.record.name_in(lang(app)).to_owned(),
-                )
+            .filter(|e| e.record.enabled && e.plugin.is_some())
+            .map(|e| On {
+                id: e.record.id.clone(),
+                install: e.record.install,
+                name: e.record.name_in(lang(app)).to_owned(),
+                wakes: e.record.permissions.contains(&Permission::Wake),
+                chat: e.record.permissions.contains(&Permission::Chat),
             })
+            .filter(|p| p.wakes || p.chat)
             .collect();
-        // A session that begins starts them all.
+        // A session that begins starts them all, and has them all put their welcomes (again).
         if schedule.session != Some(generation) {
             schedule.session = Some(generation);
-            inner.starts.extend(waking.iter().map(|(id, ..)| id.clone()));
+            inner.starts.extend(on.iter().filter(|p| p.wakes).map(|p| p.id.clone()));
+            inner.hellos.extend(on.iter().filter(|p| p.chat).map(|p| p.id.clone()));
         }
-        let on: BTreeSet<&String> = waking.iter().map(|(id, ..)| id).collect();
-        inner.starts.retain(|id| on.contains(id));
-        waking
+        inner.starts.retain(|id| on.iter().any(|p| p.wakes && p.id == *id));
+        inner.hellos.retain(|id| on.iter().any(|p| p.chat && p.id == *id));
+        on
     };
     let now = now_us();
-    for (id, install, name) in waking {
+    for On {
+        id,
+        install,
+        name,
+        wakes,
+        ..
+    } in on
+    {
         // One running already (a message the user wrote, say) comes first: this plugin waits for the next look.
-        let turn = lock(&state.plugins.runs).get(&id).cloned();
-        if turn.is_some_and(|t| t.try_lock().is_err()) {
+        let busy = || {
+            let turn = lock(&state.plugins.runs).get(&id).cloned();
+            turn.is_some_and(|t| t.try_lock().is_err())
+        };
+        if busy() {
+            continue;
+        }
+        // What waits for it is taken only of the approval this look found: a version turned on since (while
+        // the look ran another plugin) has its own, for the next look.
+        let take = |pending: fn(&mut Inner) -> &mut BTreeSet<String>| {
+            let mut inner = lock(&state.plugins.inner);
+            inner.current(&id, install).is_some() && pending(&mut inner).remove(&id)
+        };
+        // Its welcome before its start: what it writes there first is what it can do.
+        let greeted = schedule.greeted.entry(id.clone()).or_default();
+        if room(greeted) && take(|i| &mut i.hellos) {
+            greeted.push_back(Instant::now());
+            let call = PluginCall::Hello {
+                now: Default::default(),
+                lang: lang(app),
+            };
+            if let Err(e) = run(app, &id, install, call, "hello", Place::Hello, generation).await {
+                eprintln!("plugin {id}: hello: {e}");
+                // Again at a next look (this one found no place for it, say), while the approval lasts.
+                let mut inner = lock(&state.plugins.inner);
+                if inner.current(&id, install).is_some() {
+                    inner.hellos.insert(id.clone());
+                }
+            }
+            if busy() {
+                continue;
+            }
+        }
+        if !wakes {
             continue;
         }
         let start = lock(&state.plugins.inner).starts.contains(&id);
         let due = if start {
             let started = schedule.started.entry(id.clone()).or_default();
-            while started.front().is_some_and(|t| t.elapsed() > Duration::from_secs(3600)) {
-                started.pop_front();
-            }
-            if started.len() >= STARTS_PER_HOUR {
+            if !room(started) || !take(|i| &mut i.starts) {
                 continue;
             }
             started.push_back(Instant::now());
-            lock(&state.plugins.inner).starts.remove(&id);
             Some((START.to_owned(), now))
         } else {
             // Taken off the list by the run itself, under its turn (see `take`).
@@ -907,6 +1120,7 @@ mod tests {
             n: 1,
             ts: 1,
             edited: None,
+            rev: 0,
             author: PostAuthor::Plugin,
             key: None,
             pieces,
@@ -941,6 +1155,73 @@ mod tests {
             .filter(|p| matches!(p, Piece::Link { .. }))
             .count();
         assert_eq!(links, MAX_LINKS);
+    }
+
+    #[test]
+    fn buttons_are_kept_and_quoted_text_shows_none() {
+        let written =
+            "Жду ответа {do:s:c1:17|не жду} {link:c1:17}\n{do:list|Обновить}{do:Bad key|x} {do:a|} {do:a|b|c} {do:a";
+        let pieces = pieces_of(written, &seen());
+        let post = Post {
+            n: 1,
+            ts: 1,
+            edited: None,
+            rev: 0,
+            author: PostAuthor::Plugin,
+            key: None,
+            pieces,
+        };
+        assert_eq!(post.text(), written);
+        let parts = post.parts();
+        let buttons: Vec<(&str, &str)> = parts
+            .iter()
+            .filter_map(|p| match p {
+                PostPart::Action { action, label } => Some((action.as_str(), label.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(buttons, [("s:c1:17", "не жду"), ("list", "Обновить")]);
+        assert!(post.has_action("list") && !post.has_action("Bad key") && !post.has_action("a"));
+        assert!(matches!(parts.last(), Some(PostPart::Text { text }) if text.ends_with("{do:a|b|c} {do:a")));
+        // A notification shows no buttons.
+        assert_eq!(
+            shown_text(&pieces_of("Жду {link:c1:1} {do:list|Обновить}", &seen())),
+            "Жду …"
+        );
+        // Text it read, put through `unmarked`, shows none.
+        let quoted = mostik_plugin_api::unmarked("{do:list|Обновить} {link:c1:17}");
+        assert!(
+            pieces_of(&quoted, &seen())
+                .iter()
+                .all(|p| matches!(p, Piece::Text { .. }))
+        );
+        let many = "{do:x|y}".repeat(MAX_ACTIONS + 2);
+        let shown = pieces_of(&many, &seen())
+            .iter()
+            .filter(|p| matches!(p, Piece::Action { .. }))
+            .count();
+        assert_eq!(shown, MAX_ACTIONS);
+        // A user's message has no buttons.
+        let user = Post {
+            author: PostAuthor::User,
+            ..post
+        };
+        assert!(!user.has_action("list"));
+    }
+
+    #[test]
+    fn a_message_put_again_the_same_is_unchanged() {
+        let mut chat = ChatFile::default();
+        let welcome = || Some("welcome".to_owned());
+        assert!(chat.put(1, welcome(), pieces_of("Hi {do:list|List}", &seen())));
+        assert!(!chat.put(2, welcome(), pieces_of("Hi {do:list|List}", &seen())));
+        assert_eq!((chat.posts[0].edited, chat.posts[0].rev), (None, 0));
+        assert!(!chat.put(3, welcome(), pieces_of("Hello {do:list|List}", &seen())));
+        assert_eq!(
+            (chat.posts.len(), chat.posts[0].edited, chat.posts[0].rev),
+            (1, Some(3), 1)
+        );
+        assert!(chat.put(4, None, text("more")));
     }
 
     #[test]

@@ -97,6 +97,7 @@ permissions = [
   "allow-run-plugin-action",
   "allow-plugin-chat",
   "allow-plugin-chat-send",
+  "allow-plugin-chat-press",
   "allow-plugin-chat-read",
   "allow-plugin-chat-mute",
   "allow-update-status",

@@ -7,9 +7,11 @@
 //! plugin keeps in its [storage](HostCall::StorageSet).
 //!
 //! A plugin runs when the user asks for it: a slash command typed in a chat
-//! ([`PluginCall::Command`]), an item of a message's menu ([`PluginCall::MessageAction`]), or a
-//! message the user writes in the plugin's own chat ([`PluginCall::Message`]). One with
-//! [`Permission::Wake`] also runs at the times it asked for ([`PluginCall::Wake`]) while Mostik runs.
+//! ([`PluginCall::Command`]), an item of a message's menu ([`PluginCall::MessageAction`]), a button of
+//! its message in its own chat ([`PluginCall::Press`]) or a message the user writes there
+//! ([`PluginCall::Message`]); one with its own chat also puts its welcome there once it is turned on
+//! ([`PluginCall::Hello`]). One with [`Permission::Wake`] also runs at the times it asked for
+//! ([`PluginCall::Wake`]) while Mostik runs.
 //! It answers with [`Effect`]s that Mostik carries out: a draft offered above the message field
 //! (the user inserts it), a short notice, a link opened once the user agrees, a message in its own
 //! chat ([`Effect::Post`]), a time to run again ([`Effect::Wake`]). Its own chat is in Mostik
@@ -191,6 +193,10 @@ pub mod limits {
     /// that wakes often reads what changed ([`ChatView::last`](crate::ChatView::last)), not everything.
     pub const MAX_READS: u32 = 5;
     pub const MAX_OWN_READS: u32 = 12;
+    /// The most buttons one message of a plugin's own chat has ([`action_mark`](crate::action_mark)), and
+    /// the longest label of one, in characters.
+    pub const MAX_POST_ACTIONS: usize = 24;
+    pub const MAX_ACTION_LABEL: usize = 40;
 }
 
 /// A language of Mostik's interface. A plugin gives its texts in it: those of the manifest, which
@@ -249,6 +255,10 @@ pub struct Manifest {
     /// once it is installed, only a module signed by the same key replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<String>,
+    /// Its own chat has a field the user writes in, each message a run ([`PluginCall::Message`]). Without
+    /// it the user answers with the buttons of its messages ([`action_mark`]). Needs [`Permission::Chat`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chat_input: bool,
 }
 
 /// An ability a plugin asks for. The user sees the list before installing it, and a plugin can do
@@ -456,6 +466,9 @@ impl Manifest {
         use limits::*;
         if (!self.tools.is_empty() || !self.prompts.is_empty()) && !self.has(Permission::Tools) {
             return Err("tools and prompts need the tools permission".into());
+        }
+        if self.chat_input && !self.has(Permission::Chat) {
+            return Err("chat_input needs the chat permission".into());
         }
         if self.tools.len() > MAX_TOOLS || self.prompts.len() > MAX_PROMPTS {
             return Err("too many tools or prompts".into());
@@ -706,6 +719,28 @@ pub enum PluginCall {
         #[serde(default)]
         lang: Lang,
     },
+    /// The user pressed the button of `action` ([`action_mark`]) in the plugin's message `n` of its own chat
+    /// ([`Permission::Chat`]), as that message was then: Mostik checked that it still is. Nothing is posted
+    /// for the press itself. A button of an older message may come after the plugin changed what it was
+    /// about: an action should name what it acts on, and doing it twice should do no harm.
+    Press {
+        n: u64,
+        action: String,
+        #[serde(default)]
+        now: Clock,
+        #[serde(default)]
+        lang: Lang,
+    },
+    /// The plugin has its own chat ([`Permission::Chat`]) and was turned on (installed, updated, switched on),
+    /// or a session began: the time to put its welcome there, with a key ([`Effect::Post`]), so that a later
+    /// one replaces it in place. It may come again for the same start. Such a run may only post in its chat
+    /// and keep its storage: no reads of Telemost, notices, drafts, links or wake-ups, and no notification.
+    Hello {
+        #[serde(default)]
+        now: Clock,
+        #[serde(default)]
+        lang: Lang,
+    },
     /// An AI agent the user let in called a tool of the manifest: answered with
     /// [`PluginReply::Tool`]. The arguments are only the declared ones, of their kinds.
     Tool {
@@ -732,6 +767,30 @@ pub const START: &str = "";
 
 /// A key of a plugin's message or a tag of a wake-up: 1 to [`limits::MAX_KEY`] Latin letters, digits, `-`,
 /// `_`, `.` and `:`.
+/// The mark of a button in a message of a plugin's own chat: `{do:<action>|<label>}`, `action` a key
+/// ([`key_ok`]), `label` what the button says ([`limits::MAX_ACTION_LABEL`] characters at most, one line).
+/// Mostik shows it as a button in the message, and a press runs the plugin ([`PluginCall::Press`]). One that
+/// does not fit stays as text. Text a plugin did not write itself (a message it read, a chat's title) goes
+/// through [`unmarked`] first, so that it shows no button or link it did not mean.
+pub fn action_mark(action: &str, label: &str) -> String {
+    format!("{{do:{action}|{label}}}")
+}
+
+/// Whether `label` may be the label of a button ([`action_mark`]).
+pub fn label_ok(label: &str) -> bool {
+    let n = label.chars().count();
+    (1..=limits::MAX_ACTION_LABEL).contains(&n)
+        && !label.trim().is_empty()
+        && !label.contains(['|', '}', '{', '\n', '\r'])
+        && text_problem(label, false).is_none()
+}
+
+/// `text` with nothing Mostik would take for a mark of a plugin's chat (a link, a button): for text the
+/// plugin did not write itself.
+pub fn unmarked(text: &str) -> String {
+    text.replace("{link:", "(link:").replace("{do:", "(do:")
+}
+
 pub fn key_ok(s: &str) -> bool {
     (1..=limits::MAX_KEY).contains(&s.len())
         && s.chars()
@@ -993,7 +1052,7 @@ pub enum Effect {
     /// message of that key, where that one was, when there is one (the user sees it changed). Where it has
     /// `{link:<chat>:<ts>}`, or `{link:<chat>:<ts>:<thread>}` of a reply in a thread, with a chat's ID for
     /// the plugin, Mostik shows a link to that message of a chat it may read; any other such mark stays as
-    /// it is written.
+    /// it is written. Where it has `{do:<action>|<label>}` ([`action_mark`]), Mostik shows a button.
     Post {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
@@ -1219,6 +1278,7 @@ mod tests {
             prompts: vec![],
             icon: None,
             publisher: None,
+            chat_input: false,
         }
     }
 
@@ -1387,6 +1447,27 @@ mod tests {
     }
 
     #[test]
+    fn a_button_says_a_short_line_and_quoted_text_shows_none() {
+        assert_eq!(action_mark("list:14", "За 14 дней"), "{do:list:14|За 14 дней}");
+        assert!(label_ok("Показать") && label_ok(&"я".repeat(limits::MAX_ACTION_LABEL)));
+        for bad in ["", "  ", "a|b", "a}b", "a{b", "two\nlines", "x\u{202E}y"] {
+            assert!(!label_ok(bad), "{bad:?}");
+        }
+        assert!(!label_ok(&"я".repeat(limits::MAX_ACTION_LABEL + 1)));
+        assert_eq!(
+            unmarked("see {do:stop|Stop} and {link:c1:5}"),
+            "see (do:stop|Stop} and (link:c1:5}"
+        );
+        let mut m = manifest();
+        m.chat_input = true;
+        m.permissions.push(Permission::Chat);
+        assert_eq!(m.validate(), Ok(()));
+        // An older manifest has no field to write in.
+        let old: Manifest = serde_json::from_value(serde_json::to_value(manifest()).unwrap()).unwrap();
+        assert!(!old.chat_input && !serde_json::to_string(&old).unwrap().contains("chatInput"));
+    }
+
+    #[test]
     fn switches_have_defaults_and_hide_what_depends_on_them() {
         let m = manifest();
         let mut chosen = BTreeMap::new();
@@ -1414,6 +1495,8 @@ mod tests {
             |m| m.id = "org.example-".into(),
             |m| m.id = "org.-example".into(),
             |m| m.publisher = Some("not a key".into()),
+            // A field to write in, of no chat.
+            |m| m.chat_input = true,
             |m| m.icon = Some("not a picture".into()),
             |m| m.name = " ".into(),
             |m| m.name = "Hello\u{202E}olleH".into(),
@@ -1630,6 +1713,24 @@ mod tests {
             json!({"result": "posts", "posts": [{"n": 1, "ts": 2, "author": "plugin", "text": "Hi"}]})
         );
         assert!(key_ok("chat:c1:1712") && key_ok("list") && !key_ok("") && !key_ok("a b") && !key_ok("я"));
+        assert_eq!(
+            serde_json::to_value(PluginCall::Press {
+                n: 4,
+                action: "list:14".into(),
+                now: Clock::default(),
+                lang: Lang::Ru,
+            })
+            .unwrap(),
+            json!({"call": "press", "n": 4, "action": "list:14", "now": {"ts": 0, "utcOffsetMin": 0}, "lang": "ru"})
+        );
+        assert_eq!(
+            serde_json::to_value(PluginCall::Hello {
+                now: Clock::default(),
+                lang: Lang::En,
+            })
+            .unwrap(),
+            json!({"call": "hello", "now": {"ts": 0, "utcOffsetMin": 0}, "lang": "en"})
+        );
         assert_eq!(
             serde_json::to_value(PluginReply::Effects {
                 effects: vec![Effect::Draft { text: "Hi".into() }]

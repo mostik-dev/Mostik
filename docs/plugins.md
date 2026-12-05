@@ -30,8 +30,8 @@ name shows its permissions, commands, ID, hash and publisher.
 
 ## What a plugin can do
 
-It runs when you call it: `/name args` at the start of a message, an item of a message's menu, a message in its
-own chat, or a tool an AI agent you let in calls. To send a `/word` as text, start it with `//`. One with `wake`
+It runs when you call it: `/name args` at the start of a message, an item of a message's menu, a button of its
+message in its own chat (or a message you write there), or a tool an AI agent you let in calls. To send a `/word` as text, start it with `//`. One with `wake`
 also runs at times it picks, while Mostik is open. It answers with effects that Mostik carries out: a draft above
 the message field (you insert it or not), a short notice, a link that opens only after you press *Open*, a
 message in its own chat, the next time to run.
@@ -49,17 +49,22 @@ message in its own chat, the next time to run.
 | `tools` | answer AI agents you let in |
 | `send_messages` | write in your name where you allow it, when an agent asks |
 | `ask_access` | ask you for access to chats, when an agent asks |
-| `chat` | keep a chat of its own in Mostik, and get what you write there |
+| `chat` | keep a chat of its own in Mostik, with buttons in its messages (and, if it says so, get what you write there) |
 | `wake` | run by itself at times it picks, while Mostik is open |
 
 ## Its own chat and its times
 
 A plugin with `chat` has a chat of its own under *Drafts & sent* in the sidebar, with its name and picture. It
 is Mostik's, not Telemost's: nothing of it leaves the computer, only you see it, and its page says so. The
-plugin writes there from any of its runs, and may change or remove what it wrote; each message you write there
-runs it once. Who wrote each message (the plugin, you, Mostik about a run that failed) the page says itself,
-never the plugin. A link in a plugin's message leads to a message of a chat it may read. The last 500 messages
-are kept; the chat goes with the plugin's data (sign-out, removal, an update that does not keep them).
+plugin writes there from any of its runs, and may change or remove what it wrote. Its messages may have buttons:
+each press runs it once, with what the button is for, and only while that message is as you saw it; a press
+that fails says so under the message. There is a field to write in only when the plugin asks for one in its
+manifest (`chatInput`): each message you write there runs it once. Once it is turned on or updated, and at the
+start of each session, it may put its welcome there, which says what it can do: that run only writes in its chat
+and keeps its data, and raises no notification. Who wrote each message (the plugin, you, Mostik about a run that
+failed) the page says itself, never the plugin. A link in a plugin's message leads to a message of a chat it may
+read. The last 500 messages are kept; the chat goes with the plugin's data (sign-out, removal, an update that
+does not keep them).
 
 A plugin with `wake` asks Mostik to run it at a time, at least 5 minutes ahead, at most 32 times waiting. Mostik
 also runs it once it is turned on or updated, when you change one of its switches, and at the start of each

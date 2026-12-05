@@ -1215,6 +1215,7 @@ mod tests {
             tools_sha: None,
             agent_names: vec![],
             icon: None,
+            chat_input: false,
             publisher: publisher.map(Into::into),
             install: 1,
             chat_key: String::new(),

@@ -862,6 +862,19 @@ pub async fn plugin_chat_send(id: &str, text: &str) -> Result<PluginChat, String
     call::<cmd::PluginChatSend>(args).await
 }
 
+/// The user pressed button `action` of plugin `id`'s message `n` written at `ts`, as it was at revision `rev`;
+/// returns the chat after.
+pub async fn plugin_chat_press(id: &str, (n, ts, rev): (u64, u64, u64), action: &str) -> Result<PluginChat, String> {
+    let args = cmd::PluginChatPressArgs {
+        id: id.into(),
+        n,
+        ts,
+        rev,
+        action: action.into(),
+    };
+    call::<cmd::PluginChatPress>(args).await
+}
+
 /// The user saw plugin `id`'s chat up to message `n`; returns the plugins.
 pub async fn plugin_chat_read(id: &str, n: u64) -> Result<PluginsState, String> {
     call::<cmd::PluginChatRead>(cmd::PluginChatReadArgs { id: id.into(), n }).await

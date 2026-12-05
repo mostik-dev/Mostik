@@ -539,6 +539,30 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 .plugin-chat-link { padding: 0; background: none; border: none; font: inherit; cursor: pointer; text-decoration: underline; }
 .plugin-chat-mostik .msg-text { color: var(--text-muted); font-style: italic; }
 .plugin-chat-error { flex: none; margin: 0 20px 6px; color: var(--badge); font-size: 13px; }
+.plugin-chat-error.by-post { margin: 2px 0 0; }
+/* A button of the plugin's message: the plugin's, inside its text, not one of Mostik's. */
+.plugin-chat-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin: 3px 6px 3px 0;
+  padding: 2px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.plugin-chat-action:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--text-muted); }
+.plugin-chat-action:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
+.plugin-chat-action:disabled { cursor: default; opacity: 0.55; }
+.plugin-chat-action.busy { opacity: 1; cursor: progress; }
+.plugin-chat-running { margin-right: 6px; font-size: 13px; color: var(--text-muted); }
 .plugin-chat-field textarea {
   display: block;
   width: 100%;

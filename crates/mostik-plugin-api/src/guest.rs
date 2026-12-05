@@ -75,6 +75,20 @@ pub trait Plugin {
         let _ = (tag, due, now);
         Ok(vec![])
     }
+
+    /// The user pressed the button of `action` in the plugin's message `n` of its own chat (see
+    /// [`PluginCall::Press`], [`action_mark`](crate::action_mark)).
+    fn press(n: u64, action: &str, now: Clock) -> Result<Vec<Effect>, String> {
+        let _ = (n, action, now);
+        Err("this plugin has no buttons".into())
+    }
+
+    /// The time to put the welcome in the plugin's own chat (see [`PluginCall::Hello`]). By default
+    /// nothing is posted.
+    fn hello(now: Clock) -> Result<Vec<Effect>, String> {
+        let _ = now;
+        Ok(vec![])
+    }
 }
 
 /// What a tool answers with.
@@ -143,7 +157,9 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         | PluginCall::Tool { lang, .. }
         | PluginCall::Heard { lang, .. }
         | PluginCall::Message { lang, .. }
-        | PluginCall::Wake { lang, .. } => *lang,
+        | PluginCall::Wake { lang, .. }
+        | PluginCall::Press { lang, .. }
+        | PluginCall::Hello { lang, .. } => *lang,
     });
     NOW.set(match &call {
         PluginCall::Manifest { .. } => Clock::default(),
@@ -152,7 +168,9 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         | PluginCall::Tool { now, .. }
         | PluginCall::Heard { now, .. }
         | PluginCall::Message { now, .. }
-        | PluginCall::Wake { now, .. } => *now,
+        | PluginCall::Wake { now, .. }
+        | PluginCall::Press { now, .. }
+        | PluginCall::Hello { now, .. } => *now,
     });
     let result = match call {
         PluginCall::Manifest { .. } => {
@@ -189,6 +207,8 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         }
         PluginCall::Message { n, text, now, .. } => P::message(n, &text, now),
         PluginCall::Wake { tag, due, now, .. } => P::wake(&tag, due, now),
+        PluginCall::Press { n, action, now, .. } => P::press(n, &action, now),
+        PluginCall::Hello { now, .. } => P::hello(now),
     };
     match result {
         Ok(effects) => PluginReply::Effects { effects },

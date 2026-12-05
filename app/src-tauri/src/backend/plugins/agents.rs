@@ -615,6 +615,7 @@ async fn call(
         until,
         turn: Duration::ZERO,
         own_upto: None,
+        pressed: None,
     };
     let mut agent = ForAgent {
         number,

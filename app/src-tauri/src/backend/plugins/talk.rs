@@ -58,6 +58,8 @@ struct Inner {
     turns: BTreeMap<u64, Turn>,
     /// The turns waiting for their place, the first first.
     waiting: VecDeque<u64>,
+    /// Conversations (plugin, key) with a turn being put or written: no other one begins in them meanwhile.
+    held: Vec<(String, String)>,
     /// The pieces are being passed on.
     flushing: bool,
 }
@@ -114,6 +116,15 @@ impl Inner {
             .iter()
             .find(|(_, t)| t.plugin == plugin && t.conversation == key)
             .map(|(id, _)| *id)
+    }
+
+    /// Whether conversation `key` of `plugin` has a turn: coming, waiting, being put or written.
+    fn busy(&self, plugin: &str, key: &str) -> bool {
+        self.of(plugin, key).is_some() || self.held.iter().any(|(p, k)| p == plugin && k == key)
+    }
+
+    fn release(&mut self, plugin: &str, key: &str) {
+        self.held.retain(|(p, k)| !(p == plugin && k == key));
     }
 
     fn agent(&self, id: &str) -> Option<&AgentInfo> {
@@ -193,19 +204,26 @@ pub(super) fn first_agent(app: &AppHandle) -> String {
 
 /// Whether an answer comes, or waits, in conversation `key` of plugin `id`.
 pub(super) fn busy(app: &AppHandle, id: &str, key: &str) -> bool {
-    lock(&app.state::<AppState>().plugins.talk.0).of(id, key).is_some()
+    lock(&app.state::<AppState>().plugins.talk.0).busy(id, key)
 }
 
 /// The conversations of plugin `id` with an answer coming or waiting.
 pub(super) fn busy_keys(app: &AppHandle, id: &str) -> Vec<String> {
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.talk.0);
+    let held = inner.held.iter().filter(|(p, _)| p == id).map(|(_, k)| k.clone());
     inner
         .turns
         .values()
         .filter(|t| t.plugin == id)
         .map(|t| t.conversation.clone())
+        .chain(held)
         .collect()
+}
+
+/// Conversation `key` of plugin `id` may have a turn again.
+fn release(app: &AppHandle, id: &str, key: &str) {
+    lock(&app.state::<AppState>().plugins.talk.0).release(id, key);
 }
 
 /// What plugin `id` asks with [`Effect::Ask`](mostik_plugin_api::Effect::Ask), from a run under approval
@@ -231,9 +249,9 @@ pub(super) fn ask(
     let state = app.state::<AppState>();
     let lang = lang(app);
     let taken = {
-        let inner = lock(&state.plugins.talk.0);
+        let mut inner = lock(&state.plugins.talk.0);
         if let Some(r) = &inner.runner {
-            if inner.of(id, &q.conversation).is_some() {
+            if inner.busy(id, &q.conversation) {
                 Err(t(
                     app,
                     "Агент ещё отвечает: дождитесь или остановите".into(),
@@ -247,7 +265,9 @@ pub(super) fn ask(
                 ))
             } else {
                 let agent = first_of(&r.agents).map_or(DEFAULT_AGENT.to_owned(), |a| a.id.clone());
-                Ok((agent, inner.going() >= MAX_GOING))
+                let waiting = inner.going() >= MAX_GOING;
+                inner.held.push((id.to_owned(), q.conversation.clone()));
+                Ok((agent, waiting))
             }
         } else {
             Err(t(
@@ -276,7 +296,15 @@ pub(super) fn ask(
         waiting,
         q.draft.is_some(),
         q.whole.is_some(),
-    )?;
+    );
+    let begun = match begun {
+        Ok(begun) => begun,
+        Err(why) => {
+            release(app, id, &q.conversation);
+            conversations::missed(app, id, generation, &q.conversation);
+            return Err(why);
+        }
+    };
     let mut inner = lock(&state.plugins.talk.0);
     let ready = inner
         .agent(&begun.agent)
@@ -332,6 +360,7 @@ pub(super) fn ask(
             None,
             true,
         );
+        release(app, id, &q.conversation);
         return Err(why);
     }
     inner.turns.insert(
@@ -341,7 +370,7 @@ pub(super) fn ask(
             install,
             generation,
             name: name.to_owned(),
-            conversation: q.conversation,
+            conversation: q.conversation.clone(),
             title: begun.title,
             n: begun.n,
             ask,
@@ -357,6 +386,7 @@ pub(super) fn ask(
         },
     );
     inner.waiting.push_back(turn_id);
+    inner.release(id, &q.conversation);
     // A card above the field at once, also of one that waits: it may be stopped before it goes.
     let card = inner
         .turns
@@ -517,7 +547,12 @@ fn end(app: &AppHandle, id: u64, how: End) {
     let turn = {
         let mut inner = lock(&state.plugins.talk.0);
         inner.waiting.retain(|w| *w != id);
-        inner.turns.remove(&id)
+        let turn = inner.turns.remove(&id);
+        // Held until it is written: the next turn of the conversation knows whether the agent got this one.
+        if let Some(t) = &turn {
+            inner.held.push((t.plugin.clone(), t.conversation.clone()));
+        }
+        turn
     };
     let Some(turn) = turn else { return };
     let (text, state_now, at, session, why) = match how {
@@ -546,6 +581,8 @@ fn end(app: &AppHandle, id: u64, how: End) {
         End::Failed { why, session } => (turn.text.clone(), AnswerState::Lost, None, session, Some(why)),
         End::Lost(why) => (turn.text.clone(), AnswerState::Lost, None, None, Some(why)),
     };
+    // The agent tells its session as it starts.
+    let began = session.is_some();
     let written = conversations::finish(
         app,
         &turn.plugin,
@@ -556,12 +593,13 @@ fn end(app: &AppHandle, id: u64, how: End) {
         state_now,
         at,
         session,
-        // Lost, or stopped before it went to the runner.
-        state_now == AnswerState::Lost || turn.sent.is_none(),
+        // Lost, or stopped before the agent began: before it went to the runner, or before it started the agent.
+        state_now == AnswerState::Lost || turn.sent.is_none() || (state_now == AnswerState::Stopped && !began),
     );
     if let Some(why) = &why {
         conversations::say(app, &turn.plugin, turn.generation, &turn.conversation, why);
     }
+    release(app, &turn.plugin, &turn.conversation);
     let mut shown = turn;
     shown.text = text.clone();
     if let Some(e) = answer_event(&shown, state_now, why.clone()) {

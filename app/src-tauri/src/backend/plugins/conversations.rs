@@ -59,6 +59,25 @@ impl ChatFile {
         }
     }
 
+    /// The answers of conversation `key` that were coming or waiting when Mostik or its session ended are lost,
+    /// and so the agent missed their questions. Only when nothing comes in it.
+    fn lose_left(&mut self, key: &str) {
+        let mut left = false;
+        for p in self.posts.iter_mut().filter(|p| p.conversation.as_deref() == Some(key)) {
+            if let Some(a) = p
+                .answer
+                .as_mut()
+                .filter(|a| matches!(a.state, AnswerState::Waiting | AnswerState::Going))
+            {
+                a.state = AnswerState::Lost;
+                left = true;
+            }
+        }
+        if left {
+            self.miss(key);
+        }
+    }
+
     /// Closes conversation `key` with its messages.
     fn close(&mut self, key: &str) {
         self.conversations.retain(|c| c.key != key);
@@ -175,6 +194,8 @@ pub(in crate::backend::plugins) fn begin(
             chat.make_room(&busy)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
         }
+        // The conversation is held for this turn: nothing else comes in it.
+        chat.lose_left(key);
         let now = now_us();
         let mut seen = None;
         if let Some(text) = shown {
@@ -485,6 +506,19 @@ mod tests {
         assert!(c.took(false));
         assert!(c.took(true));
         assert!(!c.took(true));
+        // An answer that was coming when Mostik ended: its question was missed.
+        let other = chat.conversations[1].key.clone();
+        let n = chat.push_in(Some(&other), 2, PostAuthor::Agent, None, vec![]);
+        let answer = |chat: &mut ChatFile| chat.posts.iter_mut().find(|p| p.n == n).unwrap().answer.clone();
+        chat.posts.iter_mut().find(|p| p.n == n).unwrap().answer = Some(Answer {
+            state: AnswerState::Going,
+            at: None,
+        });
+        chat.lose_left(&key);
+        assert_eq!(answer(&mut chat).unwrap().state, AnswerState::Going);
+        chat.lose_left(&other);
+        assert_eq!(answer(&mut chat).unwrap().state, AnswerState::Lost);
+        assert!(chat.conv(&other).unwrap().missed);
     }
 
     #[test]

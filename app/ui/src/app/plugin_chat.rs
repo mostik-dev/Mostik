@@ -424,11 +424,13 @@ fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<Stri
             }
         });
     };
-    // The open tab in view: a new one may be past the end of the bar.
+    // The open tab in view: a new one may be past the end of the bar. Only when the tabs change, not as an
+    // answer grows: the user may be looking along the bar.
     let bar = NodeRef::<Div>::new();
+    let keys = Memo::new(move |_| chat.with(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect::<Vec<_>>()));
     Effect::new(move |_| {
         tab.track();
-        chat.with(|ch| ch.conversations.len());
+        keys.track();
         request_animation_frame(move || {
             let Some(el) = bar.get_untracked() else { return };
             if let Ok(Some(on)) = el.query_selector(".conv-tab.active") {

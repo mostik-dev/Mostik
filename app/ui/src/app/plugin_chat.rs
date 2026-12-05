@@ -162,7 +162,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         if newest.get_value() != shown || (size > 0 && near) {
             newest.set_value(shown);
             request_animation_frame(move || {
-                if let Some(el) = list.get_untracked() {
+                if let Some(el) = list.try_get_untracked().flatten() {
                     el.set_scroll_top(el.scroll_height());
                 }
             });
@@ -213,6 +213,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
     let muted = move || info.with(|p| p.as_ref().and_then(|p| p.chat.as_ref()).is_some_and(|ch| ch.muted));
     let icon = move || info.with(|p| p.as_ref().and_then(icon_of));
     let field_is = Memo::new(move |_| (on(), input()));
+    // The same for the thread's field: its drafts stay while the plugin's state changes.
+    let thread_on = Memo::new(move |_| on() && input());
     let mute = move |_| {
         let (id, muted) = (id.get_untracked(), !muted());
         spawn_local(async move {
@@ -470,7 +472,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         {move || pane_made.get().then(|| view! {
             <Thread chat=chat tab=tab id=id order=order open=pane today=today pressing=pressing
                 name=Signal::derive(name) icon=Signal::derive(icon)
-                on=Signal::derive(move || on() && input())/>
+                on=thread_on.into()/>
         })}
         </div>
     }
@@ -592,7 +594,10 @@ fn grow(post: &mut PluginPost, from: u32, piece: &str) -> bool {
 
 /// Brings message `n` of `list` into view.
 fn reveal(list: NodeRef<Div>, n: u64) {
-    let Some(el) = list.get_untracked() else { return };
+    // In the next frame: the chat may be closed by then.
+    let Some(el) = list.try_get_untracked().flatten() else {
+        return;
+    };
     if let Ok(Some(post)) = el.query_selector(&format!("[data-post=\"{n}\"]")) {
         post.scroll_into_view();
     }
@@ -835,9 +840,12 @@ fn Thread(
     });
     // Seen as it is shown: its replies read, the list at its newest.
     let body = NodeRef::<Div>::new();
+    let body_seen = seen(body);
     let acked = StoredValue::new(None::<(String, u64)>);
     let shown_last = StoredValue::new(None::<u64>);
     Effect::new(move |_| {
+        // Read only while shown: a pane of Telemost over a narrow window hides it.
+        let seen = body_seen.get();
         // Of its newest message also the length: the list follows an answer as it grows, while the user is at its
         // bottom, and goes down to a new message.
         let newest = replies().last().map(|p| (p.n, text_of(p).len()));
@@ -855,9 +863,22 @@ fn Thread(
             });
         }
         let (Some(key), Some(last)) = (key(), last) else { return };
-        if unread && acked.get_value() != Some((key.clone(), last)) {
-            acked.set_value(Some((key.clone(), last)));
-            let id = id.get_untracked();
+        if !seen || !unread || acked.get_value() == Some((key.clone(), last)) {
+            return;
+        }
+        let at = open.get_untracked();
+        // Once laid out: hidden meanwhile, or another thread shown, it is not seen.
+        request_animation_frame(move || {
+            let shown = body
+                .try_get_untracked()
+                .flatten()
+                .is_some_and(|el| el.client_width() > 0)
+                && open.try_get_untracked() == Some(at);
+            if !shown || acked.try_get_value() == Some(Some((key.clone(), last))) {
+                return;
+            }
+            let Some(id) = id.try_get_untracked() else { return };
+            acked.try_set_value(Some((key.clone(), last)));
             spawn_local(async move {
                 if let Ok(state) = bridge::plugin_chat_read(&id, Some(&key), last).await {
                     ops::set_plugins(c, state);
@@ -874,7 +895,7 @@ fn Thread(
                     });
                 }
             });
-        }
+        });
     });
     let placeholder = Signal::derive(move || tr().conv_placeholder(&agent.get()));
     let post = move |l: Line| {
@@ -954,6 +975,11 @@ fn seen(el: NodeRef<Div>) -> RwSignal<bool> {
             o.observe(&node);
             *observer.borrow_mut() = Some((o, on_resize));
         }
+        // Hidden as it is made, it is not told of at once: seen only when it shows.
+        let now = node.client_width() > 0;
+        if seen.get_untracked() != now {
+            seen.set(now);
+        }
         true
     });
     seen
@@ -962,7 +988,9 @@ fn seen(el: NodeRef<Div>) -> RwSignal<bool> {
 /// Focuses button `action` of message `n` in `list`, or, when the press took it away, the first one the message
 /// still has.
 fn focus_button(list: NodeRef<Div>, n: u64, action: &str) {
-    let Some(el) = list.get_untracked() else { return };
+    let Some(el) = list.try_get_untracked().flatten() else {
+        return;
+    };
     let find = |selector: String| {
         el.query_selector(&selector)
             .ok()
@@ -1212,10 +1240,12 @@ fn Field(
             return;
         };
         let text = el.value();
-        // Of one that went, to the one shown next when nothing is typed there; not while it goes, as it may.
+        // Of one that went, to "+" when nothing is typed there; not while it goes, as it may. Not to another
+        // conversation or thread: it was not written for it.
         let went = was.as_ref().is_some_and(|k| !live.with_untracked(|l| l.contains(k)));
-        let at = match went && !sending.get_untracked() && drafts.with_value(|d| !d.contains_key(&now)) {
-            true => now.clone(),
+        let to_new = went && now.is_none() && !sending.get_untracked();
+        let at = match to_new && drafts.with_value(|d| !d.contains_key(&None)) {
+            true => None,
             false => was.clone(),
         };
         drafts.update_value(|d| {

@@ -474,6 +474,10 @@ pub(super) fn ask(
     };
     if let Some(why) = refused {
         drop(inner);
+        // Closed while it was put, and made again for it by a command: it goes again.
+        if closed.is_some() && begun.made {
+            conversations::unmake(app, id, generation, &q.conversation);
+        }
         let _ = conversations::finish(
             app,
             id,

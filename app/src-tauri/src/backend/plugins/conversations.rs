@@ -28,6 +28,8 @@ pub(in crate::backend::plugins) struct Begun {
     pub title: String,
     /// The agent did not get a question of it since its last one that went whole.
     pub missed: bool,
+    /// The conversation was made for it.
+    pub made: bool,
 }
 
 /// A title of `text`: its first line, cut.
@@ -279,7 +281,8 @@ pub(in crate::backend::plugins) fn begin(
         if chat.conv(key).is_none() && own {
             return Err(t(app, "Разговор закрыт".into(), "The conversation is closed".into()));
         }
-        if chat.conv(key).is_none() {
+        let made = chat.conv(key).is_none();
+        if made {
             chat.make_room(&busy, false)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
         }
@@ -315,6 +318,7 @@ pub(in crate::backend::plugins) fn begin(
             profile: c.profile.clone(),
             title: c.title.clone(),
             missed,
+            made,
         })
     })?;
     chat_changed(app, id);
@@ -322,6 +326,16 @@ pub(in crate::backend::plugins) fn begin(
     // Written, the chat may have been trimmed to its size, a thread with its answer: its turn, held, is
     // cancelled then (see `talk::stop`), and not asked.
     Ok(begun)
+}
+
+/// Conversation `key`, made for a turn that its closing cancelled meanwhile, goes again: closed is closed.
+pub(in crate::backend::plugins) fn unmake(app: &AppHandle, id: &str, generation: u64, key: &str) {
+    let _ = change(app, id, generation, By::User, |chat, _| {
+        chat.get()?.close(key);
+        Ok(())
+    });
+    chat_changed(app, id);
+    changed(app);
 }
 
 /// An answer that waited for its place is coming.

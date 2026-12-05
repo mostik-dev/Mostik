@@ -475,11 +475,12 @@ fn change<R>(
     {
         write_atomic(&chat_path, &chat_bytes(&mut chat)?)?;
         inner.chats.insert(id.to_owned(), chat.meta());
-        // Threads that went with their answer, trimmed off: what comes in them stops, as in a conversation closed.
+        // Conversations that went with this write (closed, made room for, a thread with its answer trimmed off):
+        // what comes in them stops, also a turn being put meanwhile.
         gone = before
             .conversations
             .iter()
-            .filter(|c| c.thread && !chat.conversations.iter().any(|k| k.key == c.key))
+            .filter(|c| !chat.conversations.iter().any(|k| k.key == c.key))
             .map(|c| c.key.clone())
             .collect();
     }

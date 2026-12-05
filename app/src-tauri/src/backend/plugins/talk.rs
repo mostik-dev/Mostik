@@ -178,16 +178,17 @@ pub(super) fn now(app: &AppHandle, id: &str) -> Now {
     }
 }
 
+/// Of `agents`, the one a new conversation has: the first that is ready.
+fn first_of(agents: &[AgentInfo]) -> Option<&AgentInfo> {
+    agents.iter().find(|a| a.ready).or(agents.first())
+}
+
 /// The agent a new conversation has: the runner's first that is ready.
 pub(super) fn first_agent(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.talk.0);
     let agents = inner.runner.as_ref().map(|r| r.agents.as_slice()).unwrap_or_default();
-    agents
-        .iter()
-        .find(|a| a.ready)
-        .or(agents.first())
-        .map_or(DEFAULT_AGENT.into(), |a| a.id.clone())
+    first_of(agents).map_or(DEFAULT_AGENT.into(), |a| a.id.clone())
 }
 
 /// Whether an answer comes, or waits, in conversation `key` of plugin `id`.
@@ -229,32 +230,40 @@ pub(super) fn ask(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let lang = lang(app);
-    let (agent, waiting) = {
+    let taken = {
         let inner = lock(&state.plugins.talk.0);
-        let Some(r) = &inner.runner else {
-            return Err(t(
+        if let Some(r) = &inner.runner {
+            if inner.of(id, &q.conversation).is_some() {
+                Err(t(
+                    app,
+                    "Агент ещё отвечает: дождитесь или остановите".into(),
+                    "The agent is still answering: wait or stop it".into(),
+                ))
+            } else if inner.waiting.len() >= MAX_WAITING {
+                Err(t(
+                    app,
+                    "Слишком много вопросов сразу".into(),
+                    "Too many questions at once".into(),
+                ))
+            } else {
+                let agent = first_of(&r.agents).map_or(DEFAULT_AGENT.to_owned(), |a| a.id.clone());
+                Ok((agent, inner.going() >= MAX_GOING))
+            }
+        } else {
+            Err(t(
                 app,
                 "Исполнитель агентов не запущен: mostik-agents".into(),
                 "The agent runner is not running: mostik-agents".into(),
-            ));
-        };
-        if inner.of(id, &q.conversation).is_some() {
-            return Err(t(
-                app,
-                "Агент ещё отвечает: дождитесь или остановите".into(),
-                "The agent is still answering: wait or stop it".into(),
-            ));
+            ))
         }
-        if inner.waiting.len() >= MAX_WAITING {
-            return Err(t(
-                app,
-                "Слишком много вопросов сразу".into(),
-                "Too many questions at once".into(),
-            ));
+    };
+    let (agent, waiting) = match taken {
+        Ok(taken) => taken,
+        Err(why) => {
+            // What the plugin sends next misses this question: the conversation remembers it.
+            conversations::missed(app, id, generation, &q.conversation);
+            return Err(why);
         }
-        let first = r.agents.iter().find(|a| a.ready).or(r.agents.first());
-        let agent = first.map_or(DEFAULT_AGENT.to_owned(), |a| a.id.clone());
-        (agent, inner.going() >= MAX_GOING)
     };
     let begun = conversations::begin(
         app,
@@ -266,6 +275,7 @@ pub(super) fn ask(
         q.shown,
         waiting,
         q.draft.is_some(),
+        q.whole.is_some(),
     )?;
     let mut inner = lock(&state.plugins.talk.0);
     let ready = inner
@@ -274,8 +284,9 @@ pub(super) fn ask(
     let (ready, agent_title, why) = ready.unwrap_or((false, begun.agent.clone(), None));
     inner.last += 1;
     let turn_id = inner.last;
-    // A conversation the agent has nothing of: new, or made again after it was closed.
-    let fresh = begun.session.is_none() && begun.fork.is_none();
+    // A conversation the agent has nothing of (new, or made again after it was closed), or one it missed a
+    // question of: what the plugin sends since then misses it too.
+    let fresh = (begun.session.is_none() && begun.fork.is_none()) || begun.missed;
     let prompt = match (fresh, q.whole) {
         (true, Some(whole)) => whole,
         _ => q.prompt,
@@ -319,6 +330,7 @@ pub(super) fn ask(
             AnswerState::Lost,
             None,
             None,
+            true,
         );
         return Err(why);
     }
@@ -544,6 +556,8 @@ fn end(app: &AppHandle, id: u64, how: End) {
         state_now,
         at,
         session,
+        // Lost, or stopped before it went to the runner.
+        state_now == AnswerState::Lost || turn.sent.is_none(),
     );
     if let Some(why) = &why {
         conversations::say(app, &turn.plugin, turn.generation, &turn.conversation, why);
@@ -771,6 +785,7 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
                     .collect()
             })
             .unwrap_or_default(),
+        first: r.and_then(|r| first_of(&r.agents)).map(|a| a.title.clone()),
     })
 }
 

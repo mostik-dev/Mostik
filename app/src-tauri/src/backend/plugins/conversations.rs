@@ -21,6 +21,8 @@ pub(in crate::backend::plugins) struct Begun {
     pub session: Option<String>,
     pub fork: Option<Fork>,
     pub title: String,
+    /// The agent did not get a question of it since its last one that went whole.
+    pub missed: bool,
 }
 
 /// A title of `text`: its first line, cut.
@@ -47,6 +49,13 @@ impl ChatFile {
                 return key;
             }
             n += 1;
+        }
+    }
+
+    /// The agent did not get a question of conversation `key`.
+    fn miss(&mut self, key: &str) {
+        if let Some(c) = self.conv(key) {
+            c.missed = true;
         }
     }
 
@@ -84,9 +93,21 @@ impl ChatFile {
             origin: None,
             read: 0,
             last: now_us(),
+            missed: false,
         });
         let at = self.conversations.len() - 1;
         &mut self.conversations[at]
+    }
+}
+
+impl Conv {
+    /// Whether the agent missed a question of it: one that goes `whole` makes up for those.
+    fn took(&mut self, whole: bool) -> bool {
+        let missed = self.missed;
+        if whole {
+            self.missed = false;
+        }
+        missed
     }
 }
 
@@ -132,7 +153,8 @@ pub(in crate::backend::plugins) fn open(
 
 /// Puts a turn of conversation `key` of plugin `id`'s chat: the conversation made with `title` and `agent` when
 /// there is none, `shown` as the user's message, and the agent's answer, empty, `waiting` for its place or
-/// coming. Of a `draft`, the answer counts as seen: the user reads it above the field.
+/// coming. Of a `draft`, the answer counts as seen: the user reads it above the field. A question that has a
+/// `whole` makes up for those the agent missed.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::backend::plugins) fn begin(
     app: &AppHandle,
@@ -144,6 +166,7 @@ pub(in crate::backend::plugins) fn begin(
     shown: Option<String>,
     waiting: bool,
     draft: bool,
+    whole: bool,
 ) -> Result<Begun, String> {
     let busy = super::super::talk::busy_keys(app, id);
     let begun = change(app, id, generation, By::User, |chat, _| {
@@ -168,6 +191,7 @@ pub(in crate::backend::plugins) fn begin(
         }
         let c = chat.conv(key).ok_or("no conversation")?;
         c.last = now;
+        let missed = c.took(whole);
         if let Some(seen) = seen {
             c.read = c.read.max(seen);
         }
@@ -181,6 +205,7 @@ pub(in crate::backend::plugins) fn begin(
             session: c.session.clone(),
             fork: c.fork.clone(),
             title: c.title.clone(),
+            missed,
         })
     })?;
     chat_changed(app, id);
@@ -206,8 +231,8 @@ pub(in crate::backend::plugins) fn going(app: &AppHandle, id: &str, generation: 
 }
 
 /// Answer `n` of conversation `key` ended as `state` with `text`; at `at` in the agent's session `session`, which
-/// the conversation goes on with from now on, when there is one. An answer with no text and no reason to stay
-/// (it failed before it began) goes.
+/// the conversation goes on with from now on, when there is one; `missed` when the agent did not get its
+/// question. An answer with no text and no reason to stay (it failed before it began) goes.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::backend::plugins) fn finish(
     app: &AppHandle,
@@ -219,6 +244,7 @@ pub(in crate::backend::plugins) fn finish(
     state: AnswerState,
     at: Option<String>,
     session: Option<String>,
+    missed: bool,
 ) -> Result<(), String> {
     change(app, id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
@@ -232,6 +258,9 @@ pub(in crate::backend::plugins) fn finish(
             };
             p.answer = Some(Answer { state, at });
         }
+        if missed {
+            chat.miss(key);
+        }
         if let Some(c) = chat.conv(key) {
             if let Some(session) = session {
                 c.session = Some(session);
@@ -244,6 +273,14 @@ pub(in crate::backend::plugins) fn finish(
     chat_changed(app, id);
     changed(app);
     Ok(())
+}
+
+/// The agent did not get a question of conversation `key`: it was refused before it was put.
+pub(in crate::backend::plugins) fn missed(app: &AppHandle, id: &str, generation: u64, key: &str) {
+    let _ = change(app, id, generation, By::User, |chat, _| {
+        chat.get()?.miss(key);
+        Ok(())
+    });
 }
 
 /// Mostik's line `text` in conversation `key`: what became of an answer.
@@ -434,6 +471,20 @@ mod tests {
         chat.add(chat.new_key(), "x".into(), "claude");
         let busy: Vec<String> = chat.conversations.iter().map(|c| c.key.clone()).collect();
         assert!(chat.make_room(&busy).is_err());
+    }
+
+    #[test]
+    fn a_missed_question_is_made_up_by_the_next_whole_one() {
+        let mut chat = with(2);
+        let key = chat.conversations[0].key.clone();
+        chat.miss(&key);
+        chat.miss("gone");
+        assert!(!chat.conversations[1].missed);
+        let c = chat.conv(&key).unwrap();
+        // One of the chat's own field, with no whole, does not make up for it.
+        assert!(c.took(false));
+        assert!(c.took(true));
+        assert!(!c.took(true));
     }
 
     #[test]

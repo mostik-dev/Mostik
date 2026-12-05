@@ -2838,11 +2838,11 @@ fn consent_parts(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Op
         ),
     }));
     if !m.has(Permission::SendMessages) {
-        // One that asks agents passes them what the warnings say: it only writes nothing in chats.
+        // One that asks agents passes them what the warnings say, and writes in its own chat: not in Telemost's.
         let (ru, en) = match m.has(Permission::Agents) {
             true => (
-                "Сам он ничего не пишет в чаты.",
-                "It writes nothing in chats by itself.",
+                "Сам он ничего не пишет в чаты Телемоста.",
+                "It writes nothing in Telemost chats by itself.",
             ),
             false => ("Сам он ничего не отправляет.", "It sends nothing by itself."),
         };

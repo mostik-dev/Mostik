@@ -1202,8 +1202,9 @@ pub enum Effect {
     /// the agent writes it. Mostik keeps the conversation's agent, model and session: the agent remembers the
     /// turns before. `shown`, when given, is put in the conversation as the user's message in place of the
     /// prompt (a message the user wrote there is in it already). `whole`, when given, goes in place of `prompt`
-    /// when the agent has nothing of the conversation yet (it is new, or was closed and is made again): what the
-    /// prompt takes for known, such as the messages of a chat sent before. `system` is added to the agent's
+    /// when the agent has nothing of the conversation yet (it is new, or was closed and is made again), or did not
+    /// get a question of it since one that went whole (refused, lost, stopped before it went): what the prompt
+    /// takes for known, such as the messages of a chat sent before. `system` is added to the agent's
     /// system prompt for this turn. With `draft`, of a command in a chat, the answer also comes into a card above
     /// that chat's field ([`Permission::Drafts`]), for the user to insert. Nothing comes back to the plugin.
     Ask {

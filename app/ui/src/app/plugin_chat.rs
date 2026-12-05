@@ -125,8 +125,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 // The chat's own messages, shown with a new conversation, by the chat's mark.
                 (None, _) | (_, false) => ch.read,
             };
-            let size: usize = shown().last().map_or(0, |p| p.parts.len() + text_of(p).len());
-            (shown().last().map(|p| p.n), read, size)
+            let size: usize = shown().next_back().map_or(0, |p| p.parts.len() + text_of(p).len());
+            (shown().next_back().map(|p| p.n), read, size)
         });
         let shown = Some((id.get_untracked(), last.unwrap_or(0)));
         let near = list
@@ -280,14 +280,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     });
-    // A new conversation is with the runner's first agent.
-    let first_agent = move || {
-        c.plugins.with(|s| {
-            s.runner
-                .as_ref()
-                .and_then(|r| r.agents.first().map(|a| a.title.clone()))
-        })
-    };
+    // A new conversation is with the agent the runner offers first.
+    let first_agent = move || c.plugins.with(|s| s.runner.as_ref().and_then(|r| r.first.clone()));
     let placeholder = Signal::derive(move || match (agents.get(), conversation.get()) {
         (true, Some(c)) => tr().conv_placeholder(&c.agent_title),
         (true, None) => tr().conv_placeholder(&first_agent().unwrap_or_else(|| "Claude".into())),
@@ -430,8 +424,23 @@ fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<Stri
             }
         });
     };
+    // The open tab in view: a new one may be past the end of the bar.
+    let bar = NodeRef::<Div>::new();
+    Effect::new(move |_| {
+        tab.track();
+        chat.with(|ch| ch.conversations.len());
+        request_animation_frame(move || {
+            let Some(el) = bar.get_untracked() else { return };
+            if let Ok(Some(on)) = el.query_selector(".conv-tab.active") {
+                let opts = web_sys::ScrollIntoViewOptions::new();
+                opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                opts.set_inline(web_sys::ScrollLogicalPosition::Nearest);
+                on.scroll_into_view_with_scroll_into_view_options(&opts);
+            }
+        });
+    });
     view! {
-        <div class="conv-tabs" role="tablist">
+        <div class="conv-tabs" role="tablist" node_ref=bar>
             <For
                 each=move || chat.with(|ch| ch.conversations.clone())
                 key=|c| (c.key.clone(), c.title.clone(), c.going, c.unread)

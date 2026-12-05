@@ -102,6 +102,10 @@ struct Conv {
     /// When it was last written in: the conversation left longest ago is closed first.
     #[serde(default)]
     last: u64,
+    /// The agent did not get a question of it (refused, lost, stopped before it went): what the plugin sends
+    /// since then misses it, the next one goes whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    missed: bool,
 }
 
 /// What became of an agent's answer, and where it is in the agent's session.

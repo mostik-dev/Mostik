@@ -656,7 +656,7 @@ fn Post(
         PostAuthor::User => me
             .get()
             .map_or_else(|| tr().plugin_chat_you.to_owned(), |u| u.display_name),
-        PostAuthor::Mostik => tr().plugin_chat_mostik.to_owned(),
+        PostAuthor::Mostik | PostAuthor::Other => tr().plugin_chat_mostik.to_owned(),
         PostAuthor::Agent => agent.get(),
     };
     let (ts, n, rev) = (post.ts, post.n, post.rev);
@@ -673,7 +673,7 @@ fn Post(
                 Some(u) => view! { <Avatar user=u size=36/> }.into_any(),
                 None => view! { <span class="avatar unknown"></span> }.into_any(),
             },
-            PostAuthor::Mostik => view! {
+            PostAuthor::Mostik | PostAuthor::Other => view! {
                 <img class="plugin-chat-face mostik" src="app-icon.png" width="36" height="36" alt="" draggable="false"/>
             }
             .into_any(),

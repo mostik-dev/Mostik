@@ -143,6 +143,9 @@ pub struct Plugin {
     manifests: Arc<BTreeMap<Lang, Manifest>>,
     /// SHA-256 of the module, hex: what the user approved.
     pub sha256: String,
+    /// The contract version it was built for: a call or a reply of a later version than this one is not
+    /// for it.
+    api: u32,
 }
 
 impl Runtime {
@@ -216,13 +219,18 @@ impl Runtime {
             manifest: Manifest::default(),
             manifests: Arc::default(),
             sha256,
+            api: MIN_API_VERSION,
         };
         let mut manifests: BTreeMap<Lang, Manifest> = BTreeMap::new();
         for lang in Lang::ALL {
             // One instance for the version and the first manifest. The module is trusted with no
             // more in one language than in another: it is the same plugin in all of them.
             let version = manifests.is_empty();
-            let manifest = match plugin.run_call(&PluginCall::Manifest { lang }, Box::new(NoHost), version)? {
+            let (reply, told) = plugin.run_versioned(&PluginCall::Manifest { lang }, Box::new(NoHost), version)?;
+            if let Some(v) = told {
+                plugin.api = v;
+            }
+            let manifest = match reply {
                 PluginReply::Manifest { manifest } => manifest,
                 // Not its words: a plugin could put any text in its answer.
                 _ => return Err(Error::Invalid("the module does not answer with a manifest".into())),
@@ -242,6 +250,13 @@ impl Runtime {
 }
 
 impl Plugin {
+    /// The contract version the plugin was built for, between [`MIN_API_VERSION`] and [`API_VERSION`]: what
+    /// the host may send it, when a later version adds a call or a reply a plugin of an earlier one cannot
+    /// read.
+    pub fn api(&self) -> u32 {
+        self.api
+    }
+
     /// The manifest in `lang`.
     pub fn manifest_in(&self, lang: Lang) -> &Manifest {
         self.manifests.get(&lang).unwrap_or(&self.manifest)
@@ -575,6 +590,16 @@ impl Plugin {
     /// [`Plugin::call`]; with `version`, the instance first tells its contract version, which must
     /// be one this Mostik runs.
     fn run_call(&self, call: &PluginCall, host: Box<dyn Host + Send>, version: bool) -> Result<PluginReply, Error> {
+        self.run_versioned(call, host, version).map(|(reply, _)| reply)
+    }
+
+    /// [`Plugin::run_call`], with the contract version the instance told when it was asked to.
+    fn run_versioned(
+        &self,
+        call: &PluginCall,
+        host: Box<dyn Host + Send>,
+        version: bool,
+    ) -> Result<(PluginReply, Option<u32>), Error> {
         let input = serde_json::to_vec(call).map_err(|e| Error::Failed(e.to_string()))?;
         if input.len() > MAX_MESSAGE_BYTES {
             return Err(Error::Failed("the call is too large".into()));
@@ -582,14 +607,17 @@ impl Plugin {
         // The fuel left to the call.
         let mut budget = self.fuel;
         let (mut store, instance) = self.instantiate(host, &mut budget)?;
+        let mut told = None;
         if version {
             let f = instance
                 .get_typed_func::<(), i32>(&store, abi::API_VERSION)
                 .map_err(|e| Error::Invalid(format!("{}: {e}", abi::API_VERSION)))?;
-            let v = run_within(&mut store, &f, (), &mut budget)? as u32;
+            let v = run_within(&mut store, &f, (), &mut budget)?;
+            let v = u32::try_from(v).map_err(|_| Error::Invalid(format!("{}: below zero", abi::API_VERSION)))?;
             if !(MIN_API_VERSION..=API_VERSION).contains(&v) {
                 return Err(Error::Version(v));
             }
+            told = Some(v);
         }
         let memory = instance
             .get_memory(&store, abi::MEMORY)
@@ -615,7 +643,9 @@ impl Plugin {
             .get(out..out.saturating_add(out_len))
             .ok_or_else(|| Error::Failed("the reply is outside the plugin's memory".into()))?;
         // Not serde's words: they quote the reply, which the plugin wrote.
-        serde_json::from_slice(bytes).map_err(|_| Error::Failed("the reply is not a reply of the contract".into()))
+        let reply = serde_json::from_slice(bytes)
+            .map_err(|_| Error::Failed("the reply is not a reply of the contract".into()))?;
+        Ok((reply, told))
     }
 
     fn instantiate(

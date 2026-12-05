@@ -123,6 +123,15 @@ fn another_contract_version_is_refused() {
     let older = load(MIN_API_VERSION as i32 - 1);
     assert_eq!(older, Error::Version(MIN_API_VERSION - 1));
     assert!(older.to_string().contains("needs a rebuild"), "{older}");
+    // Below zero is no version, not a newer one.
+    assert!(matches!(load(-1), Error::Invalid(_)));
+    // One it runs is kept: what may be sent to the plugin depends on it.
+    for version in [MIN_API_VERSION, API_VERSION] {
+        let plugin = Runtime::default()
+            .load(&module(version as i32, MANIFEST, NOTICE, "", "", 2))
+            .unwrap();
+        assert_eq!(plugin.api(), version);
+    }
 }
 
 /// A module whose manifest is `ru` when it is asked for in Russian and `en` otherwise.

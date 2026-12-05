@@ -664,17 +664,7 @@ impl SectionRef {
 /// leave Mostik by it, not to AI agents (those connected over MCP, or those it asks through the runner), not in a
 /// message, not in a link. What it shows, a draft or a notice, the user sees, and sends or not.
 pub fn may_read_all(permissions: &[Permission]) -> bool {
-    permissions.contains(&Permission::ReadChats)
-        && !permissions.iter().any(|p| {
-            matches!(
-                p,
-                Permission::Tools
-                    | Permission::SendMessages
-                    | Permission::OpenLinks
-                    | Permission::AskAccess
-                    | Permission::Agents
-            )
-        })
+    permissions.contains(&Permission::ReadChats) && !permissions.iter().any(|p| p.lets_out())
 }
 
 /// A right a plugin has in a chat until `until_ms` (ms since the epoch) or until the session ends, or

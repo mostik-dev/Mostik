@@ -284,6 +284,14 @@ pub fn storage_set(key: &str, value: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// The keys of the plugin's storage.
+pub fn storage_keys() -> Result<Vec<String>, String> {
+    match call(&HostCall::StorageKeys) {
+        HostReply::Keys { keys } => Ok(keys),
+        other => Err(reason(other)),
+    }
+}
+
 /// The people in a granted chat, and whether there are more.
 pub fn members(chat: &str) -> Result<(Vec<MemberView>, bool), String> {
     match call(&HostCall::Members { chat: chat.into() }) {

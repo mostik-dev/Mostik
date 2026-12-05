@@ -349,10 +349,33 @@ impl Permission {
         Permission::Agents,
         Permission::Here,
     ];
+
+    /// Whether what a plugin reads can leave Mostik by this ability: to an AI agent, in a message, by a link
+    /// the user opens. A plugin with none of them shows what it reads to the user alone, who sends it on or
+    /// not. Every ability says, so that a new one is weighed here.
+    pub const fn lets_out(self) -> bool {
+        match self {
+            Permission::Tools
+            | Permission::SendMessages
+            | Permission::OpenLinks
+            | Permission::AskAccess
+            | Permission::Agents => true,
+            Permission::Commands
+            | Permission::MessageActions
+            | Permission::Drafts
+            | Permission::Notices
+            | Permission::Storage
+            | Permission::ReadChats
+            | Permission::ReadFiles
+            | Permission::Chat
+            | Permission::Wake
+            | Permission::Here => false,
+        }
+    }
 }
 
 /// A slash command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandDecl {
     /// Without the slash: lowercase letters, digits and `-`.
@@ -367,7 +390,7 @@ pub struct CommandDecl {
 }
 
 /// An item of a message's menu.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionDecl {
     /// Lowercase letters, digits and `-`.
@@ -380,7 +403,7 @@ pub struct ActionDecl {
 
 /// A switch in the plugin's section of Preferences. The plugin reads it with
 /// [`HostCall::Settings`]; a command or menu item may depend on it (`when`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingDecl {
     /// Lowercase letters, digits and `-`.
@@ -878,6 +901,7 @@ pub enum PluginCall {
     Tool {
         name: String,
         arguments: serde_json::Map<String, serde_json::Value>,
+        #[serde(default)]
         now: Clock,
         #[serde(default)]
         lang: Lang,
@@ -888,6 +912,7 @@ pub enum PluginCall {
         name: String,
         arguments: serde_json::Map<String, serde_json::Value>,
         heard: Heard,
+        #[serde(default)]
         now: Clock,
         #[serde(default)]
         lang: Lang,
@@ -1092,7 +1117,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// A reaction to a message and how many people gave it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionView {
     pub emoji: String,
@@ -1248,6 +1273,7 @@ pub enum HostCall {
     /// Replies of threads are not among them.
     ReadHistory {
         chat: String,
+        #[serde(default)]
         before: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<u64>,
@@ -1258,6 +1284,7 @@ pub enum HostCall {
     ReadThread {
         chat: String,
         thread: u64,
+        #[serde(default)]
         before: Option<u64>,
         limit: u16,
     },
@@ -1285,7 +1312,11 @@ pub enum HostCall {
     },
     /// Up to `limit` messages of its own chat (at most [`limits::MAX_OWN_HISTORY`]), newest first, before
     /// message `before` ([`PostView::n`]) when given ([`Permission::Chat`]): answered with [`HostReply::Posts`].
-    OwnChat { before: Option<u64>, limit: u16 },
+    OwnChat {
+        #[serde(default)]
+        before: Option<u64>,
+        limit: u16,
+    },
     /// A line for the developer log (debug builds print it).
     Log { message: String },
     /// Its switches, as the user set them (no permission needed).
@@ -1392,6 +1423,9 @@ pub enum PostAuthor {
     Mostik,
     /// An AI agent: its answer ([`Effect::Ask`]).
     Agent,
+    /// Another, of a later Mostik: a plugin reads its own chat on whoever writes there next.
+    #[serde(other)]
+    Other,
 }
 
 #[cfg(test)]

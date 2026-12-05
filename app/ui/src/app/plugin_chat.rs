@@ -57,7 +57,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         c.plugins.with(|s| s.plugins.iter().find(|p| p.id == id).cloned())
     });
     let chat = RwSignal::new(PluginChat::default());
-    let order = Order::new();
+    let order = Order::new(c.plugin_chat_news);
     // Of a plugin that asks agents, the conversation shown; a new one for none.
     let tab = RwSignal::new(None::<String>);
     let agents = Memo::new(move |_| chat.with(|ch| ch.agents));
@@ -211,10 +211,15 @@ pub(super) fn PluginChatView() -> impl IntoView {
                             .iter()
                             .find(|c| !before.contains(&c.key))
                             .map(|c| c.key.clone());
-                        if key.is_none() && made.is_some() {
-                            tab.set(made);
-                        }
                         take_chat(chat, tab, (order, ticket), got);
+                        // When the user is still at "+", and the chat shown has it: one closed meanwhile is not.
+                        let there = |k: &String| chat.with_untracked(|ch| ch.conversations.iter().any(|c| &c.key == k));
+                        if key.is_none()
+                            && tab.get_untracked().is_none()
+                            && let Some(made) = made.filter(there)
+                        {
+                            tab.set(Some(made));
+                        }
                     }
                     sent.try_set(Some((key, text)));
                 }
@@ -418,13 +423,16 @@ fn take_chat(
 struct Order {
     asked: StoredValue<u64>,
     taken: StoredValue<u64>,
+    /// Asks for the chat again.
+    news: RwSignal<u64>,
 }
 
 impl Order {
-    fn new() -> Self {
+    fn new(news: RwSignal<u64>) -> Self {
         Self {
             asked: StoredValue::new(0),
             taken: StoredValue::new(0),
+            news,
         }
     }
 
@@ -434,11 +442,15 @@ impl Order {
         self.asked.get_value()
     }
 
-    /// Whether what came as `ticket` is newer than what is shown: then it is shown.
+    /// Whether what came as `ticket` is newer than what is shown: then it is shown. One older may still hold a
+    /// change the shown one was read before (a reply comes after the change is made): the chat is read again.
     fn fresh(self, ticket: u64) -> bool {
         let newer = ticket > self.taken.get_value();
-        if newer {
-            self.taken.set_value(ticket);
+        match newer {
+            true => self.taken.set_value(ticket),
+            false => {
+                self.news.try_update(|n| *n += 1);
+            }
         }
         newer
     }
@@ -815,7 +827,8 @@ fn Field(
     view! {
         <div class="composer-wrap">
             <div class="composer plugin-chat-field">
-                <textarea node_ref=field rows="2" maxlength="4000"
+                // Read only while a message goes: what is typed meanwhile would stay in the conversation it left.
+                <textarea node_ref=field rows="2" maxlength="4000" prop:readOnly=move || sending.get()
                     placeholder=move || placeholder.get()
                     on:keydown=keydown></textarea>
                 <div class="composer-bottom">

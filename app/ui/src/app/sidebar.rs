@@ -1089,9 +1089,10 @@ fn PluginChats() -> impl IntoView {
     let c = ctx();
     let chats = Memo::new(move |_| {
         c.plugins.with(|s| {
+            // None in safe mode: no plugin is loaded, so none has a chat to show.
             s.plugins
                 .iter()
-                .filter(|p| p.enabled)
+                .filter(|p| p.enabled && !s.safe_mode)
                 .filter_map(|p| {
                     p.chat
                         .as_ref()

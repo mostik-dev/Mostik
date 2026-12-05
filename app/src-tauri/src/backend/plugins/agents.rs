@@ -426,7 +426,10 @@ pub(super) fn sync(app: &AppHandle) {
         let inner = lock(&state.plugins.inner);
         let any = |e: &super::Entry| !tools_of(e).is_empty() || !prompts_of(e).is_empty();
         // A plugin that asks agents waits for the runner on the same socket.
-        let asks = |e: &super::Entry| e.record.enabled && e.record.permissions.contains(&Permission::Agents);
+        // Loaded: not in safe mode, nor one whose module did not load.
+        let asks = |e: &super::Entry| {
+            e.record.enabled && e.plugin.is_some() && e.record.permissions.contains(&Permission::Agents)
+        };
         (inner.plugins.iter().any(any), inner.plugins.iter().any(asks))
     };
     let held = still_held(app);

@@ -812,7 +812,8 @@ pub(super) fn on_page(app: &AppHandle, refresh: bool) {
             .checked_ms
             .is_none_or(|at| clock::now_ms().saturating_sub(at) > FRESH_FOR_MS)
     };
-    if (refresh || (stale && crate::update::auto_checks(app))) && begin(app) {
+    let safe_mode = app.state::<AppState>().plugins.safe_mode;
+    if (refresh || (stale && !safe_mode && crate::update::auto_checks(app))) && begin(app) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move { read_begun(&app).await });
     }

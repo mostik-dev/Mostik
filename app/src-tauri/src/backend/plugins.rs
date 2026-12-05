@@ -1823,7 +1823,8 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     // Their own chats, read before `inner` is taken (that is taken after the files' lock).
     let with_chat: Vec<String> = {
         let inner = lock(&state.plugins.inner);
-        let ours = inner.account == Some(generation);
+        // Not in safe mode: nothing of plugins is read then.
+        let ours = inner.account == Some(generation) && !state.plugins.safe_mode;
         let chats = inner
             .plugins
             .iter()
@@ -1841,7 +1842,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     let asks_agents = lock(&state.plugins.inner)
         .plugins
         .iter()
-        .any(|e| e.record.enabled && e.record.permissions.contains(&Permission::Agents));
+        .any(|e| e.record.enabled && e.plugin.is_some() && e.record.permissions.contains(&Permission::Agents));
     let runner = talk::info(app, asks_agents);
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
@@ -6962,11 +6963,20 @@ pub(super) fn note_connected(app: &AppHandle) {
 pub fn watch_throttle(app: &AppHandle) {
     let app = app.clone();
     mostik_yandex::web::on_throttled(move |left| {
-        if let Ok(dir) = dir(&app)
-            && still_held(&app)
-        {
-            app.state::<AppState>().plugins.gate.hold(&dir, left);
+        // Only where plugins would ask: a user without them gets no files and no waits for it. Off the
+        // worker that met the refusal: the lock and the file may take a while.
+        let state = app.state::<AppState>();
+        if state.plugins.safe_mode || lock(&state.plugins.inner).plugins.is_empty() {
+            return;
         }
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(dir) = dir(&app)
+                && still_held(&app)
+            {
+                app.state::<AppState>().plugins.gate.hold(&dir, left);
+            }
+        });
     });
 }
 

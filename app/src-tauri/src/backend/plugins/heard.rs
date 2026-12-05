@@ -201,6 +201,10 @@ pub(in crate::backend) fn note_message(
         let until = chats.1.get(&m.chat_id.0);
         chats.0 == generation && until.is_some_and(|until| access::not_over(*until, Instant::now()))
     };
+    // Of a chat no plugin reads nothing is kept, nor the shared state taken for it.
+    if !readable {
+        return;
+    }
     let Ok(sh) = shared.lock() else { return };
     let Some(me) = sh.me.clone().filter(|_| readable) else {
         return;

@@ -1113,10 +1113,9 @@ where
 /// Why a runner may not connect now: no plugin that is on asks agents, or another runner is connected.
 fn no_room(app: &AppHandle) -> Option<String> {
     let state = app.state::<AppState>();
-    let asks = lock(&state.plugins.inner)
-        .plugins
-        .iter()
-        .any(|e| e.record.enabled && e.record.permissions.contains(&mostik_plugin_api::Permission::Agents));
+    let asks = lock(&state.plugins.inner).plugins.iter().any(|e| {
+        e.record.enabled && e.plugin.is_some() && e.record.permissions.contains(&mostik_plugin_api::Permission::Agents)
+    });
     if !asks {
         return Some(t(
             app,

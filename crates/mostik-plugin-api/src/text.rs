@@ -321,7 +321,7 @@ fn letter_twin(c: char) -> bool {
             | '\u{A78B}'..='\u{A78C}'
             | '\u{A7AE}'..='\u{A7AF}'
             | '\u{A7F8}'..='\u{A7F9}'
-            | '\u{AB5C}'..='\u{AB5F}'
+            | '\u{AB30}'..='\u{AB6F}'
             | '\u{10780}'..='\u{107BF}'
             | '\u{1E030}'..='\u{1E08F}'
     )
@@ -365,6 +365,12 @@ const NAME_SIGNS: &str = " -_.,'&()+!?:#/";
 /// [`NAME_SIGNS`] (a symbol drawn like a letter, `†` for `t`, an emoji): a name is to read as what
 /// it says, and to be compared with the others and the app's own.
 pub(crate) fn name_problem(name: &str) -> Option<String> {
+    if let Some(c) = name.chars().find(|&c| drawn_after_latin(c)) {
+        return Some(format!(
+            "a letter U+{:04X} of a script or style drawn after Latin letters",
+            c as u32
+        ));
+    }
     name.chars()
         .find(|&c| !(c.is_alphanumeric() || combining(c) || NAME_SIGNS.contains(c)))
         .map(|c| {
@@ -373,6 +379,30 @@ pub(crate) fn name_problem(name: &str) -> Option<String> {
                 c as u32
             )
         })
+}
+
+/// A letter of a script or a style whose letters are drawn after Latin ones (Cherokee, Coptic, Lisu,
+/// Canadian syllabics, Deseret, Osage and the like; fullwidth, mathematical, enclosed letters) or of the
+/// extensions of Latin and Cyrillic for phonetics and old texts. A name in them reads as the Latin
+/// one, and neither [`names_alike`] nor [`reserved_name`] can know every look-alike they have
+/// (`ⲘⲞⲤⲦⲒⲔ` in Coptic, `ᎻᎬᏞᏞᎤ` in Cherokee).
+fn drawn_after_latin(c: char) -> bool {
+    use Script::*;
+    matches!(
+        script(c),
+        Some(
+            Cherokee | Coptic | Fullwidth | Mathematical | MathematicalGreek | LetterLike | Lisu | Enclosed | Other(_)
+        )
+    ) || matches!(
+        c,
+        '\u{A720}'..='\u{A7FF}'
+            | '\u{AB30}'..='\u{AB6F}'
+            | '\u{10780}'..='\u{107BF}'
+            | '\u{1DF00}'..='\u{1DFFF}'
+            | '\u{1E030}'..='\u{1E08F}'
+            | '\u{A640}'..='\u{A69F}'
+            | '\u{1C80}'..='\u{1C8F}'
+    )
 }
 
 /// Whether two plugin names read alike: the same once case, spaces, punctuation, marks, styles,
@@ -468,6 +498,7 @@ fn plain_letter(c: char) -> char {
         'в' | 'β' | 'ʙ' | 'ḃ' | 'ḅ' => 'b',
         'с' | 'ϲ' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' | 'ⅽ' | 'ᴄ' => 'c',
         'ԁ' | 'ᴅ' | 'ď' | 'đ' | 'ḍ' => 'd',
+        'ԍ' | 'ց' | 'ɡ' | 'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
         'е'
         | '3'
         | 'ё'
@@ -507,6 +538,7 @@ fn plain_letter(c: char) -> char {
         | 'ľ'
         | 'ł'
         | 'ʟ'
+        | 'լ'
         | 'ⅰ'
         | 'ⅼ'
         | 'ℹ'
@@ -524,12 +556,12 @@ fn plain_letter(c: char) -> char {
             'o'
         }
         'р' | 'ρ' | 'ᴘ' => 'p',
-        'ԛ' => 'q',
+        'ԛ' | 'զ' => 'q',
         'ʀ' | 'я' => 'r',
         'ѕ' | '5' | '$' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
         'т' | 'τ' | '7' | '+' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
         'ᴠ' | 'ν' | 'ѵ' => 'v',
-        'ԝ' | 'ᴡ' => 'w',
+        'ԝ' | 'ᴡ' | 'ω' | 'ѡ' | 'ŵ' => 'w',
         'х' | 'χ' => 'x',
         'у' | 'ү' | 'ұ' | 'γ' | 'ý' | 'ÿ' | 'ŷ' | 'ʏ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
         'ᴢ' | 'ź' | 'ż' | 'ž' => 'z',
@@ -950,6 +982,20 @@ mod tests {
         for name in ["Mos†ik", "Stats 📊", "A|B", "Price $"] {
             assert!(name_problem(name).is_some(), "{name}");
         }
+        // Scripts and styles drawn after Latin letters, which no list of look-alikes covers in full.
+        for name in [
+            "ⲘⲞⲤⲦⲒⲔ",
+            "ᎻᎬᏞᏞᎤ",
+            "ꓠꓳꓔꓰꓢ",
+            "𐐣𐐧𐐁𐐂",
+            "Ｎｏｔｅｓ",
+            "𝐍𝐨𝐭𝐞𝐬",
+            "Ⓝotes",
+            "yandeꭓ",
+            "Noteꜱ",
+        ] {
+            assert!(name_problem(name).is_some(), "{name}");
+        }
         for name in [
             "Hello",
             "C++ helper",
@@ -961,6 +1007,17 @@ mod tests {
         ] {
             assert_eq!(name_problem(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn site_names_in_letters_that_read_as_latin_are_told() {
+        for label in ["ԍооԍӏе", "νεωѕ", "ωωω", "аррӏе", "ꓮꓑꓑꓡꓰ"] {
+            assert!(reads_as_latin(label), "{label}");
+        }
+        for label in ["пример", "münchen", "ελλάδα"] {
+            assert!(!reads_as_latin(label), "{label}");
+        }
+        assert!(text_problem("yandeꭓ", false).is_some());
     }
 
     #[test]

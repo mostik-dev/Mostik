@@ -742,6 +742,21 @@ fn branches_that_copy_much_do_not_load() {
         "(drop)".repeat(MAX_TYPE_RESULTS)
     );
     refused_for(module(&sixteen, &body), "asks too much of its translation");
+    // Returns copy the function's results as a branch to its outermost block does: 6 200 of a function
+    // of sixteen results are 105 400 units.
+    let returns = format!("(if (local.get 0) (then {values} (return)))").repeat(6_200);
+    let text = format!(
+        r#"(module
+  (import "mostik" "host_call" (func (param i32 i32) (result i32)))
+  (import "mostik" "host_take" (func (param i32)))
+  (memory (export "memory") 2)
+  (func $r (param i32) (result {}) {returns} {values})
+  (func (export "mostik_api_version") (result i32) (i32.const 1))
+  (func (export "mostik_alloc") (param i32) (result i32) (i32.const 65536))
+  (func (export "mostik_call") (param i32 i32) (result i64) (i64.const 0)))"#,
+        many(MAX_TYPE_RESULTS)
+    );
+    refused_for(wat::parse_str(text).unwrap(), "asks too much of its translation");
     // Under the limits it gets past them (to fail on its manifest, which these modules lack).
     let few = format!(
         "(block (type $t) {values} {}) {}",

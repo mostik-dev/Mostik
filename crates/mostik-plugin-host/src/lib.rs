@@ -377,11 +377,11 @@ fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
                             }
                             1
                         }
-                        Operator::End => {
-                            open.pop();
-                            0
-                        }
-                        Operator::Else => 1,
+                        // Where a block ends, its results are copied to where it was entered from.
+                        Operator::End => open.pop().map_or(0, |n| n as u64),
+                        Operator::Else => 1 + target(&open, 0),
+                        // A return copies the function's results, as a branch to its outermost block.
+                        Operator::Return => 1 + open.first().map_or(0, |&n| n as u64),
                         Operator::Br { relative_depth }
                         | Operator::BrIf { relative_depth }
                         | Operator::BrOnNull { relative_depth }

@@ -11,6 +11,10 @@
 .pref-choice .pref-select { margin-top: 0; min-width: 160px; }
 .pref-gap { height: 12px; }
 .pref-hint { margin: 6px 0 0 26px; font-size: 13px; color: var(--text-muted); }
+/* Preferences is a `.modal`: there `.modal p` and `.prefs-section p` (a paragraph's defaults) outrank a class alone,
+   and every hint came out flush and in the text's colour. A hint stands under a box's text, muted. */
+.prefs-section .pref-hint { margin: 6px 0 0 26px; color: var(--text-muted); }
+.prefs-section .pref-hint.flush { margin-left: 0; }
 .pref-select {
   margin-top: 10px;
   min-width: 240px;
@@ -76,7 +80,7 @@
 /* Preferences → Plugins: a card for each plugin, its chat access and the log. */
 .plugin-banner { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--accent-orange); border-radius: 6px; font-size: 13px; }
 .plugin-banner > p { margin: 0 0 8px; }
-.plugin-card { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; }
+.plugin-card { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; }
 .plugin-card.off .plugin-name { color: var(--text-muted); }
 .plugin-head { position: relative; display: flex; align-items: center; gap: 12px; }
 .plugin-face { flex: none; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; color: var(--text-muted); }
@@ -86,11 +90,14 @@
 .plugin-icon.plain { display: inline-block; border-radius: 0; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
 .prefs .plugin-icon.plain { outline: none; }
 .plugin-card.off .plugin-icon { opacity: 0.5; }
-.plugin-title { display: flex; flex: 1; flex-wrap: wrap; align-items: center; min-width: 0; overflow-wrap: anywhere; }
-.plugin-name { font-weight: 700; }
-.plugin-version { margin-left: 6px; font-size: 13px; color: var(--text-muted); }
+/* The name, and under it a small line: version, where it comes from, what it may do behind the sign. Each in its
+   own place whatever the name's length (beside it, the badge went under the name for a long one only). */
+.plugin-title { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.plugin-name { font-weight: 700; color: var(--text-strong); overflow-wrap: anywhere; }
+.plugin-about { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 20px; overflow-wrap: anywhere; }
+.plugin-version { min-width: 0; font-size: 12px; color: var(--text-muted); }
 /* Where a plugin comes from: by Mostik's developers, in the catalog of reviewed plugins, or neither. */
-.plugin-badge { flex: none; margin-left: 8px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 9px; font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; }
+.plugin-badge { flex: none; padding: 0 7px; border: 1px solid var(--border); border-radius: 9px; font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; }
 .plugin-badge.official { border-color: var(--accent-blue); background: rgba(29, 155, 209, 0.15); color: var(--accent-blue); font-weight: 700; }
 .plugin-badge.reviewed { border-color: var(--accent-blue); color: var(--accent-blue); }
 .plugin-badge.unreviewed { border-color: var(--accent-orange); color: var(--accent-orange); }
@@ -103,11 +110,21 @@
 .info-box.up { top: auto; bottom: calc(100% + 4px); }
 .info-box:focus { outline: none; }
 .info-box .plugin-sub:first-child { margin-top: 0; }
+.plugin-facts-desc { overflow-wrap: anywhere; white-space: pre-wrap; }
 .info-box .plugin-lines + .plugin-meta { margin-top: 12px; }
-.plugin-line { margin: 8px 0 0; font-size: 13px; color: var(--text-muted); }
+.prefs-section .plugin-line { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
 .plugin-meta { margin-top: 2px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
-.plugin-desc { margin: 8px 0 0; overflow-wrap: anywhere; }
-.plugin-problem { margin: 8px 0 0; padding: 6px 10px; border-radius: 6px; background: rgba(232, 103, 138, 0.12); color: var(--badge); font-size: 13px; }
+/* On a card two lines at most: the whole text is on hover and on the plugin's page. */
+.prefs-section .plugin-desc { display: -webkit-box; margin: 10px 0 0; overflow: hidden; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.prefs-section .plugin-page-desc { margin: 12px 0 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+/* The catalog's state and "Check" in one row. */
+.catalog-state { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.prefs-section .catalog-state .pref-hint { margin-top: 0; }
+/* A long version in "Update to …" does not push the other buttons out of the card. */
+.plugin-card .pref-actions { flex-wrap: wrap; }
+.plugin-card .pref-actions .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog-state .btn { flex: none; }
+.prefs-section .plugin-problem { margin: 8px 0 0; padding: 6px 10px; border-radius: 6px; background: rgba(232, 103, 138, 0.12); color: var(--badge); font-size: 13px; }
 .plugin-sub { margin-top: 12px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
 .plugin-lines { margin: 4px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 .plugin-lines li + li { margin-top: 2px; }
@@ -138,7 +155,7 @@
 .access-icon { display: inline-flex; flex: none; align-self: center; color: var(--text-muted); }
 /* A button that stays pressed: filled for what is given, framed for what is picked; dashed, of a section, for a part
    of its chats. */
-.right { display: inline-flex; flex: none; width: 92px; height: 28px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; color: var(--text-muted); font-size: 12px; }
+.right { display: inline-flex; flex: none; width: 84px; height: 28px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; color: var(--text-muted); font-size: 12px; }
 .right-press { display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: 4px; min-width: 0; padding: 0 4px; border: none; background: none; color: inherit; font: inherit; cursor: pointer; }
 .right:hover { background: var(--bg-hover); color: var(--text); }
 .right:focus-within { border-color: var(--accent-blue); }
@@ -163,7 +180,9 @@
 .access-bar .access-warn, .modal .access-warn { flex: 0 0 100%; margin: 0; color: var(--accent-orange); font-size: 12px; }
 .access-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .access-pending span { flex: 1 1 120px; }
-.access-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* Small enough that all fit in one row of Preferences: one left alone on a second row looked like a mistake. */
+.access-kinds { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.access-kinds .btn.small { height: 26px; padding: 0 9px; font-size: 12px; }
 .access-kinds .btn[aria-pressed="true"] { border-color: var(--accent-blue); color: var(--accent-blue); }
 .access-choice { display: flex; flex: 0 0 100%; flex-wrap: wrap; align-items: center; gap: 6px; }
 .access-count { flex: 1 1 100px; font-weight: 700; }

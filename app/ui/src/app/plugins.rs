@@ -238,8 +238,8 @@ fn PluginCatalog(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl 
     view! {
         <h3 class="pref-h">{tr().catalog_title}</h3>
         <p class="pref-hint flush">{tr().catalog_hint}</p>
-        <p class="pref-hint flush">{status}</p>
-        <div class="pref-actions">
+        <div class="catalog-state">
+            <p class="pref-hint flush">{status}</p>
             <button class="btn small" disabled=move || busy.get() || catalog.with(|k| k.checking) on:click=check>
                 {tr().catalog_check}
             </button>
@@ -266,21 +266,25 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
         })
     };
     // Whether a plugin of the ID is installed, the update the backend offers for it, the permissions
-    // that adds, and its publisher.
+    // that adds, its publisher and its version.
     let installed = {
         let id = id.clone();
         Memo::new(move |_| {
             c.plugins.with(|s| {
-                s.plugins
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| (p.update.clone(), p.update_adds.clone(), p.publisher.clone()))
+                s.plugins.iter().find(|p| p.id == id).map(|p| {
+                    (
+                        p.update.clone(),
+                        p.update_adds.clone(),
+                        p.publisher.clone(),
+                        p.version.clone(),
+                    )
+                })
             })
         })
     };
     let adds = move || {
         installed.with(|i| match i {
-            Some((Some(version), adds, _)) => {
+            Some((Some(version), adds, ..)) => {
                 let all = item.with(|p| p.as_ref().is_some_and(|p| may_read_all(&p.permissions)));
                 adds_line(version, adds, all)
             }
@@ -288,6 +292,28 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
         })
     };
     let facts = Memo::new(move |_| item.get());
+    // Installed from this publisher (its card is above): whether there is no update to offer, and the version.
+    let ours = move || {
+        installed.with(|i| {
+            i.as_ref().and_then(|(update, _, publisher, version)| {
+                let same = item.with(|p| {
+                    p.as_ref()
+                        .is_some_and(|p| publisher.as_deref() == Some(p.publisher.as_str()))
+                });
+                same.then(|| (update.is_none(), version.clone()))
+            })
+        })
+    };
+    // Beside the catalog's version, with no update to offer: "Installed", or which version is, when another (a newer
+    // one from a file, or an older one while the catalog is out of date and offers nothing).
+    let installed_note = move || {
+        let (no_update, version) = ours()?;
+        let listed = item.with(|p| p.as_ref().and_then(|p| p.version.clone()));
+        no_update.then(|| match listed.as_deref() == Some(version.as_str()) {
+            true => tr().catalog_installed.to_owned(),
+            false => tr().catalog_installed_version(&version),
+        })
+    };
     let action = move || {
         let p = item.get()?;
         let id = p.id.clone();
@@ -296,17 +322,18 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
         let note = |text: String| view! { <span class="plugin-line">{text}</span> }.into_any();
         let installed = installed.get();
         // Of another publisher, or unsigned: another plugin under the same ID.
-        if let Some((_, _, publisher)) = &installed
+        if let Some((_, _, publisher, _)) = &installed
             && publisher.as_deref() != Some(p.publisher.as_str())
         {
             return Some(note(tr().catalog_other.to_owned()));
         }
-        Some(match (installed.map(|(update, _, _)| update), p.version, p.needs_mostik) {
+        Some(match (installed.map(|(update, ..)| update), p.version, p.needs_mostik) {
             (Some(Some(version)), _, _) => view! {
                 <button class="btn primary small" disabled=blocked on:click=install>{tr().catalog_update(&version)}</button>
             }
             .into_any(),
-            (Some(None), _, _) => note(tr().catalog_installed.to_owned()),
+            // Said beside its version (see `installed_note`).
+            (Some(None), _, _) => return None,
             (None, Some(_), _) => view! {
                 <button class="btn primary small" disabled=blocked on:click=install>{tr().catalog_install}</button>
             }
@@ -322,16 +349,24 @@ fn CatalogItem(id: String, busy: RwSignal<bool>, error: RwSignal<Option<String>>
                     <span class="plugin-face">{plugin_icon(p.icon.clone().map(|icon| (icon, p.icon_plain)).as_ref(), 32)}</span>
                     <div class="plugin-title">
                         <span class="plugin-name">{p.name.clone()}</span>
-                        <span class="plugin-version">{p.version.clone().unwrap_or_default()}</span>
-                        // Every plugin of the catalog is reviewed: only Mostik's own say more.
-                        {p.official.then(|| origin_badge(true, true, true))}
-                        <InfoSign label=tr().plugin_facts>{move || facts.get().map(catalog_facts)}</InfoSign>
+                        <span class="plugin-about">
+                            <span class="plugin-version">{p.version.clone().unwrap_or_default()}</span>
+                            // Every plugin of the catalog is reviewed: only Mostik's own say more.
+                            {p.official.then(|| origin_badge(true, true, true))}
+                            {move || installed_note().map(|note| view! { <span class="plugin-version">{note}</span> })}
+                            <InfoSign label=tr().plugin_facts>{move || facts.get().map(catalog_facts)}</InfoSign>
+                        </span>
                     </div>
                 </div>
-                {(!p.summary.is_empty()).then(|| view! { <p class="plugin-desc">{p.summary.clone()}</p> })}
+                // One installed from this publisher has its card above: it is not described twice. By itself, so that
+                // what is installed changing does not make the head anew (and close its sign).
+                {
+                    let summary = p.summary.clone();
+                    move || ours().is_none().then(|| plugin_desc(&summary))
+                }
             })}
             {adds}
-            <div class="pref-actions">{action}</div>
+            {move || action().map(|action| view! { <div class="pref-actions">{action}</div> })}
         </div>
     }
 }
@@ -345,6 +380,7 @@ fn catalog_facts(p: CatalogPlugin) -> impl IntoView {
         .map(|&perm| tr().permission(perm, all).to_owned())
         .collect();
     view! {
+        {(!p.summary.is_empty()).then(|| view! { <div class="plugin-facts-desc">{p.summary.clone()}</div> })}
         {fact_lines(tr().plugin_can, can)}
         <div class="plugin-meta">{p.id.clone()}</div>
         <div class="plugin-meta">{tr().plugin_signed(&p.publisher)}</div>
@@ -438,9 +474,11 @@ fn PluginCard(
         let now = c.now.get();
         info.with(|p| {
             let p = p.as_ref().filter(|p| p.enabled && !p.tools.is_empty())?;
-            let on = p.tools.iter().filter(|t| t.there()).count();
+            // Its tools, as its page counts them: the prompts are a list of their own there.
+            let tools = || p.tools.iter().filter(|t| !t.is_prompt());
+            let on = tools().filter(|t| t.there()).count();
             let agents = p.agents.iter().filter(|a| a.until_ms as f64 > now).count();
-            Some(tr().agents_summary(on, p.tools.len(), agents))
+            Some(tr().agents_summary(on, tools().count(), agents))
         })
     };
     let paged = Memo::new(move |_| info.with(|p| p.as_ref().is_some_and(has_page)));
@@ -461,8 +499,11 @@ fn PluginCard(
     view! {
         <div class="plugin-card" class:off=move || !enabled()>
             {move || info.get().map(|p| plugin_about(c, p, info, busy, error))}
-            {move || agents().map(|summary| view! { <p class="plugin-line">{summary}</p> })}
-            {move || access().map(|summary| view! { <p class="plugin-line">{summary}</p> })}
+            // What it has for agents and in chats, in one line.
+            {move || {
+                let line: Vec<String> = agents().into_iter().chain(access()).collect();
+                (!line.is_empty()).then(|| view! { <p class="plugin-line">{line.join(" · ")}</p> })
+            }}
             {adds}
             <div class="pref-actions">
                 // A newer version of the same publisher in Mostik's catalog.
@@ -538,18 +579,25 @@ fn plugin_about(
             <span class="plugin-face">{plugin_icon(icon_of(&p).as_ref(), 32)}</span>
             <div class="plugin-title">
                 <span class="plugin-name">{p.name.clone()}</span>
-                <span class="plugin-version">{p.version.clone()}</span>
-                {move || origin_badge(official, reviewed, loaded())}
-                <PluginFacts info/>
+                <span class="plugin-about">
+                    <span class="plugin-version">{p.version.clone()}</span>
+                    {move || origin_badge(official, reviewed, loaded())}
+                    <PluginFacts info/>
+                </span>
             </div>
             <label class="pref-check plugin-toggle">
                 <input type="checkbox" prop:checked=on disabled=move || busy.get() on:change=toggle/>
                 <span>{tr().plugin_on}</span>
             </label>
         </div>
-        {(!p.description.is_empty()).then(|| view! { <p class="plugin-desc">{p.description.clone()}</p> })}
+        {plugin_desc(&p.description)}
         {p.problem.clone().map(|why| view! { <p class="plugin-problem">{why}</p> })}
     }
+}
+
+/// A plugin's description on its card: two lines at most, the whole of it on hover, behind the sign and on its page.
+fn plugin_desc(text: &str) -> Option<impl IntoView + use<>> {
+    (!text.is_empty()).then(|| view! { <p class="plugin-desc" title=text.to_owned()>{text.to_owned()}</p> })
 }
 
 /// The sign beside a plugin's name: what the plugin may do, its commands and menu items, and what
@@ -585,6 +633,8 @@ fn plugin_facts(p: PluginInfo) -> impl IntoView {
         .collect();
     let actions = p.message_actions.iter().map(|a| a.title.clone()).collect();
     view! {
+        // Whole here: its card shows two lines of it, and a plugin with no page of its own has no other place.
+        {(!p.description.is_empty()).then(|| view! { <div class="plugin-facts-desc">{p.description.clone()}</div> })}
         {part(tr().plugin_can, can)}
         {part(tr().plugin_commands, commands)}
         {part(tr().plugin_actions, actions)}

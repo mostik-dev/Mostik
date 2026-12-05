@@ -1259,15 +1259,15 @@ pub static RU: Tr = Tr {
     in_app_only_groups: "Управление каналами работает только в приложении",
     // Plugins
     p_plugins: "Плагины",
-    plugins_hint: "Плагины работают в песочнице, без доступа к файлам, сети и сеансу Телемоста. Плагин действует, только когда вы им пользуетесь или его вызывает разрешённый вами ИИ-агент.",
+    plugins_hint: "Плагины работают в песочнице, без доступа к файлам, сети и вашему сеансу Телемоста.",
     plugins_safe_mode: "Мостик запущен в безопасном режиме, плагины выключены. Чтобы они работали, запустите Мостик без --safe-mode.",
-    install_plugin: "Установить плагин…",
-    disable_all_plugins: "Отключить все плагины",
+    install_plugin: "Установить из файла…",
+    disable_all_plugins: "Выключить все",
     no_plugins: "Плагины не установлены.",
     catalog_title: "Каталог плагинов",
-    catalog_hint: "Плагины, проверенные разработчиками Мостика. Мостик сверяет подпись каталога и хэш модуля, а перед установкой показывает, что плагин сможет.",
+    catalog_hint: "Плагины, проверенные разработчиками Мостика.",
     catalog_check: "Проверить",
-    catalog_checking: "Проверяю каталог…",
+    catalog_checking: "Проверяю…",
     catalog_empty: "В каталоге пока нет плагинов.",
     catalog_expired: "Каталог устарел, из него ничего не устанавливается. Нажмите «Проверить», чтобы загрузить новый.",
     catalog_install: "Установить",
@@ -1402,7 +1402,7 @@ pub static RU: Tr = Tr {
     plugin_settings_hint: "Меняют работу плагина, но не дают ему новых прав.",
     plugin_settings_gone: "Плагин выключен или удалён: его настроек сейчас нет.",
     plugin_switches: "Настройки плагина",
-    plugin_open_page: "Настройки плагина",
+    plugin_open_page: "Настройки",
     tools_title: "Инструменты для ИИ-агентов",
     tools_hint: "Выключенный инструмент агент не видит и вызвать не может",
     tools_all_on: "Включить все",
@@ -1414,7 +1414,7 @@ pub static RU: Tr = Tr {
     prompts_hint: "Готовые задания: выберите одно в агенте, и он получит его текст как вашу просьбу.",
     prompt_text: "Текст задания",
     agents_connect: "Как подключить агента",
-    agents_hint: "Если файл Cursor уже есть, допишите в mcpServers только запись mostik. Тот же JSON подойдёт другим агентам с MCP. При первом вызове Мостик спросит, разрешить ли агенту доступ.",
+    agents_hint: "Выполните команду для своего агента в терминале. Cursor и другим агентам с MCP нужен JSON: если файл уже есть, добавьте в mcpServers только запись mostik. При первом вызове Мостик спросит, пустить ли агента.",
     agents_command: "команда для терминала",
     agents_now: "Агенты с доступом",
     agents_none: "Ни одного.",
@@ -1422,7 +1422,7 @@ pub static RU: Tr = Tr {
     agents_disconnect: "Закрыть доступ агентам",
     agents_may_ask: "Разрешить спрашивать",
     requests_title: "Запросы плагинов к Телемосту",
-    requests_hint: "Частые запросы Телемост может принять за робота, поэтому у плагинов и агентов общий лимит. Ваших действий в окне он не касается.",
+    requests_hint: "Общий лимит для плагинов и агентов, чтобы Телемост не принял их за робота. Ваши собственные действия не считаются.",
     copy_command: "Копировать",
     command_copied: "Скопировано",
 };
@@ -1947,15 +1947,15 @@ pub static EN: Tr = Tr {
     in_app_only_groups: "Channel management works only in the desktop app",
     // Plugins
     p_plugins: "Plugins",
-    plugins_hint: "Plugins run in a sandbox, with no access to files, the network or your Telemost session. A plugin acts only when you use it or when an AI agent you allowed calls it.",
+    plugins_hint: "Plugins run in a sandbox, with no access to files, the network or your Telemost session.",
     plugins_safe_mode: "Mostik is in safe mode, so plugins are off. To use them, start Mostik without --safe-mode.",
-    install_plugin: "Install a plugin…",
-    disable_all_plugins: "Turn off all plugins",
+    install_plugin: "Install from file…",
+    disable_all_plugins: "Turn all off",
     no_plugins: "No plugins installed.",
     catalog_title: "Plugin catalog",
-    catalog_hint: "Plugins reviewed by Mostik's developers. Mostik checks the catalog signature and each module's hash, and shows what a plugin can do before installing it.",
+    catalog_hint: "Plugins reviewed by Mostik's developers.",
     catalog_check: "Check",
-    catalog_checking: "Checking the catalog…",
+    catalog_checking: "Checking…",
     catalog_empty: "The catalog has no plugins yet.",
     catalog_expired: "The catalog is out of date, so nothing is installed from it. Press Check to load a new one.",
     catalog_install: "Install",
@@ -2090,7 +2090,7 @@ pub static EN: Tr = Tr {
     plugin_settings_hint: "They change how the plugin works but grant no new permissions.",
     plugin_settings_gone: "The plugin is off or removed, so it has no settings now.",
     plugin_switches: "Plugin settings",
-    plugin_open_page: "Plugin settings",
+    plugin_open_page: "Settings",
     tools_title: "Tools for AI agents",
     tools_hint: "Agents cannot see or call a tool that is off.",
     tools_all_on: "Turn all on",
@@ -2102,7 +2102,7 @@ pub static EN: Tr = Tr {
     prompts_hint: "Ready-made tasks: pick one in your agent, and it gets the text as your request.",
     prompt_text: "Task text",
     agents_connect: "How to connect an agent",
-    agents_hint: "If the Cursor file already exists, add only the mostik entry to its mcpServers. Other MCP agents accept the same JSON. On the first call, Mostik asks whether to allow the agent.",
+    agents_hint: "Run the command for your agent in a terminal. Cursor and other MCP agents take the JSON: if the file exists, add only the mostik entry to its mcpServers. On the first call, Mostik asks whether to let the agent in.",
     agents_command: "terminal command",
     agents_now: "Agents with access",
     agents_none: "None.",
@@ -2110,7 +2110,7 @@ pub static EN: Tr = Tr {
     agents_disconnect: "Revoke agents' access",
     agents_may_ask: "Allow asking",
     requests_title: "Plugin requests to Telemost",
-    requests_hint: "Telemost may take frequent requests for a bot, so plugins and agents share one limit. Your own actions in the window do not count.",
+    requests_hint: "One limit for plugins and agents, so that Telemost does not take them for a bot. Your own actions do not count.",
     copy_command: "Copy",
     command_copied: "Copied",
 };
@@ -3144,27 +3144,27 @@ impl Tr {
     /// The chats and sections a plugin that is off has again once it is on.
     pub fn chats_once_on(&self, n: usize) -> String {
         match self.lang {
-            Lang::Ru => format!("Доступ навсегда, вернётся при включении: {n}."),
-            Lang::En => format!("Permanent access, restored when turned on: {n}."),
+            Lang::Ru => format!("Чаты: доступ к {n} вернётся при включении"),
+            Lang::En => format!("Chats: access to {n} returns when turned on"),
         }
     }
 
     /// The chats a plugin reads and writes in, for its card, and whether some wait for the user's word.
     pub fn chats_summary(&self, read: usize, write: usize, pending: bool) -> String {
         let mut text = match (self.lang, read, write) {
-            (Lang::Ru, 0, 0) => "Чаты: доступ не дан.".to_owned(),
-            (Lang::En, 0, 0) => "Chats: no access given.".to_owned(),
-            (Lang::Ru, n, 0) => format!("Чаты: читает {n}."),
-            (Lang::En, n, 0) => format!("Chats: reads {n}."),
-            (Lang::Ru, 0, n) => format!("Чаты: пишет в {n}."),
-            (Lang::En, 0, n) => format!("Chats: writes in {n}."),
-            (Lang::Ru, r, w) => format!("Чаты: читает {r}, пишет в {w}."),
-            (Lang::En, r, w) => format!("Chats: reads {r}, writes in {w}."),
+            (Lang::Ru, 0, 0) => "Чаты: нет доступа".to_owned(),
+            (Lang::En, 0, 0) => "Chats: no access".to_owned(),
+            (Lang::Ru, n, 0) => format!("Чаты: читает {n}"),
+            (Lang::En, n, 0) => format!("Chats: reads {n}"),
+            (Lang::Ru, 0, n) => format!("Чаты: пишет в {n}"),
+            (Lang::En, 0, n) => format!("Chats: writes in {n}"),
+            (Lang::Ru, r, w) => format!("Чаты: читает {r}, пишет в {w}"),
+            (Lang::En, r, w) => format!("Chats: reads {r}, writes in {w}"),
         };
         if pending {
             text += match self.lang {
-                Lang::Ru => " Есть новые чаты в разделах: откройте настройки плагина.",
-                Lang::En => " Its sections have new chats: open the plugin's settings.",
+                Lang::Ru => " · в разделах новые чаты, решите в настройках",
+                Lang::En => " · new chats in sections, decide in settings",
             };
         }
         text
@@ -3174,8 +3174,8 @@ impl Tr {
     pub fn plugin_requests(&self, r: &mostik_ipc::plugins::RequestsInfo) -> String {
         let (h, ph, d, pd) = (r.hour, r.limit.per_hour(), r.day, r.limit.per_day());
         match self.lang {
-            Lang::Ru => format!("Сделано: за этот час {h} из {ph}, за сутки {d} из {pd}."),
-            Lang::En => format!("Made: {h} of {ph} this hour, {d} of {pd} today."),
+            Lang::Ru => format!("Использовано: {h} из {ph} за час, {d} из {pd} за сутки."),
+            Lang::En => format!("Used: {h} of {ph} this hour, {d} of {pd} today."),
         }
     }
 
@@ -3204,9 +3204,16 @@ impl Tr {
 
     /// A plugin's tools and agents, for its card.
     pub fn agents_summary(&self, on: usize, total: usize, agents: usize) -> String {
+        // Prompts only: no tools to count.
+        if total == 0 {
+            return match self.lang {
+                Lang::Ru => format!("Агенты: {agents}"),
+                Lang::En => format!("Agents: {agents}"),
+            };
+        }
         match self.lang {
-            Lang::Ru => format!("Инструментов и сценариев включено: {on} из {total}. Агентов с доступом: {agents}."),
-            Lang::En => format!("Tools and prompts on: {on} of {total}. Agents with access: {agents}."),
+            Lang::Ru => format!("Инструменты: {on} из {total} · Агенты: {agents}"),
+            Lang::En => format!("Tools: {on} of {total} · Agents: {agents}"),
         }
     }
 
@@ -3307,18 +3314,26 @@ impl Tr {
     /// either is known.
     pub fn catalog_state(&self, signed: Option<&str>, checked: Option<&str>) -> String {
         match (self.lang, signed, checked) {
-            (Lang::Ru, Some(s), Some(c)) => format!("Каталог подписан {s}, проверен {c}."),
-            (Lang::Ru, Some(s), None) => format!("Каталог подписан {s}."),
-            (Lang::Ru, None, Some(c)) => format!("Каталог не загружен, проверен {c}."),
-            (Lang::En, Some(s), Some(c)) => format!("The catalog was signed {s} and checked {c}."),
-            (Lang::En, Some(s), None) => format!("The catalog was signed {s}."),
-            (Lang::En, None, Some(c)) => format!("The catalog is not loaded; checked {c}."),
-            (Lang::Ru, None, None) => "Каталог ещё не загружен.".into(),
-            (Lang::En, None, None) => "The catalog is not loaded yet.".into(),
+            (Lang::Ru, Some(s), Some(c)) => format!("Подписан {s}, проверен {c}."),
+            (Lang::Ru, Some(s), None) => format!("Подписан {s}."),
+            (Lang::Ru, None, Some(c)) => format!("Не загружен, проверен {c}."),
+            (Lang::En, Some(s), Some(c)) => format!("Signed {s}, checked {c}."),
+            (Lang::En, Some(s), None) => format!("Signed {s}."),
+            (Lang::En, None, Some(c)) => format!("Not loaded; checked {c}."),
+            (Lang::Ru, None, None) => "Ещё не загружен.".into(),
+            (Lang::En, None, None) => "Not loaded yet.".into(),
         }
     }
 
     /// The button that updates a plugin from the catalog.
+    /// Beside a catalog plugin's version when another version of it is installed.
+    pub fn catalog_installed_version(&self, version: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Установлена версия {version}"),
+            Lang::En => format!("Version {version} installed"),
+        }
+    }
+
     pub fn catalog_update(&self, version: &str) -> String {
         match self.lang {
             Lang::Ru => format!("Обновить до {version}"),
@@ -3537,7 +3552,7 @@ mod tests {
         assert_eq!(EN.plugin_event("withdrawn"), "withdrawn by the catalog");
         assert_eq!(
             RU.catalog_state(Some("вчера в 10:00"), Some("сегодня в 12:00")),
-            "Каталог подписан вчера в 10:00, проверен сегодня в 12:00."
+            "Подписан вчера в 10:00, проверен сегодня в 12:00."
         );
         assert_eq!(EN.catalog_update("1.2.0"), "Update to 1.2.0");
         assert_eq!(

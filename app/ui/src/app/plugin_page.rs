@@ -102,6 +102,7 @@ fn connect_lines(program: &[String]) -> Vec<(Way, String)> {
 struct Shape {
     name: String,
     version: String,
+    description: String,
     icon: Option<(String, bool)>,
     settings: Vec<Setting>,
     tools: Vec<PluginTool>,
@@ -113,6 +114,7 @@ impl Shape {
         Shape {
             name: p.name.clone(),
             version: p.version.clone(),
+            description: p.description.clone(),
             icon: icon_of(p),
             settings: p
                 .settings
@@ -225,10 +227,14 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
             <span class="plugin-face">{plugin_icon(shape.icon.as_ref(), 32)}</span>
             <div class="plugin-title">
                 <span class="plugin-name">{shape.name}</span>
-                <span class="plugin-version">{shape.version}</span>
-                <PluginFacts info=page.info/>
+                <span class="plugin-about">
+                    <span class="plugin-version">{shape.version}</span>
+                    <PluginFacts info=page.info/>
+                </span>
             </div>
         </div>
+        // Whole here: its card shows two lines of it.
+        {(!shape.description.is_empty()).then(|| view! { <p class="plugin-page-desc">{shape.description}</p> })}
         {move || page.error.get().map(|e| view! { <p class="pref-error">{e}</p> })}
         {switches}
         {tools}

@@ -929,7 +929,8 @@ fn refusal_ended(answer: &Value) -> Ended {
     }
 }
 
-/// The user's word about the message an agent wrote.
+/// The user's word about the message an agent wrote. In the page, as the user's own messages are sent from
+/// it: a window of the system would guard nothing the page cannot do with the app's commands.
 #[tauri::command]
 pub async fn answer_outgoing(
     app: AppHandle,

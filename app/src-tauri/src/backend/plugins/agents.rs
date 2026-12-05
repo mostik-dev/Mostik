@@ -1024,6 +1024,11 @@ pub(super) fn question(app: &AppHandle) -> Option<AgentAsk> {
 }
 
 /// The user lets an agent in to a plugin, or does not.
+///
+/// Answered in a dialog of the page, not in a window of the system as an install is: what the agent gets is
+/// what the plugin was already given in such windows, and the page holds as much on its own (it reads and
+/// sends the user's messages through the app's commands). A window of the system here would guard nothing
+/// the page could not take otherwise, and it would cost the user a second answer each time.
 #[tauri::command]
 pub async fn answer_agent(app: AppHandle, args: Args<cmd::AnswerAgent>) -> Result<Out<cmd::AnswerAgent>, String> {
     let LetInArgs { number, allow } = args;

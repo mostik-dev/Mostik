@@ -3295,6 +3295,18 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
     install_module(&app, wasm, signature, Source::File(path)).await
 }
 
+/// Whether a plugin is being downloaded from the catalog (see [`install_from_catalog`]).
+static CATALOG_DOWNLOAD: AtomicBool = AtomicBool::new(false);
+
+/// Ends a download from the catalog however it ends.
+struct Downloading;
+
+impl Drop for Downloading {
+    fn drop(&mut self) {
+        CATALOG_DOWNLOAD.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Installs plugin `id` from Mostik's catalog, or updates it to the newest version there this
 /// Mostik runs: the module is the one the catalog pins by its hash, signed by the publisher the
 /// catalog names, and goes in as a file would, the window of the system included.
@@ -3308,11 +3320,21 @@ pub async fn install_from_catalog(
     ensure_loaded(&app).await;
     let state = app.state::<AppState>();
     lock(&state.plugins.inner).problem_refuses(&app)?;
+    // One download at a time, not queued: each holds a whole module before its window shows.
+    if CATALOG_DOWNLOAD.swap(true, Ordering::SeqCst) {
+        return Err(t(
+            &app,
+            "Плагин из каталога уже загружается".into(),
+            "A plugin from the catalog is being downloaded already".into(),
+        ));
+    }
+    let downloading = Downloading;
     // From the catalog as it is now: one read a while ago may still list what was withdrawn since.
     catalog::refresh(&app).await;
     let pick = catalog::pick(&app, &id)?;
     // Downloaded before the other windows are held: it may take a while.
     let wasm = catalog::download(&app, &pick).await?;
+    drop(downloading);
     let _one = one_at_a_time(&app, &state)?;
     lock(&state.plugins.inner).problem_refuses(&app)?;
     ensure_key(&app).await?;
@@ -3592,9 +3614,17 @@ async fn install_module(
             "Plugins changed while the window was open: try again".into(),
         ));
     }
-    // Nor did the catalog withdraw it meanwhile.
+    // Nor did the catalog withdraw it meanwhile; one from the catalog is in the catalog known now, which is
+    // not out of date (a newer one may have dropped it without withdrawing it).
     if let Some(why) = catalog::withdrawn(app, &plugin.sha256, m.publisher.as_deref()) {
         return Err(catalog::withdrawn_text(app, &why));
+    }
+    if matches!(source, Source::Catalog(_)) && catalog::reviewed(app, &plugin.sha256) != Some(true) {
+        return Err(t(
+            app,
+            "Каталог плагинов изменился, пока было открыто окно: попробуйте ещё раз".into(),
+            "The plugin catalog changed while the window was open: try again".into(),
+        ));
     }
     private_dir(&plugin_dir)?;
     // An update goes in steps that can each be undone: the old data are moved aside (not removed)
@@ -4330,6 +4360,7 @@ pub async fn set_plugin_enabled(
         record.end_lasting();
         record.prefix = None;
         record.settings.clear();
+        record.choices.clear();
         record.tools_off.clear();
         record.chat_key = new_chat_key();
         let plugin_dir = real_plugin_dir(&dir(&app)?, &id)?;

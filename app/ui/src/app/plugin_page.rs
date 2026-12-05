@@ -341,7 +341,8 @@ fn runner(page: Page) -> impl IntoView {
 type Defaults = (Option<String>, Option<String>);
 
 /// The profile and the model of the agent a new conversation has: of those the runner tells, and the one saved
-/// though it no longer tells it, which may be set back to the default.
+/// though it no longer tells it, which may be set back to the default. Without a runner both are shown, not to
+/// be picked.
 fn agent_defaults(page: Page) -> impl IntoView {
     let c = page.c;
     // The runner's first ready agent: the one a new conversation is with. None while no runner is connected: then
@@ -374,7 +375,7 @@ fn agent_defaults(page: Page) -> impl IntoView {
             list.extend(gone.clone());
             (list, gone.filter(|_| connected))
         };
-        (with(profiles, profile), with(models, model))
+        (connected, with(profiles, profile), with(models, model))
     });
     let set = move |profile: Option<String>, model: Option<String>| {
         let id = page.id();
@@ -388,6 +389,7 @@ fn agent_defaults(page: Page) -> impl IntoView {
     };
     // `of` gives the saved value of the row from both; `pick` saves its new one.
     let select = move |title: &'static str,
+                       connected: bool,
                        (options, gone): (Vec<String>, Option<String>),
                        of: fn(&Defaults) -> &Option<String>,
                        pick: fn(&Defaults, Option<String>) -> Defaults| {
@@ -414,7 +416,7 @@ fn agent_defaults(page: Page) -> impl IntoView {
         view! {
             <label class="pref-choice">
                 <span>{title}</span>
-                <select class="pref-select" on:change=change>
+                <select class="pref-select" disabled={!connected} on:change=change>
                     <option value="" prop:selected=move || chosen.with(|c| of(c).is_none())>{tr().agent_default}</option>
                     {items}
                 </select>
@@ -422,11 +424,20 @@ fn agent_defaults(page: Page) -> impl IntoView {
         }
     };
     move || {
-        let (profiles, models) = rows.get();
-        let profile_row =
-            (!profiles.0.is_empty()).then(|| select(tr().agent_profile, profiles, |c| &c.0, |c, p| (p, c.1.clone())));
+        let (connected, profiles, models) = rows.get();
+        // A connected runner's agent without a list has nothing to pick.
+        let shown = |list: &(Vec<String>, Option<String>)| !connected || !list.0.is_empty();
+        let profile_row = shown(&profiles).then(|| {
+            select(
+                tr().agent_profile,
+                connected,
+                profiles,
+                |c| &c.0,
+                |c, p| (p, c.1.clone()),
+            )
+        });
         let model_row =
-            (!models.0.is_empty()).then(|| select(tr().agent_model, models, |c| &c.1, |c, m| (c.0.clone(), m)));
+            shown(&models).then(|| select(tr().agent_model, connected, models, |c| &c.1, |c, m| (c.0.clone(), m)));
         view! { {profile_row}{model_row} }
     }
 }

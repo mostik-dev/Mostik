@@ -799,16 +799,18 @@ pub enum PluginEvent {
     },
 }
 
+/// The runner's name: what starts it when its folder is in `PATH`.
+pub const RUNNER: &str = "mostik-agents";
+
 /// What starts the runner in a terminal: the program let in last, `shown` as Mostik shows it (`~/` for the home
 /// directory, which the shell puts back), when it is a path of a POSIX system of plain characters only: such a
 /// one is shown as it is. Else (cut short, a character put in place or spaces joined, a path of Windows) the
 /// runner's name.
 pub fn runner_command(shown: Option<&str>) -> String {
-    const NAME: &str = "mostik-agents";
     let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c));
     match shown {
         Some(s) if s.strip_prefix("~/").is_some_and(plain) || (s.starts_with('/') && plain(s)) => s.into(),
-        _ => NAME.into(),
+        _ => RUNNER.into(),
     }
 }
 
@@ -829,7 +831,7 @@ pub struct RunnerInfo {
     /// Its agents: name, version, and why one is not ready.
     #[serde(default)]
     pub agents: Vec<RunnerAgent>,
-    /// What starts it in a terminal (see [`runner_command`]).
+    /// What starts it in a terminal (see [`runner_command`]); empty while it is connected.
     #[serde(default)]
     pub command: String,
     /// The title of the agent a new conversation is with.

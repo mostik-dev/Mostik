@@ -1161,17 +1161,53 @@ struct Remembered {
 }
 
 /// What starts the runner in a terminal: the program let in last, when a file is there as it is shown (a shown
-/// path may have lost a character, a space at its end, say), or the runner's name.
+/// path may have lost a character, a space at its end, say), or the runner's name; the name too when it is that
+/// program by `PATH`.
 fn start_command(app: &AppHandle) -> String {
     let shown = remembered(app).programs.into_iter().next();
-    let there = |s: &String| {
-        let path = match s.strip_prefix("~/") {
-            Some(rest) => std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(rest)),
-            None => Some(std::path::PathBuf::from(s)),
+    let program = shown.as_deref().and_then(|s| match s.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(rest)),
+        None => Some(std::path::PathBuf::from(s)),
+    });
+    let program = program.filter(|p| p.is_file());
+    if program
+        .as_deref()
+        .is_some_and(|p| by_name(p, std::env::var_os("PATH").as_deref()))
+    {
+        return mostik_ipc::plugins::RUNNER.into();
+    }
+    mostik_ipc::plugins::runner_command(shown.filter(|_| program.is_some()).as_deref())
+}
+
+/// Whether the shell starts `program` by the runner's name: the first runner in the folders of `path` (`PATH`)
+/// is that file, or a link to it (the program as the system tells is the file linked to, of any name).
+fn by_name(program: &std::path::Path, path: Option<&std::ffi::OsStr>) -> bool {
+    let file = format!("{}{}", mostik_ipc::plugins::RUNNER, std::env::consts::EXE_SUFFIX);
+    let runs = |p: &std::path::Path| {
+        let Ok(meta) = std::fs::metadata(p) else {
+            return false;
         };
-        path.is_some_and(|p| p.is_file())
+        // Run by this user, as the shell asks: not by its mode alone, which may let only another run it.
+        #[cfg(unix)]
+        let runs = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()))
+            .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0);
+        #[cfg(not(unix))]
+        let runs = true;
+        meta.is_file() && runs
     };
-    mostik_ipc::plugins::runner_command(shown.filter(there).as_deref())
+    // A folder not from the root before it (an empty one is the shell's current folder) is another in each
+    // terminal: which runner the name starts is not known then.
+    let Some(first) = path.and_then(|path| {
+        std::env::split_paths(path)
+            .map(|d| d.is_absolute().then(|| d.join(&file)))
+            .find(|p| p.as_deref().is_none_or(runs))
+    }) else {
+        return false;
+    };
+    match (first.map(std::fs::canonicalize), std::fs::canonicalize(program)) {
+        (Some(Ok(first)), Ok(program)) => first == program,
+        _ => false,
+    }
 }
 
 /// Why nothing is asked without a runner, and how to start it.
@@ -1208,10 +1244,18 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
         return None;
     }
     let remembered = remembered(app).programs;
-    // Looked at before the lock: a program on a slow disk holds nothing up.
-    let command = start_command(app);
     let state = app.state::<AppState>();
-    let inner = lock(&state.plugins.talk.0);
+    // Only while it is not connected, when it is shown; looked at outside the lock: a program or a folder of
+    // `PATH` on a slow disk holds nothing up.
+    let connected = lock(&state.plugins.talk.0).runner.is_some();
+    let mut command = if connected { String::new() } else { start_command(app) };
+    let mut inner = lock(&state.plugins.talk.0);
+    // Gone in between: shown not connected, then with how to start it.
+    if inner.runner.is_none() && connected {
+        drop(inner);
+        command = start_command(app);
+        inner = lock(&state.plugins.talk.0);
+    }
     let r = inner.runner.as_ref();
     Some(RunnerInfo {
         connected: r.is_some(),
@@ -1556,6 +1600,60 @@ async fn let_in(app: &AppHandle, client: &str, program: Option<&str>, agents: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_runner_is_started_by_its_name_when_path_finds_it_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("mostik-by-name-{}", std::process::id()));
+        let (a, b, c) = (root.join("a"), root.join("b"), root.join("c"));
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let put = |d: &std::path::Path, mode: u32| {
+            let p = d.join("mostik-agents");
+            std::fs::write(&p, b"").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            p
+        };
+        let (pa, pb, pc) = (put(&a, 0o755), put(&b, 0o755), put(&c, 0o644));
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let path = |dirs: &[&std::path::Path]| std::env::join_paths(dirs).unwrap();
+        assert!(by_name(&pa, Some(&path(&[&a, &b]))));
+        assert!(!by_name(&pb, Some(&path(&[&a, &b]))), "another runner comes first");
+        assert!(by_name(&pb, Some(&path(&[&c, &b]))), "one that does not run is passed");
+        assert!(!by_name(&pc, Some(&path(&[&c]))));
+        assert!(
+            by_name(&link.join("mostik-agents"), Some(&path(&[&a]))),
+            "the same file by a link"
+        );
+        assert!(!by_name(&pa, Some(&path(&[&b]))));
+        assert!(!by_name(&pa, None));
+        assert!(
+            !by_name(&pa, Some(&path(&[std::path::Path::new("bin"), &a]))),
+            "a relative folder before it"
+        );
+        assert!(
+            !by_name(&pa, Some(std::ffi::OsStr::new(&format!(":{}", a.display())))),
+            "the current folder before it"
+        );
+        assert!(
+            by_name(&pa, Some(&path(&[&a, std::path::Path::new("bin")]))),
+            "a relative folder after it"
+        );
+        let versioned = root.join("mostik-agents-0.2.1");
+        std::fs::copy(&pa, &versioned).unwrap();
+        let d = root.join("d");
+        std::fs::create_dir_all(&d).unwrap();
+        std::os::unix::fs::symlink(&versioned, d.join("mostik-agents")).unwrap();
+        assert!(
+            by_name(&versioned, Some(&path(&[&d]))),
+            "a link of the name to a file of another"
+        );
+        assert!(!by_name(&versioned, Some(&path(&[&root]))), "no file of the name");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn what_a_runner_tells_of_its_agents_is_cleaned() {

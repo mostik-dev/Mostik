@@ -87,7 +87,8 @@ A plugin with `agents` asks AI agents installed on your computer (Claude Code fo
 them: the runner `mostik-agents` does, a program of yours that connects to Mostik's socket. The first time it
 connects, a window of the system asks whether to let it in, with its path; once let in, its program needs no
 window again until you *Forget* it on the plugin's page. While it is not running, that page shows the command
-that starts it, and the one that starts it when you log in (`--autostart on`).
+that starts it, and the one that starts it when you log in (`--autostart on`): by its name when `PATH` finds that
+program, else by its path.
 
 - **Conversations.** The plugin's chat has a tab per conversation, `+` for a new one, at most 8 (a ninth closes
   the one left longest ago). An answer grows as the agent writes it; *Stop* ends it and keeps what came. *Reply in
@@ -97,7 +98,8 @@ that starts it, and the one that starts it when you log in (`--autostart on`).
   conversation's head. A conversation nobody wrote in for 7 days closes (1 or 3 days: *Keep conversations* on the
   plugin's page); one with an answer coming, or a thread written in, stays.
 - **Profile and model.** The plugin's page picks those of new conversations: a profile is a folder of the agent's
-  settings and sign-in in your home folder (`~/.claude`, `~/.claude-team`). A turn of a profile signs in as that
+  settings and sign-in in your home folder (`~/.claude`, `~/.claude-team`), listed once the runner is connected;
+  till then the saved ones are shown, not to be changed. A turn of a profile signs in as that
   profile, not with a key or token the runner was started with. The agent's answers have its picture.
 - **Answers for a chat.** A command such as `/agent` may ask for an answer for the message field: it grows in a
   card above the field, *Insert* puts it there, nothing is sent by itself.

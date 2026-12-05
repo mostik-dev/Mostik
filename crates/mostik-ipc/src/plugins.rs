@@ -776,6 +776,16 @@ pub enum PluginEvent {
     },
 }
 
+/// What starts the runner in a terminal: `program`, the one let in last, quoted for the shell when it needs it, or
+/// the runner's name.
+pub fn runner_command(program: Option<&str>) -> String {
+    match program {
+        None => "mostik-agents".into(),
+        Some(p) if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) => p.into(),
+        Some(p) => format!("'{}'", p.replace('\'', r"'\''")),
+    }
+}
+
 /// The runner of AI agents (`mostik-agents`) as Preferences show it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -812,6 +822,13 @@ pub struct RunnerAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_starts_as_it_was_let_in() {
+        assert_eq!(runner_command(None), "mostik-agents");
+        assert_eq!(runner_command(Some("/opt/m/mostik-agents")), "/opt/m/mostik-agents");
+        assert_eq!(runner_command(Some("/home/a b/it's")), r"'/home/a b/it'\''s'");
+    }
 
     #[test]
     fn a_switch_turns_its_command_off() {

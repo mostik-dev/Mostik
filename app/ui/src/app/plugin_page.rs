@@ -251,6 +251,33 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
 fn runner(page: Page) -> impl IntoView {
     let c = page.c;
     let runner = Memo::new(move |_| c.plugins.with(|s| s.runner.clone()));
+    // The command copied last, and whether it was.
+    let copied: RwSignal<Option<(String, bool)>> = RwSignal::new(None);
+    let command = move |line: String| {
+        let text = line.clone();
+        let label = {
+            let line = line.clone();
+            move || match copied.get() {
+                Some((l, true)) if l == line => tr().command_copied,
+                Some((l, false)) if l == line => tr().copy_failed,
+                _ => tr().copy_command,
+            }
+        };
+        let copy = move |_| {
+            let text = text.clone();
+            let write = window().navigator().clipboard().write_text(&text);
+            spawn_local(async move {
+                let done = wasm_bindgen_futures::JsFuture::from(write).await.is_ok();
+                copied.try_set(Some((text, done)));
+            });
+        };
+        view! {
+            <div class="runner-program">
+                <code>{line}</code>
+                <button class="btn small" on:click=copy>{label}</button>
+            </div>
+        }
+    };
     view! {
         <h3 class="pref-h">{tr().runner_title}</h3>
         {move || runner.get().map(|r| {
@@ -258,6 +285,15 @@ fn runner(page: Page) -> impl IntoView {
                 (true, Some(client)) => tr().runner_on(client),
                 _ => tr().runner_off.to_owned(),
             };
+            // How to start it: the program let in last, or its name.
+            let start = (!r.connected).then(|| {
+                let line = mostik_ipc::plugins::runner_command(r.remembered.first().map(String::as_str));
+                view! {
+                    {command(line.clone())}
+                    <p class="pref-hint flush">{tr().runner_autostart}</p>
+                    {command(format!("{line} --autostart on"))}
+                }
+            });
             let agents = r.agents.iter().map(|a| {
                 let line = match (&a.version, &a.why) {
                     (_, Some(why)) => format!("{}: {why}", a.title),
@@ -283,7 +319,7 @@ fn runner(page: Page) -> impl IntoView {
                 }).collect_view();
                 view! { <p class="pref-hint flush">{tr().runner_let_in}</p>{rows} }
             });
-            view! { <p class="pref-hint flush">{status}</p>{agents}{remembered} }
+            view! { <p class="pref-hint flush">{status}</p>{start}{agents}{remembered} }
         })}
     }
 }

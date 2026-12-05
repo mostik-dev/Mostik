@@ -327,11 +327,7 @@ pub(super) fn ask(
                 Ok((agent, inner.going() >= MAX_GOING))
             }
         } else {
-            Err(t(
-                app,
-                "Исполнитель агентов не запущен: mostik-agents".into(),
-                "The agent runner is not running: mostik-agents".into(),
-            ))
+            Err(not_running(app))
         };
         // Held also while a refusal is marked: the next turn knows of it.
         match taken.is_ok() {
@@ -526,11 +522,7 @@ fn next(app: &AppHandle) {
     for e in events {
         let _ = app.emit(PLUGINS_EVENT, e);
     }
-    let why = t(
-        app,
-        "Исполнитель агентов не запущен: mostik-agents".into(),
-        "The agent runner is not running: mostik-agents".into(),
-    );
+    let why = not_running(app);
     for id in lost {
         end(app, id, End::Lost(why.clone()));
     }
@@ -930,6 +922,16 @@ fn cleaned_agents(agents: Vec<AgentInfo>) -> Vec<AgentInfo> {
 struct Remembered {
     #[serde(default)]
     programs: Vec<String>,
+}
+
+/// Why nothing is asked without a runner, and how to start it.
+fn not_running(app: &AppHandle) -> String {
+    let command = mostik_ipc::plugins::runner_command(remembered(app).programs.first().map(String::as_str));
+    t(
+        app,
+        format!("Исполнитель агентов не запущен: запустите в терминале {command}"),
+        format!("The agent runner is not running: start {command} in a terminal"),
+    )
 }
 
 fn remembered(app: &AppHandle) -> Remembered {

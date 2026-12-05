@@ -3830,14 +3830,15 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// [`update_parts`] as text.
-#[cfg(test)]
-/// Whether the data of `old`, which read all chats, go with an update to `new`, which may send what it reads
-/// elsewhere: what the old one kept of chats it was never given is not for the new one.
+/// Whether the data of `old`, which read all chats, go with an update to `new`, which does not: what the old
+/// one kept of chats it was never given is not for a version that may send what it reads elsewhere, now or
+/// after one more update.
 fn data_go(old: &Record, new: &Manifest) -> bool {
-    may_read_all(&old.permissions) && new.permissions.iter().any(|p| p.lets_out())
+    may_read_all(&old.permissions) && !may_read_all(&new.permissions)
 }
 
+/// [`update_parts`] as text.
+#[cfg(test)]
 fn update_text(
     lang: Lang,
     (m, sha256, tools): (&Manifest, &str, Option<String>),

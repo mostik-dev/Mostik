@@ -7057,6 +7057,17 @@ pub fn watch_throttle(app: &AppHandle) {
     });
 }
 
+/// Whether a plugin may be given chats by sections of the sidebar, so that the folders are needed for it.
+pub(super) fn may_have_sections(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let may = |p: &Permission| matches!(p, Permission::ReadChats | Permission::SendMessages);
+    !state.plugins.safe_mode
+        && lock(&state.plugins.inner)
+            .plugins
+            .iter()
+            .any(|e| e.record.permissions.iter().any(may))
+}
+
 /// The chat the user left or was removed from: no plugin reads it any more.
 pub(super) fn forget_chat(app: &AppHandle, chat: &str) {
     keep_chats(app, None, |c| c != chat);

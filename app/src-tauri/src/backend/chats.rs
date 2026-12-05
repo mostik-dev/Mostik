@@ -627,7 +627,8 @@ pub(super) fn learn_folders(app: &AppHandle, generation: u64, live: &Arc<Live>) 
         for _ in 0..FOLDER_TRIES {
             tokio::time::sleep(FOLDER_PAUSE).await;
             let current = app.state::<AppState>().session.is_current(generation);
-            if !current || live.xiva.is_closed() || !unknown(&live) {
+            // Learned for plugins given chats by sections alone: without one, nothing is asked.
+            if !current || live.xiva.is_closed() || !unknown(&live) || !super::plugins::may_have_sections(&app) {
                 return;
             }
             let Ok(buckets) = live.web.clone_light().buckets().await else {

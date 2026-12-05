@@ -196,6 +196,8 @@ struct Kept {
     at: Instant,
     /// The plugin it was read for: how fast another gets the same would tell it what this one reads.
     plugin: String,
+    /// Its installation: one approved again, or another plugin by its ID, starts afresh.
+    install: u64,
     /// The session and the account it was read in.
     generation: u64,
     me: String,
@@ -263,13 +265,13 @@ impl Cache {
         }
     }
 
-    fn get(&self, plugin: &str, generation: u64, me: &str, asked: &Asked) -> Option<Arc<Got>> {
+    fn get(&self, plugin: &str, install: u64, generation: u64, me: &str, asked: &Asked) -> Option<Arc<Got>> {
         let mut pages = lock(&self.0);
         let now = Instant::now();
         pages
             .kept
             .retain(|k| k.generation == generation && now.duration_since(k.at) < KEPT_FOR);
-        let of = |k: &&Kept| k.plugin == plugin && k.me == me && &k.asked == asked;
+        let of = |k: &&Kept| k.plugin == plugin && k.install == install && k.me == me && &k.asked == asked;
         pages.kept.iter().find(of).map(|k| k.got.clone())
     }
 
@@ -326,7 +328,17 @@ impl Cache {
     }
 
     /// Keeps what was asked for at `mark`; whether it did. Not when it changed on the way.
-    fn put(&self, mark: Mark, plugin: &str, generation: u64, me: &str, asked: Asked, got: Arc<Got>) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn put(
+        &self,
+        mark: Mark,
+        plugin: &str,
+        install: u64,
+        generation: u64,
+        me: &str,
+        asked: Asked,
+        got: Arc<Got>,
+    ) -> bool {
         let mut pages = lock(&self.0);
         let since = usize::try_from(pages.heard - mark.heard).unwrap_or(usize::MAX);
         let changed = |c: &String| asked.chats().contains(&c.as_str());
@@ -341,6 +353,7 @@ impl Cache {
         kept.push_back(Kept {
             at: Instant::now(),
             plugin: plugin.to_owned(),
+            install,
             generation,
             me: me.to_owned(),
             asked,
@@ -383,8 +396,9 @@ pub(super) struct Found {
 /// it; each made is taken off.
 #[derive(Clone)]
 pub(super) struct Budget {
-    /// The plugin it is for.
+    /// The plugin it is for, and its installation.
     pub(super) id: String,
+    pub(super) install: u64,
     pub(super) generation: u64,
     pub(super) until: Instant,
     pub(super) requests: u32,
@@ -526,7 +540,7 @@ fn by_organization(
 }
 
 /// Only a chat that is still the user's (not one left since the grant), and never the service one.
-fn own_chat(live: &Live, chat: &str) -> Result<(), String> {
+pub(super) fn own_chat(live: &Live, chat: &str) -> Result<(), String> {
     let sh = live.shared.lock().map_err(|e| e.to_string())?;
     if !sh.titles.contains_key(chat) || sh.service.contains(chat) {
         return Err("not a chat of yours".into());
@@ -547,7 +561,12 @@ async fn ask(
     // An organization's answer, for the user's hints alone, is never kept: by what it would push out
     // of the plugin's own, it would tell of chats not granted.
     let keep = !matches!(asked, Asked::InOrg { .. });
-    if keep && let Some(kept) = state.plugins.kept.get(&budget.id, generation, &live.me.0, &asked) {
+    if keep
+        && let Some(kept) = state
+            .plugins
+            .kept
+            .get(&budget.id, budget.install, generation, &live.me.0, &asked)
+    {
         return Ok(kept);
     }
     let chats = asked.chats();
@@ -562,7 +581,15 @@ async fn ask(
     let kept = &state.plugins.kept;
     if keep
         && state.session.is_current(generation)
-        && kept.put(mark, &budget.id, generation, &live.me.0, asked, got.clone())
+        && kept.put(
+            mark,
+            &budget.id,
+            budget.install,
+            generation,
+            &live.me.0,
+            asked,
+            got.clone(),
+        )
     {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -657,6 +684,7 @@ pub(super) async fn members(
     chat: &str,
 ) -> Result<(Vec<MemberView>, bool), String> {
     let live = live(&app.state::<AppState>()).await?;
+    own_chat(&live, chat)?;
     let web = &live.web;
     let request = move || async move {
         let params = json!({ "chat_id": chat, "limit": limits::MAX_MEMBERS + 1 });
@@ -1320,24 +1348,27 @@ mod tests {
             })
         };
         let mark = cache.mark();
-        assert!(cache.put(mark, "p", 1, "me", asked("a"), got()));
-        assert_eq!(cache.get("p", 1, "me", &asked("a")), Some(got()));
-        assert!(cache.get("p", 1, "me", &asked("b")).is_none());
-        assert!(cache.get("p", 1, "another", &asked("a")).is_none());
-        // Another plugin gets its own, and is not pushed out by one that reads much.
-        assert!(cache.get("q", 1, "me", &asked("a")).is_none());
+        assert!(cache.put(mark, "p", 1, 1, "me", asked("a"), got()));
+        assert_eq!(cache.get("p", 1, 1, "me", &asked("a")), Some(got()));
+        assert!(cache.get("p", 1, 1, "me", &asked("b")).is_none());
+        assert!(cache.get("p", 1, 1, "another", &asked("a")).is_none());
+        // Another plugin gets its own, and is not pushed out by one that reads much; so does the same
+        // plugin installed again.
+        assert!(cache.get("q", 1, 1, "me", &asked("a")).is_none());
+        assert!(cache.get("p", 2, 1, "me", &asked("a")).is_none());
+        assert_eq!(cache.get("p", 1, 1, "me", &asked("a")), Some(got()));
         // Another session finds nothing, and takes the old one's away.
-        assert!(cache.get("p", 2, "me", &asked("a")).is_none());
-        assert!(cache.get("p", 1, "me", &asked("a")).is_none());
+        assert!(cache.get("p", 1, 2, "me", &asked("a")).is_none());
+        assert!(cache.get("p", 1, 1, "me", &asked("a")).is_none());
         for i in 0..KEPT_PAGES + 5 {
-            cache.put(mark, "p", 1, "me", asked(&i.to_string()), Arc::default());
+            cache.put(mark, "p", 1, 1, "me", asked(&i.to_string()), Arc::default());
         }
         assert_eq!(lock(&cache.0).kept.len(), KEPT_PAGES);
         // What was asked for before the account changed is not kept after.
         cache.clear();
-        assert!(!cache.put(mark, "p", 1, "me", asked("a"), got()));
+        assert!(!cache.put(mark, "p", 1, 1, "me", asked("a"), got()));
         assert!(lock(&cache.0).kept.is_empty());
-        assert!(cache.put(cache.mark(), "p", 1, "me", asked("a"), got()));
+        assert!(cache.put(cache.mark(), "p", 1, 1, "me", asked("a"), got()));
         // Nor more than some bytes.
         let long = |n: u64| {
             let mut m = message();
@@ -1350,7 +1381,7 @@ mod tests {
             })
         };
         for i in 0..5 {
-            cache.put(cache.mark(), "p", 1, "me", asked(&format!("long {i}")), long(i));
+            cache.put(cache.mark(), "p", 1, 1, "me", asked(&format!("long {i}")), long(i));
         }
         assert_eq!(lock(&cache.0).kept.len(), 2);
     }
@@ -1538,6 +1569,7 @@ mod tests {
     fn a_run_out_of_anything_asks_for_nothing() {
         let budget = |left: Duration, requests, goes_on: bool| Budget {
             id: "p".into(),
+            install: 1,
             generation: 1,
             until: Instant::now() + left,
             requests,
@@ -1565,20 +1597,20 @@ mod tests {
         };
         let mark = cache.mark();
         for asked in [page("a"), page("b"), both.clone()] {
-            assert!(cache.put(mark, "p", 1, "me", asked, Arc::default()));
+            assert!(cache.put(mark, "p", 1, 1, "me", asked, Arc::default()));
         }
         cache.changed("a");
-        assert!(cache.get("p", 1, "me", &page("a")).is_none() && cache.get("p", 1, "me", &both).is_none());
-        assert!(cache.get("p", 1, "me", &page("b")).is_some());
+        assert!(cache.get("p", 1, 1, "me", &page("a")).is_none() && cache.get("p", 1, 1, "me", &both).is_none());
+        assert!(cache.get("p", 1, 1, "me", &page("b")).is_some());
         // What was on its way then is not kept, of other chats it is.
-        assert!(!cache.put(mark, "p", 1, "me", page("a"), Arc::default()));
-        assert!(cache.put(mark, "p", 1, "me", page("c"), Arc::default()));
-        assert!(cache.put(cache.mark(), "p", 1, "me", page("a"), Arc::default()));
+        assert!(!cache.put(mark, "p", 1, 1, "me", page("a"), Arc::default()));
+        assert!(cache.put(mark, "p", 1, 1, "me", page("c"), Arc::default()));
+        assert!(cache.put(cache.mark(), "p", 1, 1, "me", page("a"), Arc::default()));
         // Nor when there were more changes than are remembered.
         for i in 0..=CHANGES {
             cache.changed(&i.to_string());
         }
-        assert!(!cache.put(mark, "p", 1, "me", page("d"), Arc::default()));
+        assert!(!cache.put(mark, "p", 1, 1, "me", page("d"), Arc::default()));
     }
 
     #[test]

@@ -2796,6 +2796,11 @@ impl Tr {
             "withdrawn" => ("отозван каталогом", "withdrawn by the catalog"),
             "ask" => ("вопрос агенту", "question to an agent"),
             "answer" => ("ответ агента", "agent's answer"),
+            "message" => ("ваше сообщение плагину", "your message to the plugin"),
+            "post" => ("сообщение в чате плагина", "message in the plugin's chat"),
+            "wake" => ("запуск по времени", "run on time"),
+            "press" => ("нажатие кнопки", "button pressed"),
+            "hello" => ("приветствие", "welcome"),
             _ => return event.to_owned(),
         };
         match self.lang {

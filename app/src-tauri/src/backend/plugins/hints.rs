@@ -181,6 +181,7 @@ async fn look(app: &AppHandle, by: &Searched, query: &str, org: u64, chats: BTre
     }
     let mut budget = reads::Budget {
         id: by.id.clone(),
+        install: by.install,
         generation: by.generation,
         until: Instant::now() + LOOK_TIME,
         requests: 2,

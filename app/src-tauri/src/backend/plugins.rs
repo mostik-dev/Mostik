@@ -144,7 +144,7 @@ const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 32] = [
+const AUDIT_EVENTS: [&str; 34] = [
     "install",
     "enable",
     "disable",
@@ -177,6 +177,8 @@ const AUDIT_EVENTS: [&str; 32] = [
     "wake",
     "ask",
     "answer",
+    "press",
+    "hello",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -5797,6 +5799,7 @@ async fn execute_here(
         storage: None,
         budget: reads::Budget {
             id: id.to_owned(),
+            install,
             generation,
             // Nor past what the sandbox waits for host calls: a run it ends answers nothing.
             until: patience
@@ -6245,6 +6248,11 @@ impl PluginHost {
     }
 
     fn search(&mut self, mut seen: Vec<String>, query: String, limit: u16) -> HostReply {
+        // Bounded before anything is made of them: a call may be half a megabyte of IDs or of a query.
+        if seen.len() > 4 * limits::MAX_SEARCH_CHATS {
+            return self.denied("a search takes a query and 1 to 10 chats");
+        }
+        let query: String = query.chars().take(4 * limits::MAX_QUERY).collect();
         let mut once = BTreeSet::new();
         seen.retain(|c| once.insert(c.clone()));
         let query = mostik_plugin_api::cleaned(&query, false, limits::MAX_QUERY)
@@ -6384,6 +6392,11 @@ impl PluginHost {
 
     /// The people in a chat the plugin may read.
     fn members(&mut self, seen: String) -> HostReply {
+        // As any read: not in a run that may make none (a welcome), nor past its budget, though the people of
+        // a direct chat need no request.
+        if let Some(denied) = self.spent() {
+            return denied;
+        }
         let Some(reserved) = self.reserve(&[seen], 0) else {
             self.log("read", None, "denied");
             return self.denied("the chat is not granted");
@@ -6509,6 +6522,7 @@ fn viewed(m: reads::Read, seen: &str, granted: &[String]) -> (MessageView, BTree
 /// The two people of direct chat `chat`, or the user alone.
 async fn two_members(app: &AppHandle, chat: &str) -> Result<(Vec<MemberView>, bool), String> {
     let live = live(&app.state::<AppState>()).await?;
+    reads::own_chat(&live, chat)?;
     let sh = live.shared.lock().map_err(|e| e.to_string())?;
     let mut ids: Vec<&str> = chat.split('_').collect();
     ids.dedup();
@@ -6694,6 +6708,12 @@ fn own_words_problem(text: &str) -> Option<String> {
 /// (`**a** **b**`, shown as `**a b**`); a code block not written as "```", a line break, the code,
 /// a line break, "```" and a line break (or the end), at the start of a line.
 fn hidden_markup(text: &str) -> bool {
+    hidden_markup_in(text, 0)
+}
+
+/// [`hidden_markup`] of `text` inside `depth` styles: the inside of a style is looked at as a text of
+/// its own (`**__a____b__**`). Each style once at most: one never holds itself.
+fn hidden_markup_in(text: &str, depth: usize) -> bool {
     use mostik_core::markup::{EditSpan, Mark};
     let styled = |k: &Mark| matches!(k, Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline);
     let spans = mostik_core::markup::edit_spans(text);
@@ -6718,7 +6738,10 @@ fn hidden_markup(text: &str) -> bool {
                 let len = open.len() + inner.len() + close.len();
                 let hides = if styled(kind) {
                     let next_same = matches!(spans.get(i + 1), Some(EditSpan::Marked { kind: k, .. }) if k == kind);
-                    inner.trim().is_empty() || inner.trim() != *inner || next_same
+                    inner.trim().is_empty()
+                        || inner.trim() != *inner
+                        || next_same
+                        || (depth < 4 && inner.len() < text.len() && hidden_markup_in(inner, depth + 1))
                 } else if *kind == Mark::CodeBlock {
                     let line_start = at == 0 || text[..at].ends_with('\n');
                     let end = at + len == text.len();
@@ -7713,6 +7736,11 @@ mod tests {
             "```code```",
             "```\ncode```",
             "a\n```\ncode\n```b",
+            // The same inside another style.
+            "**__a____b__**",
+            "**__a__ __b__**",
+            "**__ __**",
+            "~~**a** **b**~~",
         ] {
             assert!(hidden_markup(bad), "{bad}");
         }
@@ -7727,6 +7755,8 @@ mod tests {
             "**one** and **two**",
             "Run:\n```\nmake\n```\nthen go",
             "```\nmake\n```",
+            "**__a__ b**",
+            "~~**a** and **b**~~",
         ] {
             assert!(!hidden_markup(ok), "{ok}");
         }

@@ -451,16 +451,26 @@ impl Order {
 
     /// The chat is asked for: the number of what comes.
     fn ask(self) -> u64 {
-        self.asked.update_value(|n| *n += 1);
-        self.asked.get_value()
+        self.asked
+            .try_update_value(|n| {
+                *n += 1;
+                *n
+            })
+            .unwrap_or_default()
     }
 
     /// Whether what came as `ticket` is newer than what is shown: then it is shown. One older may still hold a
     /// change the shown one was read before (a reply comes after the change is made): the chat is read again.
     fn fresh(self, ticket: u64) -> bool {
-        let newer = ticket > self.taken.get_value();
+        // The page is gone: nothing is shown.
+        let Some(taken) = self.taken.try_get_value() else {
+            return false;
+        };
+        let newer = ticket > taken;
         match newer {
-            true => self.taken.set_value(ticket),
+            true => {
+                self.taken.try_set_value(ticket);
+            }
             false => {
                 self.news.try_update(|n| *n += 1);
             }
@@ -529,7 +539,9 @@ fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<Stri
         tab.track();
         keys.track();
         request_animation_frame(move || {
-            let Some(el) = bar.get_untracked() else { return };
+            let Some(el) = bar.try_get_untracked().flatten() else {
+                return;
+            };
             if let Ok(Some(on)) = el.query_selector(".conv-tab.active") {
                 let opts = web_sys::ScrollIntoViewOptions::new();
                 opts.set_block(web_sys::ScrollLogicalPosition::Nearest);

@@ -185,7 +185,7 @@ pub(in crate::backend::plugins) fn open(
 /// Puts a turn of conversation `key` of plugin `id`'s chat: the conversation made with `title` and `agent` when
 /// there is none, `shown` as the user's message, and the agent's answer, empty, `waiting` for its place or
 /// coming. Of a `draft`, the answer counts as seen: the user reads it above the field. A question that has a
-/// `whole` makes up for those the agent missed.
+/// `whole` makes up for those the agent missed (`missed`: one was refused since the last turn).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::backend::plugins) fn begin(
     app: &AppHandle,
@@ -198,6 +198,7 @@ pub(in crate::backend::plugins) fn begin(
     waiting: bool,
     draft: bool,
     whole: bool,
+    missed: bool,
 ) -> Result<Begun, String> {
     let busy = super::super::talk::busy_keys(app, id);
     let begun = change(app, id, generation, By::User, |chat, _| {
@@ -205,6 +206,10 @@ pub(in crate::backend::plugins) fn begin(
         if chat.conv(key).is_none() {
             chat.make_room(&busy)?;
             chat.add(key.to_owned(), title.unwrap_or_else(|| title_of(key)), agent);
+        }
+        // A question refused meanwhile, its mark in the chat's file maybe not written yet.
+        if missed {
+            chat.miss(key);
         }
         let missed = chat.turn_begins(key, whole);
         let now = now_us();

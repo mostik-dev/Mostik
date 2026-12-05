@@ -60,6 +60,9 @@ struct Inner {
     waiting: VecDeque<u64>,
     /// Conversations (plugin, key) with a turn being put or written: no other one begins in them meanwhile.
     held: Vec<(String, String)>,
+    /// Conversations a question was refused in, until their next turn: it makes up for it. Marked here at once,
+    /// with the refusal, and in the chat's file after it (for a turn after Mostik's restart).
+    missed: Vec<(String, String)>,
     /// The pieces are being passed on.
     flushing: bool,
 }
@@ -252,7 +255,8 @@ pub(super) fn ask(
     let lang = lang(app);
     let taken = {
         let mut inner = lock(&state.plugins.talk.0);
-        if let Some(r) = &inner.runner {
+        let mark = (id.to_owned(), q.conversation.clone());
+        let taken = if let Some(r) = &inner.runner {
             if inner.busy(id, &q.conversation) {
                 Err(t(
                     app,
@@ -267,9 +271,7 @@ pub(super) fn ask(
                 ))
             } else {
                 let agent = first_of(&r.agents).map_or(DEFAULT_AGENT.to_owned(), |a| a.id.clone());
-                let waiting = inner.going() >= MAX_GOING;
-                inner.held.push((id.to_owned(), q.conversation.clone()));
-                Ok((agent, waiting))
+                Ok((agent, inner.going() >= MAX_GOING))
             }
         } else {
             Err(t(
@@ -277,9 +279,23 @@ pub(super) fn ask(
                 "Исполнитель агентов не запущен: mostik-agents".into(),
                 "The agent runner is not running: mostik-agents".into(),
             ))
+        };
+        let was_missed = inner.missed.contains(&mark);
+        match taken {
+            Ok((agent, waiting)) => {
+                inner.missed.retain(|m| m != &mark);
+                inner.held.push(mark);
+                Ok((agent, waiting, was_missed))
+            }
+            Err(why) => {
+                if !was_missed {
+                    inner.missed.push(mark);
+                }
+                Err(why)
+            }
         }
     };
-    let (agent, waiting) = match taken {
+    let (agent, waiting, missed) = match taken {
         Ok(taken) => taken,
         Err(why) => {
             // What the plugin sends next misses this question: the conversation remembers it.
@@ -298,6 +314,7 @@ pub(super) fn ask(
         waiting,
         q.draft.is_some(),
         q.whole.is_some(),
+        missed,
     );
     let begun = match begun {
         Ok(begun) => begun,

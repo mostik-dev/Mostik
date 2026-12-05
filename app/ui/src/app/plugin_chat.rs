@@ -184,6 +184,22 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     };
+    // A conversation made from "+" (the plugin's, its key): opened once the chat shown has it, when the user is
+    // still at "+".
+    let made_new = RwSignal::new(None::<(String, String)>);
+    Effect::new(move |_| {
+        let Some((plugin, made)) = made_new.get() else { return };
+        let there = plugin == id.get() && chat.with(|ch| ch.conversations.iter().any(|c| c.key == made));
+        match tab.get() {
+            None if there => {
+                made_new.set(None);
+                tab.set(Some(made));
+            }
+            None if plugin == id.get_untracked() => {}
+            // The user went elsewhere.
+            _ => made_new.set(None),
+        }
+    });
     // A message that went, and the conversation it went to: the field lets it go, when it still holds it. One that
     // did not stays there.
     let sent = RwSignal::new(None::<(Option<String>, String)>);
@@ -211,15 +227,10 @@ pub(super) fn PluginChatView() -> impl IntoView {
                             .iter()
                             .find(|c| !before.contains(&c.key))
                             .map(|c| c.key.clone());
-                        take_chat(chat, tab, (order, ticket), got);
-                        // When the user is still at "+", and the chat shown has it: one closed meanwhile is not.
-                        let there = |k: &String| chat.with_untracked(|ch| ch.conversations.iter().any(|c| &c.key == k));
-                        if key.is_none()
-                            && tab.get_untracked().is_none()
-                            && let Some(made) = made.filter(there)
-                        {
-                            tab.set(Some(made));
+                        if key.is_none() {
+                            made_new.try_set(made.map(|k| (id.clone(), k)));
                         }
+                        take_chat(chat, tab, (order, ticket), got);
                     }
                     sent.try_set(Some((key, text)));
                 }

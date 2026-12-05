@@ -214,6 +214,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
         }
         sending.set(true);
         error.set(None);
+        // A newer message: a conversation an older one made is not opened over it.
+        made_new.set(None);
         let key = tab.get_untracked().filter(|_| agents.get_untracked());
         let before: Vec<String> = chat.with_untracked(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect());
         let ticket = order.ask();

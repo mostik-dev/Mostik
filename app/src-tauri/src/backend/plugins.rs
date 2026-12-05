@@ -5647,6 +5647,7 @@ async fn run(
                     shown,
                     system,
                     draft,
+                    own: matches!(place, Place::Own(_)),
                 };
                 talk::ask(app, (id, install, generation), &manifest.name, question)?;
             }

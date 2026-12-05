@@ -203,7 +203,11 @@ pub(in crate::backend::plugins) fn open(
     key: &str,
 ) -> Result<String, String> {
     change(app, id, generation, By::User, |chat, _| match chat.get()?.conv(key) {
-        Some(_) => Ok(key.to_owned()),
+        // Written in now: its days begin again, and an hourly closing does not take it meanwhile.
+        Some(c) => {
+            c.last = now_us();
+            Ok(key.to_owned())
+        }
         None => Err(t(app, "Разговор закрыт".into(), "The conversation is closed".into())),
     })
 }
@@ -224,17 +228,14 @@ pub(in crate::backend::plugins) fn begin(
     waiting: bool,
     draft: bool,
     whole: bool,
+    own: bool,
 ) -> Result<Begun, String> {
     let busy = super::super::talk::busy_keys(app, id);
     let begun = change(app, id, generation, By::User, |chat, _| {
         let chat = chat.get()?;
-        // Of a plugin's question (a title given: `/agent`) its own conversation goes too when it stayed its days:
-        // it begins anew. One the user writes in stays: that is writing in it.
-        let kept: Vec<String> = busy
-            .iter()
-            .filter(|k| title.is_none() || k.as_str() != key)
-            .cloned()
-            .collect();
+        // Its own conversation goes too when it stayed its days (it begins anew), but when the user wrote in it
+        // (`own`): that is writing in it.
+        let kept: Vec<String> = busy.iter().filter(|k| own || k.as_str() != key).cloned().collect();
         chat.close_stale(now_us(), &kept);
         if chat.conv(key).is_none() {
             chat.make_room(&busy)?;

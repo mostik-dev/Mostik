@@ -400,7 +400,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
         {move || match field_is.get() {
             (true, true) => view! {
                 <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent
-                    to=Signal::derive(move || tab.get().filter(|_| agents.get()))/>
+                    to=Signal::derive(move || tab.get().filter(|_| agents.get()))
+                    live=Signal::derive(move || chat.with(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect()))/>
             }.into_any(),
             // It answers only its buttons.
             (true, false) => ().into_any(),
@@ -424,6 +425,8 @@ fn take_chat(
     let keys: Vec<&String> = got.conversations.iter().map(|c| &c.key).collect();
     match shown {
         Some(key) if keys.contains(&&key) => {}
+        // The one shown went (it stayed its days, say): a new one, where what was typed in it goes on.
+        Some(_) => tab.set(None),
         // A new one (`None`) stays new, unless there was nothing to show yet.
         None if chat.with_untracked(|ch| !ch.conversations.is_empty() || !ch.posts.is_empty()) => {}
         _ => tab.set(keys.last().map(|k| (*k).clone())),
@@ -797,6 +800,8 @@ fn Field(
     sent: RwSignal<Option<(Option<String>, String)>>,
     /// The conversation it writes in: each has what was typed in it.
     to: Signal<Option<String>>,
+    /// The conversations there are: what was typed in one that went goes on in a new one.
+    live: Signal<Vec<String>>,
 ) -> impl IntoView {
     let field = NodeRef::<leptos::html::Textarea>::new();
     // What the field holds, read from it: a field made again keeps it.
@@ -811,11 +816,17 @@ fn Field(
             return;
         };
         let text = el.value();
+        // Of one that went, to "+" when nothing is typed there.
+        let went = was.as_ref().is_some_and(|k| !live.with_untracked(|l| l.contains(k)));
+        let at = match went && now.is_none() && drafts.with_value(|d| !d.contains_key(&None)) {
+            true => None,
+            false => was.clone(),
+        };
         drafts.update_value(|d| {
-            match text.is_empty() {
-                true => d.remove(&was),
-                false => d.insert(was, text),
-            };
+            d.remove(&was);
+            if !text.is_empty() {
+                d.insert(at, text);
+            }
         });
         el.set_value(&drafts.with_value(|d| d.get(&now).cloned()).unwrap_or_default());
         shown.set_value(now);

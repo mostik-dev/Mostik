@@ -287,7 +287,10 @@ fn runner(page: Page) -> impl IntoView {
             };
             // How to start it: the program let in last, or its name.
             let start = (!r.connected).then(|| {
-                let line = mostik_ipc::plugins::runner_command(r.remembered.first().map(String::as_str));
+                let line = match r.command.is_empty() {
+                    true => "mostik-agents".to_owned(),
+                    false => r.command.clone(),
+                };
                 view! {
                     <p class="pref-hint flush">{tr().runner_hint}</p>
                     <p class="pref-hint flush">{tr().runner_start}</p>

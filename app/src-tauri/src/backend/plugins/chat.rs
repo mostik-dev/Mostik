@@ -1254,7 +1254,6 @@ struct On {
     name: String,
     wakes: bool,
     chat: bool,
-    agents: bool,
 }
 
 /// One look: of each plugin on with its own chat, its welcome when due; of each that may wake, its start or
@@ -1277,7 +1276,6 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
                 name: e.record.name_in(lang(app)).to_owned(),
                 wakes: e.record.permissions.contains(&Permission::Wake),
                 chat: e.record.permissions.contains(&Permission::Chat),
-                agents: e.record.permissions.contains(&Permission::Agents),
             })
             .filter(|p| p.wakes || p.chat)
             .collect();
@@ -1291,11 +1289,18 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
         inner.hellos.retain(|id| on.iter().any(|p| p.chat && p.id == *id));
         on
     };
-    // Once an hour: conversations go when they stayed their days, also while nobody looks at the chat.
+    // Once an hour: conversations go when they stayed their days, also while nobody looks at the chat, and of a
+    // plugin turned off too.
     if schedule.swept.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600)) {
         schedule.swept = Some(Instant::now());
-        for p in on.iter().filter(|p| p.agents) {
-            conversations::sweep(app, &p.id, generation);
+        let asking: Vec<String> = lock(&state.plugins.inner)
+            .plugins
+            .iter()
+            .filter(|e| e.record.permissions.contains(&Permission::Agents))
+            .map(|e| e.record.id.clone())
+            .collect();
+        for id in asking {
+            conversations::sweep(app, &id, generation);
         }
     }
     let now = now_us();

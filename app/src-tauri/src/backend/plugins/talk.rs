@@ -295,6 +295,8 @@ pub(super) struct Question {
     pub(super) shown: Option<String>,
     pub(super) system: Option<String>,
     pub(super) draft: Option<(ChatId, Option<Timestamp>)>,
+    /// Of a message the user wrote in the plugin's chat.
+    pub(super) own: bool,
 }
 
 /// Begins the turn of question `q` of plugin `id` (its name `name`): why it cannot, for the user.
@@ -360,6 +362,7 @@ pub(super) fn ask(
         waiting,
         q.draft.is_some(),
         q.whole.is_some(),
+        q.own,
     );
     let begun = match begun {
         Ok(begun) => begun,
@@ -926,9 +929,23 @@ struct Remembered {
     programs: Vec<String>,
 }
 
+/// What starts the runner in a terminal: the program let in last, when a file is there as it is shown (a shown
+/// path may have lost a character, a space at its end, say), or the runner's name.
+fn start_command(app: &AppHandle) -> String {
+    let shown = remembered(app).programs.into_iter().next();
+    let there = |s: &String| {
+        let path = match s.strip_prefix("~/") {
+            Some(rest) => std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(rest)),
+            None => Some(std::path::PathBuf::from(s)),
+        };
+        path.is_some_and(|p| p.is_file())
+    };
+    mostik_ipc::plugins::runner_command(shown.filter(there).as_deref())
+}
+
 /// Why nothing is asked without a runner, and how to start it.
 fn not_running(app: &AppHandle) -> String {
-    let command = mostik_ipc::plugins::runner_command(remembered(app).programs.first().map(String::as_str));
+    let command = start_command(app);
     t(
         app,
         format!("Исполнитель агентов не запущен: запустите в терминале {command}"),
@@ -982,6 +999,7 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
             })
             .unwrap_or_default(),
         first: r.and_then(|r| first_of(&r.agents)).map(|a| a.title.clone()),
+        command: start_command(app),
     })
 }
 

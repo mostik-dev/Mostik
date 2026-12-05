@@ -815,6 +815,9 @@ pub struct RunnerInfo {
     /// Its agents: name, version, and why one is not ready.
     #[serde(default)]
     pub agents: Vec<RunnerAgent>,
+    /// What starts it in a terminal (see [`runner_command`]).
+    #[serde(default)]
+    pub command: String,
     /// The title of the agent a new conversation is with.
     #[serde(default)]
     pub first: Option<String>,

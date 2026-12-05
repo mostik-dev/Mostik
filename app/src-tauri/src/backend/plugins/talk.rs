@@ -183,11 +183,9 @@ pub(super) fn now(app: &AppHandle, id: &str) -> Now {
                 (t.n, (t.text.clone(), state))
             })
             .collect(),
-        // One held is going too: what the user sends there now would be refused.
-        going: mine()
-            .map(|t| t.conversation.clone())
-            .chain(inner.held.iter().filter(|(p, _)| p == id).map(|(_, k)| k.clone()))
-            .collect(),
+        // Not one held only: nothing can be stopped there yet. What the user sends there meanwhile is refused,
+        // and comes back in the field.
+        going: mine().map(|t| t.conversation.clone()).collect(),
         agents: inner.runner.as_ref().map(|r| r.agents.clone()).unwrap_or_default(),
         asks,
     }
@@ -225,10 +223,9 @@ pub(super) fn busy_keys(app: &AppHandle, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Conversation `key` of plugin `id` may have a turn again: the page learns it may send there.
+/// Conversation `key` of plugin `id` may have a turn again.
 fn release(app: &AppHandle, id: &str, key: &str) {
     lock(&app.state::<AppState>().plugins.talk.0).release(id, key);
-    conversations::chat_changed(app, id);
 }
 
 /// What plugin `id` asks with [`Effect::Ask`](mostik_plugin_api::Effect::Ask), from a run under approval

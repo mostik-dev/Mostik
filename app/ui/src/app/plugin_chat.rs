@@ -166,8 +166,20 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     };
-    // A message that did not go back in the field.
+    // A message that did not go: the plugin's chat and conversation it was written in, and its text. It comes back
+    // in the field there, and only there.
+    let unsent = RwSignal::new(None::<(String, Option<String>, String)>);
     let back = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        let here = (id.get(), tab.get().filter(|_| agents.get()));
+        let Some((plugin, key, text)) = unsent.get() else {
+            return;
+        };
+        if plugin == here.0 && key == here.1 {
+            unsent.set(None);
+            back.set(Some(text));
+        }
+    });
     let send = move |text: String| {
         let id = id.get_untracked();
         if sending.get_untracked() || text.trim().is_empty() {
@@ -199,7 +211,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 }
                 Err(e) => {
                     error.try_set(Some(e));
-                    back.try_set(Some(text));
+                    unsent.try_set(Some((id, key, text)));
                 }
             }
             sending.try_set(false);

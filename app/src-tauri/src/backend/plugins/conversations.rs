@@ -142,7 +142,7 @@ impl Conv {
     }
 }
 
-pub(in crate::backend::plugins) fn chat_changed(app: &AppHandle, id: &str) {
+fn chat_changed(app: &AppHandle, id: &str) {
     let _ = app.emit(
         PLUGINS_EVENT,
         PluginEvent::Chat {

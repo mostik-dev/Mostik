@@ -58,9 +58,11 @@ struct Inner {
     turns: BTreeMap<u64, Turn>,
     /// The turns waiting for their place, the first first.
     waiting: VecDeque<u64>,
-    /// Conversations (plugin, key) with a turn being put or written, or a refused question being marked: no other
-    /// turn begins in them meanwhile. Once for each, released once.
+    /// Conversations (plugin, key) with a turn being put or written: no other turn begins in them meanwhile. Once
+    /// for each, released once.
     held: Vec<(String, String)>,
+    /// The same of a refused question being marked as missed: no turn begins, but nothing to keep open either.
+    marking: Vec<(String, String)>,
     /// The pieces are being passed on.
     flushing: bool,
 }
@@ -121,7 +123,8 @@ impl Inner {
 
     /// Whether conversation `key` of `plugin` has a turn: coming, waiting, being put or written.
     fn busy(&self, plugin: &str, key: &str) -> bool {
-        self.of(plugin, key).is_some() || self.held.iter().any(|(p, k)| p == plugin && k == key)
+        let here = |(p, k): &(String, String)| p == plugin && k == key;
+        self.of(plugin, key).is_some() || self.held.iter().any(here) || self.marking.iter().any(here)
     }
 
     fn release(&mut self, plugin: &str, key: &str) {
@@ -281,7 +284,10 @@ pub(super) fn ask(
             ))
         };
         // Held also while a refusal is marked: the next turn knows of it.
-        inner.held.push(mark);
+        match taken.is_ok() {
+            true => inner.held.push(mark),
+            false => inner.marking.push(mark),
+        }
         taken
     };
     let (agent, waiting) = match taken {
@@ -290,7 +296,10 @@ pub(super) fn ask(
             // What the plugin sends next misses this question: the conversation remembers it, before another turn
             // may begin in it.
             conversations::missed(app, id, generation, &q.conversation);
-            release(app, id, &q.conversation);
+            let mut inner = lock(&state.plugins.talk.0);
+            if let Some(at) = inner.marking.iter().position(|(p, k)| p == id && k == &q.conversation) {
+                inner.marking.remove(at);
+            }
             return Err(why);
         }
     };

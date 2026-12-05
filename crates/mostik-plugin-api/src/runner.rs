@@ -21,14 +21,16 @@ pub const VERSION: u32 = 1;
 /// What a runner says it is in its hello.
 pub const ROLE: &str = "runner";
 
-/// The longest line either way, in bytes: a turn with the messages of a chat it is about, an answer's piece.
-pub const MAX_LINE: usize = 1024 * 1024;
+/// The longest line either way, in bytes: a turn with the messages of a chat it is about, an answer whole. A
+/// character may take 6 bytes in JSON: [`bounded_line`] tells one that does not fit.
+pub const MAX_LINE: usize = 2 * 1024 * 1024;
 
 /// The longest prompt, and addition to the system prompt, in characters.
 pub const MAX_PROMPT: usize = 200_000;
 pub const MAX_SYSTEM: usize = 20_000;
 
-/// The longest answer Mostik keeps, in characters: what comes past it is left out.
+/// The longest answer Mostik keeps, in characters: what comes past it is left out, and a runner sends no
+/// longer one whole ([`FromRunner::Done`]).
 pub const MAX_ANSWER: usize = 100_000;
 
 /// The most agents a runner names, and models of an agent.
@@ -130,6 +132,9 @@ pub enum FromRunner {
     },
     /// The agents are others now: one was installed, removed, updated.
     Agents { agents: Vec<AgentInfo> },
+    /// A kind of a later version: nothing to this one.
+    #[serde(other)]
+    Other,
 }
 
 /// To the runner.
@@ -144,6 +149,9 @@ pub enum ToRunner {
     Ask(Ask),
     /// Stop turn `id`: it ends with [`FromRunner::Done`] (`stopped`), or as it would have.
     Stop { id: u64 },
+    /// A kind of a later version: nothing to this one.
+    #[serde(other)]
+    Other,
 }
 
 /// A turn: a message to an agent, the answer to come back as [`FromRunner::Delta`] and then
@@ -214,6 +222,19 @@ pub fn line(message: &impl Serialize) -> Vec<u8> {
     let mut bytes = serde_json::to_vec(message).unwrap_or_default();
     bytes.push(b'\n');
     bytes
+}
+
+/// `message` as a line, when it fits in [`MAX_LINE`].
+pub fn bounded_line(message: &impl Serialize) -> Option<Vec<u8>> {
+    Some(line(message)).filter(|l| l.len() <= MAX_LINE)
+}
+
+/// `text` cut to [`MAX_ANSWER`] characters.
+pub fn answer_cut(text: &str) -> &str {
+    match text.char_indices().nth(MAX_ANSWER) {
+        Some((at, _)) => &text[..at],
+        None => text,
+    }
 }
 
 /// Where the running Mostik is: its socket, or on Windows its named pipe (feature `places`).
@@ -376,6 +397,38 @@ mod tests {
                 text: None
             }
         );
+    }
+
+    #[test]
+    fn kinds_of_later_versions_are_nothing_and_lines_are_bounded() {
+        assert_eq!(serde_json::from_str::<ToRunner>(r#"{"kind":"later","x":1}"#).unwrap(), ToRunner::Other);
+        assert_eq!(serde_json::from_str::<FromRunner>(r#"{"op":"later"}"#).unwrap(), FromRunner::Other);
+        // A known kind that is not well formed is an error still.
+        assert!(serde_json::from_str::<ToRunner>(r#"{"kind":"stop"}"#).is_err());
+        // Any turn well formed fits, its every character escaped.
+        let escapes = Ask {
+            agent: "claude".into(),
+            prompt: "\u{1}".repeat(MAX_PROMPT),
+            system: Some("\u{1}".repeat(MAX_SYSTEM)),
+            ..Ask::default()
+        };
+        assert_eq!(escapes.problem(), None);
+        assert!(bounded_line(&ToRunner::Ask(escapes)).is_some());
+        let over = Ask {
+            prompt: "\u{1}".repeat(MAX_LINE / 4),
+            ..Ask::default()
+        };
+        assert!(bounded_line(&ToRunner::Ask(over)).is_none());
+        let long = "я".repeat(MAX_ANSWER + 5);
+        assert_eq!(answer_cut(&long).chars().count(), MAX_ANSWER);
+        let done = FromRunner::Done {
+            id: 1,
+            session: None,
+            at: None,
+            stopped: false,
+            text: Some("\u{1}".repeat(MAX_ANSWER)),
+        };
+        assert!(bounded_line(&done).is_some());
     }
 
     #[test]

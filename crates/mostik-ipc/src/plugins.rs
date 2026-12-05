@@ -527,14 +527,28 @@ pub struct AgentInfo {
     pub until_ms: u64,
 }
 
-/// A switch of a plugin's section of Preferences.
+/// A setting of a plugin's section of Preferences: a switch, or a choice of one of a few values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSetting {
     pub id: String,
     pub title: String,
     pub description: String,
+    /// Of a switch: whether it is on.
     pub on: bool,
+    /// Of a choice: its values, and the one it has.
+    #[serde(default)]
+    pub choices: Vec<PluginChoice>,
+    #[serde(default)]
+    pub chosen: Option<String>,
+}
+
+/// A value of a plugin's setting that is a choice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChoice {
+    pub id: String,
+    pub title: String,
 }
 
 /// What a plugin may do in a chat.
@@ -712,6 +726,8 @@ mod tests {
                 title: "S".into(),
                 description: String::new(),
                 on: true,
+                choices: vec![],
+                chosen: None,
             }],
             ..PluginInfo::default()
         };

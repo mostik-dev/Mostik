@@ -1211,6 +1211,7 @@ mod tests {
             sections: vec![],
             prefix: None,
             settings: Default::default(),
+            choices: Default::default(),
             tools_off: Default::default(),
             tools_sha: None,
             agent_names: vec![],

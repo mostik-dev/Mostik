@@ -6,6 +6,9 @@
 .pref-radio, .pref-check { display: flex; align-items: center; gap: 10px; margin-top: 10px; cursor: pointer; }
 .pref-radio input, .pref-check input { width: 16px; height: 16px; accent-color: var(--highlight); }
 .pref-row { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+/* A plugin's choice: its title, then its values. */
+.pref-choice { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.pref-choice .pref-select { margin-top: 0; min-width: 160px; }
 .pref-gap { height: 12px; }
 .pref-hint { margin: 6px 0 0 26px; font-size: 13px; color: var(--text-muted); }
 .pref-select {

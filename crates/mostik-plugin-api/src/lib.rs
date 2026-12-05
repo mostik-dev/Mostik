@@ -67,7 +67,9 @@ pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, 
 ///
 /// 5: a chat of the plugin's own in Mostik (its messages, the user's, their history), runs at the times
 /// it asks for, the time in every call, more effects in one reply.
-pub const API_VERSION: u32 = 5;
+///
+/// 6: settings that are a choice of one of a few values ([`Manifest::choices`]).
+pub const API_VERSION: u32 = 6;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
 /// [`API_VERSION`] loads. Raised only when a change leaves older plugins unable to work.
@@ -115,6 +117,8 @@ pub mod limits {
     pub const MAX_COMMAND: usize = 32;
     /// How many switches a plugin may have in its section of Preferences.
     pub const MAX_SETTINGS: usize = 16;
+    /// The most values of a setting that is a choice ([`SettingDecl::choices`](crate::SettingDecl::choices)).
+    pub const MAX_SETTING_CHOICES: usize = 8;
     /// How many effects one reply may have.
     pub const MAX_EFFECTS: usize = 8;
     /// The longest draft and notice, in characters.
@@ -239,6 +243,10 @@ pub struct Manifest {
     /// changes them, and they change nothing but what the plugin itself does.
     #[serde(default)]
     pub settings: Vec<SettingDecl>,
+    /// Settings of that section that are a choice of one of a few values, shown before the switches. The
+    /// same as switches but that nothing may depend on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ChoiceDecl>,
     /// Tools for AI agents the user connects over MCP. Need [`Permission::Tools`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolDecl>,
@@ -362,6 +370,41 @@ pub struct SettingDecl {
     pub default: bool,
 }
 
+/// A setting in the plugin's section of Preferences that is a choice of one of a few values (a period, say).
+/// The plugin reads its value with [`HostCall::Settings`]; nothing may depend on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChoiceDecl {
+    /// Lowercase letters, digits and `-`, other than those of the switches.
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// 2 to [`limits::MAX_SETTING_CHOICES`], in the order shown.
+    pub values: Vec<ValueDecl>,
+    /// The ID of the value it has until the user picks another; the first when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+/// A value of a choice ([`ChoiceDecl`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ValueDecl {
+    /// Lowercase letters, digits and `-`, starting with a letter.
+    pub id: String,
+    pub title: String,
+}
+
+impl ChoiceDecl {
+    /// The value it has until the user picks another.
+    pub fn first(&self) -> Option<&str> {
+        self.default
+            .as_deref()
+            .or_else(|| self.values.first().map(|v| v.id.as_str()))
+    }
+}
+
 impl Manifest {
     /// Whether the manifest is well formed: IDs and names of the allowed characters and lengths,
     /// no duplicate commands or actions, and the permissions its commands and actions need.
@@ -418,7 +461,7 @@ impl Manifest {
         }
         if self.commands.len() > MAX_COMMANDS
             || self.message_actions.len() > MAX_ACTIONS
-            || self.settings.len() > MAX_SETTINGS
+            || self.settings.len() + self.choices.len() > MAX_SETTINGS
         {
             return Err("too many commands, message actions or settings".into());
         }
@@ -430,6 +473,16 @@ impl Manifest {
             switches.push(&s.id);
             text_ok("setting title", &s.title, MAX_NAME, false)?;
             text_ok("setting description", &s.description, MAX_DESCRIPTION, true)?;
+        }
+        let mut choices = Vec::new();
+        for c in &self.choices {
+            if !slug_ok(&c.id) || switches.contains(&&c.id) || choices.contains(&&c.id) {
+                return Err(format!("bad or repeated setting {}", quoted(&c.id)));
+            }
+            choices.push(&c.id);
+            text_ok("setting title", &c.title, MAX_NAME, false)?;
+            text_ok("setting description", &c.description, MAX_DESCRIPTION, true)?;
+            values_ok(c)?;
         }
         let switch_ok = |when: &Option<String>| when.as_ref().is_none_or(|w| switches.contains(&w));
         if !self.commands.is_empty() && !self.has(Permission::Commands) {
@@ -575,6 +628,13 @@ impl Manifest {
             a.title.clone_from(&b.title);
             a.description.clone_from(&b.description);
         }
+        for (a, b) in plain.choices.iter_mut().zip(&self.choices) {
+            a.title.clone_from(&b.title);
+            a.description.clone_from(&b.description);
+            for (a, b) in a.values.iter_mut().zip(&b.values) {
+                a.title.clone_from(&b.title);
+            }
+        }
         for (a, b) in plain.tools.iter_mut().zip(&self.tools) {
             a.title.clone_from(&b.title);
             a.description.clone_from(&b.description);
@@ -599,6 +659,40 @@ impl Manifest {
             .iter()
             .map(|s| (s.id.clone(), chosen.get(&s.id).copied().unwrap_or(s.default)))
             .collect()
+    }
+
+    /// The values of the plugin's choices as the user picked them (`picked`), where they are values of them
+    /// still, the defaults for the rest.
+    pub fn choices_with(&self, picked: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        self.choices
+            .iter()
+            .filter_map(|c| {
+                let picked = picked.get(&c.id).filter(|p| c.values.iter().any(|v| &v.id == *p));
+                let value = picked.map(String::as_str).or_else(|| c.first())?;
+                Some((c.id.clone(), value.to_owned()))
+            })
+            .collect()
+    }
+}
+
+/// Whether the values of choice `c` are well formed: 2 to [`limits::MAX_SETTING_CHOICES`] of them, of distinct
+/// IDs, the default one of them.
+fn values_ok(c: &ChoiceDecl) -> Result<(), String> {
+    let bad = || Err(format!("bad values of setting {}", quoted(&c.id)));
+    if !(2..=limits::MAX_SETTING_CHOICES).contains(&c.values.len()) {
+        return bad();
+    }
+    let mut ids = Vec::new();
+    for v in &c.values {
+        if !slug_ok(&v.id) || ids.contains(&&v.id) {
+            return bad();
+        }
+        ids.push(&v.id);
+        text_ok("value title", &v.title, limits::MAX_NAME, false)?;
+    }
+    match &c.default {
+        Some(d) if !ids.contains(&d) => bad(),
+        _ => Ok(()),
     }
 }
 
@@ -1173,8 +1267,11 @@ pub enum HostReply {
         #[serde(default)]
         more: bool,
     },
+    /// The switches, and the values of the choices.
     Settings {
         values: BTreeMap<String, bool>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        choices: BTreeMap<String, String>,
     },
     /// A part of the text of a file ([`HostCall::ReadFile`]): the file's name and size in bytes, the length of
     /// its text in characters, and where to read on from (a character's place) while there is more.
@@ -1274,6 +1371,7 @@ mod tests {
                 description: String::new(),
                 default: true,
             }],
+            choices: vec![],
             tools: vec![],
             prompts: vec![],
             icon: None,
@@ -1465,6 +1563,113 @@ mod tests {
         // An older manifest has no field to write in.
         let old: Manifest = serde_json::from_value(serde_json::to_value(manifest()).unwrap()).unwrap();
         assert!(!old.chat_input && !serde_json::to_string(&old).unwrap().contains("chatInput"));
+    }
+
+    /// A choice of a period: 3 days until the user picks another.
+    fn period() -> ChoiceDecl {
+        let value = |id: &str, title: &str| ValueDecl {
+            id: id.into(),
+            title: title.into(),
+        };
+        ChoiceDecl {
+            id: "period".into(),
+            title: "Period".into(),
+            description: String::new(),
+            values: vec![value("d1", "1 day"), value("d3", "3 days"), value("d7", "7 days")],
+            default: Some("d3".into()),
+        }
+    }
+
+    #[test]
+    fn a_choice_has_a_value_of_its_own_and_is_no_switch() {
+        let mut m = manifest();
+        m.choices.push(period());
+        assert_eq!(m.validate(), Ok(()));
+        // Not among the switches, nor anything may depend on it.
+        assert_eq!(
+            m.settings_with(&BTreeMap::new()),
+            BTreeMap::from([("greet".to_owned(), true)])
+        );
+        let picked = |v: &str| BTreeMap::from([("period".to_owned(), v.to_owned())]);
+        assert_eq!(m.choices_with(&BTreeMap::new()), picked("d3"));
+        assert_eq!(m.choices_with(&picked("d7")), picked("d7"));
+        // A value the plugin no longer has is its default again.
+        assert_eq!(m.choices_with(&picked("d30")), picked("d3"));
+        let first = ChoiceDecl {
+            default: None,
+            ..period()
+        };
+        assert_eq!(first.first(), Some("d1"));
+        let cases: Vec<fn(&mut Manifest)> = vec![
+            |m| m.commands[0].when = Some("period".into()),
+            |m| m.choices[0].id = "greet".into(),
+            |m| m.choices.push(period()),
+            |m| m.choices[0].values.truncate(1),
+            |m| m.choices[0].values[1].id = "d1".into(),
+            |m| m.choices[0].values[1].id = "3".into(),
+            |m| m.choices[0].values[1].title = String::new(),
+            |m| m.choices[0].title = String::new(),
+            |m| m.choices[0].default = Some("d30".into()),
+            |m| {
+                let more = m.choices[0].values[0].clone();
+                m.choices[0].values = (0..=limits::MAX_SETTING_CHOICES)
+                    .map(|i| ValueDecl {
+                        id: format!("c{i}"),
+                        ..more.clone()
+                    })
+                    .collect();
+            },
+            |m| {
+                for i in 0..limits::MAX_SETTINGS {
+                    m.choices.push(ChoiceDecl {
+                        id: format!("c{i}"),
+                        ..period()
+                    });
+                }
+            },
+        ];
+        for (i, change) in cases.into_iter().enumerate() {
+            let mut m = manifest();
+            m.choices.push(period());
+            change(&mut m);
+            assert!(m.validate().is_err(), "case {i}");
+        }
+        // In another language only its titles differ.
+        let mut other = manifest();
+        other.choices.push(ChoiceDecl {
+            title: "Период".into(),
+            values: period()
+                .values
+                .into_iter()
+                .map(|v| ValueDecl {
+                    title: format!("{} (ru)", v.title),
+                    ..v
+                })
+                .collect(),
+            ..period()
+        });
+        assert!(m.same_but_texts(&other));
+        other.choices[0].default = Some("d7".into());
+        assert!(!m.same_but_texts(&other));
+        // The values go to the plugin beside the switches, and only when there are any.
+        assert_eq!(
+            serde_json::to_value(HostReply::Settings {
+                values: BTreeMap::new(),
+                choices: picked("d7"),
+            })
+            .unwrap(),
+            json!({"result": "settings", "values": {}, "choices": {"period": "d7"}})
+        );
+        let older: HostReply = serde_json::from_value(json!({"result": "settings", "values": {}})).unwrap();
+        assert_eq!(
+            older,
+            HostReply::Settings {
+                values: BTreeMap::new(),
+                choices: BTreeMap::new()
+            }
+        );
+        // A manifest without choices reads as before.
+        assert!(!serde_json::to_string(&manifest()).unwrap().contains("choices"));
     }
 
     #[test]
@@ -1748,7 +1953,8 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(HostReply::Settings {
-                values: BTreeMap::from([("greet".to_owned(), true)])
+                values: BTreeMap::from([("greet".to_owned(), true)]),
+                choices: BTreeMap::new(),
             })
             .unwrap(),
             json!({"result": "settings", "values": {"greet": true}})

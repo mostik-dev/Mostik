@@ -43,12 +43,12 @@ mod window;
 
 use mostik_core::{ChatId, Message, Timestamp};
 use mostik_ipc::cmd::{
-    self, Args, CatalogArgs, Out, PluginActionArgs, PluginCommandArgs, PluginIdArgs, PluginSettingArgs,
-    PluginToggleArgs, PluginToolsArgs, RequestsLimitArgs,
+    self, Args, CatalogArgs, Out, PluginActionArgs, PluginChoiceArgs, PluginCommandArgs, PluginIdArgs,
+    PluginSettingArgs, PluginToggleArgs, PluginToolsArgs, RequestsLimitArgs,
 };
 use mostik_ipc::plugins::{
-    AuditEntry, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, PluginChatInfo, PluginEvent, PluginInfo, PluginSetting,
-    PluginTool, PluginToolParam, PluginsState, Slash, may_read_all, slash,
+    AuditEntry, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, PluginChatInfo, PluginChoice, PluginEvent, PluginInfo,
+    PluginSetting, PluginTool, PluginToolParam, PluginsState, Slash, may_read_all, slash,
 };
 use mostik_plugin_api::{
     ChatView, CommandDecl, Effect, HostCall, HostReply, Lang, Manifest, MemberView, MessageView, Permission,
@@ -73,9 +73,10 @@ pub const PLUGINS_EVENT: &str = "mostik://plugins";
 
 const DIR: &str = "plugins";
 const REGISTRY: &str = "registry.json";
-/// The version of the registry's format this Mostik writes and reads: a newer one is not taken for
-/// an empty registry (that would drop every plugin and the next write would make it so).
-const REGISTRY_VERSION: u32 = 1;
+/// The newest version of the registry's format this Mostik reads: a newer one is not taken for an empty
+/// registry (that would drop every plugin and the next write would make it so). It writes the oldest one that
+/// holds its records (see [`registry_version`]).
+const REGISTRY_VERSION: u32 = 2;
 const MODULE: &str = "plugin.wasm";
 /// The installed module while an update puts the new one in its place; back at the next start
 /// should the update be cut short before the registry names the new one (see `restore_module`).
@@ -210,9 +211,12 @@ struct Record {
     /// What goes before each message it sends, once the user set it (see `sends::prefix`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prefix: Option<String>,
-    /// The switches of the plugin's section of Preferences the user changed.
+    /// The switches of the plugin's section of Preferences the user changed, and the values of its choices
+    /// the user picked.
     #[serde(default)]
     settings: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    choices: BTreeMap<String, String>,
     /// The tools and prompts for AI agents the user turned off, by their keys (see
     /// `mostik_ipc::plugins::PluginTool`). Kept through updates: it only takes away.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -844,6 +848,9 @@ fn record_mac(key: &str, record: &Record) -> String {
     if record.chat_input {
         fields["chatInput"] = serde_json::json!(true);
     }
+    if !record.choices.is_empty() {
+        fields["choices"] = serde_json::json!(record.choices);
+    }
     hmac_hex(key, fields.to_string().as_bytes())
 }
 
@@ -917,7 +924,7 @@ fn save_records(
     let nonce = new_chat_key();
     let mac = registry_mac(&key, &nonce, &records);
     let file = RegistryFile {
-        version: REGISTRY_VERSION,
+        version: registry_version(&records),
         nonce,
         mac: mac.clone(),
         plugins: records,
@@ -1037,6 +1044,16 @@ fn noted_off(off: &BTreeMap<String, u64>, record: &Record) -> bool {
     [record.id.as_str(), ALL_OFF]
         .iter()
         .any(|k| off.get(*k).is_some_and(|&n| n > record.install))
+}
+
+/// The version of the registry's format `records` are written in: 2 once one keeps what a Mostik of version 1
+/// does not sign (the values of a plugin's choices, its chat's field to write in), so that such a Mostik stops
+/// at the file as a newer one's rather than take the records for changed outside it and turn them all off.
+fn registry_version(records: &[Record]) -> u32 {
+    match records.iter().any(|r| !r.choices.is_empty() || r.chat_input) {
+        true => 2,
+        false => 1,
+    }
 }
 
 /// The records of the registry file `bytes`: the versioned file, or the plain list the first
@@ -1907,15 +1924,32 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                     settings: approved
                         .map(|m| {
                             let on = m.settings_with(&e.record.settings);
-                            m.settings
-                                .iter()
-                                .map(|s| PluginSetting {
-                                    id: s.id.clone(),
-                                    title: s.title.clone(),
-                                    description: s.description.clone(),
-                                    on: on.get(&s.id).copied().unwrap_or(s.default),
-                                })
-                                .collect()
+                            let chosen = m.choices_with(&e.record.choices);
+                            // The choices first, as the manifest says.
+                            let choices = m.choices.iter().map(|c| PluginSetting {
+                                id: c.id.clone(),
+                                title: c.title.clone(),
+                                description: c.description.clone(),
+                                on: false,
+                                choices: c
+                                    .values
+                                    .iter()
+                                    .map(|v| PluginChoice {
+                                        id: v.id.clone(),
+                                        title: v.title.clone(),
+                                    })
+                                    .collect(),
+                                chosen: chosen.get(&c.id).cloned(),
+                            });
+                            let switches = m.settings.iter().map(|s| PluginSetting {
+                                id: s.id.clone(),
+                                title: s.title.clone(),
+                                description: s.description.clone(),
+                                on: on.get(&s.id).copied().unwrap_or(s.default),
+                                choices: vec![],
+                                chosen: None,
+                            });
+                            choices.chain(switches).collect()
                         })
                         .unwrap_or_default(),
                     tools: all_tools(e),
@@ -3612,6 +3646,7 @@ async fn install_module(
             .and_then(|r| r.prefix.clone()),
         // The user's own switches stay with a new build.
         settings: trusted.map(|r| r.settings.clone()).unwrap_or_default(),
+        choices: trusted.map(|r| r.choices.clone()).unwrap_or_default(),
         tools_off: trusted.map(|r| r.tools_off.clone()).unwrap_or_default(),
         tools_sha: None,
         agent_names: vec![],
@@ -4350,6 +4385,58 @@ pub async fn set_plugin_setting(
         Err(e) if !on => Err(switch_unsaved(&app, &e)),
         Err(e) => Err(e),
     }
+}
+
+/// Picks value `choice` of a plugin's setting that is a choice. It gives the plugin nothing it did not have
+/// (no command, item or tool depends on a choice), so it waits for no window of the system.
+#[tauri::command]
+pub async fn set_plugin_choice(
+    app: AppHandle,
+    args: Args<cmd::SetPluginChoice>,
+) -> Result<Out<cmd::SetPluginChoice>, String> {
+    let PluginChoiceArgs { id, setting, choice } = args;
+    ensure_loaded(&app).await;
+    let state = app.state::<AppState>();
+    let mut inner = lock(&state.plugins.inner);
+    inner.problem_refuses(&app)?;
+    let declared = inner
+        .entry(&id)
+        .and_then(approved_manifest)
+        .and_then(|m| m.choices.iter().find(|c| c.id == setting))
+        .is_some_and(|c| c.values.iter().any(|v| v.id == choice));
+    if !declared {
+        return Err("the plugin has no such setting".into());
+    }
+    // Counted with its switches: whatever changes them that often does not fill the log.
+    if !within_rate(inner.switches.entry(id.clone()).or_default(), SWITCHES_PER_MINUTE) {
+        return Err(t(
+            &app,
+            "Настройка плагина меняется слишком часто".into(),
+            "The plugin's setting changes too often".into(),
+        ));
+    }
+    let Some(mut record) = inner.entry(&id).map(|e| e.record.clone()) else {
+        return Err("no such plugin".into());
+    };
+    let before = record.choices.insert(setting, choice.clone());
+    let records = records_with(&inner, &id, record.clone());
+    let saved = save_records(&app, &mut inner, records, None);
+    if saved.is_ok() {
+        // One that runs at times it picks picks again: what it does may have changed.
+        if before.as_ref() != Some(&choice) && record.enabled && record.permissions.contains(&Permission::Wake) {
+            inner.starts.insert(id.clone());
+            state.plugins.look.notify_one();
+        }
+        if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
+            e.record = record;
+        }
+    }
+    drop(inner);
+    if before.as_ref() != Some(&choice) {
+        audit(&app, &id, "setting", None, if saved.is_ok() { "ok" } else { "failed" });
+    }
+    let state = changed(&app);
+    saved.map(|()| state)
 }
 
 /// Turns tools and prompts a plugin has for AI agents on or off. No window of the system: turning
@@ -5379,7 +5466,14 @@ struct Ran {
 }
 
 /// What a call runs with: the module, the permissions approved and the switches.
-type Ready = (Plugin, Vec<Permission>, BTreeMap<String, bool>);
+type Ready = (Plugin, Vec<Permission>, Settings);
+
+/// The plugin's switches and the values of its choices, as the user set them, for its run.
+#[derive(Clone, Default)]
+struct Settings {
+    switches: BTreeMap<String, bool>,
+    choices: BTreeMap<String, String>,
+}
 
 /// What a call of plugin `id` runs with, when it may run now: the session, the plugins and the
 /// plugin's approval are those it came under, and of a tool, the agent is let in and the tool there.
@@ -5403,7 +5497,10 @@ fn ready(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option
         .clone()
         .filter(|_| e.problem.is_none())
         .ok_or("the plugin does not load")?;
-    let settings = plugin.manifest.settings_with(&e.record.settings);
+    let settings = Settings {
+        switches: plugin.manifest.settings_with(&e.record.settings),
+        choices: plugin.manifest.choices_with(&e.record.choices),
+    };
     Ok((plugin, e.record.permissions.clone(), settings))
 }
 
@@ -5704,8 +5801,8 @@ struct PluginHost {
     /// The approval the run began under: once the plugin is turned off, removed or approved
     /// anew, its storage and grants are no longer this run's.
     install: u64,
-    /// The plugin's switches when the run began.
-    settings: BTreeMap<String, bool>,
+    /// The plugin's switches and choices when the run began.
+    settings: Settings,
     /// The storage, read on the first use.
     storage: Option<PluginStorage>,
     /// How many requests of Telemost the run may still make, and until when it may wait for them.
@@ -6327,7 +6424,8 @@ impl mostik_plugin_host::Host for PluginHost {
                 HostReply::Done
             }
             HostCall::Settings => HostReply::Settings {
-                values: self.settings.clone(),
+                values: self.settings.switches.clone(),
+                choices: self.settings.choices.clone(),
             },
             HostCall::OwnChat { before, limit } => {
                 if !need(Permission::Chat) {
@@ -6807,6 +6905,7 @@ mod tests {
             sections: vec![],
             prefix: None,
             settings: BTreeMap::new(),
+            choices: BTreeMap::new(),
             tools_off: BTreeSet::new(),
             tools_sha: None,
             agent_names: vec![],
@@ -6897,6 +6996,14 @@ mod tests {
             },
             Record {
                 tools_off: BTreeSet::from(["find".to_owned()]),
+                ..signed.clone()
+            },
+            Record {
+                choices: BTreeMap::from([("period".to_owned(), "d1".to_owned())]),
+                ..signed.clone()
+            },
+            Record {
+                chat_input: true,
                 ..signed.clone()
             },
             Record {
@@ -7440,7 +7547,13 @@ mod tests {
         let record = r#"{"id":"org.example.x","sha256":"00","permissions":[],"enabled":true,"installedMs":1}"#;
         let file = format!(r#"{{"version":1,"plugins":[{record}]}}"#);
         assert_eq!(parse_registry(file.as_bytes()).unwrap().plugins[0].id, "org.example.x");
-        assert!(parse_registry(br#"{"version":2,"plugins":[]}"#).is_err());
+        assert!(parse_registry(br#"{"version":2,"plugins":[]}"#).is_ok());
+        assert!(parse_registry(br#"{"version":3,"plugins":[]}"#).is_err());
+        // Version 1 while nothing a Mostik of it does not sign is kept.
+        let mut plain: Record = serde_json::from_str(record).unwrap();
+        assert_eq!(registry_version(std::slice::from_ref(&plain)), 1);
+        plain.choices.insert("period".into(), "d1".into());
+        assert_eq!(registry_version(&[plain]), 2);
         assert!(parse_registry(b"junk").is_err());
         assert!(parse_registry(format!("[{record}]").as_bytes()).is_err());
     }

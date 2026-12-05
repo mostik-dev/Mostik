@@ -25,8 +25,9 @@ able to do, its commands and menu items, its ID and hash) folded under a title w
 the system's own, the page cannot answer it. The card says where the plugin comes from: *By Mostik*,
 *Reviewed* (its module is in the catalog) or *Not reviewed*.
 
-A plugin may have switches of its own (a section under *Plugins*) and a picture. The sign (i) beside its
-name shows its permissions, commands, ID, hash and publisher.
+A plugin may have a picture and settings of its own (a section under *Plugins*): switches, and choices of
+one of a few values (a period, say). The sign (i) beside its name shows its permissions, commands, ID, hash
+and publisher.
 
 ## What a plugin can do
 
@@ -67,7 +68,7 @@ read. The last 500 messages are kept; the chat goes with the plugin's data (sign
 does not keep them).
 
 A plugin with `wake` asks Mostik to run it at a time, at least 5 minutes ahead, at most 32 times waiting. Mostik
-also runs it once it is turned on or updated, when you change one of its switches, and at the start of each
+also runs it once it is turned on or updated, when you change one of its settings, and at the start of each
 session, so it can pick its first time.
 Times wait while Mostik is closed and come once at the next start; turning the plugin off or updating it ends
 them. Such a run is nobody's: it may write in its chat and pick its next time, not offer drafts, show notices or

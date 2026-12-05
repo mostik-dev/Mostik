@@ -733,6 +733,16 @@ pub async fn set_plugin_setting(id: &str, setting: &str, on: bool) -> Result<Plu
     call::<cmd::SetPluginSetting>(args).await
 }
 
+/// Picks value `choice` of plugin `id`'s setting `setting` that is a choice; returns the plugins.
+pub async fn set_plugin_choice(id: &str, setting: &str, choice: &str) -> Result<PluginsState, String> {
+    let args = cmd::PluginChoiceArgs {
+        id: id.into(),
+        setting: setting.into(),
+        choice: choice.into(),
+    };
+    call::<cmd::SetPluginChoice>(args).await
+}
+
 /// Removes plugin `id` with its data, once the user agrees; returns the plugins.
 pub async fn remove_plugin(id: &str) -> Result<PluginsState, String> {
     call::<cmd::RemovePlugin>(cmd::PluginIdArgs { id: id.into() }).await

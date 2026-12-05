@@ -578,6 +578,15 @@ pub struct PluginSettingArgs {
     pub on: bool,
 }
 
+/// Picks value `choice` of a plugin's setting that is a choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginChoiceArgs {
+    pub id: String,
+    pub setting: String,
+    pub choice: String,
+}
+
 /// Turns the tools and prompts `keys` of a plugin (see `PluginTool::key`) on or off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -892,6 +901,7 @@ commands! {
     InstallFromCatalog = "install_from_catalog", PluginIdArgs => crate::plugins::PluginsState;
     SetPluginEnabled = "set_plugin_enabled", PluginToggleArgs => crate::plugins::PluginsState;
     SetPluginSetting = "set_plugin_setting", PluginSettingArgs => crate::plugins::PluginsState;
+    SetPluginChoice = "set_plugin_choice", PluginChoiceArgs => crate::plugins::PluginsState;
     RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;
     GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
     RevokePluginChats = "revoke_plugin_chats", PluginRevokeArgs => crate::plugins::PluginsState;

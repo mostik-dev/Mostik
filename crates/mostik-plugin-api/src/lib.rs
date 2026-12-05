@@ -46,7 +46,7 @@ pub use icon::{icon_png, icon_problem};
 pub use text::{
     cleaned, combining, draft_problem, mixed_scripts, names_alike, one_script, quoted, reads_as_latin, text_problem,
 };
-use text::{name_problem, reserved_name};
+use text::{name_problem, own_row_name, reserved_name};
 use tools::tool_name_ok;
 pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes};
 
@@ -473,6 +473,12 @@ impl Manifest {
         text_ok("name", &self.name, MAX_NAME, false)?;
         if let Some(problem) = name_problem(&self.name) {
             return Err(format!("the name {}: {problem}", quoted(&self.name)));
+        }
+        if own_row_name(&self.name) {
+            return Err(format!(
+                "the name {} reads as one of Mostik's own rows",
+                quoted(&self.name)
+            ));
         }
         text_ok("version", &self.version, MAX_VERSION, false)?;
         // A version, not a phrase: the update window puts it inside its own sentence.

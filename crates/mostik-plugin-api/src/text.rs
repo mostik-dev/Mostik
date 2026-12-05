@@ -440,6 +440,15 @@ const RESERVED: [&str; 8] = [
     "система",
 ];
 
+/// The rows of Mostik's sidebar that a plugin's own chat is shown beside, in each language.
+const OWN_ROWS: [&str; 4] = ["Threads", "Треды", "Drafts & sent", "Черновики и отправленные"];
+
+/// Whether a plugin's name reads as one of Mostik's own rows beside which its chat is shown (`Threads`,
+/// `Drafts & sent`): its chat would pass for that row.
+pub(crate) fn own_row_name(name: &str) -> bool {
+    OWN_ROWS.iter().any(|row| names_alike(name, row))
+}
+
 /// Whether a plugin's name reads as the app's, the service's or the system's: it has one of
 /// [`RESERVED`] in it after case, spaces, punctuation, marks, styles (fullwidth, mathematical,
 /// small capitals) and look-alike letters and digits are set aside (`M0stik`, `Mоstik` with a
@@ -979,6 +988,8 @@ mod tests {
 
     #[test]
     fn a_name_is_letters_digits_and_a_few_signs() {
+        assert!(own_row_name("threads") && own_row_name("Треды") && own_row_name("Drafts & Sent"));
+        assert!(!own_row_name("Thread digest"));
         for name in ["Mos†ik", "Stats 📊", "A|B", "Price $"] {
             assert!(name_problem(name).is_some(), "{name}");
         }

@@ -57,6 +57,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         c.plugins.with(|s| s.plugins.iter().find(|p| p.id == id).cloned())
     });
     let chat = RwSignal::new(PluginChat::default());
+    let order = Order::new();
     // Of a plugin that asks agents, the conversation shown; a new one for none.
     let tab = RwSignal::new(None::<String>);
     let agents = Memo::new(move |_| chat.with(|ch| ch.agents));
@@ -79,11 +80,12 @@ pub(super) fn PluginChatView() -> impl IntoView {
         if id.is_empty() || !c.live {
             return;
         }
+        let ticket = order.ask();
         spawn_local(async move {
             if let Ok(got) = bridge::plugin_chat(&id).await
                 && c.plugin_chat.get_untracked().as_deref() == Some(id.as_str())
             {
-                take_chat(chat, tab, got);
+                take_chat(chat, tab, (order, ticket), got);
             }
         });
     });
@@ -149,10 +151,17 @@ pub(super) fn PluginChatView() -> impl IntoView {
             spawn_local(async move {
                 if let Ok(state) = bridge::plugin_chat_read(&id_now, key.as_deref(), last).await {
                     ops::set_plugins(c, state);
-                    // Its tab loses the dot of what was unread: the chat is not read again for it.
+                    // Its tab loses the dot of what was unread, when nothing came after it: the chat is not read
+                    // again for that.
                     if let Some(k) = key {
                         chat.try_update(|ch| {
-                            if let Some(conv) = ch.conversations.iter_mut().find(|cv| cv.key == k && !cv.going) {
+                            let newer = ch
+                                .posts
+                                .iter()
+                                .any(|p| p.conversation.as_ref() == Some(&k) && p.n > last);
+                            if let Some(conv) = ch.conversations.iter_mut().find(|cv| cv.key == k && !cv.going)
+                                && !newer
+                            {
                                 conv.unread = false;
                             }
                         });
@@ -175,8 +184,9 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     };
-    // A message that went: the field lets it go, when it still holds it. One that did not stays there.
-    let sent = RwSignal::new(None::<String>);
+    // A message that went, and the conversation it went to: the field lets it go, when it still holds it. One that
+    // did not stays there.
+    let sent = RwSignal::new(None::<(Option<String>, String)>);
     let send = move |text: String| {
         let id = id.get_untracked();
         if sending.get_untracked() || text.trim().is_empty() {
@@ -190,6 +200,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         error.set(None);
         let key = tab.get_untracked().filter(|_| agents.get_untracked());
         let before: Vec<String> = chat.with_untracked(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect());
+        let ticket = order.ask();
         spawn_local(async move {
             match bridge::plugin_chat_send(&id, &text, key.as_deref()).await {
                 Ok(got) => {
@@ -203,9 +214,9 @@ pub(super) fn PluginChatView() -> impl IntoView {
                         if key.is_none() && made.is_some() {
                             tab.set(made);
                         }
-                        take_chat(chat, tab, got);
+                        take_chat(chat, tab, (order, ticket), got);
                     }
-                    sent.try_set(Some(text));
+                    sent.try_set(Some((key, text)));
                 }
                 Err(e) => {
                     error.try_set(Some(e));
@@ -229,18 +240,21 @@ pub(super) fn PluginChatView() -> impl IntoView {
         let id = id.get_untracked();
         now.set(Some((n, action.clone())));
         failed.set(None);
+        let ticket = order.ask();
         spawn_local(async move {
             let got = bridge::plugin_chat_press(&id, (n, ts, rev), &action).await;
             if c.plugin_chat.get_untracked().as_deref() == Some(id.as_str()) {
                 match got {
                     Ok(got) => {
-                        take_chat(chat, tab, got);
+                        take_chat(chat, tab, (order, ticket), got);
                     }
                     Err(e) => {
                         failed.try_set(Some((n, e)));
                         // The message may have changed or gone: as it is now.
+                        let ticket = order.ask();
                         if let Ok(got) = bridge::plugin_chat(&id).await
                             && c.plugin_chat.get_untracked().as_deref() == Some(id.as_str())
+                            && order.fresh(ticket)
                         {
                             chat.try_set(got);
                         }
@@ -266,9 +280,10 @@ pub(super) fn PluginChatView() -> impl IntoView {
         let (id, Some(key)) = (id.get_untracked(), tab.get_untracked()) else {
             return;
         };
+        let ticket = order.ask();
         spawn_local(async move {
             match bridge::plugin_chat_stop(&id, &key).await {
-                Ok(got) => take_chat(chat, tab, got),
+                Ok(got) => take_chat(chat, tab, (order, ticket), got),
                 Err(e) => {
                     error.try_set(Some(e));
                 }
@@ -311,9 +326,10 @@ pub(super) fn PluginChatView() -> impl IntoView {
                     let pick = move |e: ev::Event| {
                         let model = Some(event_target_value(&e)).filter(|m| !m.is_empty());
                         let (id, key) = (id.get_untracked(), c.key.clone());
+                        let ticket = order.ask();
                         spawn_local(async move {
                             match bridge::plugin_chat_model(&id, &key, model).await {
-                                Ok(got) => take_chat(chat, tab, got),
+                                Ok(got) => take_chat(chat, tab, (order, ticket), got),
                                 Err(e) => {
                                     error.try_set(Some(e));
                                 }
@@ -336,7 +352,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 </button>
             </div>
             {move || (!agents.get()).then(|| view! { <div class="plugin-chat-note">{tr().plugin_chat_note}</div> })}
-            {move || agents.get().then(|| view! { <Tabs chat=chat tab=tab id=id/> })}
+            {move || agents.get().then(|| view! { <Tabs chat=chat tab=tab id=id order=order/> })}
         </header>
         <div class="messages plugin-chat" node_ref=list>
             {move || shown().is_empty().then(|| {
@@ -365,7 +381,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
         // Made again only when these change, not with every state of the plugins: the field keeps what is typed.
         {move || match field_is.get() {
             (true, true) => view! {
-                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent/>
+                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent
+                    to=Signal::derive(move || tab.get().filter(|_| agents.get()))/>
             }.into_any(),
             // It answers only its buttons.
             (true, false) => ().into_any(),
@@ -375,7 +392,16 @@ pub(super) fn PluginChatView() -> impl IntoView {
 }
 
 /// Takes the chat as the backend gave it: the conversation shown stays where it still is, the last one otherwise.
-fn take_chat(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, got: PluginChat) {
+fn take_chat(
+    chat: RwSignal<PluginChat>,
+    tab: RwSignal<Option<String>>,
+    (order, ticket): (Order, u64),
+    got: PluginChat,
+) {
+    // One asked for before the chat shown is older than it.
+    if !order.fresh(ticket) {
+        return;
+    }
     let shown = tab.get_untracked();
     let keys: Vec<&String> = got.conversations.iter().map(|c| &c.key).collect();
     match shown {
@@ -385,6 +411,37 @@ fn take_chat(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, got: Plu
         _ => tab.set(keys.last().map(|k| (*k).clone())),
     }
     chat.try_set(got);
+}
+
+/// The order of the chat as the backend gives it: what was asked for later wins, what comes after it is old.
+#[derive(Clone, Copy)]
+struct Order {
+    asked: StoredValue<u64>,
+    taken: StoredValue<u64>,
+}
+
+impl Order {
+    fn new() -> Self {
+        Self {
+            asked: StoredValue::new(0),
+            taken: StoredValue::new(0),
+        }
+    }
+
+    /// The chat is asked for: the number of what comes.
+    fn ask(self) -> u64 {
+        self.asked.update_value(|n| *n += 1);
+        self.asked.get_value()
+    }
+
+    /// Whether what came as `ticket` is newer than what is shown: then it is shown.
+    fn fresh(self, ticket: u64) -> bool {
+        let newer = ticket > self.taken.get_value();
+        if newer {
+            self.taken.set_value(ticket);
+        }
+        newer
+    }
 }
 
 /// The text of a message, its pieces of text together.
@@ -424,11 +481,14 @@ fn reveal(list: NodeRef<Div>, n: u64) {
 /// The tabs of the conversations of a plugin's chat with agents: a dot where an answer comes or one is unread,
 /// "×" closes one, "+" begins a new one.
 #[component]
-fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<String>) -> impl IntoView {
+fn Tabs(chat: RwSignal<PluginChat>, tab: RwSignal<Option<String>>, id: Memo<String>, order: Order) -> impl IntoView {
     let close = move |key: String| {
         let id = id.get_untracked();
+        let ticket = order.ask();
         spawn_local(async move {
-            if let Ok(got) = bridge::plugin_chat_close(&id, &key).await {
+            if let Ok(got) = bridge::plugin_chat_close(&id, &key).await
+                && order.fresh(ticket)
+            {
                 if tab.get_untracked().as_deref() == Some(key.as_str()) {
                     tab.set(got.conversations.last().map(|c| c.key.clone()));
                 }
@@ -698,20 +758,49 @@ fn Field(
     /// An agent's answer comes: the button stops it, and Enter sends nothing; what is typed stays.
     going: Signal<bool>,
     stop: Callback<()>,
-    /// A message that went: it leaves the field, unless something else was typed meanwhile. Until then, and
-    /// when it does not go, it stays.
-    sent: RwSignal<Option<String>>,
+    /// A message that went, and the conversation it went to: it leaves what is typed there, unless something
+    /// else was typed meanwhile. Until then, and when it does not go, it stays.
+    sent: RwSignal<Option<(Option<String>, String)>>,
+    /// The conversation it writes in: each has what was typed in it.
+    to: Signal<Option<String>>,
 ) -> impl IntoView {
     let field = NodeRef::<leptos::html::Textarea>::new();
     // What the field holds, read from it: a field made again keeps it.
     let typed = move || field.get_untracked().map(|el| el.value()).unwrap_or_default();
+    // What is typed in the other conversations, and the one the field shows.
+    let drafts = StoredValue::new(std::collections::HashMap::<Option<String>, String>::new());
+    let shown = StoredValue::new(to.get_untracked());
     Effect::new(move |_| {
-        let Some(went) = sent.get() else { return };
+        let now = to.get();
+        let was = shown.get_value();
+        let Some(el) = field.get_untracked().filter(|_| now != was) else {
+            return;
+        };
+        let text = el.value();
+        drafts.update_value(|d| {
+            match text.is_empty() {
+                true => d.remove(&was),
+                false => d.insert(was, text),
+            };
+        });
+        el.set_value(&drafts.with_value(|d| d.get(&now).cloned()).unwrap_or_default());
+        shown.set_value(now);
+    });
+    Effect::new(move |_| {
+        let Some((key, went)) = sent.get() else { return };
         sent.set(None);
-        if typed() == went
-            && let Some(el) = field.get_untracked()
-        {
-            el.set_value("");
+        if key == shown.get_value() {
+            if typed() == went
+                && let Some(el) = field.get_untracked()
+            {
+                el.set_value("");
+            }
+        } else {
+            drafts.update_value(|d| {
+                if d.get(&key) == Some(&went) {
+                    d.remove(&key);
+                }
+            });
         }
     });
     let go = move || send(typed());

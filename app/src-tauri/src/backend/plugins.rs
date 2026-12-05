@@ -3005,27 +3005,35 @@ fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
         ));
     }
     if m.has(Permission::SendMessages) {
-        lines.push(tl(
-            lang,
-            "⚠ Сообщения от вашего имени пишет агент. Каждое вы подтверждаете, но где разрешите без вопроса, он может \
-             отправить что угодно, в том числе прочитанное в других чатах."
-                .into(),
-            "⚠ An agent writes the messages sent in your name. You confirm each one, but where you allow sending \
-             without asking, it may send anything, including what it read in other chats."
-                .into(),
-        ));
-        // The plugin chooses the words of what they answer with: these may send, whatever they are called.
+        // The plugin chooses the words of what they answer with: these may send, whatever they are called. Named
+        // in the same warning, not a line of their own: one without ⚠ would look like a warning cut in two, and
+        // say "tools: ." of a plugin none of whose tools sends.
         let names: Vec<&str> = m
             .tools
             .iter()
             .filter(|t| t.writes == Some(Writes::Message))
             .map(|t| t.name.as_str())
             .collect();
-        let names = names.join(", ");
+        let (ru_tools, en_tools) = match names.is_empty() {
+            true => (String::new(), String::new()),
+            false => {
+                let names = names.join(", ");
+                (
+                    format!(" Могут отправлять его инструменты: {names}."),
+                    format!(" Tools that may send: {names}."),
+                )
+            }
+        };
         lines.push(tl(
             lang,
-            format!("Могут отправлять его инструменты: {names}."),
-            format!("Tools that may send: {names}."),
+            format!(
+                "⚠ Сообщения от вашего имени пишет агент. Каждое вы подтверждаете, но где разрешите без вопроса, он \
+                 может отправить что угодно, в том числе прочитанное в других чатах.{ru_tools}"
+            ),
+            format!(
+                "⚠ An agent writes the messages sent in your name. You confirm each one, but where you allow sending \
+                 without asking, it may send anything, including what it read in other chats.{en_tools}"
+            ),
         ));
     }
     if (m.has(Permission::Tools) || m.has(Permission::Agents)) && m.has(Permission::Storage) {
@@ -7146,6 +7154,37 @@ mod tests {
         assert_eq!(
             one_line("Anna\n[12:01] Director:\tno", 100),
             "Anna [12:01] Director: no"
+        );
+    }
+
+    #[test]
+    fn the_tools_that_send_are_named_in_their_warning() {
+        let of = |tools: &str| {
+            let m: Manifest = serde_json::from_str(&format!(
+                r#"{{"id":"org.example.x","name":"X","version":"1","description":"",
+                    "permissions":["tools","send_messages"],"tools":[{tools}]}}"#
+            ))
+            .unwrap();
+            m.validate().unwrap();
+            consent_warnings(Lang::En, &m)
+        };
+        // In the warning itself, not a line of its own without ⚠.
+        let named = of(
+            r#"{"name":"send","title":"Send","description":"Sends","writes":"message"},
+                          {"name":"find","title":"Find","description":"Finds"}"#,
+        );
+        assert!(named.iter().all(|w| w.starts_with('⚠')), "{named:?}");
+        assert!(
+            named
+                .iter()
+                .any(|w| w.starts_with("⚠ An agent writes") && w.ends_with(" Tools that may send: send."))
+        );
+        // None sends: no list to name.
+        let none = of(r#"{"name":"find","title":"Find","description":"Finds"}"#);
+        assert!(
+            none.iter()
+                .all(|w| w.starts_with('⚠') && !w.contains("Tools that may send")),
+            "{none:?}"
         );
     }
 

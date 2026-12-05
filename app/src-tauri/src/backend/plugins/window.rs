@@ -170,6 +170,12 @@ const AROUND: i32 = 280;
 /// The side of the plugin's picture at the top.
 #[cfg(target_os = "linux")]
 const ICON: i32 = 44;
+/// The window's margin at its sides; the answers' row in [`CSS`] has the same.
+#[cfg(target_os = "linux")]
+const MARGIN: i32 = 24;
+/// At least this between what scrolls and its scroll bar.
+#[cfg(target_os = "linux")]
+const BAR_GAP: i32 = 8;
 
 /// The window's look: the colours of the page (`base.css`), only for the windows of [`show`].
 #[cfg(target_os = "linux")]
@@ -190,7 +196,7 @@ const CSS: &str = r#"
 #mostik-ask expander title:focus { outline: none; }
 #mostik-ask expander:focus-within > title > arrow, #mostik-ask expander title:hover > arrow { color: #f8f8f8; }
 #mostik-ask scrolledwindow, #mostik-ask viewport { background-color: transparent; border: none; }
-#mostik-ask .dialog-action-box { margin: 4px 20px 20px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+#mostik-ask .dialog-action-box { margin: 4px 24px 20px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
 #mostik-ask button {
   background-image: none; background-color: #25272b; color: #f8f8f8; border: 1px solid #37393d;
   border-radius: 8px; padding: 6px 18px; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
@@ -221,26 +227,33 @@ fn show(app: &AppHandle, ask: Ask, answer: Answer) {
     dialog.set_title(&super::t(app, "Мостик".into(), "Mostik".into()));
     let body = gtk::Box::new(gtk::Orientation::Vertical, 14);
     body.set_margin_top(22);
-    body.set_margin_start(24);
-    body.set_margin_end(24);
+    body.set_margin_start(MARGIN);
+    // What scrolls reaches the window's right edge, its scroll bar in the margin: see below.
     body.set_margin_bottom(6);
-    body.add(&head(&ask));
+    let top = head(&ask);
+    top.set_margin_end(MARGIN);
+    body.add(&top);
     let parts = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    // Room for the scroll bar, when there is one.
-    parts.set_margin_end(10);
     for part in &ask.parts {
         parts.add(&widget(part));
     }
     let scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_propagate_natural_width(true);
+    // Room for the scroll bar: GTK draws it over what scrolls, at its right edge, and the frames of warnings and
+    // folds reach that edge. The window's margin, or the theme's bar and a gap where that is wider (Breeze's
+    // is 16 pixels); measured before the window shows, when it is as wide as it gets.
+    let bar = scroll.vscrollbar().map_or(0, |bar| bar.preferred_width().1);
+    parts.set_margin_end(MARGIN.max(bar + BAR_GAP));
     // As high as what it shows takes at the width it has (GTK measures wrapped lines at another one), up to
     // [`MAX_HEIGHT`]: an opened fold makes the window higher, a closed one lower.
     // Set after the layout that measured it, not in it: GTK lets a size asked for there go.
     let fit = scroll.clone();
     parts.connect_size_allocate(move |parts, got| {
-        // What it needs at its width: it is given at least the height of the place it is in.
-        let (_, needs) = parts.preferred_height_for_width(got.width());
+        // What it needs at its width: it is given at least the height of the place it is in. The width it got is
+        // inside its margins, and GTK takes them off the width it is asked about again.
+        let width = got.width() + parts.margin_start() + parts.margin_end();
+        let (_, needs) = parts.preferred_height_for_width(width);
         let height = needs.min(most);
         if fit.min_content_height() != height {
             let fit = fit.clone();
@@ -323,6 +336,27 @@ fn label(text: &str, class: &str) -> gtk::Label {
     label
 }
 
+/// A line of text of class `class`, at most `chars` wide; a point of a list ("• ") wraps under its text, not
+/// under the point.
+#[cfg(target_os = "linux")]
+fn line(text: &str, class: &str, chars: i32) -> gtk::Widget {
+    use gtk::prelude::*;
+    let Some(rest) = text.strip_prefix("• ") else {
+        let line = label(text, class);
+        line.set_max_width_chars(chars);
+        return line.upcast();
+    };
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let point = label("•", class);
+    point.set_valign(gtk::Align::Start);
+    row.add(&point);
+    let rest = label(rest, class);
+    rest.set_max_width_chars(chars - 2);
+    rest.set_hexpand(true);
+    row.add(&rest);
+    row.upcast()
+}
+
 /// The top of the window: the plugin's picture, the question, and the plugin's name.
 #[cfg(target_os = "linux")]
 fn head(ask: &Ask) -> gtk::Box {
@@ -382,7 +416,7 @@ fn widget(part: &Part) -> gtk::Widget {
         frame.upcast::<gtk::Widget>()
     };
     match part {
-        Part::Line(text) => label(text, "line").upcast(),
+        Part::Line(text) => line(text, "line", CHARS),
         Part::Small(text) => label(text, "small").upcast(),
         Part::Warn(text) => padded(&label(text, "warn-text").upcast(), "warn", (8, 12)),
         Part::Gap => {
@@ -409,11 +443,9 @@ fn widget(part: &Part) -> gtk::Widget {
             inner.set_margin_top(6);
             // Under the title, past the arrow.
             inner.set_margin_start(18);
-            for line in lines {
+            for text in lines {
                 // Under the arrow, as wide as the lines outside: an opened fold does not widen the window.
-                let line = label(line.trim_start(), "fold-line");
-                line.set_max_width_chars(CHARS - 4);
-                inner.add(&line);
+                inner.add(&line(text.trim_start(), "fold-line", CHARS - 4));
             }
             let expander = gtk::Expander::new(None);
             expander.set_label_widget(Some(&heading));

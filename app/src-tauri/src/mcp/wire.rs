@@ -3,12 +3,9 @@
 
 #[cfg(unix)]
 use std::path::Path;
-use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-#[cfg(unix)]
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 /// Raised by a change the other side could not read: the bridge may be of an older Mostik.
@@ -20,8 +17,10 @@ pub const MAX_HELLO: usize = 4 * 1024;
 pub const MAX_REQUEST: usize = 512 * 1024;
 pub const MAX_ANSWER: usize = 8 * 1024 * 1024;
 
-/// The app's identifier, which its directories are named by.
-pub const IDENTIFIER: &str = "dev.mostik.client";
+/// The app's identifier, and where the running Mostik is: shared with runners of agents.
+#[cfg(unix)]
+pub use mostik_plugin_api::runner::places::socket_paths;
+pub use mostik_plugin_api::runner::places::{IDENTIFIER, data_dir};
 
 /// From the bridge.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,55 +96,6 @@ pub async fn read_line(from: &mut (impl AsyncBufRead + Unpin), most: usize) -> s
             return String::from_utf8(line).map(Some).map_err(std::io::Error::other);
         }
     }
-}
-
-/// Where the socket of the Mostik with data directory `data` may be, the first choice first: in the
-/// user's runtime directory, or beside the data where there is none (macOS). An agent may start its
-/// bridge without the variable that names the runtime directory, so that of the system is tried too.
-#[cfg(unix)]
-pub fn socket_paths(data: &Path) -> Vec<PathBuf> {
-    // The longest path of a socket: 108 bytes on Linux, 104 on macOS, the zero at the end included.
-    let most = if cfg!(target_os = "linux") { 107 } else { 103 };
-    let hash = Sha256::digest(data.as_os_str().as_encoded_bytes());
-    let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    // SAFETY: a plain call without arguments.
-    let uid = unsafe { libc::geteuid() };
-    let named = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let system = cfg!(target_os = "linux").then(|| PathBuf::from(format!("/run/user/{uid}")));
-    let mut paths: Vec<PathBuf> = [named, system]
-        .into_iter()
-        .flatten()
-        .filter(|d| d.is_absolute() && d.is_dir())
-        .map(|d| d.join(IDENTIFIER).join(format!("agents-{name}.sock")))
-        // Short: the path of a user's data directory is long already.
-        .chain([data.join("a").join(format!("{}.s", &name[..8]))])
-        .filter(|p| p.as_os_str().len() <= most)
-        .collect();
-    paths.dedup();
-    paths
-}
-
-/// The data directory of Mostik, as Tauri names it, without the app.
-#[cfg(windows)]
-pub fn data_dir() -> Option<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let roaming = var("APPDATA").or_else(|| Some(var("USERPROFILE")?.join(r"AppData\Roaming")))?;
-    Some(roaming.join(IDENTIFIER))
-}
-
-/// The data directory of Mostik, as Tauri names it, without the app.
-#[cfg(unix)]
-pub fn data_dir() -> Option<PathBuf> {
-    let home = || std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = if cfg!(target_os = "macos") {
-        home()?.join("Library/Application Support")
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| Some(home()?.join(".local/share")))?
-    };
-    Some(base.join(IDENTIFIER))
 }
 
 /// The variables (`NAME=value`) that say where the data and the socket of this Mostik are, when a
@@ -254,28 +204,6 @@ mod tests {
         assert_eq!(
             places(None, Some("/tmp/run"), Some("/home/a"), None),
             ["XDG_RUNTIME_DIR=/tmp/run"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn each_data_directory_has_its_socket() {
-        let a = socket_paths(Path::new("/home/a/data"));
-        let b = socket_paths(Path::new("/home/b/data"));
-        assert!(!a.is_empty() && a.iter().all(|p| !b.contains(p)));
-        assert!(a.iter().all(|p| p.as_os_str().len() <= 107));
-        // Beside the data also for a long name of a user.
-        let mac = format!("/Users/{}/Library/Application Support/{IDENTIFIER}", "n".repeat(30));
-        let beside = socket_paths(Path::new(&mac)).pop().unwrap();
-        assert!(
-            beside.starts_with(&mac) && beside.as_os_str().len() <= 103,
-            "{}",
-            beside.display()
-        );
-        assert!(
-            socket_paths(Path::new(&format!("/{}", "d".repeat(200))))
-                .iter()
-                .all(|p| !p.starts_with("/ddd"))
         );
     }
 }

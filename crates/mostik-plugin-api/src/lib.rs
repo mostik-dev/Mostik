@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "guest")]
 pub mod guest;
 mod icon;
+pub mod runner;
 mod text;
 mod tools;
 

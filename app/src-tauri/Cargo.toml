@@ -39,7 +39,7 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "wi
 mime_guess = "2"
 mostik-core.workspace = true
 mostik-ipc.workspace = true
-mostik-plugin-api.workspace = true
+mostik-plugin-api = { workspace = true, features = ["places"] }
 mostik-plugin-host.workspace = true
 mostik-yandex.workspace = true
 # The bridge AI agents start to reach plugins' tools over MCP (see mcp.rs): the protocol's official

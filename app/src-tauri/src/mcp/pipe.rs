@@ -6,7 +6,6 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
@@ -29,11 +28,7 @@ const BUSY_TRIES: u32 = 40;
 
 /// The name of the pipe of the Mostik with data directory `data`.
 pub fn name(data: &Path) -> String {
-    // As one place, whatever the case it is written in.
-    let place = data.to_string_lossy().to_lowercase();
-    let hash = Sha256::digest(place.as_bytes());
-    let hash: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!(r"\\.\pipe\{}-agents-{hash}", super::wire::IDENTIFIER)
+    mostik_plugin_api::runner::places::pipe_name(data)
 }
 
 /// A handle of this process, closed once it is not needed.

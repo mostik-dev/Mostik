@@ -3184,8 +3184,10 @@ dependencies = [
 name = "mostik-plugin-api"
 version = "0.8.1"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "unicode-width",
 ]
 

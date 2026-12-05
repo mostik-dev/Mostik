@@ -1079,6 +1079,17 @@ fn parse_registry(bytes: &[u8]) -> Result<RegistryFile, String> {
         0 => "not a list of plugins".to_owned(),
         line => format!("not a list of plugins (line {line}, column {})", e.column()),
     };
+    // Its version first: a newer one may have what this Mostik cannot read, and says so, not where it broke.
+    #[derive(Deserialize)]
+    struct Head {
+        #[serde(default)]
+        version: u32,
+    }
+    if let Ok(head) = serde_json::from_slice::<Head>(bytes)
+        && head.version > REGISTRY_VERSION
+    {
+        return Err(format!("written by a newer Mostik (format {})", head.version));
+    }
     let file: RegistryFile = serde_json::from_slice(bytes).map_err(at)?;
     if file.version > REGISTRY_VERSION {
         return Err(format!("written by a newer Mostik (format {})", file.version));
@@ -2624,6 +2635,9 @@ fn remove_temporary(dir: &Path, keep_own: bool) -> bool {
         format!("{}.{pid}.", OFF.trim_end_matches(".json")),
         // Written under the gate's own lock; a count of requests is no data of the account.
         format!("{}.{pid}.", gate::FILE.trim_end_matches(".json")),
+        // Nor are the catalog, which is the same for everyone, and the runners let in: written as they come.
+        format!("catalog.{pid}."),
+        format!("runners.{pid}."),
     ];
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -3595,7 +3609,13 @@ async fn install_module(
         None => false,
         Some(old) if data_go(old, &m) => false,
         Some(old) if old.publisher.is_some() => true,
-        Some(_) if !real_plugin_dir(&dir(app)?, &m.id).is_ok_and(|d| !missing(&d.join(STORAGE))) => false,
+        // Data are its storage and its own chat: with neither there is nothing to ask about.
+        Some(_)
+            if !real_plugin_dir(&dir(app)?, &m.id)
+                .is_ok_and(|d| !missing(&d.join(STORAGE)) || !missing(&d.join(chat::CHAT))) =>
+        {
+            false
+        }
         Some(_) => {
             let title = t(app, "Оставить данные плагина?".into(), "Keep the plugin's data?".into());
             let message = t(
@@ -4727,7 +4747,14 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
         inner.links.remove(&id);
         inner.switches.remove(&id);
         inner.tools.remove(&id);
+        // Nothing of it stays for a plugin installed next by the same ID.
+        inner.chats.remove(&id);
+        inner.starts.remove(&id);
+        inner.hellos.remove(&id);
+        inner.tools_denied.remove(&id);
+        inner.tool_epochs.retain(|(plugin, _), _| *plugin != id);
     }
+    state.plugins.kept.clear();
     lock(&state.plugins.runs).remove(&id);
     lock(&state.plugins.agent_turns).remove(&id);
     // The directory is the hash of the installed ID; a plugin of the first builds may still be in

@@ -5848,6 +5848,7 @@ async fn execute_here(
         },
         agent,
         own_upto: patience.own_upto,
+        own_chat: chat::Read::default(),
         here,
         dirty: false,
         kept: kept.clone(),
@@ -6013,6 +6014,8 @@ struct PluginHost {
     /// Of a message's run, the last message of its own chat it reads: those the user wrote since are the
     /// next runs'.
     own_upto: Option<u64>,
+    /// Its own chat as the run's first read of it found it: read again, it is the same.
+    own_chat: chat::Read,
     /// The storage changed: it goes to `kept` when the run is over.
     dirty: bool,
     /// The changed storage, for the run to write once its answer passed (see `run`).
@@ -6701,9 +6704,8 @@ impl mostik_plugin_host::Host for PluginHost {
                 }
                 chat::history(
                     &self.app,
-                    &self.id,
-                    self.install,
-                    self.generation,
+                    (&self.id, self.install, self.generation),
+                    &mut self.own_chat,
                     self.own_upto,
                     before,
                     limit,

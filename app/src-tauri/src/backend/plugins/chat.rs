@@ -691,17 +691,24 @@ fn shown_text(pieces: &[Piece]) -> String {
 /// before message `before`, up to message `upto` (the one its run answers, of a message's run).
 pub(super) fn history(
     app: &AppHandle,
-    id: &str,
-    install: u64,
-    generation: u64,
+    (id, install, generation): (&str, u64, u64),
+    read: &mut Read,
     upto: Option<u64>,
     before: Option<u64>,
     limit: u16,
 ) -> HostReply {
-    let chat = match of_run(app, id, install, generation) {
-        Ok(chat) => chat,
-        Err(reason) => return HostReply::Denied { reason },
+    let chat = match read.0.take() {
+        // Read once a run: a chat of 8 MB is not parsed again for each page.
+        Some(chat) => match still_ours(app, id, install, generation) {
+            Ok(()) => chat,
+            Err(reason) => return HostReply::Denied { reason },
+        },
+        None => match of_run(app, id, install, generation) {
+            Ok(chat) => chat,
+            Err(reason) => return HostReply::Denied { reason },
+        },
     };
+    let chat = &*read.0.insert(chat);
     let limit = usize::from(limit.clamp(1, limits::MAX_OWN_HISTORY));
     let mut fits = chat
         .posts
@@ -735,7 +742,21 @@ pub(super) fn history(
 fn of_run(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<ChatFile, String> {
     let state = app.state::<AppState>();
     let (path, _) = paths(app, id).map_err(|_| "no chat".to_owned())?;
-    let _files = lock(&state.plugins.files);
+    let bytes = {
+        let _files = lock(&state.plugins.files);
+        still_ours(app, id, install, generation)?;
+        if super::missing(&path) {
+            return Ok(ChatFile::default());
+        }
+        read_bounded(&path, MAX_CHAT_FILE).ok()
+    };
+    // Parsed once the files are free for the others.
+    Ok(bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+}
+
+/// Whether plugin `id` is still on under approval `install` in session `generation`, its account's.
+fn still_ours(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let inner = lock(&state.plugins.inner);
     if !state.session.is_current(generation)
         || inner.account != Some(generation)
@@ -743,9 +764,12 @@ fn of_run(app: &AppHandle, id: &str, install: u64, generation: u64) -> Result<Ch
     {
         return Err("the plugin was turned off, removed or changed".into());
     }
-    drop(inner);
-    Ok(read(&path, MAX_CHAT_FILE))
+    Ok(())
 }
+
+/// A plugin's own chat as a run read it first (see [`history`]).
+#[derive(Default)]
+pub(super) struct Read(Option<ChatFile>);
 
 /// Whether button `action` of plugin `id`'s message `n` written at `ts`, as it was at revision `rev`, may still
 /// be pressed: the message is the plugin's, the same (not one of the same number in a chat that replaced its

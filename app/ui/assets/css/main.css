@@ -596,7 +596,6 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 .answer-state.coming > span { animation: conv-pulse 1s ease-in-out infinite alternate; }
 .msg-fork { visibility: hidden; margin-top: 2px; padding: 0; background: none; border: none; color: var(--link); font: inherit; font-size: 12px; cursor: pointer; }
 .msg:hover .msg-fork, .msg-fork:focus-visible { visibility: visible; }
-.plugin-chat-agent .msg-text { white-space: normal; }
 .conv-stop { margin-left: 4px; }
 .agent-answer.coming .plugin-offer-text { max-height: 200px; }
 .runner-program { display: flex; align-items: center; gap: 8px; margin: 4px 0; }

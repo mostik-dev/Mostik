@@ -280,8 +280,17 @@ pub(super) fn PluginChatView() -> impl IntoView {
             }
         });
     });
+    // A new conversation is with the runner's first agent.
+    let first_agent = move || {
+        c.plugins.with(|s| {
+            s.runner
+                .as_ref()
+                .and_then(|r| r.agents.first().map(|a| a.title.clone()))
+        })
+    };
     let placeholder = Signal::derive(move || match (agents.get(), conversation.get()) {
         (true, Some(c)) => tr().conv_placeholder(&c.agent_title),
+        (true, None) => tr().conv_placeholder(&first_agent().unwrap_or_else(|| "Claude".into())),
         _ => tr().plugin_chat_placeholder(&name()),
     });
     view! {

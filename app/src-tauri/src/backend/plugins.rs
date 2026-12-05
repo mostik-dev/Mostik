@@ -2838,11 +2838,15 @@ fn consent_parts(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Op
         ),
     }));
     if !m.has(Permission::SendMessages) {
-        parts.push(Part::Line(t(
-            app,
-            "Сам он ничего не отправляет.".into(),
-            "It sends nothing by itself.".into(),
-        )));
+        // One that asks agents passes them what the warnings say: it only writes nothing in chats.
+        let (ru, en) = match m.has(Permission::Agents) {
+            true => (
+                "Сам он ничего не пишет в чаты.",
+                "It writes nothing in chats by itself.",
+            ),
+            false => ("Сам он ничего не отправляет.", "It sends nothing by itself."),
+        };
+        parts.push(Part::Line(t(app, ru.into(), en.into())));
     }
     parts.push(Part::Line(match signed {
         Some(key) => t(

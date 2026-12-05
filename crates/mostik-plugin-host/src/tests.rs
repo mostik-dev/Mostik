@@ -766,6 +766,9 @@ fn branches_that_copy_much_do_not_load() {
         many(MAX_TYPE_RESULTS)
     );
     refused_for(wat::parse_str(text).unwrap(), "asks too much of its translation");
+    // The end of a loop gives its results, as that of a block does: loops of sixteen results, 6 200 of them.
+    let loops = format!("(loop (type $t) (unreachable)) {}", "(drop)".repeat(MAX_TYPE_RESULTS)).repeat(6_200);
+    refused_for(module(&sixteen, &loops), "asks too much of its translation");
     // Under the limits it gets past them (to fail on its manifest, which these modules lack).
     let few = format!(
         "(block (type $t) {values} {}) {}",

@@ -3023,6 +3023,15 @@ fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
     }
     if m.has(Permission::Agents) {
         let what = match (m.has(Permission::ReadChats), m.has(Permission::Here)) {
+            (true, true) => tl(
+                lang,
+                "⚠ Разрешённые ему чаты, чат, где вы набрали его команду, и всё, что вы ему пишете, уходят ИИ-агенту и \
+                 его провайдеру."
+                    .into(),
+                "⚠ The chats you allow it, the chat where you type its command and all you write to it go to an AI \
+                 agent and its provider."
+                    .into(),
+            ),
             (true, _) if m.has(Permission::ReadFiles) => tl(
                 lang,
                 "⚠ Разрешённые ему чаты, их файлы и всё, что вы ему пишете, уходят ИИ-агенту и его провайдеру.".into(),
@@ -3048,6 +3057,13 @@ fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
             ),
         };
         lines.push(what);
+        if m.has(Permission::MessageActions) {
+            lines.push(tl(
+                lang,
+                "⚠ Сообщение, у которого вы выбрали его пункт меню, тоже может уйти ИИ-агенту.".into(),
+                "⚠ A message you use its menu item on may go to an AI agent too.".into(),
+            ));
+        }
     }
     if m.has(Permission::ReadChats) && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks)) {
         lines.push(tl(
@@ -6743,17 +6759,46 @@ impl mostik_plugin_host::Host for PluginHost {
 /// characters already, but a mention by ID would notify people, and a link written to hide its address, or
 /// a site's name that passes for another, would go out in the user's name. Its markup and spacing are an
 /// agent's, so they are not held to a plugin's draft rules.
-pub(super) fn answer_draft_problem(text: &str) -> Option<String> {
-    if text.trim().is_empty() || text.chars().count() > limits::MAX_DRAFT {
-        return Some(format!("empty, or over {} characters", limits::MAX_DRAFT));
+pub(super) fn answer_draft_problem(app: &AppHandle, text: &str) -> Option<String> {
+    let (ru, en) = if text.chars().count() > limits::MAX_DRAFT {
+        (
+            format!("длиннее {} символов", limits::MAX_DRAFT),
+            format!("over {} characters", limits::MAX_DRAFT),
+        )
+    } else if !mostik_core::markup::mentioned_ids(text).is_empty() {
+        ("упоминание по ID".into(), "a mention by ID".into())
+    } else if has_link_markup(text) {
+        (
+            "ссылка с подписью вместо адреса".into(),
+            "a link with a caption in place of its address".into(),
+        )
+    } else if draft_links_problem(text).is_some() {
+        (
+            "ссылка на сайт, чьё имя похоже на другое".into(),
+            "a link to a site whose name passes for another".into(),
+        )
+    } else {
+        return None;
+    };
+    Some(t(app, ru, en))
+}
+
+/// Whether `text` has a link written as `[caption](address)` that a message shows by its caption: one in
+/// code, or brackets that make no link (`handlers[i](x)`), is no such link.
+fn has_link_markup(text: &str) -> bool {
+    use mostik_core::markup::{EditSpan, Mark};
+    fn any(text: &str, depth: usize) -> bool {
+        mostik_core::markup::edit_spans(text).iter().any(|span| match span {
+            EditSpan::Marked { kind: Mark::Link, .. } => true,
+            EditSpan::Marked { kind, inner, .. }
+                if depth < 4 && matches!(kind, Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline) =>
+            {
+                any(inner, depth + 1)
+            }
+            _ => false,
+        })
     }
-    if !mostik_core::markup::mentioned_ids(text).is_empty() {
-        return Some("a mention by ID".into());
-    }
-    if text.contains("](") {
-        return Some("a link written as [caption](address)".into());
-    }
-    draft_links_problem(text).map(|problem| format!("a link: {problem}"))
+    any(text, 0)
 }
 
 fn own_words_problem(text: &str) -> Option<String> {
@@ -7795,6 +7840,20 @@ mod tests {
             "https://example.com/путь?a=%D0%BF",
         ] {
             assert!(draft_links_problem(ok).is_none(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn an_answer_goes_in_a_field_without_hidden_links() {
+        assert!(has_link_markup("see [the docs](https://example.com)"));
+        assert!(has_link_markup("**see [the docs](https://example.com)**"));
+        for plain in [
+            "handlers[i](x)",
+            "`[a](https://example.com)`",
+            "a [b] (c)",
+            "https://example.com",
+        ] {
+            assert!(!has_link_markup(plain), "{plain}");
         }
     }
 

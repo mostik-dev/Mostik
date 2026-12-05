@@ -797,6 +797,8 @@ fn as_data(manifest: &mostik_plugin_api::Manifest, text: &str) -> String {
         Permission::Here,
         Permission::MessageActions,
         Permission::Commands,
+        // The titles of the chats it may write in.
+        Permission::SendMessages,
     ];
     if hears.iter().any(|p| manifest.has(*p)) {
         wrapped(text)

@@ -103,6 +103,8 @@ struct Turn {
     sent: Option<u64>,
     text: String,
     chars: usize,
+    /// What came last and is not cleaned yet: an emoji, a joiner or a mark may go on in the next piece.
+    tail: String,
     /// What of it the page has, in bytes and characters.
     passed: usize,
     passed_chars: usize,
@@ -111,6 +113,41 @@ struct Turn {
     stopping: bool,
     /// It came to [`runner::MAX_ANSWER`]: the rest is left out.
     full: bool,
+}
+
+impl Turn {
+    /// Adds what of the tail is whole to the text, cleaned: up to its last space, or all of it at the end
+    /// (`all`) or when it grows long. Nothing hidden: what the agent writes may be what a chat it read told it
+    /// to write. Whether the answer came to [`runner::MAX_ANSWER`] now.
+    fn settle(&mut self, all: bool) -> bool {
+        if self.full {
+            self.tail.clear();
+            return false;
+        }
+        let whole = match all || self.tail.len() > 1024 {
+            true => self.tail.len(),
+            false => match self.tail.rfind(|c: char| c.is_ascii_whitespace()) {
+                Some(at) => at,
+                None => return false,
+            },
+        };
+        let rest = self.tail.split_off(whole);
+        let clean = mostik_plugin_api::cleaned(&self.tail, true, runner::MAX_ANSWER);
+        self.tail = rest;
+        let room = runner::MAX_ANSWER.saturating_sub(self.chars);
+        let piece: &str = match clean.char_indices().nth(room) {
+            Some((at, _)) => &clean[..at],
+            None => &clean,
+        };
+        self.text.push_str(piece);
+        self.chars += piece.chars().count();
+        if self.chars >= runner::MAX_ANSWER {
+            self.full = true;
+            self.tail.clear();
+            return true;
+        }
+        false
+    }
 }
 
 impl Inner {
@@ -177,11 +214,20 @@ impl Now {
 
 pub(super) fn now(app: &AppHandle, id: &str) -> Now {
     let state = app.state::<AppState>();
-    let asks = lock(&state.plugins.inner)
-        .entry(id)
-        .is_some_and(|e| e.record.permissions.contains(&Permission::Agents));
+    let (asks, install) = {
+        let plugins = lock(&state.plugins.inner);
+        let e = plugins.entry(id);
+        let asks = e.is_some_and(|e| e.record.permissions.contains(&Permission::Agents));
+        (asks, e.map(|e| e.record.install))
+    };
     let inner = lock(&state.plugins.talk.0);
-    let mine = || inner.turns.values().filter(|t| t.plugin == id);
+    // Those of its approval now: one asked before it was turned off and on again is not its answer.
+    let mine = || {
+        inner
+            .turns
+            .values()
+            .filter(|t| t.plugin == id && Some(t.install) == install)
+    };
     Now {
         answers: mine()
             .map(|t| {
@@ -401,6 +447,7 @@ pub(super) fn ask(
             sent: None,
             text: String::new(),
             chars: 0,
+            tail: String::new(),
             passed: 0,
             passed_chars: 0,
             draft: q.draft,
@@ -579,13 +626,16 @@ fn end(app: &AppHandle, id: u64, how: End) {
         }
         turn
     };
-    let Some(turn) = turn else { return };
+    let Some(mut turn) = turn else { return };
+    turn.settle(true);
     // Of a plugin turned off, removed or changed since it asked, or of a session that ended, nothing is
     // written or shown: the answer is not for the plugin that is there now.
     let ours = state.session.is_current(turn.generation)
         && lock(&state.plugins.inner).current(&turn.plugin, turn.install).is_some();
     if !ours {
         release(app, &turn.plugin, &turn.conversation);
+        // A page open on its chat may still show it coming.
+        conversations::chat_changed(app, &turn.plugin);
         next(app);
         return;
     }
@@ -641,8 +691,8 @@ fn end(app: &AppHandle, id: u64, how: End) {
     let mut shown = turn;
     shown.text = text.clone();
     // An answer for a message field goes there only as the user's own words may: the card says why not.
-    let why = match shown.draft.is_some() && state_now != AnswerState::Lost {
-        true => match super::answer_draft_problem(&text) {
+    let why = match shown.draft.is_some() && state_now != AnswerState::Lost && !text.trim().is_empty() {
+        true => match super::answer_draft_problem(app, &text) {
             Some(problem) => {
                 shown.text = String::new();
                 Some(t(
@@ -689,27 +739,14 @@ fn stop_turn(app: &AppHandle, id: u64) {
         let mut inner = lock(&state.plugins.talk.0);
         let out = inner.runner.as_ref().map(|r| (r.number, r.out.clone()));
         let Some(turn) = inner.turns.get_mut(&id) else { return };
-        turn.stopping = true;
+        // Stopped once: another stop says nothing new.
+        if std::mem::replace(&mut turn.stopping, true) {
+            return;
+        }
         match (turn.sent, out) {
             (Some(sent), Some((number, out))) if sent == number => {
                 let _ = out.try_send(runner::line(&ToRunner::Stop { id }));
-                // A runner that does not end it in time loses it: it holds a place of the few that may go.
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(STOP_GRACE).await;
-                    let still = lock(&app.state::<AppState>().plugins.talk.0)
-                        .turns
-                        .get(&id)
-                        .is_some_and(|t| t.stopping && t.sent == Some(sent));
-                    if still {
-                        let why = t(
-                            &app,
-                            "Исполнитель не остановил ответ".into(),
-                            "The runner did not stop the answer".into(),
-                        );
-                        end(&app, id, End::Lost(why));
-                    }
-                });
+                stop_grace(app, id, sent);
                 false
             }
             _ => true,
@@ -752,6 +789,27 @@ pub(super) fn sweep(app: &AppHandle) {
     }
 }
 
+/// A runner that does not end turn `id`, sent to it as `sent`, in [`STOP_GRACE`] after it was told to stop
+/// loses it: it holds a place of the few that may go.
+fn stop_grace(app: &AppHandle, id: u64, sent: u64) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(STOP_GRACE).await;
+        let still = lock(&app.state::<AppState>().plugins.talk.0)
+            .turns
+            .get(&id)
+            .is_some_and(|t| (t.stopping || t.full) && t.sent == Some(sent));
+        if still {
+            let why = t(
+                &app,
+                "Исполнитель не остановил ответ".into(),
+                "The runner did not stop the answer".into(),
+            );
+            end(&app, id, End::Lost(why));
+        }
+    });
+}
+
 /// The user stops an answer for a chat's field.
 #[tauri::command]
 pub async fn stop_answer(app: AppHandle, args: Args<cmd::StopAnswer>) -> Result<Out<cmd::StopAnswer>, String> {
@@ -785,20 +843,12 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
             if turn.full {
                 return;
             }
-            let room = runner::MAX_ANSWER.saturating_sub(turn.chars);
-            // Nothing hidden: what the agent writes may be what a chat it read told it to write.
-            let text = mostik_plugin_api::cleaned(&text, true, runner::MAX_ANSWER);
-            let piece = runner::answer_cut(&text);
-            let piece: &str = match piece.char_indices().nth(room) {
-                Some((at, _)) => &piece[..at],
-                None => piece,
-            };
-            turn.text.push_str(piece);
-            turn.chars += piece.chars().count();
-            if turn.chars >= runner::MAX_ANSWER {
-                turn.full = true;
-                if let Some(out) = out {
-                    let _ = out.try_send(runner::line(&ToRunner::Stop { id }));
+            turn.tail.push_str(runner::answer_cut(&text));
+            let full = turn.settle(false);
+            if full && let Some(out) = out {
+                let _ = out.try_send(runner::line(&ToRunner::Stop { id }));
+                if let Some(sent) = turn.sent {
+                    stop_grace(app, id, sent);
                 }
             }
         }
@@ -1219,6 +1269,10 @@ async fn let_in(app: &AppHandle, client: &str, program: Option<&str>, agents: &[
             "Мостик сейчас спрашивает о другом: подключитесь позже".into(),
             "Mostik is asking about something else: connect later".into(),
         ));
+    }
+    // What was so when the window came may not be so now: the plugin turned off, another runner come.
+    if let Some(why) = no_room(app).filter(|_| allowed) {
+        return Err(why);
     }
     if !allowed {
         return Err(t(

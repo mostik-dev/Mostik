@@ -354,20 +354,22 @@ fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
                     1 + (params + results) as u64
                 };
                 // What a branch to each open block takes: a loop its parameters, a block its results.
+                // Of each open block: what a branch to it takes, and what its end gives (its results).
                 let takes = |ty: BlockType, is_loop: bool| match ty {
-                    BlockType::Empty => 0,
-                    BlockType::Type(_) => usize::from(!is_loop),
+                    BlockType::Empty => (0, 0),
+                    BlockType::Type(_) => (usize::from(!is_loop), 1),
                     BlockType::FuncType(t) => {
                         let (params, results) = shape(t);
-                        if is_loop { params } else { results }
+                        (if is_loop { params } else { results }, results)
                     }
                 };
                 // The function itself is the outermost block: a branch to it takes its results.
                 let own = functions.get(imported + bodies).copied().unwrap_or(0);
                 bodies += 1;
-                let mut open: Vec<usize> = vec![shape(own).1];
-                let target = |open: &Vec<usize>, depth: u32| {
-                    open.len().checked_sub(1 + depth as usize).map_or(0, |i| open[i]) as u64
+                let results = shape(own).1;
+                let mut open: Vec<(usize, usize)> = vec![(results, results)];
+                let target = |open: &Vec<(usize, usize)>, depth: u32| {
+                    open.len().checked_sub(1 + depth as usize).map_or(0, |i| open[i].0) as u64
                 };
                 let mut ops = body.get_operators_reader().map_err(bad)?;
                 let mut here = 0u64;
@@ -393,10 +395,10 @@ fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
                             1
                         }
                         // Where a block ends, its results are copied to where it was entered from.
-                        Operator::End => open.pop().map_or(0, |n| n as u64),
-                        Operator::Else => 1 + target(&open, 0),
+                        Operator::End => open.pop().map_or(0, |(_, ends)| ends as u64),
+                        Operator::Else => 1 + open.last().map_or(0, |&(_, ends)| ends as u64),
                         // A return copies the function's results, as a branch to its outermost block.
-                        Operator::Return => 1 + open.first().map_or(0, |&n| n as u64),
+                        Operator::Return => 1 + results as u64,
                         Operator::Br { relative_depth }
                         | Operator::BrIf { relative_depth }
                         | Operator::BrOnNull { relative_depth }

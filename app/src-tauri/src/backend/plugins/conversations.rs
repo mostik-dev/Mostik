@@ -195,19 +195,6 @@ pub(in crate::backend::plugins) fn start(
     })
 }
 
-/// Conversation `key` of plugin `id`'s chat, when it is there.
-pub(in crate::backend::plugins) fn open(
-    app: &AppHandle,
-    id: &str,
-    generation: u64,
-    key: &str,
-) -> Result<String, String> {
-    change(app, id, generation, By::User, |chat, _| match chat.get()?.conv(key) {
-        Some(_) => Ok(key.to_owned()),
-        None => Err(t(app, "Разговор закрыт".into(), "The conversation is closed".into())),
-    })
-}
-
 /// Puts a turn of conversation `key` of plugin `id`'s chat: the conversation made with `title` and `agent` when
 /// there is none, `shown` as the user's message, and the agent's answer, empty, `waiting` for its place or
 /// coming. Of a `draft`, the answer counts as seen: the user reads it above the field. A question that has a

@@ -342,15 +342,17 @@ pub(super) fn ask(
     let (agent, waiting) = match taken {
         Ok(taken) => taken,
         Err(why) => {
-            let why = why.unwrap_or_else(|| not_running(app));
             // What the plugin sends next misses this question: the conversation remembers it, before another turn
             // may begin in it.
             conversations::missed(app, id, generation, &q.conversation);
-            let mut inner = lock(&state.plugins.talk.0);
-            if let Some(at) = inner.marking.iter().position(|(p, k)| p == id && k == &q.conversation) {
-                inner.marking.remove(at);
+            {
+                let mut inner = lock(&state.plugins.talk.0);
+                if let Some(at) = inner.marking.iter().position(|(p, k)| p == id && k == &q.conversation) {
+                    inner.marking.remove(at);
+                }
             }
-            return Err(why);
+            // Only then: it looks at the program's file, which may take long.
+            return Err(why.unwrap_or_else(|| not_running(app)));
         }
     };
     let begun = conversations::begin(

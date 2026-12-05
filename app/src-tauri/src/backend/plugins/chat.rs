@@ -1068,7 +1068,8 @@ pub async fn plugin_chat_send(
     // runner's first.
     let conversation = match (agents, conversation) {
         (false, _) => None,
-        (true, Some(key)) => Some(conversations::open(&app, &id, generation, &key)?),
+        // Checked where the message is put: closed meanwhile, it is refused there.
+        (true, Some(key)) => Some(key),
         (true, None) => {
             let agent = super::talk::first_agent(&app);
             Some(conversations::start(&app, &id, generation, &text, &agent)?)

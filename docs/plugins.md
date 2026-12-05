@@ -69,7 +69,8 @@ failed) the page says itself, never the plugin. A link in a plugin's message lea
 read. The last 500 messages are kept; the chat goes with the plugin's data (sign-out, removal, an update that
 does not keep them).
 
-A plugin with `wake` asks Mostik to run it at a time, at least 5 minutes ahead, at most 32 times waiting. Mostik
+A plugin with `wake` asks Mostik to run it at a time, at least 5 minutes ahead, at most 32 times waiting, and
+runs by itself at most 12 times an hour (one due past that waits its turn). Mostik
 also runs it once it is turned on or updated, when you change one of its settings, and at the start of each
 session, so it can pick its first time.
 Times wait while Mostik is closed and come once at the next start; turning the plugin off or updating it ends

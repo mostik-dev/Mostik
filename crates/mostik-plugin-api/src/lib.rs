@@ -193,6 +193,9 @@ pub mod limits {
     /// then (in microseconds, as [`Clock::ts`](crate::Clock::ts)).
     pub const MAX_WAKES: usize = 32;
     pub const MIN_WAKE_US: u64 = 5 * 60 * 1_000_000;
+    /// How many of its wake-ups come in an hour, those Mostik gives by itself apart: one due past them waits
+    /// its turn. A plugin with much to do at once does it in one run.
+    pub const MAX_WAKE_RUNS: usize = 12;
     /// How many requests to Telemost (reads of history, threads, people, searches) one run may make: of a
     /// command or a menu item, which the user waits for in a chat, and of a message in its own chat or a
     /// wake-up ([`Permission::Chat`](crate::Permission::Chat), [`Permission::Wake`](crate::Permission::Wake)).

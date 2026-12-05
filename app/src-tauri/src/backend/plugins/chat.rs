@@ -13,7 +13,8 @@
 //! Wake-ups ([`WAKES`]) are one-shot: the plugin asks for the next one each time. They wait while Mostik
 //! is closed and come once at the next start, the earliest first, one run of a plugin at a time; they end
 //! when the plugin is turned off or updated. A plugin turned on, updated, or in a session that begins gets a
-//! start ([`START`]) first, at most [`STARTS_PER_HOUR`] an hour. A wake run is nobody's: it may write in
+//! start ([`START`]) first, at most [`STARTS_PER_HOUR`] an hour, and its wake-ups at most
+//! [`limits::MAX_WAKE_RUNS`] an hour. A wake run is nobody's: it may write in
 //! its chat and ask for wake-ups, not offer drafts, open links or show notices. What it writes notifies,
 //! once a run, as a message does.
 
@@ -1127,21 +1128,28 @@ pub(super) fn take(
     })
 }
 
-/// What the scheduler keeps between its looks: the session it gave starts in, and the starts and the
-/// welcomes of each plugin in the last hour.
+/// What the scheduler keeps between its looks: the session it gave starts in, and the starts, the
+/// welcomes and the wake-ups of each plugin in the last hour. Each wake-up waits five minutes at least, but
+/// a plugin may have many: they are bounded together, or it would run every look.
 #[derive(Default)]
 struct Schedule {
     session: Option<u64>,
     started: BTreeMap<String, VecDeque<Instant>>,
     greeted: BTreeMap<String, VecDeque<Instant>>,
+    woke: BTreeMap<String, VecDeque<Instant>>,
 }
 
 /// Whether one more of what was done at times `done` in the last hour may be done now.
 fn room(done: &mut VecDeque<Instant>) -> bool {
+    room_for(done, STARTS_PER_HOUR)
+}
+
+/// Whether one more of what was done at times `done` in the last hour may be done now, `most` an hour.
+fn room_for(done: &mut VecDeque<Instant>, most: usize) -> bool {
     while done.front().is_some_and(|t| t.elapsed() > Duration::from_secs(3600)) {
         done.pop_front();
     }
-    done.len() < STARTS_PER_HOUR
+    done.len() < most
 }
 
 /// Looks for the welcomes and the wake-ups due, every [`TICK`] and when told to ([`super::State::look`]), as
@@ -1255,6 +1263,10 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
             started.push_back(Instant::now());
             Some((START.to_owned(), now))
         } else {
+            let woke = schedule.woke.entry(id.clone()).or_default();
+            if !room_for(woke, limits::MAX_WAKE_RUNS) {
+                continue;
+            }
             // Taken off the list by the run itself, under its turn (see `take`).
             let (_, path) = match paths(app, &id) {
                 Ok(p) => p,
@@ -1272,6 +1284,9 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
                 .map(|w| (w.tag, w.at))
         };
         let Some((tag, due)) = due else { continue };
+        if !start {
+            schedule.woke.entry(id.clone()).or_default().push_back(Instant::now());
+        }
         let call = PluginCall::Wake {
             tag,
             due,

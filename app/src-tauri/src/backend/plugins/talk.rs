@@ -58,11 +58,9 @@ struct Inner {
     turns: BTreeMap<u64, Turn>,
     /// The turns waiting for their place, the first first.
     waiting: VecDeque<u64>,
-    /// Conversations (plugin, key) with a turn being put or written: no other one begins in them meanwhile.
+    /// Conversations (plugin, key) with a turn being put or written, or a refused question being marked: no other
+    /// turn begins in them meanwhile. Once for each, released once.
     held: Vec<(String, String)>,
-    /// Conversations a question was refused in, until their next turn: it makes up for it. Marked here at once,
-    /// with the refusal, and in the chat's file after it (for a turn after Mostik's restart).
-    missed: Vec<(String, String)>,
     /// The pieces are being passed on.
     flushing: bool,
 }
@@ -127,7 +125,9 @@ impl Inner {
     }
 
     fn release(&mut self, plugin: &str, key: &str) {
-        self.held.retain(|(p, k)| !(p == plugin && k == key));
+        if let Some(at) = self.held.iter().position(|(p, k)| p == plugin && k == key) {
+            self.held.remove(at);
+        }
     }
 
     fn agent(&self, id: &str) -> Option<&AgentInfo> {
@@ -280,26 +280,17 @@ pub(super) fn ask(
                 "The agent runner is not running: mostik-agents".into(),
             ))
         };
-        let was_missed = inner.missed.contains(&mark);
-        match taken {
-            Ok((agent, waiting)) => {
-                inner.missed.retain(|m| m != &mark);
-                inner.held.push(mark);
-                Ok((agent, waiting, was_missed))
-            }
-            Err(why) => {
-                if !was_missed {
-                    inner.missed.push(mark);
-                }
-                Err(why)
-            }
-        }
+        // Held also while a refusal is marked: the next turn knows of it.
+        inner.held.push(mark);
+        taken
     };
-    let (agent, waiting, missed) = match taken {
+    let (agent, waiting) = match taken {
         Ok(taken) => taken,
         Err(why) => {
-            // What the plugin sends next misses this question: the conversation remembers it.
+            // What the plugin sends next misses this question: the conversation remembers it, before another turn
+            // may begin in it.
             conversations::missed(app, id, generation, &q.conversation);
+            release(app, id, &q.conversation);
             return Err(why);
         }
     };
@@ -314,7 +305,6 @@ pub(super) fn ask(
         waiting,
         q.draft.is_some(),
         q.whole.is_some(),
-        missed,
     );
     let begun = match begun {
         Ok(begun) => begun,

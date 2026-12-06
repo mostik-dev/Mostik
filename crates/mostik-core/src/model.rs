@@ -1178,6 +1178,16 @@ pub fn split_chat_icon(name: &str) -> (Option<&str>, &str) {
     (None, name)
 }
 
+/// The name Telemost keeps for a group or folder with emoji `icon`: `⚠️|Test`. The inverse of
+/// [`split_chat_icon`] for the pairs it gives: `join_chat_icon(None, "⚠️|Test")` splits into
+/// `(Some("⚠️"), "Test")`.
+pub fn join_chat_icon(icon: Option<&str>, name: &str) -> String {
+    match icon {
+        Some(icon) => format!("{icon}|{name}"),
+        None => name.to_owned(),
+    }
+}
+
 /// A group name for plain text, such as a notification: `⚠️ Test` for `⚠️|Test`.
 pub fn group_label(name: &str) -> String {
     match split_chat_icon(name) {
@@ -1237,6 +1247,21 @@ mod chat_icon_tests {
         assert_eq!(split_chat_icon("plain"), (None, "plain"));
         assert_eq!(group_label("⚠️|Test"), "⚠️ Test");
         assert_eq!(group_label("a|b"), "a|b");
+    }
+
+    #[test]
+    fn a_name_with_an_icon_goes_back_and_forth() {
+        assert_eq!(join_chat_icon(Some("⚠️"), "Test"), "⚠️|Test");
+        assert_eq!(join_chat_icon(None, "Test"), "Test");
+        for (icon, name) in [
+            (Some("⚠️"), "Test"),
+            (Some("🚀"), "Релизы"),
+            (Some("👩‍💻"), "dev"),
+            (None, "Test"),
+            (None, "a|b"),
+        ] {
+            assert_eq!(split_chat_icon(&join_chat_icon(icon, name)), (icon, name));
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 //! device. A chat put into a folder leaves its own section; a starred chat stays in "Starred".
 //! The section emoji lives in the folder name, as `⚠️|Test`: Telemost folders have none.
 
-use mostik_core::{ChatFolder, ChatId, Section, split_chat_icon};
+use mostik_core::{ChatFolder, ChatId, Section, join_chat_icon, split_chat_icon};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,10 +52,7 @@ pub fn to_telemost(f: &Folder, org: &str) -> ChatFolder {
     ChatFolder {
         id: f.id.strip_prefix(PREFIX).unwrap_or(&f.id).to_owned(),
         org: org.to_owned(),
-        name: match &f.emoji {
-            Some(e) => format!("{e}|{name}"),
-            None => name.to_owned(),
-        },
+        name: join_chat_icon(f.emoji.as_deref(), name),
         chats: f.chats.clone(),
     }
 }

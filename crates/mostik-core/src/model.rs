@@ -812,6 +812,16 @@ impl Snapshot {
         self.chats.iter().find(|c| &c.id == id)
     }
 
+    /// Whether a message to `chat` can go without a sound, as in the official client: not to
+    /// "Notes" or a bot, and not to a chat that is not known.
+    pub fn can_send_silent(&self, chat: &ChatId) -> bool {
+        match self.chat(chat).map(|ch| &ch.kind) {
+            Some(ChatKind::Notes) | None => false,
+            Some(ChatKind::Direct { peer }) => !self.user(peer).is_some_and(|u| u.is_robot),
+            Some(_) => true,
+        }
+    }
+
     /// Who can be mentioned: known people and the public group chats in the list (the user is in all of them).
     pub fn mention_names(&self) -> crate::markup::MentionNames {
         crate::markup::MentionNames {
@@ -1085,6 +1095,12 @@ impl Chat {
         }
     }
 
+    /// Whether a message here can go as important: not in a channel (Telemost does not take it
+    /// there), and with the right to.
+    pub fn can_mark_important(&self) -> bool {
+        self.kind != ChatKind::Broadcast && self.can(Right::MarkAsImportant)
+    }
+
     /// The Telemost sidebar section the chat belongs to by its kind: `dms`, `meetings` or
     /// `channels`.
     pub fn home_section(&self) -> &'static str {
@@ -1283,6 +1299,52 @@ mod tests {
         assert_eq!(titled(ChatKind::Notes, "Notes", None), "Notes");
         // "Notes" keeps its emoji like a group (the window title drops it).
         assert_eq!(titled(ChatKind::Notes, "📝|Notes", None), "📝 Notes");
+    }
+
+    #[test]
+    fn silent_and_important_messages_by_chat() {
+        let mut bot = User::named(UserId("bot".into()), "Bot");
+        bot.is_robot = true;
+        let human = User::named(UserId("u".into()), "Иван");
+        let mut s = snapshot_with(vec![bot, human]);
+        let peer = |id: &str| ChatKind::Direct {
+            peer: UserId(id.into()),
+        };
+        let no_important = MyRole {
+            admin: false,
+            rights: !(1 << (Right::MarkAsImportant as u32)),
+            version: 1,
+        };
+        s.chats = vec![
+            crate::testing::chat("group", group()),
+            crate::testing::chat("channel", ChatKind::Broadcast),
+            crate::testing::chat("notes", ChatKind::Notes),
+            crate::testing::chat("with-bot", peer("bot")),
+            crate::testing::chat("with-human", peer("u")),
+            Chat {
+                role: Some(no_important),
+                ..crate::testing::chat("no-right", group())
+            },
+        ];
+        // (chat, can_send_silent, can_mark_important)
+        for (id, silent, important) in [
+            ("group", true, true),
+            ("channel", true, false),
+            ("notes", false, true),
+            ("with-bot", false, true),
+            ("with-human", true, true),
+            ("no-right", true, false),
+            ("unknown", false, false),
+        ] {
+            let id = ChatId(id.into());
+            assert_eq!(s.can_send_silent(&id), silent, "silent {}", id.0);
+            assert_eq!(
+                s.chat(&id).is_some_and(|ch| ch.can_mark_important()),
+                important,
+                "important {}",
+                id.0
+            );
+        }
     }
 
     #[test]

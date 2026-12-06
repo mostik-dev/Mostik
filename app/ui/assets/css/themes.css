@@ -118,5 +118,5 @@
 :root[data-mode="light"] .messages::-webkit-scrollbar-thumb,
 :root[data-mode="light"] .tp-scroll::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.2); }
 :root[data-mode="light"] .send-group.empty { color: #a0a0a2; }
-:root[data-mode="light"] .sr-item.msg:hover .sr-chat { color: rgba(255, 255, 255, 0.85); }
+:root[data-mode="light"] .sr-item.msg.selected .sr-chat { color: rgba(255, 255, 255, 0.85); }
 :root[data-mode="light"] .card { border-color: rgba(0, 0, 0, 0.08); }

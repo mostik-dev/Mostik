@@ -206,7 +206,7 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
         .notification()
         .builder()
         .title(title)
-        .body(body)
+        .body(as_text(body))
         .extra("chat", &m.chat_id.0)
         .extra("ts", m.ts);
     if let Some(icon) = notification_icon(app) {
@@ -262,7 +262,7 @@ pub(super) fn notify_plugin<Held>(
         .notification()
         .builder()
         .title(name)
-        .body(body)
+        .body(as_text(body))
         .extra("plugin", plugin);
     if let Some(icon) = notification_icon(app) {
         builder = builder.icon(icon);
@@ -273,6 +273,16 @@ pub(super) fn notify_plugin<Held>(
     }
     drop(held);
     crate::sound::play(&prefs.sound);
+}
+
+/// `body` shown as written. A Linux notification server reads a body as markup: KDE draws `<a href>` in a message as
+/// a link that opens the browser at once, past the address shown and past a plugin's right to open links.
+fn as_text(body: String) -> String {
+    if cfg!(target_os = "linux") {
+        body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    } else {
+        body
+    }
 }
 
 /// Plays a notification sound: the preview in the preferences.
@@ -341,6 +351,15 @@ mod tests {
     use mostik_core::ChatKind;
 
     const MIN: Timestamp = 60 * 1_000_000;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_body_is_no_markup() {
+        assert_eq!(
+            as_text("<a href=\"https://x\">a & b</a>".into()),
+            "&lt;a href=\"https://x\"&gt;a &amp; b&lt;/a&gt;"
+        );
+    }
 
     fn chat(id: &str, unread: u32) -> Chat {
         Chat {

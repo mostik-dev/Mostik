@@ -197,10 +197,8 @@ pub(super) fn sort_sections(s: &mut Snapshot) {
 pub fn add_channel(s: &mut Snapshot, mut chat: Chat) {
     super::events::apply_held_roles(std::slice::from_mut(&mut chat));
     // The push may have brought the chat's role already, newer than the command's (none).
-    if let Some(known) = s.chat(&chat.id).and_then(|ch| ch.role)
-        && chat.role.is_none_or(|r| r.version < known.version)
-    {
-        chat.role = Some(known);
+    if let Some(known) = s.chat(&chat.id).and_then(|ch| ch.role) {
+        chat.keep_newer_role(known);
     }
     let id = chat.id.clone();
     s.chats.retain(|ch| ch.id != id);

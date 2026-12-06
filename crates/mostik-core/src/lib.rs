@@ -15,5 +15,7 @@ pub mod model;
 pub mod reactions;
 pub mod receipts;
 pub mod split;
+#[cfg(test)]
+pub mod testing;
 
 pub use model::*;

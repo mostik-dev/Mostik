@@ -234,6 +234,11 @@ impl MyRole {
         self.rights >> (right as u32) & 1 == 1
     }
 
+    /// Newer by version. An equal version is not newer: the role that came later wins.
+    pub fn newer_than(&self, other: &MyRole) -> bool {
+        self.version > other.version
+    }
+
     /// The bits of the rights named as `roles_changed` names them; unknown names are left out.
     pub fn rights_of<'a>(names: impl IntoIterator<Item = &'a str>) -> u64 {
         names
@@ -1037,6 +1042,21 @@ impl Chat {
         self.can(if thread { Right::WriteToThread } else { Right::Write })
     }
 
+    /// A role that came now (a push): taken unless the known one is newer.
+    pub fn take_role(&mut self, role: MyRole) {
+        if self.role.is_none_or(|old| !old.newer_than(&role)) {
+            self.role = Some(role);
+        }
+    }
+
+    /// A role known from before (held, or from the old snapshot): taken only if newer than the
+    /// chat's, which came later.
+    pub fn keep_newer_role(&mut self, known: MyRole) {
+        if self.role.is_none_or(|r| known.newer_than(&r)) {
+            self.role = Some(known);
+        }
+    }
+
     /// The Telemost sidebar section the chat belongs to by its kind: `dms`, `meetings` or
     /// `channels`.
     pub fn home_section(&self) -> &'static str {
@@ -1175,6 +1195,44 @@ mod tests {
         ];
         assert_eq!(MyRole::rights_of(thread), 12338190);
         assert_eq!(MyRole::rights_of(["read", "no_such_right"]), 1 << 2);
+    }
+
+    fn role(version: u64, rights: u64) -> MyRole {
+        MyRole {
+            admin: false,
+            rights,
+            version,
+        }
+    }
+
+    fn chat_with_role(role: Option<MyRole>) -> Chat {
+        Chat {
+            role,
+            ..crate::testing::chat("0/0/a", ChatKind::Group { public: false })
+        }
+    }
+
+    /// A role that came now wins an equal version; a known one only wins when strictly newer.
+    #[test]
+    fn the_role_with_the_newer_version_wins() {
+        let (v2, v3, v3b, v4) = (role(2, 1), role(3, 1), role(3, 2), role(4, 1));
+        assert!(v4.newer_than(&v3) && !v3.newer_than(&v3b) && !v2.newer_than(&v3));
+
+        // (role of the chat, role that came, take_role result, keep_newer_role result)
+        let table = [
+            (None, v3, v3, v3),
+            (Some(v3), v3b, v3b, v3),
+            (Some(v3), v2, v3, v3),
+            (Some(v3), v4, v4, v4),
+        ];
+        for (have, came, taken, kept) in table {
+            let mut c = chat_with_role(have);
+            c.take_role(came);
+            assert_eq!(c.role, Some(taken), "take_role {have:?} <- {came:?}");
+            let mut c = chat_with_role(have);
+            c.keep_newer_role(came);
+            assert_eq!(c.role, Some(kept), "keep_newer_role {have:?} <- {came:?}");
+        }
     }
 
     /// A sticker's picture is on the public host, by an id that is a plain path, never elsewhere.

@@ -291,10 +291,8 @@ fn reconnected(c: Ctx, mut fresh: Snapshot) {
         // A role change that came while the snapshot was on its way is newer than the snapshot's.
         super::events::apply_held_roles(&mut fresh.chats);
         for ch in &mut fresh.chats {
-            if let Some(known) = s.chat(&ch.id).and_then(|k| k.role)
-                && ch.role.is_none_or(|r| r.version < known.version)
-            {
-                ch.role = Some(known);
+            if let Some(known) = s.chat(&ch.id).and_then(|k| k.role) {
+                ch.keep_newer_role(known);
             }
         }
         let mut messages: Vec<Message> = fresh.messages.into_iter().map(|m| keep_known(m, &old)).collect();

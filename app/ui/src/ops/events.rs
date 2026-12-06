@@ -29,7 +29,7 @@ fn hold_role(chat_id: ChatId, role: MyRole) {
         if held.len() >= HELD_ROLES_MAX {
             held.clear();
         }
-        let newer = held.get(&chat_id).is_none_or(|old| old.version <= role.version);
+        let newer = held.get(&chat_id).is_none_or(|old| !old.newer_than(&role));
         if newer {
             held.insert(chat_id, role);
         }
@@ -43,10 +43,8 @@ pub(super) fn apply_held_roles(chats: &mut [Chat]) {
             return;
         }
         for ch in chats.iter_mut() {
-            if let Some(role) = held.remove(&ch.id)
-                && ch.role.is_none_or(|r| r.version < role.version)
-            {
-                ch.role = Some(role);
+            if let Some(role) = held.remove(&ch.id) {
+                ch.keep_newer_role(role);
             }
         }
     });
@@ -164,11 +162,7 @@ pub fn handle_event(c: Ctx, ev: LiveEvent) {
         LiveEvent::ThreadLeft { chat_id, parent } => leave_thread(c, chat_id, parent),
         LiveEvent::RoleChanged { chat_id, role } => {
             c.snap.update(|s| match s.chats.iter_mut().find(|ch| ch.id == chat_id) {
-                Some(ch) => {
-                    if ch.role.is_none_or(|old| old.version <= role.version) {
-                        ch.role = Some(role);
-                    }
-                }
+                Some(ch) => ch.take_role(role),
                 None => hold_role(chat_id, role),
             })
         }

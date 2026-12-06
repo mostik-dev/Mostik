@@ -44,9 +44,10 @@ mod tools;
 
 pub use icon::{icon_png, icon_problem};
 pub use text::{
-    cleaned, combining, draft_problem, mixed_scripts, names_alike, one_script, quoted, reads_as_latin, text_problem,
+    cleaned, combining, draft_problem, mixed_scripts, names_alike, one_script, quoted, reads_as_latin, reserved_name,
+    text_problem,
 };
-use text::{name_problem, own_row_name, reserved_name};
+use text::{name_problem, own_row_name};
 use tools::tool_name_ok;
 pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes};
 

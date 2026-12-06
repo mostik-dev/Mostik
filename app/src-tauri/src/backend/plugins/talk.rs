@@ -270,6 +270,8 @@ impl Now {
         match self.told(agent) {
             Some(a) => a.title.clone(),
             None if agent == DEFAULT_AGENT => "Claude".into(),
+            // As [`cleaned_agents`] names one: an ID of its answers is not taken for Mostik's.
+            None if mostik_plugin_api::reserved_name(agent) => "agent".into(),
             None => agent.to_owned(),
         }
     }
@@ -495,13 +497,15 @@ pub(super) fn ask(
     let refused = if closed {
         Some(t(app, "Разговор закрыт".into(), "The conversation is closed".into()))
     } else if !ready {
-        Some(why.unwrap_or_else(|| {
-            t(
+        // The runner's words, said as its own: Mostik's line would carry them otherwise.
+        Some(match why {
+            Some(why) => t(app, format!("Исполнитель сообщает: {why}"), format!("The runner says: {why}")),
+            None => t(
                 app,
                 format!("У исполнителя нет агента {agent_title}"),
                 format!("The runner has no agent {agent_title}"),
-            )
-        }))
+            ),
+        })
     } else if ask.profile.is_some() && !profiles {
         Some(no_profiles(app))
     } else if ask.problem().is_some() || runner::bounded_line(&ToRunner::Ask(ask.clone())).is_none() {
@@ -1180,9 +1184,11 @@ fn cleaned_agents(agents: Vec<AgentInfo>) -> Vec<AgentInfo> {
         .filter(|a| runner::agent_id_ok(&a.id))
         .take(runner::MAX_AGENTS)
         .map(|a| AgentInfo {
+            // Not a name of Mostik's (its own lines in a plugin's chat go under it), nor of Telemost's.
             title: Some(line(&a.title, limits::MAX_NAME))
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| a.id.clone()),
+                .filter(|t| !t.trim().is_empty() && !mostik_plugin_api::reserved_name(t))
+                .or_else(|| Some(a.id.clone()).filter(|id| !mostik_plugin_api::reserved_name(id)))
+                .unwrap_or_else(|| "agent".into()),
             version: a.version.map(|v| line(&v, limits::MAX_VERSION)),
             why: a.why.map(|w| line(&w, runner::MAX_WHY)),
             models: a

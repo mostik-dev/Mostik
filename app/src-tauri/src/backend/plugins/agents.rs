@@ -477,10 +477,14 @@ pub(super) fn disconnect(app: &AppHandle, id: &str) {
 /// and of their manifests, so the list is the same each time. A plugin whose tools and prompts would make it
 /// longer than [`MAX_LIST`] is left out whole, and those after it are not: none has only some of its tools.
 fn list(app: &AppHandle) -> Value {
+    /// The plugins the last list left out: each change is told once, not on every list.
+    static LEFT_OUT: StdMutex<Vec<String>> = StdMutex::new(vec![]);
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.inner);
-    let mut room = MAX_LIST;
+    // What holds them: the braces, the names and the brackets.
+    let mut room = MAX_LIST.saturating_sub(json!({ "tools": [], "prompts": [] }).to_string().len());
     let (mut tools, mut prompts) = (vec![], vec![]);
+    let mut left = vec![];
     for e in &inner.plugins {
         let keeps = e.record.permissions.contains(&Permission::Storage);
         let its_tools: Vec<Value> = tools_of(e)
@@ -500,17 +504,23 @@ fn list(app: &AppHandle) -> Value {
             .into_iter()
             .map(|p| json!({ "name": p.name, "title": p.title, "description": p.description, "arguments": p.params }))
             .collect();
-        let size: usize = its_tools.iter().chain(&its_prompts).map(|v| v.to_string().len()).sum();
+        // Each with the comma before it.
+        let size: usize = its_tools.iter().chain(&its_prompts).map(|v| v.to_string().len() + 1).sum();
         if size > room {
-            eprintln!(
-                "mostik: the tools of plugin {} are left out: the list would be too long",
-                e.record.id
-            );
+            left.push(e.record.id.clone());
             continue;
         }
         room -= size;
         tools.extend(its_tools);
         prompts.extend(its_prompts);
+    }
+    drop(inner);
+    let mut told = lock(&LEFT_OUT);
+    if *told != left {
+        for id in left.iter().filter(|id| !told.contains(id)) {
+            eprintln!("mostik: the tools of plugin {id} are left out: the list would be too long");
+        }
+        *told = left;
     }
     json!({ "tools": tools, "prompts": prompts })
 }

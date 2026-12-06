@@ -52,10 +52,15 @@ fn render_inline(text: &str, who: &Mentionable, me: Me, links: bool) -> AnyView 
                 let shown = if text == url { url } else { format!("{text} ({url})") };
                 view! { <span class="msg-link-text">{shown}</span> }.into_any()
             }
+            // Plain text: a chip that looks like a mention would point and underline as if it opened someone.
             Inline::UserMention { name, .. } if !links => {
                 let name = name.unwrap_or_else(|| tr().unknown_user.to_owned());
-                view! { <span class="mention person">"@"{name}</span> }.into_any()
+                view! { <span class="mention-text">"@"{name}</span> }.into_any()
             }
+            Inline::Mention(n) | Inline::ChannelMention(n) if !links => {
+                view! { <span class="mention-text">"@"{n}</span> }.into_any()
+            }
+            Inline::MentionAll if !links => view! { <span class="mention-text">"@"{MENTION_ALL}</span> }.into_any(),
             Inline::Text(t) => custom_text(t),
             Inline::Bold(t) => view! { <b>{t}</b> }.into_any(),
             Inline::Italic(t) => view! { <i>{t}</i> }.into_any(),

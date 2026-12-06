@@ -449,12 +449,12 @@ pub(crate) fn own_row_name(name: &str) -> bool {
     OWN_ROWS.iter().any(|row| names_alike(name, row))
 }
 
-/// Whether a plugin's name reads as the app's, the service's or the system's: it has one of
+/// Whether a name (a plugin's, an AI agent's) reads as the app's, the service's or the system's: it has one of
 /// [`RESERVED`] in it after case, spaces, punctuation, marks, styles (fullwidth, mathematical,
 /// small capitals) and look-alike letters and digits are set aside (`M0stik`, `Mоstik` with a
 /// Cyrillic `о`, `M o s t i k`, `Móstik`, `Мостік`, `ᴍᴏsᴛɪᴋ`). A letter of no known look-alike
 /// counts as any letter, up to two in one word: a list cannot hold every look-alike there is.
-pub(crate) fn reserved_name(name: &str) -> bool {
+pub fn reserved_name(name: &str) -> bool {
     let name = skeleton(name);
     RESERVED.iter().any(|word| {
         let word = skeleton(word);
@@ -892,6 +892,11 @@ mod tests {
             "Learning notes",
             "Calculator 7",
             "C++ helper",
+            // AI agents a runner names.
+            "Claude",
+            "Codex",
+            "Cursor",
+            "Gemini",
         ] {
             assert!(!reserved_name(name), "{name}");
         }

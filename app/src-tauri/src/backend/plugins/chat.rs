@@ -993,6 +993,11 @@ pub(super) fn shown_now(app: &AppHandle, id: &str) -> Result<PluginChat, String>
     let now = super::talk::now(app, id);
     let state = app.state::<AppState>();
     let _files = lock(&state.plugins.files);
+    // As [`plugin_chat`]: nothing of it while the plugins' data are of no account this session knows. The session
+    // looked at once the lock is held: it may have ended while this waited.
+    if lock(&state.plugins.inner).account != Some(state.session.current()) {
+        return Ok(PluginChat::default());
+    }
     Ok(shown(&read(&path, MAX_CHAT_FILE), &now))
 }
 
@@ -1009,7 +1014,9 @@ pub async fn plugin_chat(app: AppHandle, args: Args<cmd::PluginChat>) -> Result<
     let (path, _) = paths(&app, &id)?;
     let now = super::talk::now(&app, &id);
     let _files = lock(&state.plugins.files);
-    if lock(&state.plugins.inner).account != Some(generation) {
+    // Of this session still: it may have ended while this waited for the account or the lock.
+    let account = lock(&state.plugins.inner).account;
+    if account != Some(generation) || account != Some(state.session.current()) {
         return Ok(PluginChat::default());
     }
     Ok(shown(&read(&path, MAX_CHAT_FILE), &now))

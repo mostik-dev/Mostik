@@ -1426,23 +1426,30 @@ const RESTORE_TRIES: usize = 5;
 pub(super) fn depart_now(app: &AppHandle) {
     let state = app.state::<AppState>();
     let generation = state.session.current();
-    let gone = {
+    let (gone, ended) = {
         let mut inner = lock(&state.plugins.inner);
         if !inner.loaded || inner.account != Some(generation) || inner.problem.is_some() {
             return;
         }
+        let waiting = |inner: &Inner| inner.sections.values().flatten().map(|s| s.pending.len()).sum::<usize>();
+        let before = waiting(&inner);
         let gone = inner.depart(&state.plugins.departed);
+        // New chats that left before the user allowed them: the page counts them no more.
+        let mut ended = waiting(&inner) != before;
         let Inner { grants, sections, .. } = &mut *inner;
         for (id, all) in grants.iter_mut() {
             let held = sections.get(id).map_or(&[][..], Vec::as_slice);
+            let before = all.len();
             all.retain(|g| {
                 g.section
                     .is_none_or(|n| held.iter().any(|s| s.number == n && s.chats.contains(&g.chat)))
             });
+            ended |= all.len() != before;
         }
-        gone
+        // A section given for a time has no record: the page learns of its chat from the grants alone.
+        (gone, ended)
     };
-    if !gone.is_empty() {
+    if ended || !gone.is_empty() {
         changed(app);
     }
     save_ended_later(app, gone);
@@ -7207,6 +7214,17 @@ mod tests {
     fn texts_lose_hidden_characters() {
         assert_eq!(clean("a\u{202E}b\nc\u{E0041}", 100), "ab\nc");
         assert_eq!(clean("абвгд", 3), "абв");
+    }
+
+    #[test]
+    fn a_text_past_the_limit_says_it_was_cut() {
+        let (text, cut) = clean_cut(&"я".repeat(MAX_MESSAGE_TEXT), MAX_MESSAGE_TEXT);
+        assert_eq!((text.chars().count(), cut), (MAX_MESSAGE_TEXT, false));
+        let (text, cut) = clean_cut(&"я".repeat(MAX_MESSAGE_TEXT + 1), MAX_MESSAGE_TEXT);
+        assert_eq!((text.chars().count(), cut), (MAX_MESSAGE_TEXT, true));
+        // Hidden characters are not text: dropping them cuts nothing.
+        let (text, cut) = clean_cut(&format!("{}\u{202E}", "я".repeat(MAX_MESSAGE_TEXT)), MAX_MESSAGE_TEXT);
+        assert_eq!((text.chars().count(), cut), (MAX_MESSAGE_TEXT, false));
     }
 
     #[test]

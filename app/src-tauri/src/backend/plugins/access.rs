@@ -626,6 +626,8 @@ impl Inner {
         for s in self.sections.values_mut().flatten() {
             s.chats.retain(|c| !left(&s.section, c));
             s.off.retain(|c| !left(&s.section, c));
+            // One that left while its window was open is no longer the window's to allow.
+            s.pending.retain(|c| !left(&s.section, c));
         }
         let mut changed = vec![];
         for e in &mut self.plugins {
@@ -1521,8 +1523,10 @@ pub async fn revoke_plugin_chats(
                 written |= leave_out(&mut s.chats, &mut s.off, chat_gone);
             }
         }
-        // What a section gave goes with it.
-        inner.spread(&id, "", |_| None);
+        // What a section gave goes with it; a plugin with nothing given gets no place in the grants.
+        if inner.grants.contains_key(&id) || inner.sections.contains_key(&id) {
+            inner.spread(&id, "", |_| None);
+        }
         ended |= written;
         // Taken away now, whatever the disk says.
         let kept = save_ended(&app, &mut inner, &if written { vec![id.clone()] } else { vec![] });

@@ -301,6 +301,11 @@ pub(super) fn PluginChatView() -> impl IntoView {
         RwSignal::new(None::<(u64, String)>),
         RwSignal::new(None::<(u64, String)>),
     );
+    // Another plugin's chat: what failed of a press in the one before is not shown under its message of that number.
+    Effect::new(move |_| {
+        id.track();
+        failed.set(None);
+    });
     let press = Callback::new(move |(n, ts, rev, action): Press| {
         if now.get_untracked().is_some() || sending.get_untracked() {
             return;

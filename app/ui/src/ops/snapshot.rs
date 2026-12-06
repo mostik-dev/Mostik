@@ -7,7 +7,6 @@ use mostik_core::*;
 use crate::app::Ctx;
 
 use super::chats::{loaded_from, mark_read};
-use super::learn_users;
 use super::threads::track_thread;
 
 /// Inserts or replaces a message; keeps the thread and unread counters up to date.
@@ -21,12 +20,7 @@ pub fn upsert(c: Ctx, m: Message, author: Option<User>) {
         // A push carries the author's current name and photo: they replace a stand-in like
         // "Unknown user" and an old picture.
         if let Some(a) = author {
-            if let Some(known) = s.users.iter_mut().find(|u| u.id == a.id)
-                && a.avatar.is_some()
-            {
-                known.avatar = a.avatar.clone();
-            }
-            learn_users(s, vec![a]);
+            s.learn_author(a);
         }
         if let Some(old) = s.messages.iter_mut().find(|x| x.chat_id == m.chat_id && x.ts == m.ts) {
             // An edit push may come without reactions or a sequence number: keep the known ones.

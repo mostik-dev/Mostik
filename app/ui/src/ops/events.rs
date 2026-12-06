@@ -7,7 +7,6 @@ use crate::app::Ctx;
 use crate::bridge::LiveEvent;
 
 use super::chats::{drop_chat, forget_fresh, peer_seen};
-use super::learn_users;
 use super::messages::set_pinned;
 use super::people::{LAST_HEARTBEAT, apply_presence};
 use super::sidebar::apply_starred;
@@ -59,7 +58,7 @@ pub fn handle_event(c: Ctx, ev: LiveEvent) {
             ..
         } => {
             if !mentioned.is_empty() {
-                c.snap.update(|s| learn_users(s, mentioned));
+                c.snap.update(|s| s.learn_users(mentioned));
             }
             let message = c.meetings.with_untracked(|m| with_call_length(*message, m));
             upsert(c, message, author)
@@ -80,7 +79,7 @@ pub fn handle_event(c: Ctx, ev: LiveEvent) {
             super::chats::note_reactions(&chat_id, ts, &reactions);
             let mut loaded = false;
             c.snap.update(|s| {
-                learn_users(s, users);
+                s.learn_users(users);
                 if let Some(m) = s.messages.iter_mut().find(|m| m.chat_id == chat_id && m.ts == ts) {
                     m.reactions = reactions;
                     loaded = true;
@@ -130,7 +129,7 @@ pub fn handle_event(c: Ctx, ev: LiveEvent) {
             users,
         } => c.snap.update(|s| {
             apply_held_roles(std::slice::from_mut(&mut chat));
-            learn_users(s, users);
+            s.learn_users(users);
             if s.chat(&chat.id).is_some() {
                 return;
             }
@@ -150,9 +149,9 @@ pub fn handle_event(c: Ctx, ev: LiveEvent) {
             }
             c.online.set(online)
         }
-        LiveEvent::Users { users } => c.snap.update(|s| learn_users(s, users)),
+        LiveEvent::Users { users } => c.snap.update(|s| s.learn_users(users)),
         LiveEvent::Threads { threads, users } => {
-            c.snap.update(|s| learn_users(s, users));
+            c.snap.update(|s| s.learn_users(users));
             merge_threads(c, threads);
         }
         // The backend normally swallows it: it sends `ChatAdded` instead.

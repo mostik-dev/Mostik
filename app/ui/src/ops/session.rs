@@ -10,7 +10,6 @@ use crate::i18n::tr;
 
 use super::chats::{forget_fresh, jump_to_message, load_latest, open_chat};
 use super::events::handle_event;
-use super::learn_users;
 use super::people::refresh_presence;
 use super::snapshot::keep_known;
 use super::threads::{load_thread, load_threads};
@@ -287,7 +286,7 @@ fn reconnected(c: Ctx, mut fresh: Snapshot) {
                 u.status = known.status.clone();
             }
         }
-        learn_users(&mut fresh, std::mem::take(&mut s.users));
+        fresh.learn_users(std::mem::take(&mut s.users));
         // A role change that came while the snapshot was on its way is newer than the snapshot's.
         super::events::apply_held_roles(&mut fresh.chats);
         for ch in &mut fresh.chats {

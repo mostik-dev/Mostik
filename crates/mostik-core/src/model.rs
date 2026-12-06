@@ -154,6 +154,15 @@ impl User {
         }
     }
 
+    /// Takes from `other` what this one lacks: a real name for a stand-in, a photo, a title.
+    pub fn fill_gaps(&mut self, other: User) {
+        if !self.has_name() && other.has_name() {
+            self.display_name = other.display_name;
+        }
+        self.avatar = self.avatar.take().or(other.avatar);
+        self.title = self.title.take().or(other.title);
+    }
+
     /// Whether the name is a real one and not a stand-in: empty, the GUID or [`UNKNOWN_USER`].
     /// A stand-in gives way to the first real name that comes.
     pub fn has_name(&self) -> bool {
@@ -754,6 +763,28 @@ impl Snapshot {
         self.users.iter().find(|u| &u.id == id)
     }
 
+    /// People that came with a page, a push or a list: new ones are added, known ones only get
+    /// what they lacked (a push may have brought the bare `From` without a photo).
+    pub fn learn_users(&mut self, users: Vec<User>) {
+        for u in users {
+            match self.users.iter_mut().find(|x| x.id == u.id) {
+                Some(known) => known.fill_gaps(u),
+                None => self.users.push(u),
+            }
+        }
+    }
+
+    /// The author of a push: it carries their current name and photo, which replace a stand-in
+    /// like "Unknown user" and an old picture.
+    pub fn learn_author(&mut self, author: User) {
+        if let Some(known) = self.users.iter_mut().find(|u| u.id == author.id)
+            && author.avatar.is_some()
+        {
+            known.avatar = author.avatar.clone();
+        }
+        self.learn_users(vec![author]);
+    }
+
     /// The unread mark for the app icon and how many unread direct messages and mentions are
     /// behind a red one. A chat that notifies about mentions only counts only its mentions, one
     /// that notifies about nothing counts nothing, as in the chat's own notifications.
@@ -1195,6 +1226,107 @@ mod tests {
         ];
         assert_eq!(MyRole::rights_of(thread), 12338190);
         assert_eq!(MyRole::rights_of(["read", "no_such_right"]), 1 << 2);
+    }
+
+    fn person(name: &str, avatar: Option<&str>, title: Option<&str>) -> User {
+        User {
+            avatar: avatar.map(str::to_owned),
+            title: title.map(str::to_owned),
+            ..User::named(UserId("u1".into()), name)
+        }
+    }
+
+    fn snapshot_with(users: Vec<User>) -> Snapshot {
+        Snapshot {
+            me: UserId("me".into()),
+            organization: String::new(),
+            organization_avatar: None,
+            organizations: vec![],
+            users,
+            chats: vec![],
+            sections: vec![],
+            messages: vec![],
+            folders: vec![],
+            paused: None,
+        }
+    }
+
+    /// Known people only get what they lacked; the push author's photo is the current one.
+    #[test]
+    fn learning_people_fills_gaps_only() {
+        // (known, came) → learn_users result, learn_author result: (name, avatar, title)
+        type Got<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
+        let table: [(Option<User>, User, Got, Got); 9] = [
+            (
+                None,
+                person("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+            ),
+            (
+                Some(person(UNKNOWN_USER, None, None)),
+                person("Иван", None, None),
+                ("Иван", None, None),
+                ("Иван", None, None),
+            ),
+            (
+                Some(person("u1", None, None)),
+                person("Иван", None, None),
+                ("Иван", None, None),
+                ("Иван", None, None),
+            ),
+            (
+                Some(person("Иван", None, None)),
+                person("Пётр", None, None),
+                ("Иван", None, None),
+                ("Иван", None, None),
+            ),
+            (
+                Some(person("Иван", None, None)),
+                person("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+            ),
+            (
+                Some(person("Иван", Some("B"), None)),
+                person("Иван", Some("A"), None),
+                ("Иван", Some("B"), None),
+                ("Иван", Some("A"), None),
+            ),
+            (
+                Some(person("Иван", None, Some("Dev"))),
+                person("Иван", None, Some("Ops")),
+                ("Иван", None, Some("Dev")),
+                ("Иван", None, Some("Dev")),
+            ),
+            (
+                Some(person("Иван", None, None)),
+                person("Иван", None, Some("Ops")),
+                ("Иван", None, Some("Ops")),
+                ("Иван", None, Some("Ops")),
+            ),
+            // An author without a photo does not take the known one away.
+            (
+                Some(person("Иван", Some("B"), None)),
+                person("Иван", None, None),
+                ("Иван", Some("B"), None),
+                ("Иван", Some("B"), None),
+            ),
+        ];
+        for (i, (known, came, by_users, by_author)) in table.into_iter().enumerate() {
+            let got = |s: &Snapshot| -> (String, Option<String>, Option<String>) {
+                assert_eq!(s.users.len(), 1);
+                let u = &s.users[0];
+                (u.display_name.clone(), u.avatar.clone(), u.title.clone())
+            };
+            let want = |g: Got| (g.0.to_owned(), g.1.map(str::to_owned), g.2.map(str::to_owned));
+            let mut s = snapshot_with(known.clone().into_iter().collect());
+            s.learn_users(vec![came.clone()]);
+            assert_eq!(got(&s), want(by_users), "learn_users, row {i}");
+            let mut s = snapshot_with(known.into_iter().collect());
+            s.learn_author(came);
+            assert_eq!(got(&s), want(by_author), "learn_author, row {i}");
+        }
     }
 
     fn role(version: u64, rights: u64) -> MyRole {

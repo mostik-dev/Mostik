@@ -401,9 +401,13 @@ pub(super) fn PluginChatView() -> impl IntoView {
                     <span class="ch-kind">{move || plugin_icon(icon().as_ref(), 18)}</span>
                     <span>{name}</span>
                 </div>
-                {move || conversation.get().filter(|c| !c.models.is_empty()).map(|c| {
-                    let models = c.models.clone();
+                {move || conversation.get().filter(|c| !c.models.is_empty() || c.model.is_some()).map(|c| {
                     let now = c.model.clone().unwrap_or_default();
+                    // The saved one too when the list has it no more: seen, and to be set back to the default.
+                    let mut models = c.models.clone();
+                    if !now.is_empty() && !models.contains(&now) {
+                        models.push(now.clone());
+                    }
                     let pick = move |e: ev::Event| {
                         let model = Some(event_target_value(&e)).filter(|m| !m.is_empty());
                         let (id, key) = (id.get_untracked(), c.key.clone());

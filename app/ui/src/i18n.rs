@@ -712,6 +712,8 @@ pub struct Tr {
     pub agent_default: &'static str,
     /// After a saved profile or model the runner no longer has.
     pub agent_missing: &'static str,
+    /// No runner has told its profiles and models yet.
+    pub agent_lists_later: &'static str,
     pub runner_forget: &'static str,
     pub runner_let_in: &'static str,
     pub plugin_chat_unmute: &'static str,
@@ -1407,6 +1409,7 @@ pub static RU: Tr = Tr {
     agent_model: "Модель",
     agent_default: "По умолчанию",
     agent_missing: "нет",
+    agent_lists_later: "Профиль и модель можно выбрать, когда подключится исполнитель.",
     runner_forget: "Забыть",
     runner_let_in: "Впущены",
     plugin_chat_unmute: "Уведомлять о новых сообщениях",
@@ -2102,6 +2105,7 @@ pub static EN: Tr = Tr {
     agent_model: "Model",
     agent_default: "Default",
     agent_missing: "missing",
+    agent_lists_later: "Profile and model can be picked once the runner has connected.",
     runner_forget: "Forget",
     runner_let_in: "Let in",
     plugin_chat_unmute: "Notify of new messages",

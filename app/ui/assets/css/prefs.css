@@ -27,6 +27,14 @@
   font: inherit;
 }
 .pref-select:disabled { opacity: 0.55; cursor: default; }
+/* Rows of a title and its list: the titles in one column, the lists of one width beside them; the last column,
+   empty, is the rest of the width, for a line across. */
+.pref-grid { display: grid; grid-template-columns: max-content minmax(0, 220px) 1fr; gap: 10px 16px; align-items: center; margin-top: 16px; }
+.pref-grid .pref-choice { display: contents; }
+.pref-grid .pref-choice > :first-child { grid-column: 1; }
+.pref-grid .pref-select { grid-column: 2; width: 100%; min-width: 0; margin-top: 0; }
+/* Across both columns, not widening the titles' one: no width of its own, the area's at least. */
+.prefs-section .pref-grid-wide { grid-column: 1 / -1; margin: 0; width: 0; min-width: 100%; }
 .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
 .theme {
   display: flex;

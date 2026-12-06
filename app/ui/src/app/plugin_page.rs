@@ -277,9 +277,10 @@ fn runner(page: Page) -> impl IntoView {
                 copied.try_set(Some((text, done)));
             });
         };
+        let whole = line.clone();
         view! {
             <div class="runner-program">
-                <code>{line}</code>
+                <code title=whole><bdi>{line}</bdi></code>
                 <button class="btn small" on:click=copy>{label}</button>
             </div>
         }
@@ -317,13 +318,14 @@ fn runner(page: Page) -> impl IntoView {
             let remembered = (!programs.is_empty()).then(|| {
                 let rows = programs.into_iter().map(|program| {
                     let forget = program.clone();
+                    let whole = program.clone();
                     let go = move |_| {
                         let program = forget.clone();
                         act(c, page.busy, page.error, async move { bridge::forget_runner(&program).await }, |_| {});
                     };
                     view! {
                         <div class="runner-program">
-                            <code>{program}</code>
+                            <code title=whole><bdi>{program}</bdi></code>
                             <button class="btn small" disabled=move || page.busy.get() on:click=go>{tr().runner_forget}</button>
                         </div>
                     }
@@ -332,28 +334,32 @@ fn runner(page: Page) -> impl IntoView {
             });
             view! { <p class="pref-hint flush">{status}</p>{start}{agents}{remembered} }
         })}
-        {agent_defaults(page)}
-        {keep(page)}
+        <div class="pref-grid">{agent_defaults(page)}{keep(page)}</div>
     }
 }
 
 /// The saved profile and model of a new conversation's agent.
 type Defaults = (Option<String>, Option<String>);
 
-/// The profile and the model of the agent a new conversation has: of those the runner tells, and the one saved
-/// though it no longer tells it, which may be set back to the default. Without a runner both are shown, not to
-/// be picked.
+/// The profile and the model of the agent a new conversation has: of those the runner tells (those it told when
+/// it was last connected, while it is not), and the one saved though it no longer tells it, which may be set back
+/// to the default.
 fn agent_defaults(page: Page) -> impl IntoView {
     let c = page.c;
-    // The runner's first ready agent: the one a new conversation is with. None while no runner is connected: then
-    // nothing saved is missing.
+    // The runner's first ready agent: the one a new conversation is with; with whether it is connected: only
+    // then is something saved missing.
     let lists = Memo::new(move |_| {
         c.plugins.with(|s| {
-            let r = s.runner.as_ref().filter(|r| r.connected)?;
-            let a = r.agents.iter().find(|a| a.ready).or(r.agents.first());
+            let r = s.runner.as_ref();
+            let connected = r.is_some_and(|r| r.connected);
+            let agents = r.map(|r| if connected { &r.agents } else { &r.known });
+            let a = agents.and_then(|all| all.iter().find(|a| a.ready).or(all.first()));
             // Profiles only of a runner that takes them: else a conversation of one would never be asked.
             let profiles = |a: &RunnerAgent| if a.profile { a.profiles.clone() } else { vec![] };
-            Some(a.map(|a| (profiles(a), a.models.clone())).unwrap_or_default())
+            (
+                connected,
+                a.map(|a| (profiles(a), a.models.clone())).unwrap_or_default(),
+            )
         })
     });
     let chosen = Memo::new(move |_| {
@@ -367,15 +373,14 @@ fn agent_defaults(page: Page) -> impl IntoView {
     // The lists, each with what is saved though not in it: the rows are made again only when these change, and
     // what is chosen follows in place.
     let rows = Memo::new(move |_| {
-        let connected = lists.with(Option::is_some);
-        let (profiles, models) = lists.get().unwrap_or_default();
+        let (connected, (profiles, models)) = lists.get();
         let (profile, model) = chosen.get();
         let with = |mut list: Vec<String>, now: Option<String>| -> (Vec<String>, Option<String>) {
             let gone = now.filter(|n| !list.contains(n));
             list.extend(gone.clone());
             (list, gone.filter(|_| connected))
         };
-        (connected, with(profiles, profile), with(models, model))
+        (with(profiles, profile), with(models, model))
     });
     let set = move |profile: Option<String>, model: Option<String>| {
         let id = page.id();
@@ -389,7 +394,6 @@ fn agent_defaults(page: Page) -> impl IntoView {
     };
     // `of` gives the saved value of the row from both; `pick` saves its new one.
     let select = move |title: &'static str,
-                       connected: bool,
                        (options, gone): (Vec<String>, Option<String>),
                        of: fn(&Defaults) -> &Option<String>,
                        pick: fn(&Defaults, Option<String>) -> Defaults| {
@@ -416,7 +420,7 @@ fn agent_defaults(page: Page) -> impl IntoView {
         view! {
             <label class="pref-choice">
                 <span>{title}</span>
-                <select class="pref-select" disabled={!connected} on:change=change>
+                <select class="pref-select" on:change=change>
                     <option value="" prop:selected=move || chosen.with(|c| of(c).is_none())>{tr().agent_default}</option>
                     {items}
                 </select>
@@ -424,21 +428,14 @@ fn agent_defaults(page: Page) -> impl IntoView {
         }
     };
     move || {
-        let (connected, profiles, models) = rows.get();
-        // A connected runner's agent without a list has nothing to pick.
-        let shown = |list: &(Vec<String>, Option<String>)| !connected || !list.0.is_empty();
-        let profile_row = shown(&profiles).then(|| {
-            select(
-                tr().agent_profile,
-                connected,
-                profiles,
-                |c| &c.0,
-                |c, p| (p, c.1.clone()),
-            )
-        });
+        let (profiles, models) = rows.get();
+        let profile_row =
+            (!profiles.0.is_empty()).then(|| select(tr().agent_profile, profiles, |c| &c.0, |c, p| (p, c.1.clone())));
         let model_row =
-            shown(&models).then(|| select(tr().agent_model, connected, models, |c| &c.1, |c, m| (c.0.clone(), m)));
-        view! { {profile_row}{model_row} }
+            (!models.0.is_empty()).then(|| select(tr().agent_model, models, |c| &c.1, |c, m| (c.0.clone(), m)));
+        let later = (profile_row.is_none() && model_row.is_none() && !lists.with(|l| l.0))
+            .then(|| view! { <p class="pref-hint flush pref-grid-wide">{tr().agent_lists_later}</p> });
+        view! { {later}{profile_row}{model_row} }
     }
 }
 

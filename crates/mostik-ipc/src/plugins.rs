@@ -831,6 +831,10 @@ pub struct RunnerInfo {
     /// Its agents: name, version, and why one is not ready.
     #[serde(default)]
     pub agents: Vec<RunnerAgent>,
+    /// While none is connected, the agents of the runner connected last: their profiles and models are picked
+    /// from meanwhile.
+    #[serde(default)]
+    pub known: Vec<RunnerAgent>,
     /// What starts it in a terminal (see [`runner_command`]); empty while it is connected.
     #[serde(default)]
     pub command: String,

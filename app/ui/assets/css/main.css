@@ -611,7 +611,24 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 .msg:hover .msg-fork, .msg-fork:focus-visible { visibility: visible; }
 .conv-stop { margin-left: 4px; }
 .agent-answer.coming .plugin-offer-text { max-height: 200px; }
-.runner-program { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
-.runner-program code { overflow-wrap: anywhere; font-size: 12px; }
+/* A command or a program on one line in its box, cut at its start (the folders): its end, the program and what
+   it is told, stays in sight. The whole of it is in its title and in what is copied. */
+.runner-program { display: flex; align-items: center; gap: 8px; margin: 6px 0 12px; }
+.runner-program code {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  user-select: text;
+}
+.runner-program code bdi { direction: ltr; }
+.runner-program .btn { flex: none; min-width: 108px; }
 .answer-state { display: flex; gap: 8px; align-items: baseline; }
 .answer-stop { font-size: 12px; }

@@ -44,6 +44,9 @@ const FLUSH: Duration = Duration::from_millis(50);
 /// The programs let in as runners once for all, in the plugins' directory.
 const RUNNERS: &str = "runners.json";
 const MAX_RUNNERS_FILE: usize = 64 * 1024;
+/// The agents of the runner connected last (see [`known`]).
+const KNOWN: &str = "runner-agents.json";
+const MAX_KNOWN_FILE: usize = 128 * 1024;
 /// How many programs are remembered.
 const MAX_REMEMBERED: usize = 8;
 /// The agent of a conversation when no runner tells of one.
@@ -81,6 +84,11 @@ struct Inner {
     /// The pictures of agents (by ID) drawn anew: kept while Mostik runs, so that a conversation has its agent's
     /// while no runner is connected too.
     faces: BTreeMap<String, Drawn>,
+    /// The agents of the runner connected last, without pictures; None till read from [`KNOWN`]. With the number
+    /// of the list, one more for each other, and that of the one on disk.
+    known: Option<Vec<AgentInfo>>,
+    known_number: u64,
+    known_saved: u64,
 }
 
 struct Runner {
@@ -169,6 +177,26 @@ impl Turn {
 }
 
 impl Inner {
+    /// Takes the agents of the runner connected now as those known, under the lock they were taken in with: a
+    /// runner gone right after does not take them along. [`keep_known`] saves them after.
+    fn know(&mut self) {
+        let Some(r) = self.runner.as_ref() else {
+            return;
+        };
+        let kept: Vec<AgentInfo> = r
+            .agents
+            .iter()
+            .map(|a| AgentInfo {
+                icon: None,
+                ..a.clone()
+            })
+            .collect();
+        if self.known.as_ref() != Some(&kept) {
+            self.known = Some(kept);
+            self.known_number += 1;
+        }
+    }
+
     fn going(&self) -> usize {
         self.turns.values().filter(|t| t.sent.is_some()).count()
     }
@@ -219,6 +247,9 @@ pub(super) struct Now {
     pub(super) answers: BTreeMap<u64, (String, AnswerState)>,
     pub(super) going: BTreeSet<String>,
     agents: Vec<AgentInfo>,
+    /// While no runner is connected, the agents of the one connected last: for titles and models only, not for
+    /// what the next one can do.
+    known: Vec<AgentInfo>,
     /// The pictures of agents drawn, and whether each is only a shape.
     faces: BTreeMap<String, (String, bool)>,
     /// The plugin asks agents.
@@ -230,8 +261,13 @@ impl Now {
         self.agents.iter().find(|a| a.id == agent).is_none_or(|a| a.fork)
     }
 
+    /// Of the runner's agents, else of those known.
+    fn told(&self, agent: &str) -> Option<&AgentInfo> {
+        self.agents.iter().chain(&self.known).find(|a| a.id == agent)
+    }
+
     pub(super) fn title(&self, agent: &str) -> String {
-        match self.agents.iter().find(|a| a.id == agent) {
+        match self.told(agent) {
             Some(a) => a.title.clone(),
             None if agent == DEFAULT_AGENT => "Claude".into(),
             None => agent.to_owned(),
@@ -244,16 +280,13 @@ impl Now {
     }
 
     pub(super) fn models(&self, agent: &str) -> Vec<String> {
-        self.agents
-            .iter()
-            .find(|a| a.id == agent)
-            .map(|a| a.models.clone())
-            .unwrap_or_default()
+        self.told(agent).map(|a| a.models.clone()).unwrap_or_default()
     }
 }
 
 pub(super) fn now(app: &AppHandle, id: &str) -> Now {
     let state = app.state::<AppState>();
+    let known = known(app);
     let (asks, install) = {
         let plugins = lock(&state.plugins.inner);
         let e = plugins.entry(id);
@@ -283,6 +316,11 @@ pub(super) fn now(app: &AppHandle, id: &str) -> Now {
         // and comes back in the field.
         going: mine().map(|t| t.conversation.clone()).collect(),
         agents: inner.runner.as_ref().map(|r| r.agents.clone()).unwrap_or_default(),
+        // Without a runner, those it had: a conversation's model is picked from them meanwhile.
+        known: match inner.runner {
+            Some(_) => vec![],
+            None => known,
+        },
         faces: inner
             .faces
             .iter()
@@ -300,8 +338,10 @@ fn first_of(agents: &[AgentInfo]) -> Option<&AgentInfo> {
 /// The agent a new conversation has: the runner's first that is ready.
 pub(super) fn first_agent(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
+    // Without a runner, that of the one connected last: the one whose profile and model the plugin's page picks.
+    let known = known(app);
     let inner = lock(&state.plugins.talk.0);
-    let agents = inner.runner.as_ref().map(|r| r.agents.as_slice()).unwrap_or_default();
+    let agents = inner.runner.as_ref().map_or(known.as_slice(), |r| r.agents.as_slice());
     first_of(agents).map_or(DEFAULT_AGENT.into(), |a| a.id.clone())
 }
 
@@ -1012,6 +1052,7 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
                     Some(r) if r.agents != agents => match r.take(agents) {
                         Ok(()) => {
                             inner.draw_faces();
+                            inner.know();
                             (true, None)
                         }
                         Err(wait) => (false, wait),
@@ -1025,6 +1066,7 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
                 }
             };
             if new {
+                save_known(app);
                 changed(app);
                 agent_chats_changed(app);
             }
@@ -1078,6 +1120,7 @@ fn take_later(app: &AppHandle, number: u64) {
             true => match r.take(agents) {
                 Ok(()) => {
                     inner.draw_faces();
+                    inner.know();
                     (true, None)
                 }
                 Err(wait) => (false, wait),
@@ -1086,6 +1129,7 @@ fn take_later(app: &AppHandle, number: u64) {
         }
     };
     if new {
+        save_known(app);
         changed(app);
         agent_chats_changed(app);
     }
@@ -1151,6 +1195,53 @@ fn cleaned_agents(agents: Vec<AgentInfo>) -> Vec<AgentInfo> {
             ..a
         })
         .collect()
+}
+
+/// The agents of the runner connected last, as it told them: what a new conversation's profile and model are
+/// picked from while none is connected, after Mostik starts again too.
+fn known(app: &AppHandle) -> Vec<AgentInfo> {
+    let state = app.state::<AppState>();
+    if let Some(known) = lock(&state.plugins.talk.0).known.clone() {
+        return known;
+    }
+    // Read outside the lock, and cleaned as a runner's: the file is no more trusted than one.
+    let read = dir(app)
+        .ok()
+        .and_then(|d| read_bounded(&d.join(KNOWN), MAX_KNOWN_FILE).ok())
+        .and_then(|b| serde_json::from_slice::<Vec<AgentInfo>>(&b).ok())
+        .map(cleaned_agents)
+        .unwrap_or_default();
+    lock(&state.plugins.talk.0).known.get_or_insert(read).clone()
+}
+
+/// [`keep_known`] off the runner's connection: what it says next is not held up by the disk.
+fn save_known(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || keep_known(&app));
+}
+
+/// Saves the agents known (see [`Inner::know`]) when the disk does not have them yet: once more after a write
+/// failed, too. The newest of them, whichever call comes last.
+fn keep_known(app: &AppHandle) {
+    // One at a time: the newest list is the one written last.
+    static WRITING: StdMutex<()> = StdMutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = app.state::<AppState>();
+    let (number, kept) = {
+        let inner = lock(&state.plugins.talk.0);
+        match &inner.known {
+            Some(known) if inner.known_saved != inner.known_number => (inner.known_number, known.clone()),
+            _ => return,
+        }
+    };
+    let saved = dir(app)
+        .ok()
+        .zip(serde_json::to_vec(&kept).ok())
+        .is_some_and(|(d, bytes)| write_atomic(&d.join(KNOWN), &bytes).is_ok());
+    if saved {
+        let mut inner = lock(&state.plugins.talk.0);
+        inner.known_saved = inner.known_saved.max(number);
+    }
 }
 
 /// The programs let in once for all.
@@ -1249,6 +1340,7 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
     // `PATH` on a slow disk holds nothing up.
     let connected = lock(&state.plugins.talk.0).runner.is_some();
     let mut command = if connected { String::new() } else { start_command(app) };
+    let known = known(app);
     let mut inner = lock(&state.plugins.talk.0);
     // Gone in between: shown not connected, then with how to start it.
     if inner.runner.is_none() && connected {
@@ -1257,29 +1349,30 @@ pub(super) fn info(app: &AppHandle, any: bool) -> Option<RunnerInfo> {
         inner = lock(&state.plugins.talk.0);
     }
     let r = inner.runner.as_ref();
+    let shown = |a: &AgentInfo| RunnerAgent {
+        id: a.id.clone(),
+        title: a.title.clone(),
+        version: a.version.clone(),
+        why: a.why.clone(),
+        ready: a.ready,
+        profile: a.profile,
+        models: a.models.clone(),
+        profiles: a.profiles.clone(),
+    };
     Some(RunnerInfo {
         connected: r.is_some(),
         client: r.map(|r| r.client.clone()),
         program: r.and_then(|r| r.program.clone()),
         remembered,
-        agents: r
-            .map(|r| {
-                r.agents
-                    .iter()
-                    .map(|a| RunnerAgent {
-                        id: a.id.clone(),
-                        title: a.title.clone(),
-                        version: a.version.clone(),
-                        why: a.why.clone(),
-                        ready: a.ready,
-                        profile: a.profile,
-                        models: a.models.clone(),
-                        profiles: a.profiles.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        first: r.and_then(|r| first_of(&r.agents)).map(|a| a.title.clone()),
+        agents: r.map(|r| r.agents.iter().map(shown).collect()).unwrap_or_default(),
+        known: match r {
+            None => known.iter().map(shown).collect(),
+            Some(_) => vec![],
+        },
+        // That of the last runner while none is: the one a new conversation has (see [`first_agent`]).
+        first: r
+            .map_or_else(|| first_of(&known), |r| first_of(&r.agents))
+            .map(|a| a.title.clone()),
         command,
     })
 }
@@ -1396,6 +1489,7 @@ where
                     end: ended.clone(),
                 });
                 inner.draw_faces();
+                inner.know();
                 Some(number)
             }
         }
@@ -1421,6 +1515,8 @@ where
             version: runner::VERSION,
         }))
         .await;
+    // After its welcome, and off its connection: nothing on the disk holds that up.
+    save_known(app);
     changed(app);
     agent_chats_changed(app);
     next(app);

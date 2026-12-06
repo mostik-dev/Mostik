@@ -105,7 +105,8 @@ program, else by its path.
 - **Answers for a chat.** A command such as `/agent` may ask for an answer for the message field: it grows in a
   card above the field, *Insert* puts it there, nothing is sent by itself.
 - **Only talk.** The agent has no tools, files, commands, network or MCP: text in the chats it reads can only
-  spoil an answer you see before it goes.
+  spoil an answer you see before it goes. The runner can give it the MCP servers of its profile
+  (`mostik-agents --mcp on`), and their tools only: then that text may make it call them, without asking you.
 - **What leaves.** What the plugin passes the agent goes to its provider (Anthropic for Claude). A plugin with
   `agents` never reads all chats; with `here` it reads only the chat where you typed its command, that once.
 - At most 3 answers come at once, the rest wait. The log has a line for each question and answer, never their

@@ -300,9 +300,9 @@ pub fn App() -> impl IntoView {
     // Unread count in the window title, as in Slack. Counted in a `Memo`: the title goes to the
     // backend only when it changes, not on every change of the snapshot.
     let title = Memo::new(move |_| {
-        let unread: u32 = c
+        let unread = c
             .snap
-            .with(|s| s.chats.iter().filter(|ch| !ch.muted).map(|ch| ch.unread.min(1)).sum());
+            .with(|s| s.chats.iter().filter(|ch| ch.shows_unread()).count() as u32);
         c.settings.with(|s| s.lang);
         tr().window_title(unread)
     });

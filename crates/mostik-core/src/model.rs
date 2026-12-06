@@ -797,10 +797,7 @@ impl Snapshot {
                 continue;
             }
             // Every unread message of a direct chat is for the user, mentioned or not.
-            let urgent = match ch.kind {
-                ChatKind::Direct { .. } if level == NotifyLevel::All => ch.unread.max(ch.mentions),
-                _ => ch.mentions,
-            };
+            let urgent = ch.urgent_unread();
             if urgent > 0 {
                 badge = UnreadBadge::Mention;
                 count += urgent;
@@ -1098,6 +1095,37 @@ impl Chat {
         }
     }
 
+    /// Unread messages show in the sidebar: there are some and the chat is not muted.
+    pub fn shows_unread(&self) -> bool {
+        self.unread > 0 && !self.muted
+    }
+
+    /// What is for the user: mentions, and every unread message of a direct chat that notifies
+    /// about everything.
+    pub fn urgent_unread(&self) -> u32 {
+        match self.kind {
+            ChatKind::Direct { .. } if self.notify_level() == NotifyLevel::All => self.unread.max(self.mentions),
+            _ => self.mentions,
+        }
+    }
+
+    /// The number at the right of a sidebar chat and whether it is a quiet (grey) one. What is
+    /// for the user counts in red, as the app icon counts it (see [`Chat::urgent_unread`]). The
+    /// other unread messages count in grey; a muted chat counts only its mentions.
+    pub fn unread_count(&self) -> Option<(u32, bool)> {
+        let urgent = self.urgent_unread();
+        if urgent > 0 {
+            return Some((urgent, false));
+        }
+        self.shows_unread().then_some((self.unread, true))
+    }
+
+    /// Unread messages but no number: the grey dot of a muted chat, in place of the count it does
+    /// not get, as Slack marks such a channel.
+    pub fn unread_muted(&self) -> bool {
+        self.unread > 0 && self.unread_count().is_none()
+    }
+
     pub fn notify_level(&self) -> NotifyLevel {
         NotifyLevel::from_flags(self.muted, self.mute_mentions)
     }
@@ -1226,6 +1254,141 @@ mod tests {
         ];
         assert_eq!(MyRole::rights_of(thread), 12338190);
         assert_eq!(MyRole::rights_of(["read", "no_such_right"]), 1 << 2);
+    }
+
+    fn counted(kind: ChatKind, unread: u32, mentions: u32, level: NotifyLevel) -> Chat {
+        let mut ch = Chat {
+            unread,
+            mentions,
+            ..crate::testing::chat("c", kind)
+        };
+        ch.set_notify_level(level);
+        ch
+    }
+
+    fn group() -> ChatKind {
+        ChatKind::Group { public: true }
+    }
+
+    fn direct() -> ChatKind {
+        ChatKind::Direct {
+            peer: UserId("u".into()),
+        }
+    }
+
+    #[test]
+    fn unread_shows_when_there_is_some_and_the_chat_is_not_muted() {
+        // (unread, muted, mute_mentions, shows_unread)
+        for (unread, muted, mute_mentions, shows) in [
+            (0, false, false, false),
+            (3, false, false, true),
+            (3, true, false, false),
+            (3, true, true, false),
+        ] {
+            let ch = Chat {
+                unread,
+                muted,
+                mute_mentions,
+                ..crate::testing::chat("c", group())
+            };
+            assert_eq!(ch.shows_unread(), shows, "{unread} {muted} {mute_mentions}");
+        }
+    }
+
+    /// The window title counts the chats that show unread messages, as it counted before.
+    #[test]
+    fn the_title_counts_chats_with_unread_messages() {
+        let chats = [
+            Chat {
+                unread: 2,
+                ..crate::testing::chat("a", group())
+            },
+            crate::testing::chat("b", group()),
+            Chat {
+                unread: 5,
+                muted: true,
+                ..crate::testing::chat("c", group())
+            },
+        ];
+        assert_eq!(chats.iter().filter(|ch| ch.shows_unread()).count(), 1);
+        let before: u32 = chats.iter().filter(|ch| !ch.muted).map(|ch| ch.unread.min(1)).sum();
+        assert_eq!(before, 1);
+    }
+
+    #[test]
+    fn unread_counts() {
+        let chat = counted;
+        assert_eq!(chat(group(), 0, 0, NotifyLevel::All).unread_count(), None);
+        assert_eq!(chat(group(), 5, 0, NotifyLevel::All).unread_count(), Some((5, true)));
+        assert_eq!(chat(group(), 5, 2, NotifyLevel::All).unread_count(), Some((2, false)));
+        assert_eq!(chat(group(), 5, 0, NotifyLevel::Mentions).unread_count(), None);
+        assert_eq!(
+            chat(group(), 5, 1, NotifyLevel::Mentions).unread_count(),
+            Some((1, false))
+        );
+        assert_eq!(chat(direct(), 3, 0, NotifyLevel::All).unread_count(), Some((3, false)));
+        assert_eq!(chat(direct(), 3, 0, NotifyLevel::Nothing).unread_count(), None);
+        // The grey dot: unread messages that get no count.
+        assert!(chat(group(), 5, 0, NotifyLevel::Mentions).unread_muted());
+        assert!(chat(direct(), 3, 0, NotifyLevel::Nothing).unread_muted());
+        assert!(!chat(group(), 5, 0, NotifyLevel::All).unread_muted());
+        assert!(!chat(group(), 5, 1, NotifyLevel::Mentions).unread_muted());
+        assert!(!chat(group(), 0, 0, NotifyLevel::Nothing).unread_muted());
+    }
+
+    /// What is for the user, by kind and level; the app icon and the sidebar count it the same.
+    #[test]
+    fn urgent_unread_by_kind_and_level() {
+        use NotifyLevel::{All, Mentions, Nothing};
+        // (kind, level, unread, mentions, urgent_unread, unread_count, unread_muted)
+        let table = [
+            (direct(), All, 3, 0, 3, Some((3, false)), false),
+            (direct(), Mentions, 3, 0, 0, None, true),
+            (group(), All, 3, 0, 0, Some((3, true)), false),
+            (group(), All, 3, 1, 1, Some((1, false)), false),
+            (group(), Mentions, 3, 1, 1, Some((1, false)), false),
+            // Today a chat that notifies about nothing still shows a red mention count.
+            (group(), Nothing, 3, 1, 1, Some((1, false)), false),
+            (group(), Mentions, 3, 0, 0, None, true),
+            (ChatKind::Notes, All, 2, 0, 0, Some((2, true)), false),
+            (ChatKind::Notes, All, 2, 1, 1, Some((1, false)), false),
+            // More mentions than unread messages: the mentions count.
+            (direct(), All, 1, 2, 2, Some((2, false)), false),
+            // A direct chat that notifies about nothing still shows its mention count: #111
+            // changes this.
+            (direct(), Nothing, 3, 1, 1, Some((1, false)), false),
+        ];
+        for (i, (kind, level, unread, mentions, urgent, count, muted)) in table.into_iter().enumerate() {
+            let ch = counted(kind, unread, mentions, level);
+            assert_eq!(ch.urgent_unread(), urgent, "urgent, row {i}");
+            assert_eq!(ch.unread_count(), count, "count, row {i}");
+            assert_eq!(ch.unread_muted(), muted, "dot, row {i}");
+        }
+    }
+
+    /// The app icon skips "Notes" and a chat that notifies about nothing, and counts the rest by
+    /// the same urgent number as the sidebar.
+    #[test]
+    fn the_badge_counts_what_it_counted() {
+        use NotifyLevel::{All, Mentions, Nothing};
+        let badge = |chats: Vec<Chat>| {
+            let mut s = snapshot_with(vec![]);
+            s.chats = chats;
+            s.unread_badge()
+        };
+        assert_eq!(badge(vec![counted(direct(), 3, 0, All)]), (UnreadBadge::Mention, 3));
+        assert_eq!(badge(vec![counted(direct(), 3, 0, Mentions)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(group(), 3, 0, All)]), (UnreadBadge::Unread, 0));
+        assert_eq!(badge(vec![counted(group(), 3, 1, All)]), (UnreadBadge::Mention, 1));
+        assert_eq!(badge(vec![counted(group(), 3, 1, Mentions)]), (UnreadBadge::Mention, 1));
+        assert_eq!(badge(vec![counted(group(), 3, 1, Nothing)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(group(), 3, 0, Mentions)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(ChatKind::Notes, 2, 0, All)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(ChatKind::Notes, 2, 1, All)]), (UnreadBadge::None, 0));
+        assert_eq!(
+            badge(vec![counted(group(), 3, 1, All), counted(direct(), 2, 0, All)]),
+            (UnreadBadge::Mention, 3)
+        );
     }
 
     fn person(name: &str, avatar: Option<&str>, title: Option<&str>) -> User {

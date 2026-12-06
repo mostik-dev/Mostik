@@ -8,6 +8,10 @@
 .pref-row { display: flex; flex-wrap: wrap; gap: 4px 24px; }
 .pref-gap { height: 12px; }
 .pref-hint { margin: 6px 0 0 26px; font-size: 13px; color: var(--text-muted); }
+/* Preferences is a `.modal`: there `.modal p` and `.prefs-section p` (a paragraph's defaults) outrank a class alone,
+   and every hint came out flush and in the text's colour. A hint stands under a box's text, muted. */
+.prefs-section .pref-hint { margin: 6px 0 0 26px; color: var(--text-muted); }
+.prefs-section .pref-hint.flush { margin-left: 0; }
 .pref-select {
   margin-top: 10px;
   min-width: 240px;

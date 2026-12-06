@@ -185,7 +185,7 @@ fn sync_shared(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) 
             ..
         } => {
             // Direct chats are titled by the person, not by the chat name.
-            if chat_id.0.contains('/')
+            if !chat_id.is_personal()
                 && let Some(title) = sh.titles.get_mut(&chat_id.0)
             {
                 let old = std::mem::replace(title, mostik_core::group_label(name));

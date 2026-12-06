@@ -1256,6 +1256,21 @@ mod tests {
         assert_eq!(MyRole::rights_of(["read", "no_such_right"]), 1 << 2);
     }
 
+    #[test]
+    fn a_personal_chat_id_is_two_guids() {
+        for (id, personal) in [
+            ("0/0/<uuid>", false),
+            ("1/2/<uuid>", false),
+            ("a_b", true),
+            ("a_a", true),
+            ("ab", false),
+            ("a_", false),
+            ("a_b_c", false),
+        ] {
+            assert_eq!(ChatId(id.into()).is_personal(), personal, "{id}");
+        }
+    }
+
     fn counted(kind: ChatKind, unread: u32, mentions: u32, level: NotifyLevel) -> Chat {
         let mut ch = Chat {
             unread,

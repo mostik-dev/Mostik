@@ -11,6 +11,8 @@
 //! an emoji. A word that mixes Latin, Cyrillic and Greek letters is refused too: their look-alike
 //! letters could carry bits as well as hidden characters could.
 
+use unicode_normalization::UnicodeNormalization;
+
 /// A character that, on its own, shows nothing or changes how the text around it reads. Line
 /// breaks and tabs are controls too: texts that may have them let them through themselves.
 fn hidden(c: char) -> bool {
@@ -126,10 +128,18 @@ enum Script {
     Lisu,
     Enclosed,
     Other(u8),
+    /// A rare script past the Basic Multilingual Plane with letters drawn like Latin capitals, too
+    /// little known to list which: Lycian, Carian, Old Permic, Osmanya, Elbasan, Caucasian Albanian,
+    /// Vithkuqi, Todhri, Old Hungarian, Warang Citi, Mro, Bassa Vah, Medefaidrin, Miao. Each its own.
+    Rare(u8),
 }
 
 fn script(c: char) -> Option<Script> {
     use Script::*;
+    if let Some(id) = rare(c) {
+        // Its digits and signs are no letters of it (Osmanya `𐒡` is a digit).
+        return c.is_alphabetic().then_some(Rare(id));
+    }
     Some(match c {
         'a'..='z'
         | 'A'..='Z'
@@ -165,6 +175,27 @@ fn script(c: char) -> Option<Script> {
         '\u{A500}'..='\u{A63F}' => Other(8),
         '\u{10780}'..='\u{107BF}' | '\u{1DF00}'..='\u{1DFFF}' => Latin,
         '\u{1E030}'..='\u{1E08F}' => Cyrillic,
+        _ => return None,
+    })
+}
+
+/// Which of the scripts of [`Script::Rare`] `c` is in, if any.
+fn rare(c: char) -> Option<u8> {
+    Some(match c {
+        '\u{10280}'..='\u{1029F}' => 0,
+        '\u{102A0}'..='\u{102DF}' => 1,
+        '\u{10350}'..='\u{1037F}' => 2,
+        '\u{10480}'..='\u{104AF}' => 3,
+        '\u{10500}'..='\u{1052F}' => 4,
+        '\u{10530}'..='\u{1056F}' => 5,
+        '\u{10570}'..='\u{105BF}' => 6,
+        '\u{105C0}'..='\u{105FF}' => 7,
+        '\u{10C80}'..='\u{10CFF}' => 8,
+        '\u{118A0}'..='\u{118FF}' => 9,
+        '\u{16A40}'..='\u{16A6F}' => 10,
+        '\u{16AD0}'..='\u{16AFF}' => 11,
+        '\u{16E40}'..='\u{16E9F}' => 12,
+        '\u{16F00}'..='\u{16F9F}' => 13,
         _ => return None,
     })
 }
@@ -207,7 +238,7 @@ pub fn one_script(a: &str, b: &str) -> bool {
         && a.chars()
             .chain(b.chars())
             .filter(|c| c.is_alphabetic())
-            .all(|c| script(c).is_some_and(|s| *seen.get_or_insert(s) == s))
+            .all(|c| script(c).is_some_and(|s| !matches!(s, Script::Rare(_)) && *seen.get_or_insert(s) == s))
 }
 
 /// Whether `label` (a part of a site's name) is written wholly in letters of other scripts that read
@@ -264,10 +295,11 @@ fn twin_mark(s: &str) -> Option<char> {
                 // Scripts whose letters look like Latin ones write their letters with marks as
                 // letters of their own (or are styles of letters): a mark could carry a bit there.
                 // Other scripts (Hebrew, Arabic, Thai, Devanagari…) need their marks.
+                // Rare scripts are not drawn after Latin as a whole: Miao needs its vowel marks.
                 Some(b) => match script(b) {
                     Some(Script::Cyrillic) => c == '\u{0301}' && run == 1,
+                    Some(Script::Rare(_)) | None => true,
                     Some(_) => false,
-                    None => true,
                 },
             };
         (!ok).then_some(c)
@@ -299,9 +331,14 @@ pub fn text_problem(s: &str, breaks: bool) -> Option<String> {
 
 /// A letter of an extension of Latin or Cyrillic drawn as a plain one (IPA `ɡ` `ɑ` `ɪ`, click
 /// letters `ǀ` `ǃ`, small capitals, superscript and subscript letters, the historic Cyrillic
-/// variants of `о`, `с`, `т`): next to the plain one it could carry a bit unseen. Letters of
-/// living alphabets that look like no plain one (Azerbaijani `ə`, `ɛ`, `ɔ`, `ɓ`) stay.
+/// variants of `о`, `с`, `т`), or the capital of one (`Ɩ` of `ɩ`, drawn as `I`): next to the plain
+/// one it could carry a bit unseen. Letters of living alphabets that look like no plain one
+/// (Azerbaijani `ə`, `ɛ`, `ɔ`, `ɓ`) stay.
 fn letter_twin(c: char) -> bool {
+    small_twin(c) || c.to_lowercase().any(small_twin)
+}
+
+fn small_twin(c: char) -> bool {
     matches!(
         c,
         '\u{01C0}'..='\u{01C3}'
@@ -367,7 +404,7 @@ const NAME_SIGNS: &str = " -_.,'&()+!?:#/";
 pub(crate) fn name_problem(name: &str) -> Option<String> {
     if let Some(c) = name.chars().find(|&c| drawn_after_latin(c)) {
         return Some(format!(
-            "a letter U+{:04X} of a script or style drawn after Latin letters",
+            "a letter U+{:04X} of a script or style drawn after Latin letters, or of a rare script",
             c as u32
         ));
     }
@@ -383,15 +420,24 @@ pub(crate) fn name_problem(name: &str) -> Option<String> {
 
 /// A letter of a script or a style whose letters are drawn after Latin ones (Cherokee, Coptic, Lisu,
 /// Canadian syllabics, Deseret, Osage and the like; fullwidth, mathematical, enclosed letters) or of the
-/// extensions of Latin and Cyrillic for phonetics and old texts. A name in them reads as the Latin
-/// one, and neither [`names_alike`] nor [`reserved_name`] can know every look-alike they have
-/// (`ⲘⲞⲤⲦⲒⲔ` in Coptic, `ᎻᎬᏞᏞᎤ` in Cherokee).
+/// extensions of Latin and Cyrillic for phonetics and old texts, or of a rare script (Lycian
+/// `𐊒` is `O`). A name in them reads as the Latin one, and neither [`names_alike`] nor
+/// [`reserved_name`] can know every look-alike they have (`ⲘⲞⲤⲦⲒⲔ` in Coptic, `ᎻᎬᏞᏞᎤ` in Cherokee).
 fn drawn_after_latin(c: char) -> bool {
     use Script::*;
     matches!(
         script(c),
         Some(
-            Cherokee | Coptic | Fullwidth | Mathematical | MathematicalGreek | LetterLike | Lisu | Enclosed | Other(_)
+            Cherokee
+                | Coptic
+                | Fullwidth
+                | Mathematical
+                | MathematicalGreek
+                | LetterLike
+                | Lisu
+                | Enclosed
+                | Other(_)
+                | Rare(_)
         )
     ) || matches!(
         c,
@@ -410,21 +456,32 @@ fn drawn_after_latin(c: char) -> bool {
 /// `reserved_name` does: `HeIper`, `No7es`, `Ma!l`, `Nọtes`), and `rn` read as `m`, `vv` as
 /// `w`. Unlike there, `u` stays apart from `i` and `l`: `Pin` and `Pun` differ.
 pub fn names_alike(a: &str, b: &str) -> bool {
-    alike(a) == alike(b)
+    // A Greek capital drawn as a Latin one, as that (`ΝΟΤΕ` is `Note`), or as its small letter (`Νέα` is `νέα`).
+    [true, false]
+        .into_iter()
+        .any(|capitals| alike(a, capitals) == alike(b, capitals))
 }
 
 /// `s` as [`names_alike`] compares it.
-fn alike(s: &str) -> String {
-    let plain: String = s
-        .chars()
+fn alike(s: &str, capitals: bool) -> String {
+    let plain: String = compared(s, capitals).map(plain_letter).collect();
+    plain.replace("rn", "m").replace("vv", "w")
+}
+
+/// The letters, digits and signs of `s` that names are compared by, lower case: composed (`ガ` of
+/// `カ` and its mark), ligatures parted, styles plain, signs drawn like letters as those letters and,
+/// with `capitals`, the Greek capitals drawn as Latin ones as those. `!` and `|` stand in for an `i`
+/// or an `l` well enough to keep, `@` for an `a`, `+` for a `t`.
+fn compared(s: &str, capitals: bool) -> impl Iterator<Item = char> + '_ {
+    s.nfc()
         .flat_map(unligated)
         .map(plain_style)
         .map(symbol_letter)
+        .map(move |c| if capitals { capital_letter(c) } else { c })
         .flat_map(char::to_lowercase)
+        // The final sigma is a sigma: `ΝΕΟΣ` is `νέος`.
+        .map(|c| if c == 'ς' { 'σ' } else { c })
         .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$' | '@' | '+')) && !combining(*c))
-        .map(plain_letter)
-        .collect();
-    plain.replace("rn", "m").replace("vv", "w")
 }
 
 /// Names a plugin may not take, nor anything that reads as one of them: whatever it shows would
@@ -453,18 +510,26 @@ pub(crate) fn own_row_name(name: &str) -> bool {
 /// [`RESERVED`] in it after case, spaces, punctuation, marks, styles (fullwidth, mathematical,
 /// small capitals) and look-alike letters and digits are set aside (`M0stik`, `Mоstik` with a
 /// Cyrillic `о`, `M o s t i k`, `Móstik`, `Мостік`, `ᴍᴏsᴛɪᴋ`). A letter of no known look-alike
-/// counts as any letter, up to two in one word: a list cannot hold every look-alike there is.
+/// counts as any letter, up to two in one word in place of letters that have one (the `л` of
+/// `телемост` has none: an `л` there is no unknown): a list cannot hold every look-alike there is.
 pub fn reserved_name(name: &str) -> bool {
-    let name = skeleton(name);
-    RESERVED.iter().any(|word| {
-        let word = skeleton(word);
-        name.windows(word.len()).any(|window| {
-            let unknown = window.iter().filter(|c| c.is_none()).count();
-            unknown <= 2
-                && window
+    // A Greek capital drawn as a Latin one, as that or as its small letter.
+    [true, false].into_iter().any(|capitals| {
+        let name = skeleton(name, capitals);
+        RESERVED.iter().any(|word| {
+            let word = skeleton(word, false);
+            name.windows(word.len()).any(|window| {
+                let unknown = window
                     .iter()
                     .zip(&word)
-                    .all(|(a, b)| a.is_none() || b.is_none() || a == b)
+                    .filter(|(a, b)| a.is_none() && b.is_some())
+                    .count();
+                unknown <= 2
+                    && window
+                        .iter()
+                        .zip(&word)
+                        .all(|(a, b)| a.is_none() || b.is_none() || a == b)
+            })
         })
     })
 }
@@ -472,14 +537,8 @@ pub fn reserved_name(name: &str) -> bool {
 /// `s` as plain Latin: lower case, letters and digits only, without marks, each styled or
 /// look-alike letter as the Latin one it looks like, `None` for a letter of no known look-alike.
 /// `i`, `l`, `u` and the Cyrillic `и`, `і` are one letter here: they differ by a stroke or a dot.
-fn skeleton(s: &str) -> Vec<Option<char>> {
-    s.chars()
-        .flat_map(unligated)
-        .map(plain_style)
-        .map(symbol_letter)
-        .flat_map(char::to_lowercase)
-        // `!` and `|` stand in for an `i` or an `l` well enough to keep, `@` for an `a`, `+` for a `t`.
-        .filter(|c| (c.is_alphanumeric() || matches!(c, '!' | '|' | '¡' | '$' | '@' | '+')) && !combining(*c))
+fn skeleton(s: &str, capitals: bool) -> Vec<Option<char>> {
+    compared(s, capitals)
         .map(|c| {
             // `i`, `l` and `u` are one letter here: they differ by a stroke or a dot.
             let plain = match plain_letter(c) {
@@ -500,80 +559,61 @@ fn skeleton(s: &str) -> Vec<Option<char>> {
 }
 
 /// A letter, digit or sign as the plain Latin letter it is drawn like (`а`, `α`, `4`, `@` as `a`;
-/// `1`, `l`, `!`, `ı` as `i`; `ụ`, `и` as `u`), lower case; any other as it is.
+/// `1`, `l`, `!`, `ı` as `i`; `ụ`, `и` as `u`; `ȯ`, `ѐ` as the letter under their marks, then as
+/// that), lower case; any other as it is.
 fn plain_letter(c: char) -> char {
-    match c {
-        'а' | 'α' | '4' | '@' | 'à'..='å' | 'ā' | 'ă' | 'ą' | 'ᴀ' | 'ạ' | 'ả' | 'ấ'..='ặ' => 'a',
-        'в' | 'β' | 'ʙ' | 'ḃ' | 'ḅ' => 'b',
-        'с' | 'ϲ' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' | 'ⅽ' | 'ᴄ' => 'c',
-        'ԁ' | 'ᴅ' | 'ď' | 'đ' | 'ḍ' => 'd',
-        'ԍ' | 'ց' | 'ɡ' | 'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
-        'е'
-        | '3'
-        | 'ё'
-        | 'є'
-        | 'ε'
-        | 'è'..='ë'
-        | 'ē'
-        | 'ĕ'
-        | 'ė'
-        | 'ę'
-        | 'ě'
-        | 'ℯ'
-        | 'ᴇ'
-        | 'ẹ'
-        | 'ẻ'
-        | 'ẽ'
-        | 'ế'..='ệ' => 'e',
-        'н' | 'һ' | 'η' | 'հ' | 'ĥ' | 'ħ' | 'ʜ' | 'ḥ' => 'h',
-        'і'
-        | 'ї'
-        | 'ӏ'
-        | 'ι'
-        | 'ı'
-        | '𝚤'
-        | 'ì'..='ï'
-        | 'ĩ'
-        | 'ī'
-        | 'ĭ'
-        | 'į'
-        | 'ɪ'
-        | 'ị'
-        | 'ỉ'
-        | '1'
-        | 'l'
-        | 'ĺ'
-        | 'ļ'
-        | 'ľ'
-        | 'ł'
-        | 'ʟ'
-        | 'լ'
-        | 'ⅰ'
-        | 'ⅼ'
-        | 'ℹ'
-        | '!'
-        | '|'
-        | '¡' => 'i',
-        'и' | 'й' | 'υ' | 'u' | 'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ս' | 'ᴜ' | 'ụ' | 'ủ' => {
-            'u'
-        }
-        'ј' | 'ϳ' | 'ᴊ' | '𝚥' => 'j',
-        'к' | 'қ' | 'κ' | 'ķ' | 'K' | 'ᴋ' | 'ḳ' => 'k',
-        'м' | 'μ' | 'ⅿ' | 'ℳ' | 'ᴍ' | 'ṃ' => 'm',
-        'ո' | 'ñ' | 'ń' | 'ņ' | 'ň' | 'ɴ' | 'ṇ' => 'n',
-        'о' | 'ө' | 'ο' | '0' | 'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'օ' | 'ℴ' | 'ᴏ' | 'ọ' | 'ỏ' | 'ố'..='ợ' => {
-            'o'
-        }
-        'р' | 'ρ' | 'ᴘ' => 'p',
-        'ԛ' | 'զ' => 'q',
-        'ʀ' | 'я' => 'r',
-        'ѕ' | '5' | '$' | 'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ꜱ' | 'ṣ' => 's',
-        'т' | 'τ' | '7' | '+' | 'ţ' | 'ť' | 'ŧ' | 'ț' | 'ᴛ' | 'ṭ' => 't',
-        'ᴠ' | 'ν' | 'ѵ' => 'v',
-        'ԝ' | 'ᴡ' | 'ω' | 'ѡ' | 'ŵ' => 'w',
-        'х' | 'χ' => 'x',
-        'у' | 'ү' | 'ұ' | 'γ' | 'ý' | 'ÿ' | 'ŷ' | 'ʏ' | 'ỳ' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
-        'ᴢ' | 'ź' | 'ż' | 'ž' => 'z',
+    match base_letter(c) {
+        'а' | 'α' | '4' | '@' | 'ᴀ' | 'ⱥ' => 'a',
+        'в' | 'β' | 'ʙ' | 'ƀ' | 'ƃ' | 'ɓ' => 'b',
+        'с' | 'ϲ' | 'ⅽ' | 'ᴄ' | 'ƈ' | 'ȼ' | 'ҫ' => 'c',
+        'ԁ' | 'ᴅ' | 'đ' | 'ɗ' | 'ɖ' | 'ƌ' | 'ȡ' => 'd',
+        'ƒ' => 'f',
+        'ԍ' | 'ց' | 'ɡ' | 'ɠ' | 'ǥ' => 'g',
+        'е' | '3' | 'є' | 'ε' | 'ℯ' | 'ᴇ' | 'ɇ' | 'ҽ' | 'ҿ' => 'e',
+        'н' | 'һ' | 'η' | 'հ' | 'ħ' | 'ʜ' | 'ɦ' | 'ɧ' | 'ⱨ' | 'ң' | 'ӈ' | 'ӊ' | 'ԩ' | 'ћ' | 'ђ' => 'h',
+        'і' | 'ӏ' | 'ι' | 'ı' | '𝚤' | 'ɪ' | '1' | 'l' | 'ł' | 'ʟ' | 'լ' | 'ⅰ' | 'ⅼ' | 'ℹ' | '!' | '|' | '¡' | 'ɨ'
+        | 'ɩ' | 'ƚ' | 'ɫ' | 'ɬ' | 'ɭ' | 'ȴ' => 'i',
+        'и' | 'υ' | 'u' | 'ս' | 'ᴜ' | 'ʉ' => 'u',
+        'ј' | 'ϳ' | 'ᴊ' | '𝚥' | 'ɉ' | 'ʝ' | 'ȷ' => 'j',
+        'к' | 'қ' | 'κ' | 'K' | 'ᴋ' | 'ƙ' | 'ⱪ' | 'ҡ' | 'ҟ' | 'ҝ' | 'ӄ' | 'ԟ' => 'k',
+        'м' | 'μ' | 'ⅿ' | 'ℳ' | 'ᴍ' | 'ɱ' | 'ӎ' => 'm',
+        'ո' | 'ɴ' | 'ɲ' | 'ɳ' | 'ƞ' | 'ȵ' | 'ŋ' => 'n',
+        'о' | 'ө' | 'ο' | '0' | 'ø' | 'օ' | 'ℴ' | 'ᴏ' | 'ɵ' => 'o',
+        'р' | 'ρ' | 'ᴘ' | 'ƥ' | 'ᵽ' | 'ҏ' => 'p',
+        'ԛ' | 'զ' | 'ɋ' | 'ʠ' => 'q',
+        'ʀ' | 'я' | 'ɍ' | 'ɽ' | 'ɼ' => 'r',
+        'ѕ' | '5' | '$' | 'ꜱ' | 'ʂ' | 'ȿ' => 's',
+        'т' | 'τ' | '7' | '+' | 'ŧ' | 'ᴛ' | 'ƭ' | 'ʈ' | 'ƫ' | 'ȶ' | 'ⱦ' | 'ҭ' => 't',
+        'ᴠ' | 'ν' | 'ѵ' | 'ʋ' | 'ⱱ' | 'ⱴ' => 'v',
+        'ԝ' | 'ᴡ' | 'ω' | 'ѡ' | 'ⱳ' => 'w',
+        'х' | 'χ' | 'ҳ' | 'ӽ' | 'ӿ' => 'x',
+        'у' | 'ү' | 'ұ' | 'γ' | 'ʏ' | 'ƴ' | 'ɏ' => 'y',
+        'ᴢ' | 'ƶ' | 'ȥ' | 'ʐ' | 'ʑ' | 'ⱬ' => 'z',
+        c => c,
+    }
+}
+
+/// A Latin, Cyrillic or Greek letter with marks as the letter under them (`ȯ` as `o`, `ѐ` as `е`,
+/// `ά` as `α`); any other character as it is. Letters of other scripts stay whole: a Hangul
+/// syllable is no letter with marks.
+fn base_letter(c: char) -> char {
+    if !matches!(script(c), Some(Script::Latin | Script::Cyrillic | Script::Greek)) {
+        return c;
+    }
+    let mut base = None;
+    unicode_normalization::char::decompose_canonical(c, |part| {
+        base.get_or_insert(part);
+    });
+    base.unwrap_or(c)
+}
+
+/// A Greek capital drawn as a Latin one whose small letter is not (`Ν` as `N`, though `ν` reads
+/// as `v`; `Ύ` as `Y`); any other character as it is.
+fn capital_letter(c: char) -> char {
+    match base_letter(c) {
+        'Ν' => 'N',
+        'Υ' => 'Y',
+        'Ζ' => 'Z',
         c => c,
     }
 }
@@ -874,6 +914,13 @@ mod tests {
             "М○стик",
             "Сис†ема",
             "Янд€кс",
+            // Letters with marks of no list, and of a stroke or tail: as the letters under them.
+            "Mȯṡṫik",
+            "Телѐмӧст",
+            "Яндѐкҫ",
+            "Мӧҫҭик",
+            // Letters of no known look-alike in place of two that have one, past the `л` that has none.
+            "Желемжст",
         ] {
             assert!(reserved_name(name), "{name}");
         }
@@ -891,6 +938,8 @@ mod tests {
             "Return",
             "Learning notes",
             "Calculator 7",
+            // Three of them.
+            "Жежжмжст",
             "C++ helper",
             // AI agents a runner names.
             "Claude",
@@ -923,6 +972,11 @@ mod tests {
             "ب\u{064B}\u{064C}\u{064D}\u{064E}",
             "o\u{FB03}ce",
             &many,
+            // The capital of `ɩ`, drawn as `I`; a Latin word with Lycian `OST` in it.
+            "A\u{0196}",
+            "M\u{10292}\u{10296}\u{10297}ik",
+            // Lycian and Carian in one word.
+            "\u{10292}\u{102A0}",
         ] {
             assert!(text_problem(bad, true).is_some(), "{bad:?}");
         }
@@ -933,6 +987,9 @@ mod tests {
             "за\u{0301}мок",
             "नमस्ते",
             "סֽ",
+            // Marks of Miao and Hanifi Rohingya.
+            "\u{16F00}\u{16F8F}",
+            "\u{10D00}\u{10D24}",
             "1\u{FE0F}\u{20E3} #\u{20E3}",
             &"👍\u{FE0F}".repeat(4),
         ] {
@@ -994,6 +1051,7 @@ mod tests {
     #[test]
     fn a_name_is_letters_digits_and_a_few_signs() {
         assert!(own_row_name("threads") && own_row_name("Треды") && own_row_name("Drafts & Sent"));
+        assert!(own_row_name("Threȧds") && own_row_name("Thṛeads") && own_row_name("Трѐды"));
         assert!(!own_row_name("Thread digest"));
         for name in ["Mos†ik", "Stats 📊", "A|B", "Price $"] {
             assert!(name_problem(name).is_some(), "{name}");
@@ -1009,6 +1067,8 @@ mod tests {
             "Ⓝotes",
             "yandeꭓ",
             "Noteꜱ",
+            // Lycian `OST`.
+            "\u{10292}\u{10296}\u{10297}",
         ] {
             assert!(name_problem(name).is_some(), "{name}");
         }
@@ -1020,6 +1080,10 @@ mod tests {
             "R&D tools",
             "Café",
             "हिन्दी",
+            // Small kana past the Basic Multilingual Plane; Hanifi Rohingya; Arabic Extended-C.
+            "\u{1B155}",
+            "\u{10D00}\u{10D01}",
+            "\u{10EC2}",
         ] {
             assert_eq!(name_problem(name), None, "{name}");
         }
@@ -1044,6 +1108,9 @@ mod tests {
         assert!(!one_script("аррӏе", "ελ"));
         assert!(!one_script("аррӏе", "१२३"));
         assert!(!one_script("аррӏе", "مصر"));
+        // Two rare scripts are not one: Lycian and Phoenician. A digit of one is no letter of it.
+        assert!(!one_script("\u{10292}", "\u{10900}"));
+        assert!(!mixed_scripts("item\u{104A1}"));
     }
 
     #[test]
@@ -1066,6 +1133,21 @@ mod tests {
             ("N\u{1ECD}tes", "Notes"),
             ("Опр\u{04E9}с", "Опрос"),
             ("Свод\u{049B}а", "Сводка"),
+            ("Nȯtes", "Notes"),
+            ("ΝΟΤΕ", "Note"),
+            ("ϹΟΡΥ", "Copy"),
+            ("ΖΑΡ", "Zap"),
+            // A Greek name in capitals is the same name in small letters.
+            ("ΝΈΑ", "νέα"),
+            ("ΥΛΗ", "ΎΛΗ"),
+            ("ΝΕΟΣ", "νέος"),
+            // Letters of a stroke, hook or tail.
+            ("Ƙeyboard", "Keyboard"),
+            ("Сводҡа", "Сводка"),
+            ("Отчёҭ", "Отчет"),
+            // One spelling composed, the other not.
+            ("ガイド", "カ\u{3099}イト\u{3099}"),
+            ("한국", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}"),
         ] {
             assert!(names_alike(a, b), "{a} {b}");
         }
@@ -1076,6 +1158,7 @@ mod tests {
             ("Sum", "Sim"),
             ("Bill", "Bull"),
             ("插件", "名称"),
+            ("한국", "할국"),
         ] {
             assert!(!names_alike(a, b), "{a} {b}");
         }

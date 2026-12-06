@@ -19,6 +19,8 @@ serde_json.workspace = true
 # Which characters are combining marks (zero width), for the checks of a plugin's texts. Already
 # in the tree; no_std, small.
 unicode-width = "0.2"
+# The letter under the marks of a letter (`ȯ`, `ѐ`), to compare plugins' names. Already in the tree.
+unicode-normalization = "0.1"
 sha2 = { version = "0.10", optional = true }
 
 [target.'cfg(unix)'.dependencies]

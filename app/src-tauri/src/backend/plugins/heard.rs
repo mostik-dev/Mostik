@@ -17,7 +17,7 @@ use mostik_plugin_api::{Await, Heard as Came, HeardView, MessageView, limits};
 use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 
-use super::{ForAgent, MESSAGES_PER_GRANT, access, audit_in, lock, reads, stopped};
+use super::{ForAgent, MAX_GRANTS, MESSAGES_PER_GRANT, access, audit_in, lock, reads, stopped};
 use crate::backend::{AppState, Shared, live, notify};
 
 /// The most messages kept, of one chat and in all.
@@ -27,7 +27,11 @@ const KEPT: usize = 400;
 /// several.
 const SETTLES: Duration = Duration::from_millis(1500);
 /// The longest word and author a wait looks for.
-const MAX_WORD: usize = 80;
+const MAX_WORD: usize = limits::MAX_AWAIT_WORD;
+/// The longest word and author a wait may name before what is hidden in them is set aside.
+const MAX_WAIT_WORD: usize = 4 * MAX_WORD;
+/// The longest chat ID a wait may name: those a plugin gets are 33 characters.
+const MAX_CHAT_ID: usize = 64;
 
 /// A message heard.
 #[derive(Debug, Clone)]
@@ -293,13 +297,35 @@ impl Wanted {
         if wait.any_of.len() > limits::MAX_AWAIT_WORDS || (wait.thread.is_some() && wait.chats.len() != 1) {
             return Err("a wait for replies names the thread's chat alone; not so many words".into());
         }
-        let word = |s: &str| folded(mostik_plugin_api::cleaned(s, false, MAX_WORD).trim());
+        // No more chats than a plugin may be let read, each an ID as it gets them (`c` and 32 digits).
+        if wait.chats.len() > MAX_GRANTS || wait.chats.iter().any(|c| c.len() > MAX_CHAT_ID) {
+            return Err(format!(
+                "a wait names at most {MAX_GRANTS} chats, by the IDs it gets for them"
+            ));
+        }
+        // A word is refused, not cut: a part of it, or nothing left of it, would wait for more than
+        // asked. One of plain spaces alone is none, as an empty one. Its length as written: `İ` is two
+        // characters once its case is set aside.
+        let word = |s: &str| -> Result<Option<String>, String> {
+            if s.chars().all(|c| c == ' ') {
+                return Ok(None);
+            }
+            let kept = (s.chars().nth(MAX_WAIT_WORD).is_none())
+                .then(|| mostik_plugin_api::cleaned(s, false, MAX_WAIT_WORD).trim().to_owned())
+                .filter(|w| !w.is_empty() && w.chars().count() <= MAX_WORD);
+            kept.map(|w| Some(folded(&w)))
+                .ok_or_else(|| format!("a word or author of a wait is 1 to {MAX_WORD} characters, none of them hidden"))
+        };
         Ok(Wanted {
             chats: wait.chats.iter().cloned().collect(),
             thread: wait.thread,
             to_me: wait.to_me,
-            author: wait.author.as_deref().map(word).filter(|s| !s.is_empty()),
-            any_of: wait.any_of.iter().map(|s| word(s)).filter(|s| !s.is_empty()).collect(),
+            author: wait.author.as_deref().map(word).transpose()?.flatten(),
+            any_of: wait
+                .any_of
+                .iter()
+                .filter_map(|s| word(s).transpose())
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -750,5 +776,32 @@ mod tests {
             })
             .is_err()
         );
+        // No more chats than a plugin may read, nor IDs of no chat it gets; a long word is cut.
+        let many: Vec<String> = (0..=MAX_GRANTS).map(|i| format!("c{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(Wanted::of(&chats(&many)).is_err());
+        assert!(Wanted::of(&chats(&many[..MAX_GRANTS])).is_ok());
+        assert!(Wanted::of(&chats(&["c".repeat(MAX_CHAT_ID + 1).as_str()])).is_err());
+        // A long word is refused, not cut, and one of nothing but hidden characters; spaces and
+        // hidden characters before a word do not hide it.
+        let word = |w: String| Await {
+            any_of: vec![w],
+            ..chats(&["s"])
+        };
+        assert!(Wanted::of(&word("б".repeat(MAX_WAIT_WORD + 1))).is_err());
+        let author = Await {
+            author: Some("а".repeat(MAX_WAIT_WORD + 1)),
+            ..chats(&["s"])
+        };
+        assert!(Wanted::of(&author).is_err());
+        let hidden = format!("{}release", "\u{200B}".repeat(MAX_WAIT_WORD - 7));
+        assert_eq!(wanted(word(hidden)).any_of, ["release"]);
+        let spaces = format!("{}release", " ".repeat(MAX_WORD));
+        assert_eq!(wanted(word(spaces)).any_of, ["release"]);
+        assert!(Wanted::of(&word("б".repeat(MAX_WORD + 1))).is_err());
+        assert!(Wanted::of(&word("\u{200B}".into())).is_err());
+        assert!(Wanted::of(&word("\t\n".into())).is_err());
+        assert!(Wanted::of(&word("İ".repeat(MAX_WORD))).is_ok());
+        assert!(wanted(word(" ".into())).any_of.is_empty());
     }
 }

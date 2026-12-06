@@ -282,21 +282,43 @@ const MAX_TYPE_PARAMS: usize = 64;
 const MAX_TYPE_RESULTS: usize = 16;
 /// The translation work a function and the module may ask for, counted as wasmi does it: a branch
 /// copies the values its target takes, a call its parameters and results, a branch table that
-/// for each of its targets. Real plugins ask far less (Go: 2 104 in a function, 167 795 in all).
+/// for each of its targets, a block and its `else` the values it is entered with. Real plugins
+/// ask far less (Go: 2 104 in a function, 167 795 in all).
 const MAX_WORK_PER_FUNCTION: u64 = 100_000;
 const MAX_WORK: u64 = 1_000_000;
 /// The most table elements in all the element segments (passive ones are held while loaded).
 const MAX_ELEMENTS: u64 = 200_000;
 
+/// A block of a function body open where its operators are counted.
+#[derive(Clone, Copy)]
+struct Open {
+    /// The values a branch to it takes: a loop's parameters, a block's results.
+    takes: usize,
+    /// The values it is entered with.
+    params: usize,
+    /// The values its end gives: its results.
+    ends: usize,
+    /// What its `else` costs, of an `if` that has had none yet.
+    unelsed: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Block,
+    If,
+    Loop,
+}
+
 /// Whether `wasm` asks no more of the translation than it can hold for long: no function body
 /// over [`MAX_BODY_BYTES`], no blocks nested deeper than [`MAX_NESTING`], no type over
 /// [`MAX_TYPE_PARAMS`] or [`MAX_TYPE_RESULTS`], no more work than [`MAX_WORK_PER_FUNCTION`] and
 /// [`MAX_WORK`], no more than [`MAX_ELEMENTS`] elements. A few hundred kilobytes made to make the
-/// translator copy, or nest, would hold gigabytes before the window of consent even shows.
-fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
+/// translator copy, or nest, would hold gigabytes before the window of consent even shows. The work
+/// it asks, if so.
+fn nesting_ok(wasm: &[u8]) -> Result<u64, String> {
     use wasmparser::{BlockType, CompositeInnerType, ElementItems, Operator, Parser, Payload, TypeRef};
     let bad = |e: wasmparser::BinaryReaderError| format!("not a valid module: {}", quoted(&e.to_string()));
-    let too_much = || Err::<(), String>("the module asks too much of its translation".into());
+    let too_much = || Err::<u64, String>("the module asks too much of its translation".into());
     // Each type's (parameters, results), and each function's type.
     let mut types: Vec<(usize, usize)> = vec![];
     let mut functions: Vec<u32> = vec![];
@@ -353,66 +375,80 @@ fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
                     let (params, results) = shape(ty);
                     1 + (params + results) as u64
                 };
-                // What a branch to each open block takes: a loop its parameters, a block its results.
-                // Of each open block: what a branch to it takes, and what its end gives (its results).
-                let takes = |ty: BlockType, is_loop: bool| match ty {
-                    BlockType::Empty => (0, 0),
-                    BlockType::Type(_) => (usize::from(!is_loop), 1),
-                    BlockType::FuncType(t) => {
-                        let (params, results) = shape(t);
-                        (if is_loop { params } else { results }, results)
+                let opened = |ty: BlockType, kind: Kind| {
+                    let (params, results) = match ty {
+                        BlockType::Empty => (0, 0),
+                        BlockType::Type(_) => (0, 1),
+                        BlockType::FuncType(t) => shape(t),
+                    };
+                    Open {
+                        takes: if kind == Kind::Loop { params } else { results },
+                        params,
+                        ends: results,
+                        // An `if` that ends with no `else` has one all the same: it passes its
+                        // parameters on as its results.
+                        unelsed: if kind == Kind::If { params + results } else { 0 },
                     }
                 };
                 // The function itself is the outermost block: a branch to it takes its results.
                 let own = functions.get(imported + bodies).copied().unwrap_or(0);
                 bodies += 1;
                 let results = shape(own).1;
-                let mut open: Vec<(usize, usize)> = vec![(results, results)];
-                let target = |open: &Vec<(usize, usize)>, depth: u32| {
-                    open.len().checked_sub(1 + depth as usize).map_or(0, |i| open[i].0) as u64
-                };
+                let mut open = vec![Open {
+                    takes: results,
+                    params: 0,
+                    ends: results,
+                    unelsed: 0,
+                }];
+                let target =
+                    |open: &Vec<Open>, depth: u32| open.iter().rev().nth(depth as usize).map_or(0, |b| b.takes) as u64;
                 let mut ops = body.get_operators_reader().map_err(bad)?;
                 let mut here = 0u64;
                 while !ops.eof() {
-                    let cost = match ops.read().map_err(bad)? {
+                    // A block is entered with its parameters: a loop copies them to where its branches
+                    // go, an `if` keeps them for its `else`, which takes them up anew (and a `local.set`
+                    // after it may copy each one aside). Each costs as many units as there are of them.
+                    let operator = ops.read().map_err(bad)?;
+                    let entered = match operator {
                         Operator::Block { blockty }
-                        | Operator::If { blockty }
                         | Operator::TryTable {
                             try_table: wasmparser::TryTable { ty: blockty, .. },
                         }
-                        | Operator::Try { blockty } => {
-                            open.push(takes(blockty, false));
-                            if open.len() as u32 > MAX_NESTING + 1 {
-                                return Err(format!("a function nests blocks deeper than {MAX_NESTING}"));
+                        | Operator::Try { blockty } => Some(opened(blockty, Kind::Block)),
+                        Operator::If { blockty } => Some(opened(blockty, Kind::If)),
+                        Operator::Loop { blockty } => Some(opened(blockty, Kind::Loop)),
+                        _ => None,
+                    };
+                    let cost = if let Some(block) = entered {
+                        open.push(block);
+                        if open.len() as u32 > MAX_NESTING + 1 {
+                            return Err(format!("a function nests blocks deeper than {MAX_NESTING}"));
+                        }
+                        1 + block.params as u64
+                    } else {
+                        match operator {
+                            // Where a block ends, its results are copied to where it was entered from.
+                            Operator::End => open.pop().map_or(0, |b| (b.ends + b.unelsed) as u64),
+                            Operator::Else => open.last_mut().map_or(1, |b| {
+                                b.unelsed = 0;
+                                1 + (b.params + b.ends) as u64
+                            }),
+                            // A return copies the function's results, as a branch to its outermost block.
+                            Operator::Return => 1 + results as u64,
+                            Operator::Br { relative_depth }
+                            | Operator::BrIf { relative_depth }
+                            | Operator::BrOnNull { relative_depth }
+                            | Operator::BrOnNonNull { relative_depth } => 1 + target(&open, relative_depth),
+                            Operator::BrTable { targets } => {
+                                (u64::from(targets.len()) + 1) * (1 + target(&open, targets.default()))
                             }
-                            1
-                        }
-                        Operator::Loop { blockty } => {
-                            open.push(takes(blockty, true));
-                            if open.len() as u32 > MAX_NESTING + 1 {
-                                return Err(format!("a function nests blocks deeper than {MAX_NESTING}"));
+                            Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
+                                call(functions.get(function_index as usize).copied().unwrap_or(0))
                             }
-                            1
+                            Operator::CallIndirect { type_index, .. }
+                            | Operator::ReturnCallIndirect { type_index, .. } => call(type_index),
+                            _ => 0,
                         }
-                        // Where a block ends, its results are copied to where it was entered from.
-                        Operator::End => open.pop().map_or(0, |(_, ends)| ends as u64),
-                        Operator::Else => 1 + open.last().map_or(0, |&(_, ends)| ends as u64),
-                        // A return copies the function's results, as a branch to its outermost block.
-                        Operator::Return => 1 + results as u64,
-                        Operator::Br { relative_depth }
-                        | Operator::BrIf { relative_depth }
-                        | Operator::BrOnNull { relative_depth }
-                        | Operator::BrOnNonNull { relative_depth } => 1 + target(&open, relative_depth),
-                        Operator::BrTable { targets } => {
-                            (u64::from(targets.len()) + 1) * (1 + target(&open, targets.default()))
-                        }
-                        Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
-                            call(functions.get(function_index as usize).copied().unwrap_or(0))
-                        }
-                        Operator::CallIndirect { type_index, .. } | Operator::ReturnCallIndirect { type_index, .. } => {
-                            call(type_index)
-                        }
-                        _ => 0,
                     };
                     here += cost;
                     work += cost;
@@ -424,7 +460,7 @@ fn nesting_ok(wasm: &[u8]) -> Result<(), String> {
             _ => {}
         }
     }
-    Ok(())
+    Ok(work)
 }
 
 /// Checks the sections of `wasm` before it is translated: no more functions, globals, segments

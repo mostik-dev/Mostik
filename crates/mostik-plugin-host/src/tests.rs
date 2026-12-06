@@ -769,6 +769,35 @@ fn branches_that_copy_much_do_not_load() {
     // The end of a loop gives its results, as that of a block does: loops of sixteen results, 6 200 of them.
     let loops = format!("(loop (type $t) (unreachable)) {}", "(drop)".repeat(MAX_TYPE_RESULTS)).repeat(6_200);
     refused_for(module(&sixteen, &loops), "asks too much of its translation");
+    // Blocks entered with many values: each `if` keeps them for its `else`, which takes them up, and a
+    // loop copies them, a few bytes of the module for each. 2 000 levels of 64 values do not load.
+    let wide = format!("(type $p (func (param {})))", vec!["i64"; MAX_TYPE_PARAMS].join(" "));
+    let entered = |levels: usize| {
+        format!(
+            "{} {} unreachable {}",
+            "i64.const 0 ".repeat(MAX_TYPE_PARAMS),
+            "local.get 0 if (type $p) ".repeat(levels),
+            "else loop (type $p) unreachable end end ".repeat(levels)
+        )
+    };
+    refused_for(module(&wide, &entered(2_000)), "asks too much of its translation");
+    assert!(super::nesting_ok(&module(&wide, &entered(100))).is_ok());
+    // Each charge on its own, past what the module asks without it.
+    let base = super::nesting_ok(&module("", "")).unwrap();
+    let work = |types: &str, body: &str| super::nesting_ok(&module(types, body)).unwrap() - base;
+    let sixty_four = "i64.const 0 ".repeat(MAX_TYPE_PARAMS);
+    // A loop is entered with its 64 values.
+    assert_eq!(work(&wide, &format!("{sixty_four} loop (type $p) unreachable end")), 65);
+    // So is an `if`, and its `else` takes them up again.
+    let if_else = format!("{sixty_four} local.get 0 if (type $p) unreachable else unreachable end");
+    assert_eq!(work(&wide, &if_else), 65 + 65);
+    // An `if` with no `else` passes its 16 values on as its results, besides giving them at its end.
+    let pass = format!("(type $q (func (param {0}) (result {0})))", vec!["i64"; 16].join(" "));
+    let (passed, drops) = ("i64.const 0 ".repeat(16), "drop ".repeat(16));
+    assert_eq!(
+        work(&pass, &format!("{passed} local.get 0 if (type $q) end {drops}")),
+        17 + 16 + 32
+    );
     // Under the limits it gets past them (to fail on its manifest, which these modules lack).
     let few = format!(
         "(block (type $t) {values} {}) {}",

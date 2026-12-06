@@ -165,8 +165,9 @@ pub mod limits {
     /// [`Await`](crate::Await)).
     pub const MAX_AWAIT: u16 = 45;
     pub const MAX_HEARD: usize = 20;
-    /// The most words a wait may look for.
+    /// The most words a wait may look for, and the longest word and author, in characters.
     pub const MAX_AWAIT_WORDS: usize = 60;
+    pub const MAX_AWAIT_WORD: usize = 80;
     /// The longest words and reason of a request for access ([`AccessRequest`](crate::AccessRequest)).
     pub const MAX_LOOKING_FOR: usize = 120;
     pub const MAX_WHY: usize = 300;
@@ -984,7 +985,8 @@ pub struct Await {
     /// Only messages to the user: see [`HeardView::to_me`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub to_me: bool,
-    /// Only of authors whose name has this, and with any of these in the text, case set aside.
+    /// Only of authors whose name has this, and with any of these in the text, case set aside. Each at
+    /// most [`limits::MAX_AWAIT_WORD`] characters: a longer one is refused, not cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -474,43 +474,44 @@ pub(super) fn disconnect(app: &AppHandle, id: &str) {
 }
 
 /// The tools and prompts of the plugins, as agents are told of them: in the order of the plugins
-/// and of their manifests, so the list is the same each time.
+/// and of their manifests, so the list is the same each time. A plugin whose tools and prompts would make it
+/// longer than [`MAX_LIST`] is left out whole, and those after it are not: none has only some of its tools.
 fn list(app: &AppHandle) -> Value {
     let state = app.state::<AppState>();
     let inner = lock(&state.plugins.inner);
     let mut room = MAX_LIST;
-    let mut fits = |v: &Value| {
-        let size = v.to_string().len();
-        let fits = size <= room;
-        room -= if fits { size } else { room };
-        fits
-    };
-    let tools: Vec<Value> = inner
-        .plugins
-        .iter()
-        .flat_map(|e| {
-            let keeps = e.record.permissions.contains(&Permission::Storage);
-            tools_of(e).into_iter().map(move |t| (t, keeps))
-        })
-        .map(|(t, keeps)| {
-            json!({
-                "name": t.name,
-                "title": t.title,
-                "description": t.description,
-                "inputSchema": t.input_schema(),
-                // Whether it may change anything: data, messages, access.
-                "keeps": keeps || t.writes.is_some() || t.asks_access,
+    let (mut tools, mut prompts) = (vec![], vec![]);
+    for e in &inner.plugins {
+        let keeps = e.record.permissions.contains(&Permission::Storage);
+        let its_tools: Vec<Value> = tools_of(e)
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "title": t.title,
+                    "description": t.description,
+                    "inputSchema": t.input_schema(),
+                    // Whether it may change anything: data, messages, access.
+                    "keeps": keeps || t.writes.is_some() || t.asks_access,
+                })
             })
-        })
-        .take_while(&mut fits)
-        .collect();
-    let prompts: Vec<Value> = inner
-        .plugins
-        .iter()
-        .flat_map(prompts_of)
-        .map(|p| json!({ "name": p.name, "title": p.title, "description": p.description, "arguments": p.params }))
-        .take_while(&mut fits)
-        .collect();
+            .collect();
+        let its_prompts: Vec<Value> = prompts_of(e)
+            .into_iter()
+            .map(|p| json!({ "name": p.name, "title": p.title, "description": p.description, "arguments": p.params }))
+            .collect();
+        let size: usize = its_tools.iter().chain(&its_prompts).map(|v| v.to_string().len()).sum();
+        if size > room {
+            eprintln!(
+                "mostik: the tools of plugin {} are left out: the list would be too long",
+                e.record.id
+            );
+            continue;
+        }
+        room -= size;
+        tools.extend(its_tools);
+        prompts.extend(its_prompts);
+    }
     json!({ "tools": tools, "prompts": prompts })
 }
 

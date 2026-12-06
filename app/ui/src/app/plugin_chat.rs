@@ -90,20 +90,26 @@ pub(super) fn PluginChatView() -> impl IntoView {
     // The newest message shown: the list goes down to a new one, not to one changed in place.
     let newest = StoredValue::new(None::<(String, u64)>);
     // Read again when a plugin's chat changes, and when another one is opened.
-    Effect::new(move |_| {
+    Effect::new(move |was: Option<String>| {
         c.plugin_chat_news.track();
         let id = id.get();
+        // Another plugin's chat: what comes of what was asked of the one before is not shown under it.
+        if was.is_some_and(|was| was != id) {
+            order.forget();
+        }
         if id.is_empty() || !c.live {
-            return;
+            return id;
         }
         let ticket = order.ask();
+        let asked = id.clone();
         spawn_local(async move {
-            if let Ok(got) = bridge::plugin_chat(&id).await
-                && c.plugin_chat.get_untracked().as_deref() == Some(id.as_str())
+            if let Ok(got) = bridge::plugin_chat(&asked).await
+                && c.plugin_chat.get_untracked().as_deref() == Some(asked.as_str())
             {
                 take_chat(chat, tab, (order, ticket), got);
             }
         });
+        id
     });
     // The thread open beside the conversation: of answer `n` of conversation `key`.
     let pane = RwSignal::new(None::<(String, u64)>);
@@ -195,8 +201,10 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 if let Ok(state) = bridge::plugin_chat_read(&id_now, key.as_deref(), last).await {
                     ops::set_plugins(c, state);
                     // Its tab loses the dot of what was unread, when nothing came after it: the chat is not read
-                    // again for that.
-                    if let Some(k) = key {
+                    // again for that. Not in another plugin's chat opened meanwhile.
+                    if let Some(k) = key
+                        && id.try_get_untracked().as_ref() == Some(&id_now)
+                    {
                         chat.try_update(|ch| {
                             let newer = ch
                                 .posts
@@ -560,6 +568,13 @@ impl Order {
             .unwrap_or_default()
     }
 
+    /// Another plugin's chat is shown: nothing asked for before is.
+    fn forget(self) {
+        if let Some(asked) = self.asked.try_get_value() {
+            self.taken.try_set_value(asked);
+        }
+    }
+
     /// Whether what came as `ticket` is newer than what is shown: then it is shown. One older may still hold a
     /// change the shown one was read before (a reply comes after the change is made): the chat is read again.
     fn fresh(self, ticket: u64) -> bool {
@@ -896,6 +911,9 @@ fn Thread(
             spawn_local(async move {
                 if let Ok(state) = bridge::plugin_chat_read(&id, Some(&key), last).await {
                     ops::set_plugins(c, state);
+                    if c.plugin_chat.get_untracked().as_deref() != Some(id.as_str()) {
+                        return;
+                    }
                     chat.try_update(|ch| {
                         let newer = ch
                             .posts

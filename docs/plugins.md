@@ -153,7 +153,8 @@ Mostik over a socket (a named pipe on Windows) open to your account alone.
 ## Safety
 
 - **Sandbox.** No files, network, clock or environment; only Mostik's two host functions. A fresh instance per
-  call, with 3 seconds of work and 64 MB of memory.
+  call, with 3 seconds of work and 64 MB of memory; at most 64 host calls a call, storage and logging
+  included; the module's start and its runtime's setup may take at most 20 million instructions.
 - **Pinned and signed.** Mostik keeps the hash of the module you approved and checks it before it runs. The list
   of approvals is signed with a key in the system's password store; a list changed by something else leaves its
   plugins off until you approve them again. Without the password store plugins are off.
@@ -166,8 +167,12 @@ Mostik over a socket (a named pipe on Windows) open to your account alone.
 - **Limits.** Requests to Telemost of all plugins and agents together are limited (the limit is on the
   *Plugins* page), as are runs, links and messages. One run of a command or a menu item makes at most 5 of
   them (reads of files included), one of a message or a button in the plugin's own chat or of a wake-up at most
-  12, one call of an agent's tool at most 14. A plugin runs by itself at most 12 times an hour. A plugin learns
-  when each chat it reads had its newest message, so it reads again only those that changed.
+  12, one call of an agent's tool at most 14. One search covers at most 10 chats and makes at most 6 requests:
+  chats past them come back in `failed`. A grant gives at most 1000 messages; one given for good gets them anew
+  every 8 hours. A plugin runs by itself at most 12 times an hour. A plugin learns when each chat it reads had
+  its newest message, so it reads again only those that changed.
+- **Cut.** A plugin gets at most 20 000 characters of a message's text, 2000 of a quote or a forwarded message,
+  and 10 forwarded messages; a message cut so has `cut` set.
 - **Log.** The *Plugins* page shows what plugins did: when, which plugin, which chat, the outcome. Never the text
   of a message or a file.
 

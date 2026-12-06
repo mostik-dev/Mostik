@@ -56,7 +56,9 @@ pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, 
 /// Raised by every change a released plugin could rely on: a new field of the manifest or of what
 /// a plugin sends, a new call, effect or host call. A field added to what a plugin reads needs no
 /// new version (plugins let unknown fields through), and neither do wording and checks that keep
-/// the messages as they are.
+/// the messages as they are. A call of a new kind goes only to plugins of a version that knows it: a
+/// plugin refuses a call it does not know. A plugin built against a newer contract than a Mostik has does not
+/// load there: build against the oldest version of this crate that has what the plugin needs.
 ///
 /// 2: tools and prompts for AI agents, threads, search and the messages after a time; a plugin's
 /// own picture.
@@ -1113,6 +1115,10 @@ pub struct MessageView {
     /// `other`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// It says more than the plugin got: its text, or the text of a quote or a forwarded message the plugin
+    /// reads in it, was cut to Mostik's limits, or it forwards more messages than `forwarded` has.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -1267,7 +1267,9 @@ pub(super) async fn notify(app: &AppHandle, (id, install, generation): (&str, u6
         let held = lock(&state.plugins.notifying);
         ours().then_some(held)
     };
-    super::super::notify::notify_plugin(app, &live.shared, (id, name, &body), still);
+    // Named as a plugin: the plugin's name alone could be a person's, its message one of theirs.
+    let title = t(app, format!("Плагин «{name}»"), format!("Plugin “{name}”"));
+    super::super::notify::notify_plugin(app, &live.shared, (id, &title, &body), still);
 }
 
 /// Takes wake-up `tag` due at `due` off plugin `id`'s list, as its run begins under its turn: one cancelled or

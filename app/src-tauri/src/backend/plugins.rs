@@ -5302,11 +5302,13 @@ fn message_view_without_names(m: &Message) -> MessageView {
 }
 
 fn view(m: &Message, author: String, text: &str) -> MessageView {
+    let (text, cut) = clean_cut(text, MAX_MESSAGE_TEXT);
     MessageView {
         chat: m.chat_id.0.clone(),
         ts: m.ts,
         author: one_line(&author, 128),
-        text: clean(text, 20_000),
+        text,
+        cut,
         files: m
             .attachments
             .iter()
@@ -5320,6 +5322,19 @@ fn view(m: &Message, author: String, text: &str) -> MessageView {
 /// `s` without hidden characters (line breaks and tabs stay), at most `max` characters.
 fn clean(s: &str, max: usize) -> String {
     mostik_plugin_api::cleaned(s, true, max)
+}
+
+/// The longest text of a message a plugin gets, in characters.
+const MAX_MESSAGE_TEXT: usize = 20_000;
+
+/// [`clean`], and whether it was cut to `max`.
+fn clean_cut(s: &str, max: usize) -> (String, bool) {
+    let mut text = clean(s, max.saturating_add(1));
+    let cut = text.chars().count() > max;
+    if cut {
+        text = text.chars().take(max).collect();
+    }
+    (text, cut)
 }
 
 /// [`clean`] on one line: a name with a line break in it would start a line of its own in what a

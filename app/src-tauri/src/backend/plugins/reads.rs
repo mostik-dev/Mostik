@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::gate::Ended;
-use super::{MAX_FILES, READ_TIMEOUT, clean, dir, lock, message_view, one_line};
+use super::{MAX_FILES, READ_TIMEOUT, clean, clean_cut, dir, lock, message_view, one_line};
 use crate::backend::{AppState, Live, live, rpc_ok};
 
 /// How long what was read may be given again without asking Telemost. Short, though what the app
@@ -98,7 +98,7 @@ struct Got {
 
 impl Got {
     fn bytes(&self) -> usize {
-        let inside = |(_, q): &(Option<String>, QuoteView)| q.author.len() + q.text.len();
+        let inside = |(_, q, _): &Inside| q.author.len() + q.text.len();
         self.messages
             .iter()
             .map(|m| {
@@ -116,10 +116,14 @@ impl Got {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Read {
     pub(super) view: MessageView,
-    quote: Option<(Option<String>, QuoteView)>,
-    forwarded: Vec<(Option<String>, QuoteView)>,
+    quote: Option<Inside>,
+    forwarded: Vec<Inside>,
     files: Vec<Attachment>,
 }
+
+/// A message inside another: the chat it is of, when known, what the plugin gets of it, and whether its text
+/// was cut for that.
+type Inside = (Option<String>, QuoteView, bool);
 
 impl Read {
     /// Telemost's ID of its chat.
@@ -139,16 +143,24 @@ impl Read {
         let own = std::mem::replace(&mut view.chat, seen.to_owned());
         let may = |origin: &Option<String>| origin.as_deref().is_some_and(|o| of_chat(o, &own) || granted(o));
         let hidden = || QuoteView::default();
+        // Of one it does not read, not even that its text is long.
         match quote {
-            Some((origin, q)) if may(&origin) => view.quote = Some(q),
+            Some((origin, q, cut)) if may(&origin) => {
+                view.quote = Some(q);
+                view.cut |= cut;
+            }
             Some(_) => view.forwarded.push(hidden()),
             None => {}
         }
-        view.forwarded.extend(
-            forwarded
-                .into_iter()
-                .map(|(origin, q)| if may(&origin) { q } else { hidden() }),
-        );
+        for (origin, q, cut) in forwarded {
+            match may(&origin) {
+                true => {
+                    view.forwarded.push(q);
+                    view.cut |= cut;
+                }
+                false => view.forwarded.push(hidden()),
+            }
+        }
         view
     }
 }
@@ -1165,14 +1177,11 @@ pub(super) fn read(live: &Live, messages: &[Message], users: &[User]) -> Vec<Rea
                 });
                 let origin = f.chat_id.as_ref().map(|c| c.0.clone());
                 let author = one_line(&f.author_name, 128);
-                (
-                    origin,
-                    QuoteView {
-                        author,
-                        text: clean(&text, MAX_INSIDE),
-                    },
-                )
+                let (text, cut) = clean_cut(&text, MAX_INSIDE);
+                (origin, QuoteView { author, text }, cut)
             };
+            // More forwarded than it gets: how many it gets says as much already.
+            view.cut |= m.forwarded.iter().filter(|f| !f.reply).count() > MAX_FORWARDED;
             Read {
                 quote: m.forwarded.iter().find(|f| f.reply).map(inside),
                 forwarded: m
@@ -1272,6 +1281,7 @@ pub(super) fn fit(messages: &mut Vec<MessageView>) {
         m.files.clear();
         m.reactions.clear();
         m.text = clean(&m.text, 20_000);
+        m.cut = true;
     }
 }
 
@@ -1313,11 +1323,11 @@ mod tests {
     #[test]
     fn what_is_inside_a_message_comes_only_from_granted_chats() {
         let mut m = message();
-        m.quote = Some((Some("100/0/abc_3".into()), quote("own thread")));
+        m.quote = Some((Some("100/0/abc_3".into()), quote("own thread"), false));
         m.forwarded = vec![
-            (Some("0/0/granted".into()), quote("granted")),
-            (Some("0/0/secret".into()), quote("secret")),
-            (None, quote("unknown")),
+            (Some("0/0/granted".into()), quote("granted"), false),
+            (Some("0/0/secret".into()), quote("secret"), true),
+            (None, quote("unknown"), true),
         ];
         let view = m.into_view("c1", |c| c == "0/0/granted");
         assert_eq!(view.chat, "c1");
@@ -1326,9 +1336,14 @@ mod tests {
             view.forwarded,
             [quote("granted"), QuoteView::default(), QuoteView::default()]
         );
+        // Not even that one it does not read is long.
+        assert!(!view.cut);
+        let mut m = message();
+        m.forwarded = vec![(Some("0/0/granted".into()), quote("granted"), true)];
+        assert!(m.into_view("c1", |c| c == "0/0/granted").cut);
         // A quote of another chat is a forward the plugin does not read.
         let mut m = message();
-        m.quote = Some((Some("0/0/secret".into()), quote("secret")));
+        m.quote = Some((Some("0/0/secret".into()), quote("secret"), false));
         let view = m.into_view("c1", |_| false);
         assert_eq!((view.quote, view.forwarded), (None, vec![QuoteView::default()]));
     }

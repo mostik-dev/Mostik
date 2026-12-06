@@ -1037,7 +1037,13 @@ fn heard(app: &AppHandle, number: u64, said: FromRunner) {
             },
         ),
         FromRunner::Failed { id, why, session } if sent_on(app, id, number) => {
+            // Mostik's line says whose words these are: the runner's, not Mostik's own.
             let why = mostik_plugin_api::cleaned(&why, false, runner::MAX_WHY);
+            let why = t(
+                app,
+                format!("Исполнитель сообщает: {why}"),
+                format!("The runner says: {why}"),
+            );
             let session = session.filter(|s| runner::session_ok(s));
             end(app, id, End::Failed { why, session });
         }

@@ -257,18 +257,11 @@ fn MessageField(thread: bool) -> impl IntoView {
     // channel (Telemost does not take it there).
     let can_silent = Memo::new(move |_| {
         let id = c.current.get();
-        c.snap.with(|s| match s.chat(&id).map(|ch| &ch.kind) {
-            Some(ChatKind::Notes) | None => false,
-            Some(ChatKind::Direct { peer }) => !s.user(peer).is_some_and(|u| u.is_robot),
-            Some(_) => true,
-        })
+        c.snap.with(|s| s.can_send_silent(&id))
     });
     let can_important = Memo::new(move |_| {
         let id = c.current.get();
-        c.snap.with(|s| {
-            s.chat(&id)
-                .is_some_and(|ch| ch.kind != ChatKind::Broadcast && ch.can(Right::MarkAsImportant))
-        })
+        c.snap.with(|s| s.chat(&id).is_some_and(|ch| ch.can_mark_important()))
     });
     let can_attach = Memo::new(move |_| {
         let id = c.current.get();

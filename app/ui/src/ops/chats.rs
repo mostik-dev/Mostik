@@ -9,9 +9,9 @@ use crate::app::{ChatTab, Ctx};
 use crate::bridge::{self, Page};
 use crate::i18n::tr;
 
+use super::failed;
 use super::snapshot::{document_visible, in_sight, keep_known, reading};
 use super::threads::{open_thread, read_thread};
-use super::{failed, learn_users};
 
 /// Selects a chat, loads its fresh history and marks it as read.
 pub fn open_chat(c: Ctx, id: ChatId) {
@@ -167,7 +167,7 @@ fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryP
 /// Adds the messages of a history page that are not there yet, and the people it names.
 pub(super) fn add_page(c: Ctx, users: Vec<User>, messages: Vec<Message>) {
     c.snap.update(|s| {
-        learn_users(s, users);
+        s.learn_users(users);
         for m in messages {
             if !s.messages.iter().any(|x| x.chat_id == m.chat_id && x.ts == m.ts) {
                 s.messages.push(m);
@@ -490,7 +490,7 @@ fn apply_latest(
             set_cursor(id, page_start(None, &page));
             let deleted = c.deleted.get_untracked();
             c.snap.update(|s| {
-                learn_users(s, page.users);
+                s.learn_users(page.users);
                 if let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == id) {
                     ch.peer_seen_ts = ch.peer_seen_ts.max(page.peer_seen);
                 }
@@ -672,7 +672,7 @@ pub async fn pinned_message(c: Ctx, id: &ChatId, ts: Timestamp) -> Result<Option
     // One record, the latest before one past its time: the message itself, if it is still there.
     let page = bridge::history(&id.0, Page::Before(ts.saturating_add(1)), None, Some(1)).await?;
     if !page.users.is_empty() {
-        c.snap.update(|s| learn_users(s, page.users));
+        c.snap.update(|s| s.learn_users(page.users));
     }
     Ok(page.messages.into_iter().find(|m| m.ts == ts && m.chat_id == *id))
 }

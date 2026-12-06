@@ -11,8 +11,8 @@ use crate::bridge::{self, Page};
 use crate::i18n::tr;
 
 use super::chats::load_latest;
+use super::failed;
 use super::snapshot::in_sight;
-use super::{failed, learn_users};
 
 thread_local! {
     /// Threads Telemost said the user stopped following ([`LiveEvent::ThreadLeft`]), each with
@@ -100,7 +100,7 @@ pub(super) fn load_thread(c: Ctx, id: ChatId, parent: Timestamp, by_user: bool) 
                 let mut last = None;
                 let mut summary = None;
                 c.snap.update(|s| {
-                    learn_users(s, page.users);
+                    s.learn_users(page.users);
                     let now: Vec<Message> = s
                         .messages
                         .extract_if(.., |m| m.chat_id == id && m.thread_parent == Some(parent))
@@ -187,7 +187,7 @@ pub fn load_threads(c: Ctx) {
     spawn_local(async move {
         match bridge::followed_threads().await {
             Ok(mut t) => {
-                c.snap.update(|s| learn_users(s, t.users));
+                c.snap.update(|s| s.learn_users(t.users));
                 settle_left(&mut t.threads, load);
                 c.threads.set(t.threads);
             }

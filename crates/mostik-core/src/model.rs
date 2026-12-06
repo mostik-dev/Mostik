@@ -1170,6 +1170,16 @@ pub fn group_label(name: &str) -> String {
     }
 }
 
+/// A chat's title in plain text, as a notification shows it: the person's name for a direct
+/// chat (`peer_name`, found by the caller), the group name with its emoji as `⚠️ Test` for the
+/// rest. The window shows the name without the emoji instead (see [`chat_title`]).
+pub fn notification_title(chat: &Chat, peer_name: Option<&str>) -> String {
+    match chat.kind {
+        ChatKind::Direct { .. } => peer_name.unwrap_or_default().to_owned(),
+        _ => group_label(&chat.name),
+    }
+}
+
 /// Display name of a chat: the peer's name for a direct chat, a group name without its emoji.
 pub fn chat_title(snapshot: &Snapshot, chat: &Chat) -> String {
     match &chat.kind {
@@ -1254,6 +1264,25 @@ mod tests {
         ];
         assert_eq!(MyRole::rights_of(thread), 12338190);
         assert_eq!(MyRole::rights_of(["read", "no_such_right"]), 1 << 2);
+    }
+
+    #[test]
+    fn a_notification_title_by_kind() {
+        let titled = |kind, name: &str, peer: Option<&str>| {
+            let ch = Chat {
+                name: name.into(),
+                ..crate::testing::chat("c", kind)
+            };
+            notification_title(&ch, peer)
+        };
+        assert_eq!(titled(group(), "⚠️|Test", None), "⚠️ Test");
+        assert_eq!(titled(group(), "Test", None), "Test");
+        assert_eq!(titled(ChatKind::Broadcast, "📢|News", None), "📢 News");
+        assert_eq!(titled(direct(), "", Some("Иван")), "Иван");
+        assert_eq!(titled(direct(), "", None), "");
+        assert_eq!(titled(ChatKind::Notes, "Notes", None), "Notes");
+        // "Notes" keeps its emoji like a group (the window title drops it).
+        assert_eq!(titled(ChatKind::Notes, "📝|Notes", None), "📝 Notes");
     }
 
     #[test]

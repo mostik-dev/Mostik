@@ -188,6 +188,7 @@ fn sync_shared(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) 
             if !chat_id.is_personal()
                 && let Some(title) = sh.titles.get_mut(&chat_id.0)
             {
+                // Only the new name is at hand, no `Chat`: its title is the group label.
                 let old = std::mem::replace(title, mostik_core::group_label(name));
                 if let Some(c) = sh.channels.iter_mut().find(|c| mostik_core::group_label(c) == old) {
                     *c = name.clone();
@@ -298,15 +299,15 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
         let held = sh.pending.remove(&chat_id).unwrap_or_default();
         match fetched {
             Some((chat, users)) => {
-                let title = match &chat.kind {
+                let peer_name = match &chat.kind {
                     ChatKind::Direct { peer } => users
                         .iter()
                         .find(|u| &u.id == peer)
                         .map(|u| u.display_name.clone())
-                        .or_else(|| sh.names.get(&peer.0).cloned())
-                        .unwrap_or_default(),
-                    _ => mostik_core::group_label(&chat.name),
+                        .or_else(|| sh.names.get(&peer.0).cloned()),
+                    _ => None,
                 };
+                let title = mostik_core::notification_title(&chat, peer_name.as_deref());
                 sh.note_chat(&chat, title);
                 sh.learn_names(&users);
                 let section = chat.home_section().to_owned();

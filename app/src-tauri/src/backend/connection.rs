@@ -64,6 +64,14 @@ impl Session {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Ends session `generation`; whether it was the current one.
+    fn end(&self, generation: u64) -> bool {
+        let _store = self.lock_store();
+        self.generation
+            .compare_exchange(generation, generation + 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
     /// Saves the cookies of session `generation`, unless it has ended.
     fn save(&self, generation: u64, jar: &CookieJar) -> Result<(), String> {
         let _store = self.lock_store();
@@ -360,8 +368,11 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
                 if let Err(e) = state.session.delete(generation) {
                     eprintln!("{e}");
                 }
-                // Ends like a sign-out, but keeps what is on disk: the same account may sign in again.
-                state.session.renew();
+                // Ends like a sign-out, but keeps what is on disk: the same account may sign in again. Not a
+                // session the user ended or began meanwhile: that one is theirs.
+                if !state.session.end(generation) {
+                    return false;
+                }
                 drop(end_session(app, state).await);
                 let _ = app.emit(SIGNED_OUT_EVENT, session_expired(app));
                 return false;

@@ -789,7 +789,8 @@ async fn call(
 }
 
 /// What a plugin answers an agent: marked as what other people wrote ([`wrapped`]) when it may get their words
-/// in any way (chats and their files, the chat of a command, a message of a menu, a chat's title), and keep
+/// in any way (chats and their files, the chat of a command, a message of a menu, a chat's title, an AI agent's
+/// answer), and keep
 /// them; as it is otherwise (a plugin that counts, converts, keeps notes), when nothing of a chat can be in it.
 fn as_data(manifest: &mostik_plugin_api::Manifest, text: &str) -> String {
     let hears = [
@@ -800,6 +801,8 @@ fn as_data(manifest: &mostik_plugin_api::Manifest, text: &str) -> String {
         Permission::Commands,
         // The titles of the chats it may write in.
         Permission::SendMessages,
+        // The answers of AI agents in its chat: they bring what the agents read.
+        Permission::Agents,
     ];
     if hears.iter().any(|p| manifest.has(*p)) {
         wrapped(text)

@@ -585,11 +585,18 @@ impl Departed {
 /// The sections were `before` and are `now`.
 pub(in crate::backend) fn note_folders(app: &AppHandle, before: Option<&[ChatFolder]>, now: &[ChatFolder]) {
     let gone = departed(before.unwrap_or_default(), now);
-    if !gone.is_empty() {
-        let state = app.state::<AppState>();
-        lock(&state.plugins.departed.0).extend(gone);
+    if gone.is_empty() {
+        super::restore_later(app);
+        return;
     }
-    super::restore_later(app);
+    let state = app.state::<AppState>();
+    lock(&state.plugins.departed.0).extend(gone);
+    // Not under the lock of the chats' state this is called with.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        super::depart_now(&app);
+        super::restore_grants(&app).await;
+    });
 }
 
 /// The chats in sections `before` that are not there `now`, those of sections that are gone included.

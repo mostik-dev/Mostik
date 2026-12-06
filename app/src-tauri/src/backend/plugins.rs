@@ -1421,6 +1421,33 @@ pub(super) async fn restore_grants(app: &AppHandle) {
 /// How many times [`restore_grants`] begins anew.
 const RESTORE_TRIES: usize = 5;
 
+/// Takes the chats that left sections out of what plugins have there at once, before [`restore_grants`] waits
+/// for the connection: no plugin reads or writes in one meanwhile by the section it left.
+pub(super) fn depart_now(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let generation = state.session.current();
+    let gone = {
+        let mut inner = lock(&state.plugins.inner);
+        if !inner.loaded || inner.account != Some(generation) || inner.problem.is_some() {
+            return;
+        }
+        let gone = inner.depart(&state.plugins.departed);
+        let Inner { grants, sections, .. } = &mut *inner;
+        for (id, all) in grants.iter_mut() {
+            let held = sections.get(id).map_or(&[][..], Vec::as_slice);
+            all.retain(|g| {
+                g.section
+                    .is_none_or(|n| held.iter().any(|s| s.number == n && s.chats.contains(&g.chat)))
+            });
+        }
+        gone
+    };
+    if !gone.is_empty() {
+        changed(app);
+    }
+    save_ended_later(app, gone);
+}
+
 /// [`restore_grants`] itself; `false` when the list of chats changed while it was at it.
 async fn restore_grants_once(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();

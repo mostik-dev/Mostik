@@ -499,7 +499,11 @@ pub(super) fn ask(
     } else if !ready {
         // The runner's words, said as its own: Mostik's line would carry them otherwise.
         Some(match why {
-            Some(why) => t(app, format!("Исполнитель сообщает: {why}"), format!("The runner says: {why}")),
+            Some(why) => t(
+                app,
+                format!("Исполнитель сообщает: {why}"),
+                format!("The runner says: {why}"),
+            ),
             None => t(
                 app,
                 format!("У исполнителя нет агента {agent_title}"),

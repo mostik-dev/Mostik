@@ -505,7 +505,11 @@ fn list(app: &AppHandle) -> Value {
             .map(|p| json!({ "name": p.name, "title": p.title, "description": p.description, "arguments": p.params }))
             .collect();
         // Each with the comma before it.
-        let size: usize = its_tools.iter().chain(&its_prompts).map(|v| v.to_string().len() + 1).sum();
+        let size: usize = its_tools
+            .iter()
+            .chain(&its_prompts)
+            .map(|v| v.to_string().len() + 1)
+            .sum();
         if size > room {
             left.push(e.record.id.clone());
             continue;

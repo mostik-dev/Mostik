@@ -1431,7 +1431,14 @@ pub(super) fn depart_now(app: &AppHandle) {
         if !inner.loaded || inner.account != Some(generation) || inner.problem.is_some() {
             return;
         }
-        let waiting = |inner: &Inner| inner.sections.values().flatten().map(|s| s.pending.len()).sum::<usize>();
+        let waiting = |inner: &Inner| {
+            inner
+                .sections
+                .values()
+                .flatten()
+                .map(|s| s.pending.len())
+                .sum::<usize>()
+        };
         let before = waiting(&inner);
         let gone = inner.depart(&state.plugins.departed);
         // New chats that left before the user allowed them: the page counts them no more.

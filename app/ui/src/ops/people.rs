@@ -10,7 +10,7 @@ use crate::i18n::tr;
 
 use super::chats::open_chat;
 use super::snapshot::sort_sections;
-use super::{failed, learn_users, now_mcs};
+use super::{failed, now_mcs};
 
 /// Opens the "Profile" panel (in place of the thread, as in Slack) and loads data from the directory.
 pub fn open_profile(c: Ctx, user: UserId) {
@@ -70,7 +70,7 @@ pub(super) fn add_direct_chat(c: Ctx, dm: mostik_ipc::DirectChat) -> ChatId {
     }
     let id = chat.id.clone();
     c.snap.update(|s| {
-        learn_users(s, vec![peer]);
+        s.learn_users(vec![peer]);
         if s.chat(&id).is_some() {
             return;
         }

@@ -249,7 +249,9 @@ fn SearchResults(
     // and WebKit tells the row under it as if the mouse moved: only a pointer that did move picks a row. A row
     // hears of a move before the window does, so it compares with the place before it.
     let pointer: StoredValue<Option<(i32, i32)>> = StoredValue::new(None);
-    super::scoped_window_listener(ev::mousemove, move |e| pointer.set_value(Some((e.screen_x(), e.screen_y()))));
+    super::scoped_window_listener(ev::mousemove, move |e| {
+        pointer.set_value(Some((e.screen_x(), e.screen_y())))
+    });
     Effect::new(move |_| {
         let q = c.search.get().trim().to_owned();
         let f = filter.get();

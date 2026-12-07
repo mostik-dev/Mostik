@@ -18,7 +18,6 @@ use super::composer::Composer;
 use super::drafts::{self, DraftKey};
 use super::feed::{Feed, call_title, chat_note_text};
 use super::message::{MessageRow, Outbox, message_preview};
-use super::sidebar::unread_count;
 use super::state::{CtxMenu, CtxTarget, ViewMode, ctx};
 use super::text::render_text;
 
@@ -243,7 +242,7 @@ pub(super) fn DmList() -> impl IntoView {
                     if m.author == me && ch.kind != ChatKind::Notes { format!("{}: {text}", tr().you_label) } else { text }
                 }).unwrap_or_default();
                 let when = last.as_ref().map(|m| time::short_date(m.ts)).unwrap_or_default();
-                let unread = ch.unread > 0 && !ch.muted;
+                let unread = ch.shows_unread();
                 view! {
                     <button class=format!("dm-row{}{}", if selected { " selected" } else { "" }, if unread { " unread" } else { "" })
                         on:click=move |_| ops::open_chat(c, id.clone())
@@ -259,7 +258,7 @@ pub(super) fn DmList() -> impl IntoView {
                             </span>
                             <span class="dm-preview">{preview}</span>
                         </span>
-                        {unread_count(&ch).map(|(n, quiet)| view! { <span class="badge" class:quiet=quiet>{n}</span> })}
+                        {ch.unread_count().map(|(n, quiet)| view! { <span class="badge" class:quiet=quiet>{n}</span> })}
                     </button>
                 }
             }).collect_view()}

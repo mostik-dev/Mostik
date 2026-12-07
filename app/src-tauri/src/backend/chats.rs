@@ -74,10 +74,7 @@ pub async fn open_dm(state: tauri::State<'_, AppState>, args: Args<cmd::OpenDm>)
         // fetches it again, and the name with it, for the list and the notifications.
         if peer.has_name() {
             sh.learn_names([&peer]);
-            let title = match chat.kind {
-                ChatKind::Direct { .. } => peer.display_name.clone(),
-                _ => mostik_core::group_label(&chat.name),
-            };
+            let title = mostik_core::notification_title(&chat, Some(&peer.display_name));
             sh.note_chat(&chat, title);
         }
     }
@@ -381,9 +378,13 @@ pub async fn create_channel(
         .to_owned();
     // Known at once: the `StateSync` about the new chat does not fetch it again.
     if let Ok(mut sh) = live.shared.lock() {
-        sh.titles
-            .entry(id.clone())
-            .or_insert_with(|| mostik_core::group_label(&name));
+        sh.titles.entry(id.clone()).or_insert_with(|| {
+            let chat = Chat {
+                name: name.clone(),
+                ..Chat::new(ChatId(id.clone()), ChatKind::Group { public })
+            };
+            mostik_core::notification_title(&chat, None)
+        });
     }
     // Description and visibility go through `set_chat_info`, as in the web client (field `public`).
     if !description.trim().is_empty() || public {
@@ -515,7 +516,7 @@ pub async fn leave_chat(
 /// A chat joined or created after the start (see [`Shared::note_chat`](super::Shared::note_chat)).
 fn note_chat(live: &Live, chat: &Chat) {
     if let Ok(mut sh) = live.shared.lock() {
-        sh.note_chat(chat, mostik_core::group_label(&chat.name));
+        sh.note_chat(chat, mostik_core::notification_title(chat, None));
     }
 }
 

@@ -78,23 +78,6 @@ pub fn now_mcs() -> Timestamp {
     (js_sys::Date::now() * 1000.0) as Timestamp
 }
 
-/// Authors that came with a history page: new ones are added, a known one keeps its data and only
-/// gets what it lacked (a push may have brought the bare `From` without a photo).
-fn learn_users(s: &mut Snapshot, users: Vec<User>) {
-    for u in users {
-        match s.users.iter_mut().find(|x| x.id == u.id) {
-            Some(known) => {
-                if !known.has_name() && u.has_name() {
-                    known.display_name = u.display_name;
-                }
-                known.avatar = known.avatar.take().or(u.avatar);
-                known.title = known.title.take().or(u.title);
-            }
-            None => s.users.push(u),
-        }
-    }
-}
-
 /// A random number, for new ids.
 pub fn random_u64() -> u64 {
     let half = || (js_sys::Math::random() * 4_294_967_296.0) as u64;

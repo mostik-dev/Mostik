@@ -693,10 +693,15 @@ async fn connect_inner(
             if ch.muted {
                 sh.muted.insert(ch.id.0.clone(), ch.notify_level());
             }
-            let title = match ch.kind {
-                ChatKind::Group { .. } | ChatKind::Broadcast => mostik_core::group_label(&ch.name),
-                _ => mostik_core::chat_title(&snapshot, ch),
+            let peer_name = match &ch.kind {
+                ChatKind::Direct { peer } => Some(
+                    snapshot
+                        .user(peer)
+                        .map_or_else(|| ch.name.clone(), |u| u.display_name.clone()),
+                ),
+                _ => None,
             };
+            let title = mostik_core::notification_title(ch, peer_name.as_deref());
             sh.titles.insert(ch.id.0.clone(), title);
             if !ch.organizations.is_empty() {
                 sh.chat_orgs.insert(ch.id.0.clone(), ch.organizations.clone());

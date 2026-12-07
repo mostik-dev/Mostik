@@ -489,7 +489,7 @@ fn SidebarSection(section: Section) -> impl IntoView {
         }
         c.snap.with(|s| {
             ids.into_iter()
-                .filter(|id| s.chat(id).is_some_and(|ch| ch.unread > 0 && !ch.muted))
+                .filter(|id| s.chat(id).is_some_and(|ch| ch.shows_unread()))
                 .collect()
         })
     });
@@ -858,7 +858,7 @@ fn shown_in_sidebar(
     if hide_muted && ch.muted && !kept {
         return false;
     }
-    let unread = ch.unread > 0 && !ch.muted;
+    let unread = ch.shows_unread();
     match filter {
         SidebarFilter::All => true,
         SidebarFilter::Active => {
@@ -999,7 +999,7 @@ fn ChatRow(id: ChatId, section: String) -> impl IntoView {
             if selected.get() {
                 cls.push_str(" selected");
             }
-            if ch.unread > 0 && !ch.muted {
+            if ch.shows_unread() {
                 cls.push_str(" unread");
             }
             if ch.muted {
@@ -1019,9 +1019,9 @@ fn ChatRow(id: ChatId, section: String) -> impl IntoView {
                 matches!(ch.kind, ChatKind::Notes).then(|| view! { <span class="sb-you">{tr().you_short}</span> });
             let live = live.get();
             let face_status = face_status.get().as_ref().map(status_view);
-            let count = unread_count(&ch);
+            let count = ch.unread_count();
             let badge = count.map(|(n, quiet)| view! { <span class="badge" class:quiet=quiet>{n}</span> });
-            let dot = unread_muted(&ch).then(|| view! { <span class="sb-dot" title=tr().unread_muted></span> });
+            let dot = ch.unread_muted().then(|| view! { <span class="sb-dot" title=tr().unread_muted></span> });
             let live_call = live.then(|| {
                 view! { <span class="sb-call" title=tr().call_live_hint><Icon icon=I::Headphones size=13/></span> }
             });
@@ -1059,27 +1059,6 @@ fn ChatRow(id: ChatId, section: String) -> impl IntoView {
             }
         })
     }
-}
-
-/// The number at the right of a sidebar chat and whether it is a quiet one. What is for the user
-/// counts in red, as the app icon counts it: mentions, and every unread message of a direct chat
-/// that notifies about everything. The other unread messages count in grey; a muted chat counts
-/// only its mentions.
-pub(super) fn unread_count(ch: &Chat) -> Option<(u32, bool)> {
-    let urgent = match ch.kind {
-        ChatKind::Direct { .. } if ch.notify_level() == NotifyLevel::All => ch.unread.max(ch.mentions),
-        _ => ch.mentions,
-    };
-    if urgent > 0 {
-        return Some((urgent, false));
-    }
-    (ch.unread > 0 && !ch.muted).then_some((ch.unread, true))
-}
-
-/// A muted chat has unread messages but no mention: a grey dot says so, in place of the count it
-/// does not get, as Slack marks such a channel.
-pub(super) fn unread_muted(ch: &Chat) -> bool {
-    ch.unread > 0 && unread_count(ch).is_none()
 }
 
 /// The own chats of the plugins that are on, as rows of their own under "Drafts & sent": Mostik's, not
@@ -1125,39 +1104,6 @@ fn PluginChats() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unread_counts() {
-        let chat = |kind, unread, mentions, level| {
-            let mut ch = Chat {
-                unread,
-                mentions,
-                ..Chat::new(ChatId("c".into()), kind)
-            };
-            ch.set_notify_level(level);
-            ch
-        };
-        let group = || ChatKind::Group { public: true };
-        let direct = || ChatKind::Direct {
-            peer: UserId("u".into()),
-        };
-        assert_eq!(unread_count(&chat(group(), 0, 0, NotifyLevel::All)), None);
-        assert_eq!(unread_count(&chat(group(), 5, 0, NotifyLevel::All)), Some((5, true)));
-        assert_eq!(unread_count(&chat(group(), 5, 2, NotifyLevel::All)), Some((2, false)));
-        assert_eq!(unread_count(&chat(group(), 5, 0, NotifyLevel::Mentions)), None);
-        assert_eq!(
-            unread_count(&chat(group(), 5, 1, NotifyLevel::Mentions)),
-            Some((1, false))
-        );
-        assert_eq!(unread_count(&chat(direct(), 3, 0, NotifyLevel::All)), Some((3, false)));
-        assert_eq!(unread_count(&chat(direct(), 3, 0, NotifyLevel::Nothing)), None);
-        // The grey dot: unread messages that get no count.
-        assert!(unread_muted(&chat(group(), 5, 0, NotifyLevel::Mentions)));
-        assert!(unread_muted(&chat(direct(), 3, 0, NotifyLevel::Nothing)));
-        assert!(!unread_muted(&chat(group(), 5, 0, NotifyLevel::All)));
-        assert!(!unread_muted(&chat(group(), 5, 1, NotifyLevel::Mentions)));
-        assert!(!unread_muted(&chat(group(), 0, 0, NotifyLevel::Nothing)));
-    }
 
     #[test]
     fn a_found_chat_passes_only_active_and_hide_muted() {

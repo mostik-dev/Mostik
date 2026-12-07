@@ -154,6 +154,15 @@ impl User {
         }
     }
 
+    /// Takes from `other` what this one lacks: a real name for a stand-in, a photo, a title.
+    pub fn fill_gaps(&mut self, other: User) {
+        if !self.has_name() && other.has_name() {
+            self.display_name = other.display_name;
+        }
+        self.avatar = self.avatar.take().or(other.avatar);
+        self.title = self.title.take().or(other.title);
+    }
+
     /// Whether the name is a real one and not a stand-in: empty, the GUID or [`UNKNOWN_USER`].
     /// A stand-in gives way to the first real name that comes.
     pub fn has_name(&self) -> bool {
@@ -232,6 +241,11 @@ pub struct MyRole {
 impl MyRole {
     pub fn can(&self, right: Right) -> bool {
         self.rights >> (right as u32) & 1 == 1
+    }
+
+    /// Newer by version. An equal version is not newer: the role that came later wins.
+    pub fn newer_than(&self, other: &MyRole) -> bool {
+        self.version > other.version
     }
 
     /// The bits of the rights named as `roles_changed` names them; unknown names are left out.
@@ -762,6 +776,28 @@ impl Snapshot {
         self.users.iter().find(|u| &u.id == id)
     }
 
+    /// People that came with a page, a push or a list: new ones are added, known ones only get
+    /// what they lacked (a push may have brought the bare `From` without a photo).
+    pub fn learn_users(&mut self, users: Vec<User>) {
+        for u in users {
+            match self.users.iter_mut().find(|x| x.id == u.id) {
+                Some(known) => known.fill_gaps(u),
+                None => self.users.push(u),
+            }
+        }
+    }
+
+    /// The author of a push: it carries their current name and photo, which replace a stand-in
+    /// like "Unknown user" and an old picture.
+    pub fn learn_author(&mut self, author: User) {
+        if let Some(known) = self.users.iter_mut().find(|u| u.id == author.id)
+            && author.avatar.is_some()
+        {
+            known.avatar = author.avatar.clone();
+        }
+        self.learn_users(vec![author]);
+    }
+
     /// The unread mark for the app icon and how many unread direct messages and mentions are
     /// behind a red one. A chat that notifies about mentions only counts only its mentions, one
     /// that notifies about nothing counts nothing, as in the chat's own notifications.
@@ -774,10 +810,7 @@ impl Snapshot {
                 continue;
             }
             // Every unread message of a direct chat is for the user, mentioned or not.
-            let urgent = match ch.kind {
-                ChatKind::Direct { .. } if level == NotifyLevel::All => ch.unread.max(ch.mentions),
-                _ => ch.mentions,
-            };
+            let urgent = ch.urgent_unread();
             if urgent > 0 {
                 badge = UnreadBadge::Mention;
                 count += urgent;
@@ -790,6 +823,16 @@ impl Snapshot {
 
     pub fn chat(&self, id: &ChatId) -> Option<&Chat> {
         self.chats.iter().find(|c| &c.id == id)
+    }
+
+    /// Whether a message to `chat` can go without a sound, as in the official client: not to
+    /// "Notes" or a bot, and not to a chat that is not known.
+    pub fn can_send_silent(&self, chat: &ChatId) -> bool {
+        match self.chat(chat).map(|ch| &ch.kind) {
+            Some(ChatKind::Notes) | None => false,
+            Some(ChatKind::Direct { peer }) => !self.user(peer).is_some_and(|u| u.is_robot),
+            Some(_) => true,
+        }
     }
 
     /// Who can be mentioned: known people and the public group chats in the list (the user is in all of them).
@@ -1050,6 +1093,27 @@ impl Chat {
         self.can(if thread { Right::WriteToThread } else { Right::Write })
     }
 
+    /// A role that came now (a push): taken unless the known one is newer.
+    pub fn take_role(&mut self, role: MyRole) {
+        if self.role.is_none_or(|old| !old.newer_than(&role)) {
+            self.role = Some(role);
+        }
+    }
+
+    /// A role known from before (held, or from the old snapshot): taken only if newer than the
+    /// chat's, which came later.
+    pub fn keep_newer_role(&mut self, known: MyRole) {
+        if self.role.is_none_or(|r| known.newer_than(&r)) {
+            self.role = Some(known);
+        }
+    }
+
+    /// Whether a message here can go as important: not in a channel (Telemost does not take it
+    /// there), and with the right to.
+    pub fn can_mark_important(&self) -> bool {
+        self.kind != ChatKind::Broadcast && self.can(Right::MarkAsImportant)
+    }
+
     /// The Telemost sidebar section the chat belongs to by its kind: `dms`, `meetings` or
     /// `channels`.
     pub fn home_section(&self) -> &'static str {
@@ -1058,6 +1122,37 @@ impl Chat {
             _ if self.id.is_meeting() => "meetings",
             _ => "channels",
         }
+    }
+
+    /// Unread messages show in the sidebar: there are some and the chat is not muted.
+    pub fn shows_unread(&self) -> bool {
+        self.unread > 0 && !self.muted
+    }
+
+    /// What is for the user: mentions, and every unread message of a direct chat that notifies
+    /// about everything.
+    pub fn urgent_unread(&self) -> u32 {
+        match self.kind {
+            ChatKind::Direct { .. } if self.notify_level() == NotifyLevel::All => self.unread.max(self.mentions),
+            _ => self.mentions,
+        }
+    }
+
+    /// The number at the right of a sidebar chat and whether it is a quiet (grey) one. What is
+    /// for the user counts in red, as the app icon counts it (see [`Chat::urgent_unread`]). The
+    /// other unread messages count in grey; a muted chat counts only its mentions.
+    pub fn unread_count(&self) -> Option<(u32, bool)> {
+        let urgent = self.urgent_unread();
+        if urgent > 0 {
+            return Some((urgent, false));
+        }
+        self.shows_unread().then_some((self.unread, true))
+    }
+
+    /// Unread messages but no number: the grey dot of a muted chat, in place of the count it does
+    /// not get, as Slack marks such a channel.
+    pub fn unread_muted(&self) -> bool {
+        self.unread > 0 && self.unread_count().is_none()
     }
 
     pub fn notify_level(&self) -> NotifyLevel {
@@ -1096,11 +1191,31 @@ pub fn split_chat_icon(name: &str) -> (Option<&str>, &str) {
     (None, name)
 }
 
+/// The name Telemost keeps for a group or folder with emoji `icon`: `⚠️|Test`. The inverse of
+/// [`split_chat_icon`] for the pairs it gives: `join_chat_icon(None, "⚠️|Test")` splits into
+/// `(Some("⚠️"), "Test")`.
+pub fn join_chat_icon(icon: Option<&str>, name: &str) -> String {
+    match icon {
+        Some(icon) => format!("{icon}|{name}"),
+        None => name.to_owned(),
+    }
+}
+
 /// A group name for plain text, such as a notification: `⚠️ Test` for `⚠️|Test`.
 pub fn group_label(name: &str) -> String {
     match split_chat_icon(name) {
         (Some(emoji), rest) => format!("{emoji} {rest}"),
         (None, name) => name.to_owned(),
+    }
+}
+
+/// A chat's title in plain text, as a notification shows it: the person's name for a direct
+/// chat (`peer_name`, found by the caller), the group name with its emoji as `⚠️ Test` for the
+/// rest. The window shows the name without the emoji instead (see [`chat_title`]).
+pub fn notification_title(chat: &Chat, peer_name: Option<&str>) -> String {
+    match chat.kind {
+        ChatKind::Direct { .. } => peer_name.unwrap_or_default().to_owned(),
+        _ => group_label(&chat.name),
     }
 }
 
@@ -1146,6 +1261,21 @@ mod chat_icon_tests {
         assert_eq!(group_label("⚠️|Test"), "⚠️ Test");
         assert_eq!(group_label("a|b"), "a|b");
     }
+
+    #[test]
+    fn a_name_with_an_icon_goes_back_and_forth() {
+        assert_eq!(join_chat_icon(Some("⚠️"), "Test"), "⚠️|Test");
+        assert_eq!(join_chat_icon(None, "Test"), "Test");
+        for (icon, name) in [
+            (Some("⚠️"), "Test"),
+            (Some("🚀"), "Релизы"),
+            (Some("👩‍💻"), "dev"),
+            (None, "Test"),
+            (None, "a|b"),
+        ] {
+            assert_eq!(split_chat_icon(&join_chat_icon(icon, name)), (icon, name));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1188,6 +1318,360 @@ mod tests {
         ];
         assert_eq!(MyRole::rights_of(thread), 12338190);
         assert_eq!(MyRole::rights_of(["read", "no_such_right"]), 1 << 2);
+    }
+
+    #[test]
+    fn a_notification_title_by_kind() {
+        let titled = |kind, name: &str, peer: Option<&str>| {
+            let ch = Chat {
+                name: name.into(),
+                ..crate::testing::chat("c", kind)
+            };
+            notification_title(&ch, peer)
+        };
+        assert_eq!(titled(group(), "⚠️|Test", None), "⚠️ Test");
+        assert_eq!(titled(group(), "Test", None), "Test");
+        assert_eq!(titled(ChatKind::Broadcast, "📢|News", None), "📢 News");
+        assert_eq!(titled(direct(), "", Some("Иван")), "Иван");
+        assert_eq!(titled(direct(), "", None), "");
+        assert_eq!(titled(ChatKind::Notes, "Notes", None), "Notes");
+        // "Notes" keeps its emoji like a group (the window title drops it).
+        assert_eq!(titled(ChatKind::Notes, "📝|Notes", None), "📝 Notes");
+    }
+
+    #[test]
+    fn silent_and_important_messages_by_chat() {
+        let mut bot = User::named(UserId("bot".into()), "Bot");
+        bot.is_robot = true;
+        let human = User::named(UserId("u".into()), "Иван");
+        let mut s = snapshot_with(vec![bot, human]);
+        let peer = |id: &str| ChatKind::Direct {
+            peer: UserId(id.into()),
+        };
+        let no_important = MyRole {
+            admin: false,
+            rights: !(1 << (Right::MarkAsImportant as u32)),
+            version: 1,
+        };
+        s.chats = vec![
+            crate::testing::chat("group", group()),
+            crate::testing::chat("channel", ChatKind::Broadcast),
+            crate::testing::chat("notes", ChatKind::Notes),
+            crate::testing::chat("with-bot", peer("bot")),
+            crate::testing::chat("with-human", peer("u")),
+            Chat {
+                role: Some(no_important),
+                ..crate::testing::chat("no-right", group())
+            },
+        ];
+        // (chat, can_send_silent, can_mark_important)
+        for (id, silent, important) in [
+            ("group", true, true),
+            ("channel", true, false),
+            ("notes", false, true),
+            ("with-bot", false, true),
+            ("with-human", true, true),
+            ("no-right", true, false),
+            ("unknown", false, false),
+        ] {
+            let id = ChatId(id.into());
+            assert_eq!(s.can_send_silent(&id), silent, "silent {}", id.0);
+            assert_eq!(
+                s.chat(&id).is_some_and(|ch| ch.can_mark_important()),
+                important,
+                "important {}",
+                id.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_personal_chat_id_is_two_guids() {
+        for (id, personal) in [
+            ("0/0/<uuid>", false),
+            ("1/2/<uuid>", false),
+            ("a_b", true),
+            ("a_a", true),
+            ("ab", false),
+            ("a_", false),
+            ("a_b_c", false),
+        ] {
+            assert_eq!(ChatId(id.into()).is_personal(), personal, "{id}");
+        }
+    }
+
+    fn counted(kind: ChatKind, unread: u32, mentions: u32, level: NotifyLevel) -> Chat {
+        let mut ch = Chat {
+            unread,
+            mentions,
+            ..crate::testing::chat("c", kind)
+        };
+        ch.set_notify_level(level);
+        ch
+    }
+
+    fn group() -> ChatKind {
+        ChatKind::Group { public: true }
+    }
+
+    fn direct() -> ChatKind {
+        ChatKind::Direct {
+            peer: UserId("u".into()),
+        }
+    }
+
+    #[test]
+    fn unread_shows_when_there_is_some_and_the_chat_is_not_muted() {
+        // (unread, muted, mute_mentions, shows_unread)
+        for (unread, muted, mute_mentions, shows) in [
+            (0, false, false, false),
+            (3, false, false, true),
+            (3, true, false, false),
+            (3, true, true, false),
+        ] {
+            let ch = Chat {
+                unread,
+                muted,
+                mute_mentions,
+                ..crate::testing::chat("c", group())
+            };
+            assert_eq!(ch.shows_unread(), shows, "{unread} {muted} {mute_mentions}");
+        }
+    }
+
+    /// The window title counts the chats that show unread messages, as it counted before.
+    #[test]
+    fn the_title_counts_chats_with_unread_messages() {
+        let chats = [
+            Chat {
+                unread: 2,
+                ..crate::testing::chat("a", group())
+            },
+            crate::testing::chat("b", group()),
+            Chat {
+                unread: 5,
+                muted: true,
+                ..crate::testing::chat("c", group())
+            },
+        ];
+        assert_eq!(chats.iter().filter(|ch| ch.shows_unread()).count(), 1);
+        let before: u32 = chats.iter().filter(|ch| !ch.muted).map(|ch| ch.unread.min(1)).sum();
+        assert_eq!(before, 1);
+    }
+
+    #[test]
+    fn unread_counts() {
+        let chat = counted;
+        assert_eq!(chat(group(), 0, 0, NotifyLevel::All).unread_count(), None);
+        assert_eq!(chat(group(), 5, 0, NotifyLevel::All).unread_count(), Some((5, true)));
+        assert_eq!(chat(group(), 5, 2, NotifyLevel::All).unread_count(), Some((2, false)));
+        assert_eq!(chat(group(), 5, 0, NotifyLevel::Mentions).unread_count(), None);
+        assert_eq!(
+            chat(group(), 5, 1, NotifyLevel::Mentions).unread_count(),
+            Some((1, false))
+        );
+        assert_eq!(chat(direct(), 3, 0, NotifyLevel::All).unread_count(), Some((3, false)));
+        assert_eq!(chat(direct(), 3, 0, NotifyLevel::Nothing).unread_count(), None);
+        // The grey dot: unread messages that get no count.
+        assert!(chat(group(), 5, 0, NotifyLevel::Mentions).unread_muted());
+        assert!(chat(direct(), 3, 0, NotifyLevel::Nothing).unread_muted());
+        assert!(!chat(group(), 5, 0, NotifyLevel::All).unread_muted());
+        assert!(!chat(group(), 5, 1, NotifyLevel::Mentions).unread_muted());
+        assert!(!chat(group(), 0, 0, NotifyLevel::Nothing).unread_muted());
+    }
+
+    /// What is for the user, by kind and level; the app icon and the sidebar count it the same.
+    #[test]
+    fn urgent_unread_by_kind_and_level() {
+        use NotifyLevel::{All, Mentions, Nothing};
+        // (kind, level, unread, mentions, urgent_unread, unread_count, unread_muted)
+        let table = [
+            (direct(), All, 3, 0, 3, Some((3, false)), false),
+            (direct(), Mentions, 3, 0, 0, None, true),
+            (group(), All, 3, 0, 0, Some((3, true)), false),
+            (group(), All, 3, 1, 1, Some((1, false)), false),
+            (group(), Mentions, 3, 1, 1, Some((1, false)), false),
+            // Today a chat that notifies about nothing still shows a red mention count.
+            (group(), Nothing, 3, 1, 1, Some((1, false)), false),
+            (group(), Mentions, 3, 0, 0, None, true),
+            (ChatKind::Notes, All, 2, 0, 0, Some((2, true)), false),
+            (ChatKind::Notes, All, 2, 1, 1, Some((1, false)), false),
+            // More mentions than unread messages: the mentions count.
+            (direct(), All, 1, 2, 2, Some((2, false)), false),
+            // A direct chat that notifies about nothing still shows its mention count: #111
+            // changes this.
+            (direct(), Nothing, 3, 1, 1, Some((1, false)), false),
+        ];
+        for (i, (kind, level, unread, mentions, urgent, count, muted)) in table.into_iter().enumerate() {
+            let ch = counted(kind, unread, mentions, level);
+            assert_eq!(ch.urgent_unread(), urgent, "urgent, row {i}");
+            assert_eq!(ch.unread_count(), count, "count, row {i}");
+            assert_eq!(ch.unread_muted(), muted, "dot, row {i}");
+        }
+    }
+
+    /// The app icon skips "Notes" and a chat that notifies about nothing, and counts the rest by
+    /// the same urgent number as the sidebar.
+    #[test]
+    fn the_badge_counts_what_it_counted() {
+        use NotifyLevel::{All, Mentions, Nothing};
+        let badge = |chats: Vec<Chat>| {
+            let mut s = snapshot_with(vec![]);
+            s.chats = chats;
+            s.unread_badge()
+        };
+        assert_eq!(badge(vec![counted(direct(), 3, 0, All)]), (UnreadBadge::Mention, 3));
+        assert_eq!(badge(vec![counted(direct(), 3, 0, Mentions)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(group(), 3, 0, All)]), (UnreadBadge::Unread, 0));
+        assert_eq!(badge(vec![counted(group(), 3, 1, All)]), (UnreadBadge::Mention, 1));
+        assert_eq!(badge(vec![counted(group(), 3, 1, Mentions)]), (UnreadBadge::Mention, 1));
+        assert_eq!(badge(vec![counted(group(), 3, 1, Nothing)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(group(), 3, 0, Mentions)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(ChatKind::Notes, 2, 0, All)]), (UnreadBadge::None, 0));
+        assert_eq!(badge(vec![counted(ChatKind::Notes, 2, 1, All)]), (UnreadBadge::None, 0));
+        assert_eq!(
+            badge(vec![counted(group(), 3, 1, All), counted(direct(), 2, 0, All)]),
+            (UnreadBadge::Mention, 3)
+        );
+    }
+
+    fn person(name: &str, avatar: Option<&str>, title: Option<&str>) -> User {
+        User {
+            avatar: avatar.map(str::to_owned),
+            title: title.map(str::to_owned),
+            ..User::named(UserId("u1".into()), name)
+        }
+    }
+
+    fn snapshot_with(users: Vec<User>) -> Snapshot {
+        Snapshot {
+            me: UserId("me".into()),
+            organization: String::new(),
+            organization_avatar: None,
+            organizations: vec![],
+            users,
+            chats: vec![],
+            sections: vec![],
+            messages: vec![],
+            folders: vec![],
+            paused: None,
+        }
+    }
+
+    /// Known people only get what they lacked; the push author's photo is the current one.
+    #[test]
+    fn learning_people_fills_gaps_only() {
+        // (known, came) → learn_users result, learn_author result: (name, avatar, title)
+        type Got<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
+        let table: [(Option<User>, User, Got, Got); 9] = [
+            (
+                None,
+                person("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+            ),
+            (
+                Some(person(UNKNOWN_USER, None, None)),
+                person("Иван", None, None),
+                ("Иван", None, None),
+                ("Иван", None, None),
+            ),
+            (
+                Some(person("u1", None, None)),
+                person("Иван", None, None),
+                ("Иван", None, None),
+                ("Иван", None, None),
+            ),
+            (
+                Some(person("Иван", None, None)),
+                person("Пётр", None, None),
+                ("Иван", None, None),
+                ("Иван", None, None),
+            ),
+            (
+                Some(person("Иван", None, None)),
+                person("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+                ("Иван", Some("A"), None),
+            ),
+            (
+                Some(person("Иван", Some("B"), None)),
+                person("Иван", Some("A"), None),
+                ("Иван", Some("B"), None),
+                ("Иван", Some("A"), None),
+            ),
+            (
+                Some(person("Иван", None, Some("Dev"))),
+                person("Иван", None, Some("Ops")),
+                ("Иван", None, Some("Dev")),
+                ("Иван", None, Some("Dev")),
+            ),
+            (
+                Some(person("Иван", None, None)),
+                person("Иван", None, Some("Ops")),
+                ("Иван", None, Some("Ops")),
+                ("Иван", None, Some("Ops")),
+            ),
+            // An author without a photo does not take the known one away.
+            (
+                Some(person("Иван", Some("B"), None)),
+                person("Иван", None, None),
+                ("Иван", Some("B"), None),
+                ("Иван", Some("B"), None),
+            ),
+        ];
+        for (i, (known, came, by_users, by_author)) in table.into_iter().enumerate() {
+            let got = |s: &Snapshot| -> (String, Option<String>, Option<String>) {
+                assert_eq!(s.users.len(), 1);
+                let u = &s.users[0];
+                (u.display_name.clone(), u.avatar.clone(), u.title.clone())
+            };
+            let want = |g: Got| (g.0.to_owned(), g.1.map(str::to_owned), g.2.map(str::to_owned));
+            let mut s = snapshot_with(known.clone().into_iter().collect());
+            s.learn_users(vec![came.clone()]);
+            assert_eq!(got(&s), want(by_users), "learn_users, row {i}");
+            let mut s = snapshot_with(known.into_iter().collect());
+            s.learn_author(came);
+            assert_eq!(got(&s), want(by_author), "learn_author, row {i}");
+        }
+    }
+
+    fn role(version: u64, rights: u64) -> MyRole {
+        MyRole {
+            admin: false,
+            rights,
+            version,
+        }
+    }
+
+    fn chat_with_role(role: Option<MyRole>) -> Chat {
+        Chat {
+            role,
+            ..crate::testing::chat("0/0/a", ChatKind::Group { public: false })
+        }
+    }
+
+    /// A role that came now wins an equal version; a known one only wins when strictly newer.
+    #[test]
+    fn the_role_with_the_newer_version_wins() {
+        let (v2, v3, v3b, v4) = (role(2, 1), role(3, 1), role(3, 2), role(4, 1));
+        assert!(v4.newer_than(&v3) && !v3.newer_than(&v3b) && !v2.newer_than(&v3));
+
+        // (role of the chat, role that came, take_role result, keep_newer_role result)
+        let table = [
+            (None, v3, v3, v3),
+            (Some(v3), v3b, v3b, v3),
+            (Some(v3), v2, v3, v3),
+            (Some(v3), v4, v4, v4),
+        ];
+        for (have, came, taken, kept) in table {
+            let mut c = chat_with_role(have);
+            c.take_role(came);
+            assert_eq!(c.role, Some(taken), "take_role {have:?} <- {came:?}");
+            let mut c = chat_with_role(have);
+            c.keep_newer_role(came);
+            assert_eq!(c.role, Some(kept), "keep_newer_role {have:?} <- {came:?}");
+        }
     }
 
     /// A sticker's picture is on the public host, by an id that is a plain path, never elsewhere.

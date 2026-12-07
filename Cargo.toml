@@ -4,6 +4,7 @@ members = [
     "crates/mostik-core",
     "crates/mostik-ipc",
     "crates/mostik-yandex",
+    "crates/mostik-plugin-api",
     "app/src-tauri",
     "app/ui",
 ]
@@ -20,6 +21,7 @@ description = "Unofficial Slack-like desktop client for Yandex Telemost"
 mostik-core = { path = "crates/mostik-core" }
 mostik-ipc = { path = "crates/mostik-ipc" }
 mostik-yandex = { path = "crates/mostik-yandex" }
+mostik-plugin-api = { path = "crates/mostik-plugin-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

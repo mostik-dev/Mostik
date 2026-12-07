@@ -496,6 +496,35 @@ mod tests {
 
     /// Tauri knows a command by the name of its function, which the compiler cannot match with
     /// the `Command` types the UI calls: the handler must register exactly [`cmd::ALL`].
+    /// The main window may call exactly the app's commands and use its own events: the
+    /// `app-commands` permission set lists an `allow-` permission for every command of
+    /// [`cmd::ALL`] and nothing else, and the capability grants nothing more. (Emitting reaches
+    /// only the page's own listeners: the backend listens to none, and the release checks use it
+    /// to stand in for the backend.)
+    #[test]
+    fn the_main_window_gets_only_the_app_commands() {
+        let set = include_str!("../permissions/app-commands.toml");
+        let listed: std::collections::BTreeSet<String> = set
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("\"allow-"))
+            .map(|l| l.trim_end_matches(['"', ',']).to_owned())
+            .collect();
+        let expected: std::collections::BTreeSet<String> = cmd::ALL.iter().map(|c| c.name.replace('_', "-")).collect();
+        assert_eq!(listed, expected);
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).expect("capability");
+        assert_eq!(capability["windows"], serde_json::json!(["main"]));
+        assert_eq!(
+            capability["permissions"],
+            serde_json::json!([
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:event:allow-emit",
+                "app-commands"
+            ])
+        );
+    }
+
     #[test]
     fn registered_commands_are_the_shared_ones() {
         let src = include_str!("main.rs");

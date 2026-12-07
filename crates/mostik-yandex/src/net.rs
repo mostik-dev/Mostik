@@ -6,7 +6,10 @@
 //! a corporate proxy that re-signs TLS with its own root, the live updates work wherever the
 //! requests do.
 
+use std::io;
+use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use hyper_util::client::proxy::matcher::{Intercept, Matcher};
 use rustls::ClientConfig;
@@ -66,10 +69,55 @@ fn system_proxy(host: &str) -> Option<Intercept> {
 pub async fn connect_tls(host: &str, port: u16) -> Result<TlsStream<TcpStream>, NetError> {
     let tcp = match system_proxy(host) {
         Some(proxy) => tunnel(&proxy, host, port).await?,
-        None => TcpStream::connect((host, port)).await?,
+        None => connect_direct(host, port).await?,
     };
     let name = ServerName::try_from(host.to_owned()).map_err(|_| NetError::BadHost(host.to_owned()))?;
     Ok(TlsConnector::from(base_config()?).connect(name, tcp).await?)
+}
+
+/// How long one address may take to accept the connection before the next one is tried: an
+/// address family that does not work on this network costs that much, not the whole connect.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A TCP connection to `host:port` without a proxy, IPv4 first. On some networks Xiva's IPv6
+/// address resets every connection within a minute or two, the official web client's as well,
+/// while IPv4 holds (seen 04.12.2026). Where IPv4 does not connect, IPv6 is next.
+async fn connect_direct(host: &str, port: u16) -> Result<TcpStream, NetError> {
+    let addrs = ipv4_first(tokio::net::lookup_host((host, port)).await?);
+    connect_any(&addrs).await
+}
+
+/// The order to try addresses in: the families alternate, IPv4 first, as Happy Eyeballs
+/// interleaves them (RFC 8305), so that a family that does not work costs one attempt.
+fn ipv4_first(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let (v4, v6): (Vec<_>, Vec<_>) = addrs.into_iter().partition(SocketAddr::is_ipv4);
+    let mut out = Vec::with_capacity(v4.len() + v6.len());
+    let (mut v4, mut v6) = (v4.into_iter(), v6.into_iter());
+    loop {
+        match (v4.next(), v6.next()) {
+            (None, None) => return out,
+            (a, b) => out.extend(a.into_iter().chain(b)),
+        }
+    }
+}
+
+/// Connects to the first of `addrs` that accepts, each tried for [`ATTEMPT_TIMEOUT`] at most;
+/// the error is that of the last one.
+async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream, NetError> {
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+    for &addr in addrs {
+        match tokio::time::timeout(ATTEMPT_TIMEOUT, TcpStream::connect(addr)).await {
+            Ok(Ok(tcp)) => return Ok(tcp),
+            Ok(Err(e)) => last = e,
+            Err(_) => {
+                last = io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{addr} did not answer within {} s", ATTEMPT_TIMEOUT.as_secs()),
+                );
+            }
+        }
+    }
+    Err(last.into())
 }
 
 /// The longest proxy answer to `CONNECT` accepted.
@@ -191,6 +239,44 @@ mod tests {
         let mut rest = [0; 5];
         stream.read_exact(&mut rest).await.unwrap();
         assert_eq!(&rest, b"hello");
+    }
+
+    #[test]
+    fn ipv4_goes_first_and_the_families_alternate() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let order = ipv4_first([
+            a("[2a02:6b8::1]:443"),
+            a("[2a02:6b8::2]:443"),
+            a("5.45.196.17:443"),
+            a("87.250.250.43:443"),
+            a("93.158.134.18:443"),
+        ]);
+        assert_eq!(
+            order,
+            [
+                a("5.45.196.17:443"),
+                a("[2a02:6b8::1]:443"),
+                a("87.250.250.43:443"),
+                a("[2a02:6b8::2]:443"),
+                a("93.158.134.18:443"),
+            ]
+        );
+        assert_eq!(ipv4_first([a("[::1]:443")]), [a("[::1]:443")]);
+    }
+
+    #[tokio::test]
+    async fn an_address_that_refuses_leads_to_the_next() {
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = listener.local_addr().unwrap();
+        let tcp = connect_any(&[closed, open]).await.unwrap();
+        assert_eq!(tcp.peer_addr().unwrap(), open);
+        // By its kind: the system's text of it is in the system's language.
+        match connect_any(&[closed]).await {
+            Err(NetError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused, "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(connect_any(&[]).await.is_err());
     }
 
     #[tokio::test]

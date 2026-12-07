@@ -245,6 +245,13 @@ fn SearchResults(
     let remote: RwSignal<Remote> = RwSignal::new((String::new(), Default::default(), vec![], vec![]));
     let loading = RwSignal::new(false);
     let seq = RwSignal::new(0u32);
+    // Where the pointer last was, anywhere in the window. Results that come in move rows under a resting pointer,
+    // and WebKit tells the row under it as if the mouse moved: only a pointer that did move picks a row. A row
+    // hears of a move before the window does, so it compares with the place before it.
+    let pointer: StoredValue<Option<(i32, i32)>> = StoredValue::new(None);
+    super::scoped_window_listener(ev::mousemove, move |e| {
+        pointer.set_value(Some((e.screen_x(), e.screen_y())))
+    });
     Effect::new(move |_| {
         let q = c.search.get().trim().to_owned();
         let f = filter.get();
@@ -445,7 +452,15 @@ fn SearchResults(
                     _ => None,
                 };
                 let row = view! {
-                    <button class=msg_cls on:mouseenter=move |_| selected.set(i) on:click=move |_| on_pick.run(picked.clone())>{body}</button>
+                    <button class=msg_cls
+                        on:mousemove=move |e: ev::MouseEvent| {
+                            let at = (e.screen_x(), e.screen_y());
+                            let moved = pointer.get_value().is_some_and(|was| was != at);
+                            if moved && selected.get_untracked() != i {
+                                selected.set(i);
+                            }
+                        }
+                        on:click=move |_| on_pick.run(picked.clone())>{body}</button>
                 };
                 let row = match from {
                     Some(id) => view! {

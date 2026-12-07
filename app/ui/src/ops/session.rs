@@ -17,6 +17,11 @@ use super::threads::{load_thread, load_threads};
 pub fn apply_boot(c: Ctx, boot: Result<bridge::Boot, String>) {
     match boot {
         Ok(bridge::Boot::Ready { mut snapshot }) => {
+            // Another account than the one `localStorage` is of (a session expired and someone
+            // else signed in): its keys go and the page loads again, as at a sign-out.
+            if !same_owner(&snapshot.me.0) && window().location().reload().is_ok() {
+                return;
+            }
             super::events::apply_held_roles(&mut snapshot.chats);
             forget_gone_chats(c, &snapshot);
             // The chat open when Mostik closed, with its thread, if the user is still in it; else
@@ -145,6 +150,46 @@ const DEVICE_KEYS: [&str; 3] = ["mostik.settings", "mostik.sidebar_w", "mostik.t
 /// reload.
 const SIGN_OUT_NOTE: &str = "mostik.sign_out_note";
 
+/// Which account the keys of `localStorage` are of.
+const OWNER_KEY: &str = "mostik.owner";
+
+/// Whether the keys of `localStorage` are of account `me` (an account not known yet takes them,
+/// one whose ID is not known, the stand-in `me`, changes nothing). For another account they go,
+/// all but the device's, and `me` is noted: `false` then, for the page to load again.
+fn same_owner(me: &str) -> bool {
+    let Some(storage) = crate::storage::local() else {
+        return true;
+    };
+    if me.len() < 16 {
+        return true;
+    }
+    match storage.get_item(OWNER_KEY).ok().flatten() {
+        Some(owner) if owner == me => true,
+        None => {
+            let _ = storage.set_item(OWNER_KEY, me);
+            true
+        }
+        Some(_) => {
+            forget_account_keys();
+            let _ = storage.set_item(OWNER_KEY, me);
+            false
+        }
+    }
+}
+
+/// Removes the account's keys from `localStorage`: all of Mostik's but the device's.
+fn forget_account_keys() {
+    if let Some(storage) = crate::storage::local() {
+        let keys: Vec<String> = (0..storage.length().unwrap_or(0))
+            .filter_map(|i| storage.key(i).ok().flatten())
+            .filter(|k| k.starts_with("mostik.") && !DEVICE_KEYS.contains(&k.as_str()))
+            .collect();
+        for key in keys {
+            let _ = storage.remove_item(&key);
+        }
+    }
+}
+
 /// "Sign out": the backend ends the Yandex ID session and clears what it kept; then the
 /// account's keys leave `localStorage` and the page loads again, so nothing of the account stays
 /// in memory either. The login screen shows any problem on the way.
@@ -152,15 +197,7 @@ pub fn sign_out(c: Ctx) {
     c.phase.set(Phase::Loading(tr().signing_out));
     spawn_local(async move {
         let problem = bridge::logout().await.err();
-        if let Some(storage) = crate::storage::local() {
-            let keys: Vec<String> = (0..storage.length().unwrap_or(0))
-                .filter_map(|i| storage.key(i).ok().flatten())
-                .filter(|k| k.starts_with("mostik.") && !DEVICE_KEYS.contains(&k.as_str()))
-                .collect();
-            for key in keys {
-                let _ = storage.remove_item(&key);
-            }
-        }
+        forget_account_keys();
         if let (Some(problem), Some(session)) = (&problem, window().session_storage().ok().flatten()) {
             let _ = session.set_item(SIGN_OUT_NOTE, problem);
         }

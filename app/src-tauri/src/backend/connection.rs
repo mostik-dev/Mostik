@@ -64,6 +64,14 @@ impl Session {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Ends session `generation`; whether it was the current one.
+    fn end(&self, generation: u64) -> bool {
+        let _store = self.lock_store();
+        self.generation
+            .compare_exchange(generation, generation + 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
     /// Saves the cookies of session `generation`, unless it has ended.
     fn save(&self, generation: u64, jar: &CookieJar) -> Result<(), String> {
         let _store = self.lock_store();
@@ -142,12 +150,7 @@ pub async fn login(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<
 pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Out<cmd::Logout>, String> {
     // From here on nothing of the old session is saved again or reconnected.
     let generation = state.session.renew();
-    super::voice::forget();
-    let live = state.live.lock().await.take();
-    // It waits for the call browser to go: not on an async worker.
-    let closing = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || call::shutdown(&closing)).await;
-    crate::ring::forget(&app);
+    let live = end_session(&app, &state).await;
     let jar = live.as_ref().map(|l| l.web.jar().clone()).or_else(store::load);
     drop(live);
     let revoked = match jar {
@@ -175,16 +178,43 @@ pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result
             )
         )
     });
-    forget_local_data(&app, &state).await;
+    forget_local_data(&app).await;
     // A session left in the password store comes back at the next start: that one matters most.
     deleted.and(revoked)
 }
 
+/// Ends the session in this app, the same way for a sign-out and for a session Telemost no longer
+/// accepts; the caller has started a new generation already, so the work of the old one stops.
+/// What the session holds in memory goes: the connection (returned, for a sign-out to reach
+/// Yandex ID with its cookies), the call and its browser profile with the cookies, the voice
+/// player, the incoming ring, the files the user allowed for sending and saving, and the people
+/// fetched.
+async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
+    super::voice::forget();
+    let live = state.live.lock().await.take();
+    // It waits for the call browser to go: not on an async worker.
+    let closing = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || call::shutdown(&closing)).await;
+    crate::ring::forget(app);
+    if let Ok(mut allowed) = state.allowed_files.lock() {
+        allowed.clear();
+    }
+    if let Ok(mut kept) = state.kept_files.lock() {
+        kept.clear();
+    }
+    if let Ok(mut known) = state.known_files.lock() {
+        known.clear();
+    }
+    if let Ok(mut profiles) = state.profiles.lock() {
+        *profiles = super::ProfileCache::default();
+    }
+    live
+}
+
 /// Removes what the signed-out account left on this computer: the diagnostic probes (they name
-/// its cookies and chats), the custom emoji cache, the files allowed for sending and saving, the
-/// list of where its attachments were saved, the people it fetched, and the cookies and caches of
-/// the main window. The UI clears its own `localStorage` keys.
-async fn forget_local_data(app: &AppHandle, state: &AppState) {
+/// its cookies and chats), the custom emoji cache, the list of where its attachments were saved,
+/// and the cookies and caches of the main window. The UI clears its own `localStorage` keys.
+async fn forget_local_data(app: &AppHandle) {
     if let Ok(dir) = app.path().app_data_dir()
         && let Ok(entries) = std::fs::read_dir(dir)
     {
@@ -198,18 +228,6 @@ async fn forget_local_data(app: &AppHandle, state: &AppState) {
         }
     }
     service::forget_account(app).await;
-    if let Ok(mut allowed) = state.allowed_files.lock() {
-        allowed.clear();
-    }
-    if let Ok(mut kept) = state.kept_files.lock() {
-        kept.clear();
-    }
-    if let Ok(mut known) = state.known_files.lock() {
-        known.clear();
-    }
-    if let Ok(mut profiles) = state.profiles.lock() {
-        *profiles = super::ProfileCache::default();
-    }
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::forget_site_data(&main, crate::webview::SiteData::CookiesAndCaches);
     }
@@ -350,8 +368,12 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
                 if let Err(e) = state.session.delete(generation) {
                     eprintln!("{e}");
                 }
-                call::close(app);
-                *state.live.lock().await = None;
+                // Ends like a sign-out, but keeps what is on disk: the same account may sign in again. Not a
+                // session the user ended or began meanwhile: that one is theirs.
+                if !state.session.end(generation) {
+                    return false;
+                }
+                drop(end_session(app, state).await);
                 let _ = app.emit(SIGNED_OUT_EVENT, session_expired(app));
                 return false;
             }

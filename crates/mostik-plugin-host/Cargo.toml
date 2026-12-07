@@ -1,0 +1,34 @@
+[package]
+name = "mostik-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Runs Mostik plugins: loads and checks a WebAssembly module, runs a call in a sandbox, checks what it returns"
+
+[dependencies]
+mostik-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Already in the tree through Tauri.
+sha2 = "0.10"
+# Links a plugin asks to open are parsed as the browser will (WHATWG), and shown by their host in
+# ASCII and Unicode. Already in the tree through Tauri.
+url = "2.5"
+idna = "1"
+# The publisher's signature of a module, by the minisign key its manifest names: the format the
+# app's own updates are signed in, so already in the tree through tauri-plugin-updater.
+minisign-verify = "0.3"
+base64 = "0.22"
+# An interpreter, no JIT: deterministic fuel metering, no executable memory, small. Validation is
+# on: plugin modules are untrusted. auto-dispatch: tail-call dispatch only where the build makes
+# it safe (optimized), a loop otherwise; tail calls in a debug build overflow the stack.
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+# The parser wasmi reads modules with (the same version): blocks are counted in function bodies
+# before wasmi translates them.
+wasmparser = { version = "=0.228.0", default-features = false }
+
+[dev-dependencies]
+# Test modules written as WebAssembly text.
+wat = "1"

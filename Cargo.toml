@@ -6,6 +6,7 @@ members = [
     "crates/mostik-yandex",
     "crates/mostik-plugin-api",
     "crates/mostik-plugin-host",
+    "examples/plugins/hello",
     "app/src-tauri",
     "app/ui",
 ]

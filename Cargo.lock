@@ -3128,6 +3128,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mostik-plugin-hello"
+version = "0.1.0"
+dependencies = [
+ "mostik-plugin-api",
+]
+
+[[package]]
 name = "mostik-plugin-host"
 version = "0.8.1"
 dependencies = [

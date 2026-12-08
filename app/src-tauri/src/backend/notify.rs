@@ -155,7 +155,7 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
         .lock()
         .map(|p| p.clone())
         .unwrap_or_default();
-    let direct = !m.chat_id.0.contains('/');
+    let direct = m.chat_id.is_personal();
     // Only "direct and mentions" needs to know about mentions.
     let mentioned = || mentions_me(&sh, m);
     match prefs.notify {

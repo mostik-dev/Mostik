@@ -224,7 +224,7 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
 }
 
 /// `body` shown as written. A Linux notification server reads a body as markup: KDE draws `<a href>` in a message as
-/// a link that opens the browser at once, past the address shown.
+/// a link that opens the browser at once, past the address shown and past a plugin's right to open links.
 fn as_text(body: String) -> String {
     if cfg!(target_os = "linux") {
         body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")

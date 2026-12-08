@@ -86,6 +86,31 @@ pub(crate) fn insert_into(
     (format!("{head}{}", &value[end..]), caret)
 }
 
+/// `value` with `text` added at its end, never in place of anything: after a space, or after a
+/// line break when either has several lines; right after `value` when it is empty or ends in
+/// white space. What a plugin offers goes into the field so.
+pub(crate) fn append_text(value: &str, text: &str) -> String {
+    let gap = if value.is_empty() || value.ends_with(char::is_whitespace) {
+        ""
+    } else if value.contains('\n') || text.contains('\n') {
+        "\n"
+    } else {
+        " "
+    };
+    format!("{value}{gap}{text}")
+}
+
+/// `value`, which starts with a `/command` being typed, with that first word made `/name ` and the
+/// rest of the text after it; returns the new value and the caret after the space.
+pub(crate) fn put_command(value: &str, name: &str) -> (String, u32) {
+    let lead = value.len() - value.trim_start().len();
+    let rest = &value[lead..];
+    let word = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let head = format!("{}/{name} ", &value[..lead]);
+    let caret = utf16_len(&head);
+    (format!("{head}{}", rest[word..].trim_start_matches(' ')), caret)
+}
+
 /// The marked spans of the field's text as byte offsets: where each one starts, where its text
 /// starts and ends, and where it ends. Only spans with markers: a bare address is edited as text.
 pub(crate) fn marked_spans(text: &str) -> Vec<[usize; 4]> {
@@ -348,6 +373,27 @@ pub(crate) fn paste_link(text: &str, start: Option<u32>, end: Option<u32>, paste
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appended_text_keeps_what_is_typed() {
+        assert_eq!(append_text("", "offered"), "offered");
+        assert_eq!(append_text("typed", "offered"), "typed offered");
+        assert_eq!(append_text("typed ", "offered"), "typed offered");
+        assert_eq!(append_text("typed\n", "offered"), "typed\noffered");
+        // Several lines on either side: a line of its own.
+        assert_eq!(append_text("typed", "line 1\nline 2"), "typed\nline 1\nline 2");
+        assert_eq!(append_text("a\nb", "offered"), "a\nb\noffered");
+    }
+
+    #[test]
+    fn a_picked_command_takes_the_first_word() {
+        assert_eq!(put_command("/", "echo"), ("/echo ".to_owned(), 6));
+        assert_eq!(put_command("/ec", "echo"), ("/echo ".to_owned(), 6));
+        // The cursor was inside the word: all of it goes, the rest stays.
+        assert_eq!(put_command("/ecxyz hello", "echo"), ("/echo hello".to_owned(), 6));
+        assert_eq!(put_command("  /e", "echo"), ("  /echo ".to_owned(), 8));
+        assert_eq!(put_command("/e\nnext", "echo"), ("/echo \nnext".to_owned(), 6));
+    }
 
     #[test]
     fn formatting_toggles() {

@@ -9,6 +9,7 @@ description = "Mostik process contract: the Tauri commands and the types the bac
 
 [dependencies]
 mostik-core.workspace = true
+mostik-plugin-api.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

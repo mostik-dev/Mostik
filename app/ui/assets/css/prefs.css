@@ -1,11 +1,14 @@
 /* ── Preferences ────────────────────────────────────────────────── */
 
 /* Room for the scroll bar: in WebKitGTK it is drawn over the content, over the keys at the right edge. */
-.prefs-section { flex: 1; min-width: 0; padding-right: 14px; }
+.prefs-section { flex: 1; min-width: 0; padding-right: 24px; }
 .prefs-section h3.pref-h { margin-top: 24px; }
 .pref-radio, .pref-check { display: flex; align-items: center; gap: 10px; margin-top: 10px; cursor: pointer; }
 .pref-radio input, .pref-check input { width: 16px; height: 16px; accent-color: var(--highlight); }
 .pref-row { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+/* A plugin's choice: its title, then its values. */
+.pref-choice { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.pref-choice .pref-select { margin-top: 0; min-width: 160px; }
 .pref-gap { height: 12px; }
 .pref-hint { margin: 6px 0 0 26px; font-size: 13px; color: var(--text-muted); }
 /* Preferences is a `.modal`: there `.modal p` and `.prefs-section p` (a paragraph's defaults) outrank a class alone,
@@ -74,3 +77,55 @@
 .keycap.edit.waiting { border-color: var(--highlight); box-shadow: 0 0 0 1px var(--highlight); color: var(--text-muted); }
 .shortcut-reset { width: 24px; height: 24px; }
 .shortcut-refused { flex-basis: 100%; text-align: right; font-size: 12px; color: var(--badge); }
+/* Preferences → Plugins: a card for each plugin and the log. */
+.plugin-banner { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--accent-orange); border-radius: 6px; font-size: 13px; }
+.plugin-banner > p { margin: 0 0 8px; }
+.plugin-card { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; }
+.plugin-card.off .plugin-name { color: var(--text-muted); }
+.plugin-head { position: relative; display: flex; align-items: center; gap: 12px; }
+.plugin-face { flex: none; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; color: var(--text-muted); }
+/* A plugin's own picture: never larger than its place, in a frame that tells it from Mostik's signs. */
+.plugin-icon { flex: none; border-radius: 20%; outline: 1px solid var(--border-soft); outline-offset: -1px; object-fit: cover; }
+/* A picture that is only a shape: in the colour of the text, as the signs beside it. */
+.plugin-icon.plain { display: inline-block; border-radius: 0; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
+.prefs .plugin-icon.plain { outline: none; }
+.plugin-card.off .plugin-icon { opacity: 0.5; }
+/* The name, and under it a small line: version and what it may do behind the sign. */
+.plugin-title { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.plugin-name { font-weight: 700; color: var(--text-strong); overflow-wrap: anywhere; }
+.plugin-about { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 20px; overflow-wrap: anywhere; }
+.plugin-version { min-width: 0; font-size: 12px; color: var(--text-muted); }
+.pref-check.plugin-toggle { flex: none; margin-top: 0; }
+/* The sign (i) beside a name and its box, as wide as the whole line it is on, under it or over it. */
+.info-sign { flex: none; }
+.info-btn { display: inline-flex; margin-left: 4px; padding: 3px; border-radius: 50%; vertical-align: middle; color: var(--text-muted); }
+.info-btn:hover, .info-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+.info-box { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0; padding: 12px 14px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-popover); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 13px; font-weight: 400; color: var(--text); }
+.info-box.up { top: auto; bottom: calc(100% + 4px); }
+.info-box:focus { outline: none; }
+.info-box .plugin-sub:first-child { margin-top: 0; }
+.plugin-facts-desc { overflow-wrap: anywhere; white-space: pre-wrap; }
+.info-box .plugin-lines + .plugin-meta { margin-top: 12px; }
+.plugin-meta { margin-top: 2px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+/* On a card two lines at most: the whole text is on hover and on the plugin's page. */
+.prefs-section .plugin-desc { display: -webkit-box; margin: 10px 0 0; overflow: hidden; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.prefs-section .plugin-page-desc { margin: 12px 0 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.prefs-section .plugin-problem { margin: 8px 0 0; padding: 6px 10px; border-radius: 6px; background: rgba(232, 103, 138, 0.12); color: var(--badge); font-size: 13px; }
+.plugin-sub { margin-top: 12px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
+.plugin-lines { margin: 4px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+.plugin-lines li + li { margin-top: 2px; }
+.plugin-log-toggle { display: inline-flex; align-items: center; gap: 6px; color: inherit; font: inherit; }
+.plugin-log-wrap { margin-top: 8px; overflow-x: auto; }
+.plugin-log { width: 100%; border-collapse: collapse; font-size: 12px; }
+/* Time and outcome as narrow as their words, never broken; the plugin's name and what happened wrap, and break
+   anywhere only past their width (an ID or a chat's title may be one long word). Breaking every cell anywhere let
+   the table squeeze the outcome to a letter or two a line. */
+.plugin-log td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--border-soft); vertical-align: top; line-height: 1.4; }
+.plugin-log td.time { width: 1%; white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.plugin-log td.plugin { width: 30%; overflow-wrap: anywhere; }
+.plugin-log td.what { overflow-wrap: anywhere; }
+.plugin-log td.outcome { width: 1%; padding-right: 0; white-space: nowrap; text-align: right; }
+.plugin-log td.bad { color: var(--badge); }
+.plugin-log td.muted { color: var(--text-muted); }
+.plugin-log tr.day td { padding: 14px 0 4px; border-bottom: 1px solid var(--border); color: var(--text); font-weight: 700; }
+.plugin-log tr.day:first-child td { padding-top: 0; }

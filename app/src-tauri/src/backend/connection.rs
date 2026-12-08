@@ -95,13 +95,30 @@ impl Session {
 /// chats, which also catches up on their changes made while offline. `false` when session
 /// `generation` has ended meanwhile.
 async fn install(app: &AppHandle, state: &AppState, generation: u64, live: Live) -> bool {
+    let me = live.me.0.clone();
     let live = Arc::new(live);
     {
         let mut slot = state.live.lock().await;
         if !state.session.is_current(generation) {
             return false;
         }
+        // A reconnection that came back as another account (the saved session changed meanwhile,
+        // by another Mostik on macOS, say): what the plugins were doing for the one before ends,
+        // and they wait until the new one is known to be the data's. Under the lock the session's
+        // connection is replaced under, after its check: a connection of an ended session
+        // changes nothing of the next one's.
+        if slot.as_ref().is_some_and(|l| l.me.0 != me) {
+            super::plugins::end_account(app);
+        }
         *slot = Some(live.clone());
+    }
+    // Another account than the one the plugins' data are of: they go first, as at a sign-out (an
+    // expired session keeps them for the same account signing in again). Apart from connecting:
+    // the password store this may need can take its time (an unlock prompt), and no plugin runs
+    // until it is done (see `plugins::account_known`, which tries again).
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { super::plugins::note_account(&app, &me, generation).await });
     }
     start_heartbeat(app);
     service::start(app.clone(), live);
@@ -178,7 +195,7 @@ pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result
             )
         )
     });
-    forget_local_data(&app).await;
+    forget_local_data(&app, generation).await;
     // A session left in the password store comes back at the next start: that one matters most.
     deleted.and(revoked)
 }
@@ -188,8 +205,10 @@ pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result
 /// What the session holds in memory goes: the connection (returned, for a sign-out to reach
 /// Yandex ID with its cookies), the call and its browser profile with the cookies, the voice
 /// player, the incoming ring, the files the user allowed for sending and saving, and the people
-/// fetched.
+/// fetched; no plugin runs until the next account is known.
 async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
+    // The plugins first, before anything is waited for.
+    super::plugins::end_session(state);
     super::voice::forget();
     let live = state.live.lock().await.take();
     // It waits for the call browser to go: not on an async worker.
@@ -213,8 +232,8 @@ async fn end_session(app: &AppHandle, state: &AppState) -> Option<Arc<Live>> {
 
 /// Removes what the signed-out account left on this computer: the diagnostic probes (they name
 /// its cookies and chats), the custom emoji cache, the list of where its attachments were saved,
-/// and the cookies and caches of the main window. The UI clears its own `localStorage` keys.
-async fn forget_local_data(app: &AppHandle) {
+/// the plugins' storage and log, and the cookies and caches of the main window. The UI clears its own `localStorage` keys.
+async fn forget_local_data(app: &AppHandle, generation: u64) {
     if let Ok(dir) = app.path().app_data_dir()
         && let Ok(entries) = std::fs::read_dir(dir)
     {
@@ -227,10 +246,14 @@ async fn forget_local_data(app: &AppHandle) {
             }
         }
     }
-    service::forget_account(app).await;
+    // The page's cookies and caches first: nothing below (the password store, say) holds them.
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::forget_site_data(&main, crate::webview::SiteData::CookiesAndCaches);
     }
+    service::forget_account(app).await;
+    // Only while the sign-out's session is the current one: an account that signed in meanwhile
+    // keeps its plugins' data.
+    super::plugins::forget_account(app, Some(generation)).await;
 }
 
 fn err_json(e: impl ToString) -> Value {

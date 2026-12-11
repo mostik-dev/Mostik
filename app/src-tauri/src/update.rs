@@ -88,6 +88,12 @@ fn status(app: &AppHandle) -> UpdateStatus {
         .clone()
 }
 
+/// Whether the background checks are on (Preferences → Updates): those of the plugins' catalog
+/// follow them.
+pub fn auto_checks(app: &AppHandle) -> bool {
+    app.state::<UpdateState>().auto.load(Ordering::Relaxed)
+}
+
 /// Starts the periodic update check in the background; it skips its turns while turned off.
 pub fn start(app: &AppHandle) {
     if !supported() {

@@ -5,13 +5,18 @@
 //! menu. What it may do is what its manifest lists and the user approved in a window of the system
 //! when installing or turning it on; the page cannot approve anything for the user. Its answers
 //! are checked here before anything happens: a draft is only offered above the message field, a
-//! link opens only once the user agrees in another such window. Of the permissions of the contract,
-//! this Mostik gives plugins those in [`SUPPORTED`]: a plugin that asks for another is not installed.
+//! link opens only once the user agrees in another such window. Chats are readable only after the
+//! user grants them: for a few hours, in memory, or forever, in the registry (see [`Granted`]). Of the
+//! permissions of the contract, this Mostik gives plugins those in [`SUPPORTED`]: a plugin that asks for
+//! another is not installed.
 //!
-//! Every approval has a number ([`Record::install`]): a run and what a run brings back count only
-//! while the plugin still has the approval they began under, so a plugin replaced, turned off and
-//! on, or removed meanwhile gets nothing of the old one's. Operations that change plugins go one at
-//! a time.
+//! Every approval has a number ([`Record::install`]): a run, a grant and what a run brings back
+//! count only while the plugin still has the approval they began under, so a plugin replaced,
+//! turned off and on, or removed meanwhile gets nothing of the old one's. Operations that change
+//! plugins go one at a time.
+//!
+//! Whatever calls a plugin, its requests to Telemost go through one gate that bounds them for the
+//! account (see [`gate`]).
 //!
 //! On disk, in the app data dir: `plugins/registry.json` (what is installed and approved, by the
 //! module's SHA-256), a directory per plugin named by the hash of its ID with `plugin.wasm` and
@@ -19,24 +24,29 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+pub mod access;
+pub mod catalog;
+mod gate;
 mod icon;
+mod reads;
 mod window;
 
 use mostik_core::{ChatId, Message, Timestamp};
 use mostik_ipc::cmd::{
-    self, Args, Out, PluginActionArgs, PluginChoiceArgs, PluginCommandArgs, PluginIdArgs, PluginSettingArgs,
-    PluginToggleArgs,
+    self, Args, CatalogArgs, Out, PluginActionArgs, PluginChoiceArgs, PluginCommandArgs, PluginIdArgs,
+    PluginSettingArgs, PluginToggleArgs, RequestsLimitArgs,
 };
 use mostik_ipc::plugins::{
-    AuditEntry, PluginChoice, PluginEvent, PluginInfo, PluginSetting, PluginsState, Slash, slash,
+    AuditEntry, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, PluginChoice, PluginEvent, PluginInfo, PluginSetting,
+    PluginsState, Slash, may_read_all, slash,
 };
 use mostik_plugin_api::{
-    ChatView, Clock, CommandDecl, Effect, HostCall, HostReply, Lang, Manifest, MessageView, Permission, PluginCall,
-    PluginReply, limits,
+    ChatView, Clock, CommandDecl, Effect, HostCall, HostReply, Lang, Manifest, MemberView, MessageView, Permission,
+    PluginCall, PluginReply, limits,
 };
 use mostik_plugin_host::{Plugin, PluginStorage, Runtime, checked_effects};
 use mostik_yandex::clock;
@@ -44,9 +54,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
+use access::{Grant, Granted, GrantedSection, Section, alive, next_grant};
 use window::{Ask, Choice, Part, choose, confirm};
 
 use super::{AppState, Live, english, live};
+
+pub(super) use access::{chats_moved, note_folders, note_moved};
 
 /// Event with a [`PluginEvent`].
 pub const PLUGINS_EVENT: &str = "mostik://plugins";
@@ -87,8 +100,21 @@ const RUNS_PER_MINUTE: usize = 20;
 const LINKS_PER_MINUTE: usize = 3;
 /// How often a plugin's switches may change.
 const SWITCHES_PER_MINUTE: usize = 30;
+/// How many messages one grant may give in all (a run makes at most [`limits::MAX_READS`] requests).
+const MESSAGES_PER_GRANT: u32 = 1000;
+/// How many rights in chats a plugin may have at once, over all windows.
+const MAX_GRANTS: usize = 400;
+/// How many chats a window names each on its own line; more go in a few lines, by their kind.
+const GRANT_LINES: usize = 10;
+/// How long a grant forever has its budget of messages for; then it begins anew.
+const GRANT_BUDGET_FOR: Duration = Duration::from_secs(MAX_GRANT_HOURS as u64 * 3600);
+/// The most requests one search may make: a chat past it is not searched.
+const READS_PER_SEARCH: u32 = 6;
 /// How long a command waits for the plugin's run before it.
 const COMMAND_TURN: Duration = Duration::from_millis(1500);
+/// How long one history read of a plugin may wait for Telemost, and all its waiting in one run.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const RUN_WAIT: Duration = Duration::from_secs(15);
 /// The most files of a message a plugin sees the names of.
 const MAX_FILES: usize = 30;
 /// The longest arguments of a command.
@@ -97,24 +123,34 @@ const MAX_ARGS: usize = 2000;
 /// passes that).
 const AUDIT_KEEP: usize = 1000;
 const AUDIT_KEEP_PER_QUOTA: usize = 100;
+/// Of a quota of reads, how many lines of one chat are kept and shown.
+const AUDIT_KEEP_PER_CHAT: usize = 20;
+const AUDIT_SHOWN_PER_CHAT: usize = 5;
 const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 13] = [
+const AUDIT_EVENTS: [&str; 20] = [
     "install",
     "enable",
     "disable",
     "disable_all",
     "remove",
+    "grant",
+    "revoke",
     "accept_list",
     "command",
     "action",
     "draft",
     "setting",
+    "read",
     "open_link",
     "notice",
     "storage",
+    "search",
+    "limit",
+    "file",
+    "withdrawn",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -144,6 +180,11 @@ struct Record {
     /// Those texts in the other languages, where they differ: above they are in English.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     texts: BTreeMap<Lang, RecordTexts>,
+    /// The rights in chats and in sections the user gave it forever.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    granted: Vec<Granted>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<GrantedSection>,
     /// The switches of the plugin's section of Preferences the user changed, and the values of its choices
     /// the user picked.
     #[serde(default)]
@@ -164,6 +205,11 @@ struct Record {
     /// name no one. New when its data go: at sign-out, and an update without them.
     #[serde(default)]
     chat_key: String,
+    /// The sequence of the catalog that withdrew this module, and why: kept in the signed record, so
+    /// that an older catalog put back beside it does not take the withdrawal back; only a newer one
+    /// does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    withdrawn: Option<(i64, String)>,
     /// HMAC of the record with the key in the password store (`store::plugins_key`): a record
     /// written by anything but Mostik does not verify, and its plugin stays off until the user
     /// approves it again.
@@ -241,7 +287,16 @@ struct Entry {
 #[derive(Default)]
 struct Inner {
     loaded: bool,
+    /// The plugins whose lasting grants ended in memory while neither the registry nor [`OFF`] could
+    /// be written: written with the next one that ends.
+    unsaved: Vec<String>,
+    /// How many times chats may have left the user's list: a grant whose chats were looked up before
+    /// the last one is not given.
+    left: u64,
     plugins: Vec<Entry>,
+    grants: BTreeMap<String, Vec<Grant>>,
+    /// The sections they have rights in: what `grants` has of them comes from here.
+    sections: BTreeMap<String, Vec<Section>>,
     runs: BTreeMap<String, VecDeque<Instant>>,
     links: BTreeMap<String, VecDeque<Instant>>,
     switches: BTreeMap<String, VecDeque<Instant>>,
@@ -275,8 +330,8 @@ impl Inner {
         self.plugins.iter().find(|e| e.record.id == id)
     }
 
-    /// The approval a run or an answer began under is still the plugin's: it is enabled and has
-    /// not been approved anew since.
+    /// The approval a run, a grant or an answer began under is still the plugin's: it is enabled
+    /// and has not been approved anew since.
     fn current(&self, id: &str, install: u64) -> Option<&Entry> {
         self.entry(id)
             .filter(|e| e.record.enabled && e.record.install == install)
@@ -314,7 +369,7 @@ pub struct State {
     runs: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Runs of all plugins at once: each holds a thread and up to 64 MB.
     slots: Arc<tokio::sync::Semaphore>,
-    /// Held by an operation that changes plugins (install, turning on, removal), windows
+    /// Held by an operation that changes plugins (install, turning on, removal, grants), windows
     /// of the system included: they go one at a time.
     lifecycle: tokio::sync::Mutex<()>,
     /// Held while the registry is read the first time, and by sign-out meanwhile.
@@ -322,6 +377,14 @@ pub struct State {
     /// Held while whose the plugins' data are is checked and settled (`note_account`): one at a
     /// time, so one never notes an account while another still removes data.
     noting: tokio::sync::Mutex<()>,
+    /// What every request of a plugin to Telemost goes through.
+    gate: gate::Gate,
+    /// What plugins read in the last minute.
+    kept: reads::Cache,
+    /// The chats that left sections of the sidebar, to be taken out of the plugins' access.
+    departed: access::Departed,
+    /// Mostik's catalog of reviewed plugins.
+    catalog: catalog::Catalog,
     /// Started with `--safe-mode` or `MOSTIK_NO_PLUGINS=1`: no plugin module is loaded or run.
     safe_mode: bool,
 }
@@ -338,8 +401,27 @@ impl Default for State {
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
             lifecycle: tokio::sync::Mutex::default(),
             noting: tokio::sync::Mutex::default(),
+            gate: gate::Gate::default(),
+            kept: reads::Cache::default(),
+            departed: access::Departed::default(),
             loading: tokio::sync::Mutex::default(),
+            catalog: catalog::Catalog::default(),
             safe_mode,
+        }
+    }
+}
+
+impl State {
+    /// Plugin `id` as the gate asks: whether others that are on may make requests or send.
+    fn asker(&self, id: &str) -> gate::Asker {
+        let inner = lock(&self.inner);
+        let others = || inner.plugins.iter().filter(|e| e.record.enabled && e.record.id != id);
+        let may = |p: &[Permission]| others().any(|e| p.iter().any(|p| e.record.permissions.contains(p)));
+        gate::Asker {
+            id: id.to_owned(),
+            others_read: may(&[Permission::ReadChats, Permission::SendMessages, Permission::Here]),
+            others_send: may(&[Permission::SendMessages]),
+            message: false,
         }
     }
 }
@@ -613,6 +695,15 @@ fn record_mac(key: &str, record: &Record) -> String {
     if !record.texts.is_empty() {
         fields["texts"] = serde_json::json!(record.texts);
     }
+    if !record.granted.is_empty() {
+        fields["granted"] = serde_json::json!(record.granted);
+    }
+    if !record.sections.is_empty() {
+        fields["sections"] = serde_json::json!(record.sections);
+    }
+    if let Some(withdrawn) = &record.withdrawn {
+        fields["withdrawn"] = serde_json::json!(withdrawn);
+    }
     if !record.choices.is_empty() {
         fields["choices"] = serde_json::json!(record.choices);
     }
@@ -757,6 +848,41 @@ fn note_off(app: &AppHandle, off: &[(&str, u64)]) -> Result<(), String> {
     write_atomic(&path, &serde_json::to_vec(&known).map_err(|e| e.to_string())?)
 }
 
+/// Writes that plugins `off` (ID and the approval number turning off gave) were turned off, and the
+/// lasting access of plugins `ended`, which were off, ended: into the registry, else beside it, as
+/// off (see [`note_off`]: a plugin noted so loads off and without lasting access).
+fn save_off(app: &AppHandle, inner: &mut Inner, off: &[(String, u64)], ended: &[String]) {
+    if (off.is_empty() && ended.is_empty()) || inner.problem.is_some() {
+        return;
+    }
+    if save_registry(app, inner).is_err() {
+        let n = inner.next_install();
+        let mut noted: Vec<(&str, u64)> = off.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+        noted.extend(ended.iter().map(|id| (id.as_str(), n)));
+        let _ = note_off(app, &noted);
+    }
+}
+
+/// Writes that lasting grants of plugins `ids` ended, as they have in memory. Where the registry
+/// cannot be written, the plugins are off at the next start, and their lasting grants gone with it
+/// (see [`note_off`]): else those the registry still has would be back.
+fn save_ended(app: &AppHandle, inner: &mut Inner, ids: &[String]) -> Result<(), String> {
+    let mut all = std::mem::take(&mut inner.unsaved);
+    all.extend(ids.iter().filter(|id| !all.contains(id)).cloned().collect::<Vec<_>>());
+    if all.is_empty() || inner.problem.is_some() {
+        return Ok(());
+    }
+    let saved = save_registry(app, inner).or_else(|e| {
+        let n = inner.next_install();
+        let off: Vec<(&str, u64)> = all.iter().map(|id| (id.as_str(), n)).collect();
+        note_off(app, &off).map_err(|_| e)
+    });
+    if saved.is_err() {
+        inner.unsaved = all;
+    }
+    saved
+}
+
 /// The plugins [`note_off`] turned off. A file there that does not read turns every plugin off:
 /// it was written to take away.
 fn read_off(path: &Path) -> BTreeMap<String, u64> {
@@ -875,28 +1001,37 @@ fn place(dir: &Path) -> String {
 /// only the records are read, so they can be turned off or removed, and no module runs. A registry
 /// that does not read stays as it is and is named in Preferences, never taken for an empty one.
 async fn ensure_loaded(app: &AppHandle) {
+    if read_plugins(app).await {
+        restore_grants(app).await;
+    }
+}
+
+/// [`ensure_loaded`] itself: whether the plugins were read now, not before.
+async fn read_plugins(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     let plugins = &state.plugins;
     if lock(&plugins.inner).loaded {
-        return;
+        return false;
     }
     // One load at a time, and none while sign-out changes the registry on disk.
     let _loading = plugins.loading.lock().await;
     if lock(&plugins.inner).loaded {
-        return;
+        return false;
     }
     // Without the directory the plugins are not known: named in Preferences, and asked again.
     let dir = match dir(app) {
         Ok(dir) => dir,
         Err(e) => {
             lock(&plugins.inner).problem = Some(format!("the plugins' directory: {e}"));
-            return;
+            return false;
         }
     };
     let runtime = plugins.runtime.clone();
     let safe_mode = plugins.safe_mode;
     let handle = app.clone();
     let loaded = tauri::async_runtime::spawn_blocking(move || {
+        // The catalog last read: what it withdrew is not loaded.
+        catalog::read_kept(&handle);
         let path = dir.join(REGISTRY);
         // A registry that does not read stays where it is, every start, and nothing is written
         // over it: taken for none, it would drop every plugin and the publishers they are bound to.
@@ -988,6 +1123,7 @@ async fn ensure_loaded(app: &AppHandle) {
             .map(|(mut record, fine)| {
                 if noted_off(&off, &record) {
                     record.enabled = false;
+                    record.end_lasting();
                 }
                 // Data an update set aside go back or go (under the lock sign-out cleans under).
                 if fine && let Ok(plugin_dir) = real_plugin_dir(&dir, &record.id) {
@@ -1008,8 +1144,10 @@ async fn ensure_loaded(app: &AppHandle) {
                         icon: icon::Drawn::default(),
                     };
                 }
-                // Nothing is loaded in safe mode.
-                if safe_mode {
+                // What the catalog withdrew is not loaded (it goes off below), nor anything in safe mode.
+                let withdrawn = record.withdrawn.is_some()
+                    || catalog::withdrawn(&handle, &record.sha256, record.publisher.as_deref()).is_some();
+                if safe_mode || withdrawn {
                     Entry {
                         record,
                         plugin: None,
@@ -1046,6 +1184,7 @@ async fn ensure_loaded(app: &AppHandle) {
         )
     });
     let mut inner = lock(&plugins.inner);
+    let mut withdrawn = vec![];
     if !inner.loaded {
         inner.unverified = unverified;
         inner.key = key;
@@ -1101,10 +1240,265 @@ async fn ensure_loaded(app: &AppHandle) {
         // Plugins turned off beside the registry (see `note_off`) are written into it now: the
         // file beside it is not signed, and gone, it would turn them on again.
         let noted = self::dir(app).is_ok_and(|d| !missing(&d.join(OFF)));
-        if (keyed || noted) && inner.problem.is_none() {
+        // And what the catalog withdrew goes off.
+        withdrawn = catalog::withdraw_saved(app, &mut inner);
+        if withdrawn.is_empty() && (keyed || noted) && inner.problem.is_none() {
             let _ = save_registry(app, &mut inner);
         }
     }
+    drop(inner);
+    for id in withdrawn {
+        audit(app, &id, "withdrawn", None, "ok");
+    }
+    true
+}
+
+/// Gives the plugins back the rights the user gave them forever, once the plugins are
+/// read, the account is known to be the one their data are of and its chats are known. A chat that
+/// is no longer the account's is let go for good: it is not read again when the user is back in it.
+pub(super) async fn restore_grants(app: &AppHandle) {
+    // Again when chats left the list meanwhile: the list looked at may still have had them.
+    for _ in 0..RESTORE_TRIES {
+        if restore_grants_once(app).await {
+            return;
+        }
+    }
+}
+
+/// How many times [`restore_grants`] begins anew.
+const RESTORE_TRIES: usize = 5;
+
+/// Takes the chats that left sections out of what plugins have there at once, before [`restore_grants`] waits
+/// for the connection: no plugin reads or writes in one meanwhile by the section it left.
+pub(super) fn depart_now(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let generation = state.session.current();
+    let (gone, ended) = {
+        let mut inner = lock(&state.plugins.inner);
+        if !inner.loaded || inner.account != Some(generation) || inner.problem.is_some() {
+            return;
+        }
+        let waiting = |inner: &Inner| {
+            inner
+                .sections
+                .values()
+                .flatten()
+                .map(|s| s.pending.len())
+                .sum::<usize>()
+        };
+        let before = waiting(&inner);
+        let gone = inner.depart(&state.plugins.departed);
+        // New chats that left before the user allowed them: the page counts them no more.
+        let mut ended = waiting(&inner) != before;
+        let Inner { grants, sections, .. } = &mut *inner;
+        for (id, all) in grants.iter_mut() {
+            let held = sections.get(id).map_or(&[][..], Vec::as_slice);
+            let before = all.len();
+            all.retain(|g| {
+                g.section
+                    .is_none_or(|n| held.iter().any(|s| s.number == n && s.chats.contains(&g.chat)))
+            });
+            ended |= all.len() != before;
+        }
+        // A section given for a time has no record: the page learns of its chat from the grants alone.
+        (gone, ended)
+    };
+    if ended || !gone.is_empty() {
+        changed(app);
+    }
+    save_ended_later(app, gone);
+}
+
+/// [`restore_grants`] itself; `false` when the list of chats changed while it was at it.
+async fn restore_grants_once(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let left = lock(&state.plugins.inner).left;
+    let Some(live) = state.live.lock().await.clone() else {
+        return true;
+    };
+    let generation = state.session.current();
+    let owner = owner_of(&live.me.0);
+    let Ok(known) = live.shared.lock().map(|sh| access::Known::of(app, &live.me.0, &sh)) else {
+        return true;
+    };
+    let mut different = false;
+    {
+        let mut inner = lock(&state.plugins.inner);
+        if inner.left != left {
+            return false;
+        }
+        if !inner.loaded || inner.account != Some(generation) || inner.problem.is_some() {
+            return true;
+        }
+        let mut gone = inner.depart(&state.plugins.departed);
+        let mut keys = Vec::new();
+        let Inner {
+            plugins,
+            unverified,
+            grants,
+            sections,
+            ..
+        } = &mut *inner;
+        for e in plugins.iter_mut().filter(|e| !unverified.contains(&e.record.id)) {
+            let id = e.record.id.clone();
+            let all = grants.entry(id.clone()).or_default();
+            if access::record_follows(&mut e.record, &owner, &known) {
+                gone.push(id.clone());
+                let lasting = |h: &Grant| h.section.is_some() || h.until.is_some();
+                all.retain(|h| lasting(h) || e.record.granted.iter().any(|g| g.chat == h.chat && g.right == h.right));
+            }
+            let install = e.record.install;
+            let on = e.record.enabled && e.plugin.is_some();
+            let held = sections.entry(id.clone()).or_default();
+            different |= access::sections_follow(app, held, &e.record, on, generation, &known);
+            keys.push((id, e.record.chat_key.clone()));
+            if !on {
+                continue;
+            }
+            let now = Instant::now();
+            for g in &e.record.granted {
+                let held = |h: &Grant| {
+                    h.section.is_none() && h.chat == g.chat && h.right == g.right && alive(h, now, generation, install)
+                };
+                if !e.record.permissions.contains(&access::needs(g.right)) || all.iter().any(held) {
+                    continue;
+                }
+                different = true;
+                all.retain(|h| !(h.section.is_none() && h.chat == g.chat && h.right.writes() == g.right.writes()));
+                all.push(Grant {
+                    seen_as: seen_as(&e.record.chat_key, &g.chat),
+                    chat: g.chat.clone(),
+                    title: known.titles[&g.chat].clone(),
+                    right: g.right,
+                    section: None,
+                    until: None,
+                    generation,
+                    install,
+                    read: 0,
+                    since: now,
+                    number: next_grant(),
+                });
+            }
+        }
+        for (id, key) in keys {
+            different |= inner.spread(&id, &key, |c| known.titles.get(c).cloned());
+        }
+        drop(inner);
+        different |= !gone.is_empty();
+        save_ended_later(app, gone);
+    }
+    if different {
+        changed(app);
+    }
+    true
+}
+
+/// [`save_ended`] apart: the password store may take its time.
+fn save_ended_later(app: &AppHandle, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut inner = lock(&state.plugins.inner);
+        if let Err(e) = save_ended(&app, &mut inner, &ids) {
+            eprintln!("plugins: lasting access that ended was not written: {e}");
+        }
+    });
+}
+
+/// At a sign-out, before the network is waited for: no lasting grant is there for whoever signs in next,
+/// the same account included. An expired session keeps them for its account.
+pub(super) fn end_lasting(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut ended = Vec::new();
+    {
+        let mut inner = lock(&state.plugins.inner);
+        for e in &mut inner.plugins {
+            if e.record.end_lasting() {
+                ended.push(e.record.id.clone());
+            }
+        }
+    }
+    save_ended_later(app, ended);
+}
+
+/// A chat of the user's became known.
+pub(super) fn note_chat(app: &AppHandle) {
+    restore_later(app);
+}
+
+/// [`restore_grants`] apart from the command that calls for it.
+fn restore_later(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { restore_grants(&app).await });
+}
+
+/// The title of `chat` as the windows and Preferences show it: a group's is its members' to set, so
+/// on one line and with nothing hidden, and never empty, so no chat hides in a list as a blank line.
+fn grant_title(app: &AppHandle, me: &str, chat: &str, title: &str) -> String {
+    let title = plugin_title(title, chat);
+    if chat == format!("{me}_{me}") {
+        t(
+            app,
+            "Заметки (чат с собой)".into(),
+            "Notes (your chat with yourself)".into(),
+        )
+    } else if title.is_empty() {
+        t(app, "(чат без названия)".into(), "(a chat without a title)".into())
+    } else {
+        title
+    }
+}
+
+/// Chats `titled` (with their titles) for a window, on one line: more than a few of them by kind, and
+/// shorter, every one named. In quotes: a title is the members' text, not a word of the window, so it has
+/// none of its own. Short: a long one would push the rest down.
+fn chats_listed(app: &AppHandle, titled: &[(String, String)]) -> String {
+    let quoted = |title: &str, most: usize| {
+        let title = short(&unquoted(title), most);
+        t(app, format!("«{title}»"), format!("“{title}”"))
+    };
+    let named = |all: &[&(String, String)], most: usize| {
+        let names: Vec<String> = all.iter().map(|(_, title)| quoted(title, most)).collect();
+        names.join(", ")
+    };
+    let all: Vec<&(String, String)> = titled.iter().collect();
+    if all.len() <= GRANT_LINES {
+        return named(&all, 64);
+    }
+    // A group's ID has a slash, a direct chat's names its two people.
+    let (groups, direct): (Vec<_>, Vec<_>) = all.into_iter().partition(|(chat, _)| chat.contains('/'));
+    let part = |ru: &str, en: &str, all: Vec<&(String, String)>| {
+        (!all.is_empty()).then(|| {
+            let (n, names) = (all.len(), named(&all, 24));
+            t(app, format!("{ru} ({n}): {names}"), format!("{en} ({n}): {names}"))
+        })
+    };
+    let parts = [
+        part("группы", "groups", groups),
+        part("личные чаты", "direct chats", direct),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join("; ")
+}
+
+/// `title` without the quotes that would end the ones around it, nor what reads as them.
+fn unquoted(title: &str) -> String {
+    const QUOTES: &str = "«»“”„‟\"‹›″‴‶‷⁗〃〝〞〟❝❞❠❮❯❰❱＂《》〈〉⟨⟩⟪⟫〈〉≪≫⋘⋙⪡⪢⹂⸂⸃⸄⸅⸉⸊⸌⸍⸜⸝⸠⸡˝ʺˮ״‵❛❜❟ʻʼʽ‘’‚";
+    let title: String = title
+        .chars()
+        .map(|c| if QUOTES.contains(c) { '\'' } else { c })
+        .collect();
+    // Two signs in a row read as one quote.
+    ["<<", ">>", "''", "``", ",,"].iter().fold(title, |t, pair| {
+        let one = &pair[..1];
+        let mut t = t;
+        while t.contains(pair) {
+            t = t.replace(pair, one);
+        }
+        t
+    })
 }
 
 /// A record's module, loaded only when it is the approved one: the file's hash is checked before
@@ -1287,13 +1681,19 @@ fn snapshot(app: &AppHandle) -> PluginsState {
     // Before anything of it: what a later one sees is no older.
     let revision = TAKEN.fetch_add(1, Ordering::SeqCst) + 1;
     let state = app.state::<AppState>();
+    let generation = state.session.current();
     let lang = lang(app);
+    let (catalog_info, listed) = catalog::info(app, lang);
+    let withdrawn = |e: &Entry| catalog::withdrawn_problem(app, listed.as_deref(), &e.record);
+    let now_ms = clock::now_ms();
     let mut inner = lock(&state.plugins.inner);
     for e in &mut inner.plugins {
         e.icon.draw(e.record.icon.as_deref());
     }
     PluginsState {
+        catalog: catalog_info,
         revision,
+        requests: dir(app).map(|d| state.plugins.gate.info(&d)).unwrap_or_default(),
         safe_mode: state.plugins.safe_mode,
         problem: inner.problem.clone(),
         changed_outside: inner.changed_outside,
@@ -1330,15 +1730,30 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                             .collect(),
                         message_actions: vec![],
                         enabled: false,
-                        problem: e.problem.clone(),
+                        grants: vec![],
+                        sections: vec![],
+                        problem: e.problem.clone().or_else(|| withdrawn(e)),
                         settings: vec![],
                         icon: None,
                         icon_plain: false,
+                        reviewed: false,
+                        official: false,
+                        update: None,
+                        update_adds: vec![],
                     };
                 }
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
                 let approved = approved_manifest(e);
                 let kept = e.record.texts_in(lang);
+                // What a record keeps of an account is shown in its sessions alone.
+                let ours = inner.account == Some(generation);
+                let standing = catalog::of_record(listed.as_deref(), &e.record, now_ms);
+                let (update, update_adds) = standing.update.unzip();
+                let (grants, sections) = if e.plugin.is_none() && ours {
+                    access::shown_off(&e.record)
+                } else {
+                    access::shown(&inner, &e.record.id, generation, e.record.install)
+                };
                 PluginInfo {
                     id: e.record.id.clone(),
                     name: approved
@@ -1354,7 +1769,9 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                     commands: approved.map_or(kept.commands, |m| m.commands.clone()),
                     message_actions: m.map_or(kept.message_actions, |m| m.message_actions.clone()),
                     enabled: e.record.enabled,
-                    problem: e.problem.clone(),
+                    grants,
+                    sections,
+                    problem: e.problem.clone().or_else(|| withdrawn(e)),
                     settings: approved
                         .map(|m| {
                             let on = m.settings_with(&e.record.settings);
@@ -1388,6 +1805,10 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         .unwrap_or_default(),
                     icon: e.icon.shown(),
                     icon_plain: e.icon.plain(),
+                    reviewed: standing.reviewed,
+                    official: standing.official,
+                    update,
+                    update_adds: update_adds.unwrap_or_default(),
                 }
             })
             .collect(),
@@ -1412,7 +1833,7 @@ fn changed(app: &AppHandle) -> PluginsState {
 }
 
 /// Appends a line to the log: what happened and to which chat, never a text. The chat is always
-/// one Mostik knows (Telemost's ID of a chat a command ran in), never a string a
+/// one Mostik knows (Telemost's ID of a chat a command ran in or a grant names), never a string a
 /// plugin sent. The log is appended to and trimmed once it grows past [`AUDIT_TRIM_BYTES`]: to the
 /// last [`AUDIT_KEEP`] lines, of one plugin at most [`AUDIT_KEEP_PER_QUOTA`] per quota, so no plugin pushes
 /// the others' lines out.
@@ -1497,12 +1918,12 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
 /// The log `text` cut to its last [`AUDIT_KEEP`] lines, of one plugin at most
 /// [`AUDIT_KEEP_PER_QUOTA`] of each [`quota`] and its [`shared`] part of them all.
 fn trimmed_log(text: &str) -> String {
-    let mut quotas = Quotas::new(AUDIT_KEEP_PER_QUOTA);
+    let mut quotas = Quotas::new(AUDIT_KEEP_PER_QUOTA, AUDIT_KEEP_PER_CHAT);
     let kept: Vec<(String, &str)> = text
         .lines()
         .rev()
         .filter_map(|line| {
-            let key = serde_json::from_str::<AuditEntry>(line).map_or_else(|_| (String::new(), 3), |e| quota(&e));
+            let key = serde_json::from_str::<AuditEntry>(line).map_or_else(|_| (String::new(), 3, None), |e| quota(&e));
             let plugin = key.0.clone();
             quotas.fits(key).then_some((plugin, line))
         })
@@ -1512,14 +1933,19 @@ fn trimmed_log(text: &str) -> String {
     kept.iter().map(|l| format!("{l}\n")).collect()
 }
 
-/// The session ended (a sign-out or an expired session): no plugin runs until the next account is
-/// known.
+/// The session ended (a sign-out or an expired session): no grant outlives it, and no plugin runs
+/// until the next account is known.
 pub(super) fn end_session(state: &AppState) {
-    lock(&state.plugins.inner).account = None;
+    state.plugins.kept.clear();
+    state.plugins.departed.clear();
+    let mut inner = lock(&state.plugins.inner);
+    inner.end_all_access();
+    inner.account = None;
 }
 
 /// A connection came back as another account than the one before, in the same session: what the
-/// plugins are doing for the one before ends. The account's check goes, and every plugin gets a new approval number (in memory), so no run, window or write that began
+/// plugins were given and are doing for the one before ends. Grants and the account's check go,
+/// and every plugin gets a new approval number (in memory), so no run, window or write that began
 /// under the account before goes on under the next one.
 pub(super) fn end_account(app: &AppHandle) {
     let state = app.state::<AppState>();
@@ -1646,6 +2072,7 @@ async fn forget_account_data(app: &AppHandle, generation: Option<u64>) -> bool {
             }
             for e in &mut inner.plugins {
                 e.record.chat_key = new_chat_key();
+                e.record.end_lasting();
             }
             return gone && save_registry(app, &mut inner).is_ok();
         }
@@ -1694,6 +2121,7 @@ fn renew_unloaded(app: &AppHandle, dir: &Path, gone: bool) -> bool {
             let mut records = file.plugins;
             let off = read_off(&dir.join(OFF));
             for (r, fine) in records.iter_mut().zip(fine) {
+                r.end_lasting();
                 if fine {
                     r.chat_key = new_chat_key();
                 } else {
@@ -1751,7 +2179,7 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
         return;
     }
     // Known first: whether there is anything of anyone's is asked of them too (see `nothing_here`).
-    ensure_loaded(app).await;
+    read_plugins(app).await;
     // Whole, one at a time: the check, the removal of another's data and the note. One that
     // waited finds it done.
     let _noting = state.plugins.noting.lock().await;
@@ -1794,6 +2222,7 @@ pub(super) async fn note_account(app: &AppHandle, me: &str, generation: u64) {
         }
     }
     own_session(&state, me, generation, || true).await;
+    restore_grants(app).await;
     // What is of the account is shown from now on.
     changed(app);
 }
@@ -1909,6 +2338,10 @@ fn remove_temporary(dir: &Path, keep_own: bool) -> bool {
     let own = [
         format!("{}.{pid}.", REGISTRY.trim_end_matches(".json")),
         format!("{}.{pid}.", OFF.trim_end_matches(".json")),
+        // Written under the gate's own lock; a count of requests is no data of the account.
+        format!("{}.{pid}.", gate::FILE.trim_end_matches(".json")),
+        // Nor is the catalog, which is the same for everyone: written as it comes.
+        format!("catalog.{pid}."),
     ];
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -1979,9 +2412,21 @@ fn tl(lang: Lang, ru: String, en: String) -> String {
     }
 }
 
-/// What permission `p` lets the plugin of manifest `m` do.
+/// What permission `p` lets the plugin of manifest `m` do; of one that reads all chats (see [`may_read_all`])
+/// its reading is of them all, those the user joins later too.
 fn permission_text(lang: Lang, p: Permission, m: &Manifest) -> String {
+    let all = may_read_all(&m.permissions);
     let (ru, en) = match p {
+        Permission::ReadChats if all => (
+            "читать все ваши чаты, и те, куда вас добавят позже, и видеть, кто в них есть: прочитанное он никуда не \
+             передаёт, у него нет ИИ-агентов, ссылок и отправки",
+            "read all your chats, those you are added to later too, and see who is in them: it sends nothing it reads \
+             anywhere, it has no AI agents, links or sending",
+        ),
+        Permission::ReadFiles if all => (
+            "читать текстовые файлы из сообщений ваших чатов",
+            "read text files attached to messages in your chats",
+        ),
         Permission::Commands => (
             "выполнять свои слэш-команды и видеть их аргументы и название чата",
             "run its slash commands and see their arguments and the chat's title",
@@ -2078,12 +2523,16 @@ fn consent_parts(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Op
         return update_parts(lang(app), (&plugin.manifest, &plugin.sha256), signed, old);
     }
     let (m, sha256) = (&plugin.manifest, &plugin.sha256);
+    let all = may_read_all(&m.permissions);
     let mut parts = vec![Part::Fold {
         title: t(app, "Плагин сможет".into(), "The plugin will be able to".into()),
         summary: m
             .permissions
             .iter()
-            .map(|p| permission_name(lang(app), *p))
+            .map(|p| match p {
+                Permission::ReadChats if all => t(app, "чтение всех чатов".into(), "reading all chats".into()),
+                p => permission_name(lang(app), *p),
+            })
             .collect::<Vec<_>>()
             .join(", "),
         lines: m
@@ -2095,11 +2544,20 @@ fn consent_parts(app: &AppHandle, plugin: &Plugin, signed: Option<&str>, old: Op
     }];
     parts.extend(consent_warnings(lang(app), m).into_iter().map(Part::Warn));
     parts.push(Part::Gap);
-    parts.push(Part::Line(t(
-        app,
-        "Он работает в песочнице, без доступа к файлам, сети и вашему сеансу.".into(),
-        "It runs in a sandbox, with no access to files, the network or your session.".into(),
-    )));
+    parts.push(Part::Line(match all {
+        true => t(
+            app,
+            "Он работает в песочнице, без доступа к файлам, сети и вашему сеансу.".into(),
+            "It runs in a sandbox, with no access to files, the network or your session.".into(),
+        ),
+        false => t(
+            app,
+            "Он работает в песочнице, без доступа к файлам, сети, вашему сеансу и чатам, которые вы не разрешили."
+                .into(),
+            "It runs in a sandbox, with no access to files, the network, your session or chats you did not allow."
+                .into(),
+        ),
+    }));
     parts.push(Part::Line(t(
         app,
         "Сам он ничего не отправляет.".into(),
@@ -2199,13 +2657,33 @@ fn shown_version(version: &str) -> String {
 /// How many commands and menu items the consent window lists; the rest are counted.
 const CONSENT_LIST: usize = 5;
 
-/// What the user should know about a set of permissions together: what the user gives a plugin may
-/// leave through a draft they send or a link they open, and stay in its storage.
+/// What the user should know about a set of permissions together: what a plugin reads may leave
+/// through a draft the user sends or a link they open, and stays in its storage after the grant.
 fn consent_warnings(lang: Lang, m: &Manifest) -> Vec<String> {
     let mut lines = vec![];
-    // What the user gives it themselves (a command's text, a message picked in the menu).
+    if m.has(Permission::ReadChats) && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks)) {
+        lines.push(tl(
+            lang,
+            "⚠ Прочитанное в чатах плагин может вставить в предложенный текст или ссылку. Проверяйте, что \
+             отправляете и открываете."
+                .into(),
+            "⚠ It can put what it reads in chats into a text it suggests or a link. Check what you send and open."
+                .into(),
+        ));
+    }
+    if m.has(Permission::ReadChats) && m.has(Permission::Storage) {
+        lines.push(tl(
+            lang,
+            "⚠ Прочитанное может остаться в его данных и после того, как разрешение на чтение кончится.".into(),
+            "⚠ What it reads may stay in its data after read access ends.".into(),
+        ));
+    }
+    // What the user gives it themselves (a command's text, a message picked in the menu) goes the same ways.
     let given = m.has(Permission::Commands) || m.has(Permission::MessageActions);
-    if given && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks) || m.has(Permission::Storage)) {
+    if !m.has(Permission::ReadChats)
+        && given
+        && (m.has(Permission::Drafts) || m.has(Permission::OpenLinks) || m.has(Permission::Storage))
+    {
         lines.push(tl(
             lang,
             "⚠ То, что вы ему даёте (текст команды, выбранное сообщение), плагин может сохранить и вставить в \
@@ -2334,13 +2812,16 @@ fn refuse_in_safe_mode(app: &AppHandle) -> Result<(), String> {
 
 /// The permissions this Mostik gives plugins: a plugin that asks for another is not installed, and
 /// does not load.
-const SUPPORTED: [Permission; 6] = [
+const SUPPORTED: [Permission; 9] = [
     Permission::Commands,
     Permission::MessageActions,
     Permission::Drafts,
     Permission::Notices,
     Permission::Storage,
+    Permission::ReadChats,
     Permission::OpenLinks,
+    Permission::ReadFiles,
+    Permission::Here,
 ];
 
 /// Why the plugin of manifest `m` cannot be installed here, when it asks for permissions this Mostik
@@ -2434,17 +2915,112 @@ pub async fn install_plugin(app: AppHandle) -> Result<Out<cmd::InstallPlugin>, S
             format!("The file is not a valid plugin: {e}"),
         )
     })?;
-    install_module(&app, wasm, signature, &path).await
+    install_module(&app, wasm, signature, Source::File(path)).await
 }
 
-/// Installs module `wasm`, with `signature` beside it, from the file at `path`, after the user approves
-/// its permissions: the part of [`install_plugin`] after the module is read. The caller holds
-/// [`one_at_a_time`].
+/// Whether a plugin is being downloaded from the catalog (see [`install_from_catalog`]).
+static CATALOG_DOWNLOAD: AtomicBool = AtomicBool::new(false);
+
+/// Ends a download from the catalog however it ends.
+struct Downloading;
+
+impl Drop for Downloading {
+    fn drop(&mut self) {
+        CATALOG_DOWNLOAD.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Installs plugin `id` from Mostik's catalog, or updates it to the newest version there this
+/// Mostik runs: the module is the one the catalog pins by its hash, signed by the publisher the
+/// catalog names, and goes in as a file would, the window of the system included.
+#[tauri::command]
+pub async fn install_from_catalog(
+    app: AppHandle,
+    args: Args<cmd::InstallFromCatalog>,
+) -> Result<Out<cmd::InstallFromCatalog>, String> {
+    let PluginIdArgs { id } = args;
+    refuse_in_safe_mode(&app)?;
+    ensure_loaded(&app).await;
+    let state = app.state::<AppState>();
+    lock(&state.plugins.inner).problem_refuses(&app)?;
+    // One download at a time, not queued: each holds a whole module before its window shows.
+    if CATALOG_DOWNLOAD.swap(true, Ordering::SeqCst) {
+        return Err(t(
+            &app,
+            "Плагин из каталога уже загружается".into(),
+            "A plugin from the catalog is being downloaded already".into(),
+        ));
+    }
+    let downloading = Downloading;
+    // From the catalog as it is now: one read a while ago may still list what was withdrawn since.
+    catalog::refresh(&app).await;
+    let pick = catalog::pick(&app, &id)?;
+    // Downloaded before the other windows are held: it may take a while.
+    let wasm = catalog::download(&app, &pick).await?;
+    drop(downloading);
+    let _one = one_at_a_time(&app, &state)?;
+    lock(&state.plugins.inner).problem_refuses(&app)?;
+    ensure_key(&app).await?;
+    let signature = Some(pick.minisig.clone());
+    install_module(&app, wasm, signature, Source::Catalog(pick)).await
+}
+
+/// Mostik's catalog of reviewed plugins for the plugins' page: as known, and read again in the
+/// background when `refresh`, or when the checks for updates are on and it is a few minutes old.
+#[tauri::command]
+pub async fn plugin_catalog(app: AppHandle, args: Args<cmd::PluginCatalog>) -> Result<Out<cmd::PluginCatalog>, String> {
+    let CatalogArgs { refresh } = args;
+    ensure_loaded(&app).await;
+    catalog::on_page(&app, refresh);
+    Ok(snapshot(&app))
+}
+
+/// Where the module to install comes from.
+enum Source {
+    /// A file the user picked.
+    File(PathBuf),
+    /// The version Mostik's catalog names.
+    Catalog(catalog::Pick),
+}
+
+/// Where the module to install comes from, for the consent window, as far as Mostik's catalog
+/// tells.
+fn origin_text(app: &AppHandle, source: &Source, sha256: &str) -> String {
+    let (ru, en) = match source {
+        Source::Catalog(pick) if pick.official => (
+            "Из каталога Мостика, от разработчиков Мостика.",
+            "From Mostik's catalog, by Mostik's developers.",
+        ),
+        Source::Catalog(_) => (
+            "Из каталога проверенных плагинов Мостика.",
+            "From Mostik's catalog of reviewed plugins.",
+        ),
+        Source::File(_) => match catalog::reviewed(app, sha256) {
+            Some(true) => (
+                "Этот файл есть в каталоге проверенных плагинов Мостика.",
+                "This file is in Mostik's catalog of reviewed plugins.",
+            ),
+            Some(false) => (
+                "Не проверен: этого файла нет в каталоге проверенных плагинов Мостика.",
+                "Not reviewed: this file is not in Mostik's catalog of reviewed plugins.",
+            ),
+            None => (
+                "Не проверен: каталог Мостика не загружен, сверить с ним файл нельзя.",
+                "Not reviewed: Mostik's catalog is not loaded, so the file cannot be checked against it.",
+            ),
+        },
+    };
+    t(app, ru.into(), en.into())
+}
+
+/// Installs module `wasm`, with `signature` beside it, from `source`, after the user approves its
+/// permissions: the part of [`install_plugin`] and [`install_from_catalog`] after the module is
+/// had. The caller holds [`one_at_a_time`].
 async fn install_module(
     app: &AppHandle,
     wasm: Vec<u8>,
     signature: Option<String>,
-    path: &Path,
+    source: Source,
 ) -> Result<PluginsState, String> {
     let state = app.state::<AppState>();
     // The module runs here only for its manifest, in the sandbox with nothing to ask for.
@@ -2459,7 +3035,21 @@ async fn install_module(
     if let Some(why) = unsupported(app, &m) {
         return Err(why);
     }
-    let file = file_name(path);
+    // From the catalog, the module is the version it names: the same plugin, version, publisher and
+    // permissions.
+    if let Source::Catalog(pick) = &source
+        && !catalog::matches(pick, &m)
+    {
+        return Err(t(
+            app,
+            "Модуль не совпадает с записью каталога, плагин не установлен".into(),
+            "The module does not match its catalog entry, so the plugin was not installed".into(),
+        ));
+    }
+    let file = match &source {
+        Source::File(path) => file_name(path),
+        Source::Catalog(_) => MODULE.to_owned(),
+    };
     let signed = match &m.publisher {
         // A signature the module names no key for: whoever expects a signed plugin gets another.
         None if signature.is_some() => {
@@ -2499,6 +3089,28 @@ async fn install_module(
             Some(id)
         }
     };
+    // What the catalog withdrew is not installed; and a plugin it holds, only from its publisher:
+    // a module of the same ID by another is not that plugin.
+    if let Some(why) = catalog::withdrawn(app, &plugin.sha256, m.publisher.as_deref()) {
+        return Err(catalog::withdrawn_text(app, &why));
+    }
+    if let Some((publisher, name)) = catalog::holder(app, &m.id)
+        && m.publisher.as_ref() != Some(&publisher)
+    {
+        return Err(t(
+            app,
+            format!(
+                "В каталоге Мостика ID {} принадлежит плагину «{name}» другого издателя, и этот файл не он. \
+                 «{name}» устанавливается из каталога.",
+                m.id
+            ),
+            format!(
+                "In Mostik's catalog, ID {} belongs to the plugin “{name}” by another publisher, and this file is \
+                 not it. Install “{name}” from the catalog.",
+                m.id
+            ),
+        ));
+    }
     let installed = {
         let inner = lock(&state.plugins.inner);
         inner.problem_refuses(app)?;
@@ -2513,6 +3125,13 @@ async fn install_module(
     // none (its name, version, permissions and publisher are whatever wrote it), and its data do
     // not go over.
     let trusted = installed.as_ref().filter(|_| !untrusted);
+    // The module whose withdrawal its record keeps does not come back by installing it again.
+    if let Some(old) = &installed
+        && old.sha256 == plugin.sha256
+        && let Some((_, why)) = &old.withdrawn
+    {
+        return Err(catalog::withdrawn_text(app, why));
+    }
     // A signed plugin is replaced only by its publisher.
     if let Some(key) = trusted.and_then(|r| r.publisher.as_ref())
         && m.publisher.as_ref() != Some(key)
@@ -2543,6 +3162,8 @@ async fn install_module(
         )));
         parts.push(Part::Gap);
     }
+    parts.push(Part::Line(origin_text(app, &source, &plugin.sha256)));
+    parts.push(Part::Gap);
     parts.extend(consent_parts(app, &plugin, signed.as_deref(), trusted));
     let (title, ok, keep) = if trusted.is_some() {
         (
@@ -2574,6 +3195,7 @@ async fn install_module(
     // that gives nothing first.
     let keep_data = match trusted {
         None => false,
+        Some(old) if data_go(old, &m) => false,
         Some(old) if old.publisher.is_some() => true,
         // Data are its storage: without one there is nothing to ask about.
         Some(_) if !real_plugin_dir(&dir(app)?, &m.id).is_ok_and(|d| !missing(&d.join(STORAGE))) => false,
@@ -2618,6 +3240,18 @@ async fn install_module(
             app,
             "Плагины изменились, пока было открыто окно: попробуйте ещё раз".into(),
             "Plugins changed while the window was open: try again".into(),
+        ));
+    }
+    // Nor did the catalog withdraw it meanwhile; one from the catalog is in the catalog known now, which is
+    // not out of date (a newer one may have dropped it without withdrawing it).
+    if let Some(why) = catalog::withdrawn(app, &plugin.sha256, m.publisher.as_deref()) {
+        return Err(catalog::withdrawn_text(app, &why));
+    }
+    if matches!(source, Source::Catalog(_)) && catalog::reviewed(app, &plugin.sha256) != Some(true) {
+        return Err(t(
+            app,
+            "Каталог плагинов изменился, пока было открыто окно: попробуйте ещё раз".into(),
+            "The plugin catalog changed while the window was open: try again".into(),
         ));
     }
     private_dir(&plugin_dir)?;
@@ -2693,6 +3327,7 @@ async fn install_module(
         not_made();
         return Err(e);
     }
+    let (granted, sections) = trusted.map(|r| access::kept(r, &m)).unwrap_or_default();
     let mut record = Record {
         id: m.id.clone(),
         sha256: plugin.sha256.clone(),
@@ -2704,6 +3339,9 @@ async fn install_module(
         commands: vec![],
         message_actions: vec![],
         texts: BTreeMap::new(),
+        // As its data do, and only from the same publisher: an unsigned file may be anyone's.
+        granted,
+        sections,
         // The user's own switches stay with a new build.
         settings: trusted.map(|r| r.settings.clone()).unwrap_or_default(),
         choices: trusted.map(|r| r.choices.clone()).unwrap_or_default(),
@@ -2715,6 +3353,7 @@ async fn install_module(
             Some(old) if keep_data && !old.chat_key.is_empty() => old.chat_key.clone(),
             _ => new_chat_key(),
         },
+        withdrawn: None,
         mac: String::new(),
     };
     approve(&mut record, &plugin);
@@ -2739,6 +3378,7 @@ async fn install_module(
         let _ = std::fs::remove_file(&aside);
     }
     inner.plugins.retain(|e| e.record.id != m.id);
+    inner.end_access(&m.id);
     inner.unverified.remove(&m.id);
     // The language may be another since the window opened.
     plugin.speak(lang(app));
@@ -2751,6 +3391,7 @@ async fn install_module(
     drop(inner);
     drop(files);
     audit(app, &m.id, "install", None, "ok");
+    restore_later(app);
     Ok(changed(app))
 }
 
@@ -2777,6 +3418,13 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Whether the data of `old`, which read all chats, go with an update to `new`, which does not: what the old
+/// one kept of chats it was never given is not for a version that may send what it reads elsewhere, now or
+/// after one more update.
+fn data_go(old: &Record, new: &Manifest) -> bool {
+    may_read_all(&old.permissions) && !may_read_all(&new.permissions)
+}
+
 /// [`update_parts`] as text.
 #[cfg(test)]
 fn update_text(lang: Lang, (m, sha256): (&Manifest, &str), signed: Option<&str>, old: &Record) -> String {
@@ -2796,8 +3444,8 @@ fn consent_line(line: String) -> Part {
 
 /// What the consent window for replacing `old` with `plugin` shows, as a request for more permissions:
 /// what changes (the version, the permissions added, open, and the warnings they bring), then in a line
-/// each the permissions that stay and those no longer asked for, what goes over (data), and who made
-/// the file.
+/// each the permissions that stay and those no longer asked for, what goes over (access, data), and who
+/// made the file.
 fn update_parts(lang: Lang, (m, sha256): (&Manifest, &str), signed: Option<&str>, old: &Record) -> Vec<Part> {
     let mut groups: Vec<Vec<Part>> = vec![];
     let mut head = vec![tl(
@@ -2848,11 +3496,29 @@ fn update_parts(lang: Lang, (m, sha256): (&Manifest, &str), signed: Option<&str>
         .into_iter()
         .filter(|w| !had.contains(w))
         .collect();
+    let all = may_read_all(&m.permissions);
     let new: Vec<&Permission> = m.permissions.iter().filter(|p| !old.permissions.contains(p)).collect();
     let added: Vec<String> = new
         .iter()
         .map(|p| format!("• {}", permission_text(lang, **p, m)))
         .collect();
+    // It read chats before: whether it reads all of them is what changes.
+    let read = old.permissions.contains(&Permission::ReadChats) && m.permissions.contains(&Permission::ReadChats);
+    let of_all = match (may_read_all(&old.permissions), all) {
+        (false, true) if read => Some(tl(
+            lang,
+            "⚠ Новая версия будет читать все ваши чаты, и те, куда вас добавят позже.".into(),
+            "⚠ The new version reads all your chats, those you are added to later too.".into(),
+        )),
+        (true, false) => Some(tl(
+            lang,
+            "⚠ Чтение всех чатов закончится: новая версия может передавать прочитанное наружу, чаты ей дадите вы."
+                .into(),
+            "⚠ Reading all chats ends: the new version may send what it reads elsewhere, and you give it chats.".into(),
+        )),
+        _ => None,
+    };
+    let warnings: Vec<String> = of_all.into_iter().chain(warnings).collect();
     let warnings = warnings.into_iter().map(Part::Warn);
     if !added.is_empty() {
         let mut group = vec![Part::Fold {
@@ -2891,7 +3557,45 @@ fn update_parts(lang: Lang, (m, sha256): (&Manifest, &str), signed: Option<&str>
         ));
     }
     groups.push(rights.into_iter().map(consent_line).collect());
-    let over = [if old.publisher.is_some() {
+    let mut over = vec![];
+    let (had, _) = old.lasting();
+    let (granted, sections) = access::kept(old, m);
+    let (kept, writes) = Record {
+        granted,
+        sections,
+        ..old.clone()
+    }
+    .lasting();
+    if kept > 0 {
+        over.push(tl(
+            lang,
+            format!(
+                "⚠ Сохранится бессрочный доступ к чатам и разделам: {kept}{}.",
+                if writes {
+                    ", в том числе право писать"
+                } else {
+                    ""
+                }
+            ),
+            format!(
+                "⚠ It keeps the permanent access to chats and sections: {kept}{}.",
+                if writes { ", including the right to write" } else { "" }
+            ),
+        ));
+    } else if had > 0 {
+        over.push(tl(
+            lang,
+            "Бессрочный доступ к чатам закончится: дайте его новой версии заново.".into(),
+            "The permanent access to chats ends: give it to the new version again.".into(),
+        ));
+    }
+    over.push(if data_go(old, m) {
+        tl(
+            lang,
+            "Данные плагина будут удалены: в них может быть прочитанное из всех чатов.".into(),
+            "The plugin's data are removed: they may hold what it read of all chats.".into(),
+        )
+    } else if old.publisher.is_some() {
         tl(
             lang,
             "Данные плагина сохранятся: файл подписан тем же издателем.".into(),
@@ -2907,7 +3611,7 @@ fn update_parts(lang: Lang, (m, sha256): (&Manifest, &str), signed: Option<&str>
              author. If you keep the data, the new module gets everything the old one stored."
                 .into(),
         )
-    }];
+    });
     groups.push(over.into_iter().map(consent_line).collect());
     let mut file = vec![];
     if old.publisher.is_none() {
@@ -3048,7 +3752,9 @@ pub async fn set_plugin_enabled(
     if !enabled {
         // Turning off waits for no window: it only takes away. An install or turning on whose
         // window is open finds the record changed and writes nothing.
+        state.plugins.kept.clear();
         let mut inner = lock(&state.plugins.inner);
+        inner.end_access(&id);
         let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) else {
             drop(inner);
             return Ok(snapshot(&app));
@@ -3085,12 +3791,15 @@ pub async fn set_plugin_enabled(
     // A record that did not verify is approved again here, from its module; any other problem
     // stands.
     let unverified = lock(&state.plugins.inner).unverified.contains(&id);
-    // On already, and running: no window, no new approval.
+    // On already, and running: no window, no new approval (it would end the plugin's grants).
     if before.enabled && loaded.is_some() && problem.is_none() && !unverified {
         return Ok(snapshot(&app));
     }
     if let Some(problem) = problem.filter(|_| !unverified) {
         return Err(problem);
+    }
+    if let Some((_, why)) = &before.withdrawn {
+        return Err(catalog::withdrawn_text(&app, why));
     }
     // A plugin that is off is not loaded: its module is checked against the approved hash and
     // loaded now, for the window.
@@ -3120,6 +3829,10 @@ pub async fn set_plugin_enabled(
         }
     };
     plugin.speak(lang(&app));
+    // Nor what the catalog withdrew, a record that did not verify included.
+    if let Some(why) = catalog::withdrawn(&app, &plugin.sha256, plugin.manifest.publisher.as_deref()) {
+        return Err(catalog::withdrawn_text(&app, &why));
+    }
     // A record that did not verify names a publisher only as far as the publisher's signature,
     // kept beside the module, signs the module it names: else anyone who wrote the record could
     // keep a publisher's key on a module of their own.
@@ -3154,6 +3867,28 @@ pub async fn set_plugin_enabled(
     let ok = t(&app, "Включить".into(), "Turn on".into());
     let keep = t(&app, "Не включать".into(), "Do not turn on".into());
     let mut parts = consent_parts(&app, &plugin, signed.as_deref(), None);
+    let (granted, writes) = before.lasting();
+    if !fresh && granted > 0 {
+        // Beside what it will be able to do.
+        parts.insert(
+            1,
+            Part::Warn(t(
+                &app,
+                format!(
+                    "⚠ Вернётся бессрочный доступ к чатам и разделам: {granted}{}.",
+                    if writes {
+                        ", в том числе право писать"
+                    } else {
+                        ""
+                    }
+                ),
+                format!(
+                    "⚠ Its permanent access to chats and sections returns: {granted}{}.",
+                    if writes { ", including the right to write" } else { "" }
+                ),
+            )),
+        );
+    }
     if fresh {
         parts.splice(
             0..0,
@@ -3187,6 +3922,10 @@ pub async fn set_plugin_enabled(
     let mut inner = lock(&state.plugins.inner);
     let install = inner.next_install();
     let clashes = clash(&app, &inner, &plugin).is_some();
+    // Nor did the catalog withdraw it meanwhile: withdrawing one that is off leaves its record as it is.
+    if let Some(why) = catalog::withdrawn(&app, &plugin.sha256, plugin.manifest.publisher.as_deref()) {
+        return Err(catalog::withdrawn_text(&app, &why));
+    }
     let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) else {
         // Removed meanwhile (`snapshot` takes the lock itself).
         drop(inner);
@@ -3205,6 +3944,7 @@ pub async fn set_plugin_enabled(
     record.enabled = true;
     record.install = install;
     if fresh {
+        record.end_lasting();
         record.settings.clear();
         record.choices.clear();
         record.chat_key = new_chat_key();
@@ -3232,6 +3972,7 @@ pub async fn set_plugin_enabled(
     // The log takes `files` itself.
     drop(files);
     audit(&app, &id, "enable", None, "ok");
+    restore_later(&app);
     Ok(changed(&app))
 }
 
@@ -3345,6 +4086,36 @@ pub async fn set_plugin_choice(
     saved.map(|()| state)
 }
 
+/// How many requests to Telemost all plugins together may make.
+#[tauri::command]
+pub async fn set_requests_limit(
+    app: AppHandle,
+    args: Args<cmd::SetRequestsLimit>,
+) -> Result<Out<cmd::SetRequestsLimit>, String> {
+    let RequestsLimitArgs { limit } = args;
+    ensure_loaded(&app).await;
+    let dir = dir(&app)?;
+    if !plugins_still_held(&dir) {
+        return Err("another Mostik may be using this data directory".into());
+    }
+    let state = app.state::<AppState>();
+    if !within_rate(
+        lock(&state.plugins.inner).switches.entry("*".into()).or_default(),
+        SWITCHES_PER_MINUTE,
+    ) {
+        return Err(t(
+            &app,
+            "Лимит меняется слишком часто".into(),
+            "The limit changes too often".into(),
+        ));
+    }
+    if state.plugins.gate.info(&dir).limit != limit {
+        state.plugins.gate.set_limit(&dir, limit);
+        audit(&app, "*", "limit", None, "ok");
+    }
+    Ok(changed(&app))
+}
+
 /// Removes a plugin with its storage, once the user agrees.
 #[tauri::command]
 pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Result<Out<cmd::RemovePlugin>, String> {
@@ -3388,10 +4159,12 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
         save_records(&app, &mut inner, records, None)?;
         inner.plugins.retain(|e| e.record.id != id);
         inner.unverified.remove(&id);
+        inner.end_access(&id);
         inner.runs.remove(&id);
         inner.links.remove(&id);
         inner.switches.remove(&id);
     }
+    state.plugins.kept.clear();
     lock(&state.plugins.runs).remove(&id);
     // The directory is the hash of the installed ID; a plugin of the first builds may still be in
     // one named by its ID, which goes too.
@@ -3471,25 +4244,28 @@ pub async fn accept_plugins_list(app: AppHandle) -> Result<Out<cmd::AcceptPlugin
     Ok(changed(&app))
 }
 
-/// Turns every plugin off at once: waits for no window, and works even when the registry did not
-/// read (it then only ends what runs now).
+/// Turns every plugin off at once and ends their grants: waits for no window, and works even when
+/// the registry did not read (it then only ends what runs now).
 #[tauri::command]
 pub async fn disable_all_plugins(app: AppHandle) -> Result<Out<cmd::DisableAllPlugins>, String> {
     ensure_loaded(&app).await;
     let (any, kept) = {
         let state = app.state::<AppState>();
+        state.plugins.kept.clear();
         let mut inner = lock(&state.plugins.inner);
         // New numbers too, so no window open now turns one on again (see `set_plugin_enabled`).
         let first = inner.next_install();
-        let mut any = false;
+        let mut any = inner.grants.values().any(|g| !g.is_empty());
         for (n, e) in (first..).zip(inner.plugins.iter_mut()) {
             any |= e.record.enabled;
             e.record.enabled = false;
             e.record.install = n;
+            any |= e.record.end_lasting();
             e.plugin = None;
         }
         let last = inner.plugins.iter().map(|e| e.record.install).max().unwrap_or(0);
         inner.last_install = inner.last_install.max(last);
+        inner.end_all_access();
         let kept = if inner.problem.is_none() {
             save_registry(&app, &mut inner).or_else(|e| note_off(&app, &[(ALL_OFF, first)]).map_err(|_| e))
         } else {
@@ -3525,17 +4301,24 @@ pub async fn plugin_audit(app: AppHandle) -> Result<Out<cmd::PluginAudit>, Strin
 }
 
 /// Which quota of the log a line counts against, with its plugin: what the user did (installs,
-/// turning on and off, the switches of the plugin), the links it opened, and the rest (its commands,
-/// offers, notices, storage, and everything it was refused). A plugin that runs on and on, or asks
-/// for what it is refused, pushes out only lines of that kind, never the lines that say what else it
+/// turning on and off, grants, the switches of the plugin, the limit of requests), each chat a plugin
+/// read, the links it opened, its searches, and the rest (its commands, offers, notices, storage, and
+/// everything it was refused). A plugin that calls on and on, asks for what it is refused, or reads
+/// one chat over and over pushes out only lines of that kind, never the lines that say what else it
 /// was allowed or got.
-fn quota(e: &AuditEntry) -> (String, u8) {
-    let kind = match (e.event.as_str(), e.outcome.as_str()) {
-        ("install" | "enable" | "disable" | "disable_all" | "remove" | "accept_list" | "setting", _) => 0,
-        ("open_link", "ok") => 2,
-        _ => 3,
+fn quota(e: &AuditEntry) -> (String, u8, Option<String>) {
+    let (kind, chat) = match (e.event.as_str(), e.outcome.as_str()) {
+        (
+            "install" | "enable" | "disable" | "disable_all" | "remove" | "grant" | "revoke" | "accept_list"
+            | "withdrawn" | "setting" | "limit",
+            _,
+        ) => (0, None),
+        ("read" | "file", "ok") => (1, e.chat_id.as_ref().map(|c| c.0.clone())),
+        ("open_link", "ok") => (2, None),
+        ("search", _) => (4, None),
+        _ => (3, None),
     };
-    (e.plugin.clone(), kind)
+    (e.plugin.clone(), kind, chat)
 }
 
 /// The lines of plugins, newest first, that fit into `most`: where there are more, each plugin has as many
@@ -3572,7 +4355,7 @@ fn shared<T>(lines: Vec<(String, T)>, most: usize) -> Vec<T> {
 /// [`AUDIT_SHOWN_PER_QUOTA`] of each [`quota`] and its [`shared`] part of them all, so a busy plugin does
 /// not push the others' lines, nor its own of another kind, out of sight.
 fn shown_log(text: &str) -> Vec<AuditEntry> {
-    let mut quotas = Quotas::new(AUDIT_SHOWN_PER_QUOTA);
+    let mut quotas = Quotas::new(AUDIT_SHOWN_PER_QUOTA, AUDIT_SHOWN_PER_CHAT);
     let shown = text
         .lines()
         .rev()
@@ -3593,26 +4376,39 @@ fn shown_log(text: &str) -> Vec<AuditEntry> {
 }
 
 /// The lines of the log counted against their quotas (see [`quota`]), newest first: a line fits
-/// while its quota has room.
+/// while its quota has room, and for a chat read, while that chat's share of it has room too, so
+/// reads of one chat do not push out the read of another, nor all reads together the other kinds.
 struct Quotas {
     per_quota: usize,
-    counted: BTreeMap<(String, u8), usize>,
+    per_chat: usize,
+    counted: BTreeMap<(String, u8, Option<String>), usize>,
 }
 
 impl Quotas {
-    fn new(per_quota: usize) -> Self {
+    fn new(per_quota: usize, per_chat: usize) -> Self {
         Self {
             per_quota,
+            per_chat,
             counted: BTreeMap::new(),
         }
     }
 
-    fn fits(&mut self, key: (String, u8)) -> bool {
-        let n = self.counted.entry(key).or_default();
-        if *n >= self.per_quota {
+    fn fits(&mut self, (plugin, kind, chat): (String, u8, Option<String>)) -> bool {
+        let whole = (plugin.clone(), kind, None);
+        let full = |key: &(String, u8, Option<String>), counted: &BTreeMap<_, usize>, max: usize| {
+            counted.get(key).copied().unwrap_or(0) >= max
+        };
+        if full(&whole, &self.counted, self.per_quota) {
             return false;
         }
-        *n += 1;
+        if chat.is_some() {
+            let one = (plugin, kind, chat);
+            if full(&one, &self.counted, self.per_chat) {
+                return false;
+            }
+            *self.counted.entry(one).or_default() += 1;
+        }
+        *self.counted.entry(whole).or_default() += 1;
         true
     }
 }
@@ -3625,7 +4421,12 @@ pub async fn run_plugin_command(
     state: tauri::State<'_, AppState>,
     args: Args<cmd::RunPluginCommand>,
 ) -> Result<Out<cmd::RunPluginCommand>, String> {
-    let PluginCommandArgs { chat_id, thread, text } = args;
+    let PluginCommandArgs {
+        chat_id,
+        thread,
+        text,
+        quote,
+    } = args;
     refuse_in_safe_mode(&app)?;
     let generation = state.session.current();
     // The account the command was typed under (see `same_account`).
@@ -3666,12 +4467,26 @@ pub async fn run_plugin_command(
         title: chat_title(&state, &chat_id.0).await,
         ..ChatView::default()
     };
+    // The message the field replied to, as the plugin sees a message: only one of this chat.
+    let quote = match quote.filter(|m| m.chat_id == chat_id) {
+        Some(m) => {
+            let view = match live(&state).await {
+                Ok(live) => message_view(&live, &m),
+                Err(_) => message_view_without_names(&m),
+            };
+            Some(mostik_plugin_api::QuoteView {
+                author: view.author,
+                text: view.text,
+            })
+        }
+        None => None,
+    };
     let call = PluginCall::Command {
         name: name.to_owned(),
         args: rest.to_owned(),
         chat,
         thread,
-        quote: None,
+        quote,
         now: Default::default(),
         lang: lang(&app),
     };
@@ -3893,7 +4708,7 @@ async fn run(
     if !dir(app).is_ok_and(|d| plugins_still_held(&d)) {
         return Err("another Mostik may be using this data directory: plugins do not run here".into());
     }
-    let key = {
+    let (key, here_allowed) = {
         let mut inner = lock(&state.plugins.inner);
         if !within_rate(inner.runs.entry(id.to_owned()).or_default(), RUNS_PER_MINUTE) {
             drop(inner);
@@ -3907,11 +4722,31 @@ async fn run(
         let e = inner
             .current(id, install)
             .ok_or("the plugin was turned off, removed or changed")?;
-        e.record.chat_key.clone()
+        (
+            e.record.chat_key.clone(),
+            e.record.permissions.contains(&Permission::Here),
+        )
     };
+    // The chat and thread of a command, for a plugin that may read them while it runs.
+    let mut here = None;
     // The plugin sees the chat by its own ID for it, never Telemost's.
     match &mut call {
-        PluginCall::Command { chat, .. } => chat.id = seen_as(&key, &chat.id),
+        PluginCall::Command {
+            chat, quote, thread, ..
+        } => {
+            let seen = seen_as(&key, &chat.id);
+            if here_allowed {
+                here = Some(Here {
+                    chat: chat.id.clone(),
+                    seen: seen.clone(),
+                    thread: *thread,
+                });
+            } else {
+                // The quoted message is the chat's: only for one that may read it.
+                *quote = None;
+            }
+            chat.id = seen;
+        }
         PluginCall::MessageAction { chat, message, .. } => {
             chat.id = seen_as(&key, &chat.id);
             message.chat = seen_as(&key, &message.chat);
@@ -3929,7 +4764,20 @@ async fn run(
         manifest,
         storage: changed_storage,
         turn,
-    } = execute(app, id, install, generation, call).await?;
+    } = execute(
+        app,
+        id,
+        install,
+        generation,
+        call,
+        Patience {
+            reads: limits::MAX_READS,
+            until: Instant::now() + COMMAND_TURN + RUN_WAIT,
+            turn: COMMAND_TURN,
+        },
+        here,
+    )
+    .await?;
     let effects = match reply {
         Ok(PluginReply::Effects { effects }) => checked_effects(&manifest, effects).and_then(|effects| {
             let drafts = || {
@@ -4047,6 +4895,21 @@ async fn run(
     Ok(())
 }
 
+/// How many requests a run may make, and until when it may wait; how long it waits for the plugin's run
+/// before it.
+#[derive(Clone, Copy)]
+struct Patience {
+    reads: u32,
+    until: Instant,
+    turn: Duration,
+}
+
+impl Patience {
+    fn left(self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+}
+
 /// A run that answered or failed: its storage, when changed, is the caller's to write, before
 /// `turn` goes (the next run of the plugin reads it after).
 struct Ran {
@@ -4103,22 +4966,37 @@ fn stopped(app: &AppHandle, id: &str, install: u64, generation: u64) -> Option<&
     (!still_held(app)).then_some("another Mostik may be using this data directory")
 }
 
-/// Runs `call` of plugin `id` under approval `install` and session `generation`; an error when they
-/// ended while it ran: its answer then means nothing. A command's run, which the user sees, waits for
-/// the plugin's run before it only a moment.
+/// What the reads of a run of plugin `id` ask before each request (see [`reads::Budget::goes_on`]):
+/// whether the run goes on (see [`stopped`]) and, of a chat, whether the plugin may read it now: the
+/// chat its command was typed in, `here` (Telemost's ID), needs no grant ([`Permission::Here`]).
+fn goes_on(app: &AppHandle, id: &str, install: u64, generation: u64, here: Option<String>) -> reads::GoesOn {
+    let (app, id) = (app.clone(), id.to_owned());
+    Arc::new(move |chat| {
+        let reads = |c: &str| {
+            here.as_deref() == Some(c)
+                || lock(&app.state::<AppState>().plugins.inner).reads_now(&id, generation, install, c)
+        };
+        stopped(&app, &id, install, generation).is_none() && chat.is_none_or(reads)
+    })
+}
+
+/// Runs `call` of plugin `id` under approval `install` and session `generation`, of a command typed in
+/// the chat and thread `here`; an error when they ended while it ran: its answer then means nothing. A
+/// command's run, which the user sees, waits for the plugin's run before it only a moment.
 async fn execute(
     app: &AppHandle,
     id: &str,
     install: u64,
     generation: u64,
     mut call: PluginCall,
+    patience: Patience,
+    here: Option<Here>,
 ) -> Result<Ran, String> {
     let state = app.state::<AppState>();
     let one_at_a_time = lock(&state.plugins.runs).entry(id.to_owned()).or_default().clone();
     // The turn before the place: one that waits for its plugin keeps no place from the others.
-    let turn = tokio::time::timeout(COMMAND_TURN, one_at_a_time.lock_owned())
-        .await
-        .ok();
+    let wait = patience.turn.min(patience.left());
+    let turn = tokio::time::timeout(wait, one_at_a_time.lock_owned()).await.ok();
     let slot = state.plugins.slots.clone().try_acquire_owned().ok();
     if turn.is_none() && slot.is_some() {
         return Err(t(
@@ -4149,6 +5027,7 @@ async fn execute(
         PluginCall::Manifest { .. } => {}
     }
     let kept = Arc::new(StdMutex::new(None));
+    let here = here.filter(|_| permissions.contains(&Permission::Here));
     let host = PluginHost {
         app: app.clone(),
         id: id.to_owned(),
@@ -4157,6 +5036,18 @@ async fn execute(
         install,
         settings,
         storage: None,
+        budget: reads::Budget {
+            id: id.to_owned(),
+            install,
+            generation,
+            // Nor past what the sandbox waits for host calls: a run it ends answers nothing.
+            until: patience
+                .until
+                .min(Instant::now() + mostik_plugin_host::MAX_HOST_WAIT.saturating_sub(READ_TIMEOUT)),
+            requests: patience.reads,
+            goes_on: goes_on(app, id, install, generation, here.as_ref().map(|h| h.chat.clone())),
+        },
+        here,
         dirty: false,
         kept: kept.clone(),
     };
@@ -4340,16 +5231,29 @@ struct PluginHost {
     /// The session the run began in: after a sign-out every host call is refused.
     generation: u64,
     /// The approval the run began under: once the plugin is turned off, removed or approved
-    /// anew, its storage is no longer this run's.
+    /// anew, its storage and grants are no longer this run's.
     install: u64,
     /// The plugin's switches and choices when the run began.
     settings: Settings,
     /// The storage, read on the first use.
     storage: Option<PluginStorage>,
+    /// How many requests of Telemost the run may still make, and until when it may wait for them.
+    budget: reads::Budget,
     /// The storage changed: it goes to `kept` when the run is over.
     dirty: bool,
     /// The changed storage, for the run to write once its answer passed (see `run`).
     kept: Arc<StdMutex<Option<PluginStorage>>>,
+    /// Of a command's run with [`Permission::Here`], the chat and thread it was typed in.
+    here: Option<Here>,
+}
+
+/// The chat and thread a command was typed in: what a plugin with [`Permission::Here`] may read while it runs.
+#[derive(Debug, Clone)]
+struct Here {
+    /// Telemost's ID of the chat, and the plugin's.
+    chat: String,
+    seen: String,
+    thread: Option<u64>,
 }
 
 impl Drop for PluginHost {
@@ -4420,6 +5324,435 @@ impl PluginHost {
         }
         self.storage.as_mut()
     }
+
+    /// Why the run may read no more, when it may not.
+    fn spent(&self) -> Option<HostReply> {
+        self.budget.spent().map(|why| self.denied(why))
+    }
+
+    /// The grants the plugin has now of the chats it names by its IDs for them, each with up to
+    /// `limit` messages taken from its budget (never more than is left; what does not reach the
+    /// plugin goes back). Checked now, not when the run began: a revoked one stops the reading. A
+    /// chat the plugin was not granted is not even known by Telemost's ID, and nothing of what it
+    /// sent is logged.
+    fn reserve(&self, seen: &[String], limit: u16) -> Option<Vec<Reserved>> {
+        let state = self.app.state::<AppState>();
+        let mut inner = lock(&state.plugins.inner);
+        let now = Instant::now();
+        let (generation, install) = (self.generation, self.install);
+        let grants = inner.grants.get_mut(&self.id)?;
+        let held = |g: &Grant, id: &String| {
+            g.right.is_read() && !id.is_empty() && &g.seen_as == id && alive(g, now, generation, install)
+        };
+        // All of them, or none is touched.
+        if !seen.iter().all(|id| grants.iter().any(|g| held(g, id))) {
+            return None;
+        }
+        Some(
+            seen.iter()
+                .filter_map(|id| {
+                    let g = grants.iter_mut().find(|g| held(g, id))?;
+                    g.begin_budget(now);
+                    let take = MESSAGES_PER_GRANT.saturating_sub(g.read).min(u32::from(limit));
+                    g.read += take;
+                    Some(Reserved {
+                        chat: g.chat.clone(),
+                        seen: id.clone(),
+                        take,
+                        number: g.number,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// The chats (by Telemost's IDs) whose grants in `reserved` still hold, when the session, the
+    /// approval and this Mostik's hold on the plugins do: what came of the others while the page
+    /// was on its way does not go to the plugin. And all the chats granted now, for what is inside
+    /// the messages.
+    fn still(&self, reserved: &[Reserved]) -> (Vec<String>, Vec<String>) {
+        let state = self.app.state::<AppState>();
+        if !state.session.is_current(self.generation) || !still_held(&self.app) {
+            return (vec![], vec![]);
+        }
+        let inner = lock(&state.plugins.inner);
+        if inner.current(&self.id, self.install).is_none() {
+            return (vec![], vec![]);
+        }
+        let held = inner.held(&self.id, self.generation, self.install);
+        let live: Vec<&Grant> = held.filter(|g| g.right.is_read()).collect();
+        let held = reserved
+            .iter()
+            .filter(|r| live.iter().any(|g| g.number == r.number))
+            .map(|r| r.chat.clone())
+            .collect();
+        (held, live.iter().map(|g| g.chat.clone()).collect())
+    }
+
+    /// The chat a command was typed in, when `seen` names it and `page` is of it or of the thread the command
+    /// was typed in ([`Permission::Here`]).
+    fn here_of(&self, seen: &str, page: reads::Page) -> Option<Here> {
+        let here = self.here.as_ref().filter(|h| h.seen == seen)?;
+        match page {
+            reads::Page::Thread { parent, .. } if here.thread != Some(parent) => None,
+            _ => Some(here.clone()),
+        }
+    }
+
+    /// A page of the chat a command was typed in: the command is the user's word for it, no grant is needed.
+    fn here_page(&mut self, here: Here, page: reads::Page, limit: u16) -> HostReply {
+        let (app, budget) = (&self.app, &mut self.budget);
+        let read = tauri::async_runtime::block_on(reads::page(app, budget, &here.chat, page, limit));
+        let (read, mut more) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                self.log("read", Some(&here.chat), "failed");
+                return HostReply::Denied { reason: e };
+            }
+        };
+        let mut messages: Vec<MessageView> = read.into_iter().map(|m| viewed(m, &here.seen, &[])).collect();
+        let whole = messages.len();
+        let after = matches!(page, reads::Page::After(_));
+        if after {
+            messages.reverse();
+        }
+        reads::fit(&mut messages);
+        if messages.len() < whole {
+            more = messages.last().map(|m| m.ts);
+        }
+        if after {
+            messages.reverse();
+        }
+        self.log("read", Some(&here.chat), "ok");
+        HostReply::Messages { messages, more }
+    }
+
+    fn read_page(&mut self, seen: String, page: reads::Page, limit: u16) -> HostReply {
+        if let Some(denied) = self.spent() {
+            return denied;
+        }
+        if let Some(here) = self.here_of(&seen, page) {
+            return self.here_page(here, page, limit.clamp(1, limits::MAX_HISTORY));
+        }
+        let limit = limit.clamp(1, limits::MAX_HISTORY);
+        let Some(reserved) = self.reserve(&[seen], limit) else {
+            self.log("read", None, "denied");
+            return self.denied("the chat is not granted");
+        };
+        let Some(r) = reserved.first() else {
+            return self.denied("the chat is not granted");
+        };
+        if r.take == 0 {
+            self.log("read", Some(&r.chat), "denied");
+            return self.denied("the grant's message budget is spent");
+        }
+        let (app, take, budget) = (&self.app, r.take as u16, &mut self.budget);
+        let read = tauri::async_runtime::block_on(reads::page(app, budget, &r.chat, page, take));
+        let (read, mut more) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                self.give_back(r.number, r.take);
+                self.log("read", Some(&r.chat), "failed");
+                return HostReply::Denied { reason: e };
+            }
+        };
+        let (held, granted) = self.still(&reserved);
+        if !held.contains(&r.chat) {
+            self.give_back(r.number, r.take);
+            self.log("read", Some(&r.chat), "denied");
+            return self.denied("the chat is not granted");
+        }
+        let mut messages: Vec<MessageView> = read.into_iter().map(|m| viewed(m, &r.seen, &granted)).collect();
+        // What fits into one reply, newest first; the rest is not read. Of a page after a time the
+        // oldest are what was asked for, so there the newest go.
+        let whole = messages.len();
+        let after = matches!(page, reads::Page::After(_));
+        if after {
+            messages.reverse();
+        }
+        reads::fit(&mut messages);
+        if messages.len() < whole {
+            more = messages.last().map(|m| m.ts);
+        }
+        if after {
+            messages.reverse();
+        }
+        self.give_back(r.number, r.take.saturating_sub(messages.len() as u32));
+        self.log("read", Some(&r.chat), "ok");
+        HostReply::Messages { messages, more }
+    }
+
+    fn search(&mut self, mut seen: Vec<String>, query: String, limit: u16) -> HostReply {
+        // Bounded before anything is made of them: a call may be half a megabyte of IDs or of a query.
+        if seen.len() > 4 * limits::MAX_SEARCH_CHATS {
+            return self.denied("a search takes a query and 1 to 10 chats");
+        }
+        let query: String = query.chars().take(4 * limits::MAX_QUERY).collect();
+        let mut once = BTreeSet::new();
+        seen.retain(|c| once.insert(c.clone()));
+        let query = mostik_plugin_api::cleaned(&query, false, limits::MAX_QUERY)
+            .trim()
+            .to_owned();
+        if seen.is_empty() || seen.len() > limits::MAX_SEARCH_CHATS || query.is_empty() {
+            return self.denied("a search takes a query and 1 to 10 chats");
+        }
+        if let Some(denied) = self.spent() {
+            return denied;
+        }
+        let limit = limit.clamp(1, limits::MAX_FOUND);
+        let Some(reserved) = self.reserve(&seen, limit) else {
+            self.log("search", None, "denied");
+            return self.denied("a chat is not granted");
+        };
+        // A chat whose budget is spent is not searched.
+        let (asked, spent): (Vec<&Reserved>, Vec<&Reserved>) = reserved.iter().partition(|r| r.take > 0);
+        let mut failed: Vec<String> = spent.iter().map(|r| r.seen.clone()).collect();
+        if asked.is_empty() {
+            self.log("search", None, "denied");
+            return self.denied("the grants' message budgets are spent");
+        }
+        let chats: Vec<String> = asked.iter().map(|r| r.chat.clone()).collect();
+        let most = self.budget.requests.min(READS_PER_SEARCH);
+        let mut budget = reads::Budget {
+            requests: most,
+            ..self.budget.clone()
+        };
+        let found = tauri::async_runtime::block_on(reads::search(&self.app, &mut budget, &chats, &query));
+        self.budget.requests -= most - budget.requests;
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => {
+                for r in &asked {
+                    self.give_back(r.number, r.take);
+                }
+                self.log("search", None, "failed");
+                return HostReply::Denied { reason: e };
+            }
+        };
+        let (held, granted) = self.still(&reserved);
+        let mut left: BTreeMap<String, (String, u32)> = asked
+            .iter()
+            .filter(|r| held.contains(&r.chat))
+            .map(|r| (r.chat.clone(), (r.seen.clone(), r.take)))
+            .collect();
+        let mut partial = found.partial;
+        let mut messages = vec![];
+        for m in found.messages {
+            let Some((seen, left)) = left.get_mut(m.chat()) else {
+                continue;
+            };
+            if *left == 0 {
+                partial = true;
+                continue;
+            }
+            *left -= 1;
+            let seen = seen.clone();
+            messages.push(viewed(m, &seen, &granted));
+        }
+        let whole = messages.len();
+        reads::fit(&mut messages);
+        partial |= messages.len() < whole;
+        let name = |chat: &String| asked.iter().find(|r| &r.chat == chat).map(|r| r.seen.clone());
+        failed.extend(found.failed.iter().filter_map(name));
+        failed.extend(asked.iter().filter(|r| !held.contains(&r.chat)).map(|r| r.seen.clone()));
+        failed.sort();
+        failed.dedup();
+        for r in &asked {
+            let given = messages.iter().filter(|m| m.chat == r.seen).count() as u32;
+            self.give_back(r.number, r.take.saturating_sub(given));
+            if given > 0 {
+                self.log("read", Some(&r.chat), "ok");
+            }
+        }
+        self.log("search", None, "ok");
+        HostReply::Found {
+            messages,
+            failed,
+            partial,
+        }
+    }
+
+    /// A line of the log about this run (see [`audit_in`]).
+    fn log(&self, event: &str, chat: Option<&str>, outcome: &str) {
+        audit_in(&self.app, self.generation, &self.id, event, chat, outcome);
+    }
+
+    /// The chats the plugin may read or write in now, by its IDs for them.
+    fn chats(&self) -> HostReply {
+        let state = self.app.state::<AppState>();
+        // The time of each chat's newest message, as the connection keeps it for read markers: taken before
+        // `inner`, and not waited for (a connection being made holds the one, a notification being shown the
+        // other). Without it the plugin reads as if all were new.
+        let last: BTreeMap<String, Timestamp> = state
+            .live
+            .try_lock()
+            .ok()
+            .and_then(|live| live.clone())
+            .and_then(|live| {
+                let sh = live.shared.try_lock().ok()?;
+                Some(sh.last.iter().map(|(chat, (ts, _))| (chat.clone(), *ts)).collect())
+            })
+            .unwrap_or_default();
+        let inner = lock(&state.plugins.inner);
+        let chats = inner
+            .chats_held(&self.id, self.generation, self.install)
+            .into_iter()
+            .filter(|h| !h.seen_as.is_empty())
+            .map(|h| ChatView {
+                id: h.seen_as,
+                title: h.title,
+                read: h.read,
+                write: h.write.is_some(),
+                unasked: h.write == Some(ChatRight::Send),
+                direct: h.direct,
+                // Only of a chat it reads: of one it only writes in, when it is busy is not its business.
+                last: last.get(&h.chat).copied().filter(|ts| h.read && *ts > 0),
+            })
+            .collect();
+        HostReply::Chats { chats }
+    }
+
+    /// The people in a chat the plugin may read.
+    fn members(&mut self, seen: String) -> HostReply {
+        // As any read: not in a run that may make none (a welcome), nor past its budget, though the people of
+        // a direct chat need no request.
+        if let Some(denied) = self.spent() {
+            return denied;
+        }
+        let Some(reserved) = self.reserve(&[seen], 0) else {
+            self.log("read", None, "denied");
+            return self.denied("the chat is not granted");
+        };
+        let Some(r) = reserved.first() else {
+            return self.denied("the chat is not granted");
+        };
+        let found = if r.chat.contains('/') {
+            let (app, budget) = (&self.app, &mut self.budget);
+            tauri::async_runtime::block_on(reads::members(app, budget, &r.chat))
+        } else {
+            tauri::async_runtime::block_on(two_members(&self.app, &r.chat))
+        };
+        let (members, more) = match found {
+            Ok(found) => found,
+            Err(reason) => {
+                self.log("read", Some(&r.chat), "failed");
+                return HostReply::Denied { reason };
+            }
+        };
+        if !self.still(&reserved).0.contains(&r.chat) {
+            self.log("read", Some(&r.chat), "denied");
+            return self.denied("the chat is not granted");
+        }
+        self.log("read", Some(&r.chat), "ok");
+        HostReply::Members { members, more }
+    }
+
+    /// A part of the text of file `file` of message `ts` (of the thread under `thread`) of a chat the plugin
+    /// may read. Finding the message again takes one of the grant's budget, given back when nothing is read.
+    fn read_file(
+        &mut self,
+        seen: String,
+        thread: Option<u64>,
+        ts: u64,
+        file: u16,
+        offset: u32,
+        limit: u32,
+    ) -> HostReply {
+        if let Some(denied) = self.spent() {
+            return denied;
+        }
+        let Some(reserved) = self.reserve(&[seen], 1) else {
+            self.log("file", None, "denied");
+            return self.denied("the chat is not granted");
+        };
+        let Some(r) = reserved.first() else {
+            return self.denied("the chat is not granted");
+        };
+        if r.take == 0 {
+            self.log("file", Some(&r.chat), "denied");
+            return self.denied("the grant's message budget is spent");
+        }
+        let (app, budget, install) = (&self.app, &mut self.budget, self.install);
+        let at = reads::FileAt {
+            chat: &r.chat,
+            thread,
+            ts,
+            index: usize::from(file),
+        };
+        let read = tauri::async_runtime::block_on(reads::file(app, budget, install, at));
+        // What was said of the message or its file is said only while the access holds.
+        let (held, _) = self.still(&reserved);
+        if !held.contains(&r.chat) {
+            self.give_back(r.number, r.take);
+            self.log("file", Some(&r.chat), "denied");
+            return self.denied("the chat is not granted");
+        }
+        let read = match read {
+            Ok(read) => read,
+            Err(e) => {
+                // A message read is read, whatever its file: as a page of it would have been.
+                if !e.looked {
+                    self.give_back(r.number, r.take);
+                }
+                self.log("file", Some(&r.chat), "failed");
+                return HostReply::Denied { reason: e.reason };
+            }
+        };
+        self.log("file", Some(&r.chat), "ok");
+        let (start, limit) = (offset as usize, limit.clamp(1, limits::MAX_FILE_TEXT) as usize);
+        let text: String = read.text.text.chars().skip(start).take(limit).collect();
+        let end = start.saturating_add(text.chars().count());
+        let length = read.text.length;
+        HostReply::File {
+            name: read.name,
+            size: read.size,
+            length: u32::try_from(length).unwrap_or(u32::MAX),
+            text,
+            more: (end < length).then(|| u32::try_from(end).unwrap_or(u32::MAX)),
+        }
+    }
+
+    /// Returns `n` messages of the budget of grant `number`, which the plugin did not get.
+    fn give_back(&self, number: u64, n: u32) {
+        let state = self.app.state::<AppState>();
+        let mut inner = lock(&state.plugins.inner);
+        if let Some(g) = inner.grants.get_mut(&self.id).and_then(|grants| {
+            grants
+                .iter_mut()
+                .find(|g| g.number == number && g.generation == self.generation && g.install == self.install)
+        }) {
+            g.read = g.read.saturating_sub(n);
+        }
+    }
+}
+
+/// Message `m` as the plugin sees it, its chat as `seen`, with what is inside of the chats `granted`.
+fn viewed(m: reads::Read, seen: &str, granted: &[String]) -> MessageView {
+    m.into_view(seen, |origin| granted.iter().any(|g| reads::of_chat(origin, g)))
+}
+
+/// The two people of direct chat `chat`, or the user alone.
+async fn two_members(app: &AppHandle, chat: &str) -> Result<(Vec<MemberView>, bool), String> {
+    let live = live(&app.state::<AppState>()).await?;
+    reads::own_chat(&live, chat)?;
+    let sh = live.shared.lock().map_err(|e| e.to_string())?;
+    let mut ids: Vec<&str> = chat.split('_').collect();
+    ids.dedup();
+    let member = |id: &str| MemberView {
+        name: one_line(sh.names.get(id).map_or("", String::as_str), 128),
+        admin: false,
+        me: id == live.me.0,
+    };
+    Ok((ids.into_iter().map(member).collect(), false))
+}
+
+/// A chat a read is for, and the messages taken from its grant's budget for it.
+struct Reserved {
+    chat: String,
+    seen: String,
+    take: u32,
+    /// The grant's number.
+    number: u64,
 }
 
 impl mostik_plugin_host::Host for PluginHost {
@@ -4466,14 +5799,69 @@ impl mostik_plugin_host::Host for PluginHost {
                 self.dirty |= before.as_deref() != value.as_deref();
                 HostReply::Done
             }
-            // Of permissions this Mostik does not give plugins yet.
-            HostCall::ReadHistory { .. }
-            | HostCall::ReadThread { .. }
-            | HostCall::Search { .. }
-            | HostCall::Members { .. }
-            | HostCall::ReadFile { .. } => self.denied("no read_chats permission"),
-            HostCall::Chats => self.denied("no read_chats or send_messages permission"),
-            HostCall::OwnChat { .. } => self.denied("no chat permission"),
+            HostCall::ReadHistory {
+                chat,
+                before,
+                after,
+                limit,
+            } => {
+                let here = self.here_of(&chat, reads::Page::Before(None)).is_some();
+                if !need(Permission::ReadChats) && !here {
+                    return self.denied("no read_chats permission");
+                }
+                let page = match (before, after) {
+                    (Some(_), Some(_)) => return self.denied("either before or after"),
+                    (before, None) => reads::Page::Before(before),
+                    (None, Some(after)) => reads::Page::After(after),
+                };
+                self.read_page(chat, page, limit)
+            }
+            HostCall::ReadThread {
+                chat,
+                thread,
+                before,
+                limit,
+            } => {
+                let here = self
+                    .here_of(&chat, reads::Page::Thread { parent: thread, before })
+                    .is_some();
+                if !need(Permission::ReadChats) && !here {
+                    return self.denied("no read_chats permission");
+                }
+                let page = reads::Page::Thread { parent: thread, before };
+                self.read_page(chat, page, limit)
+            }
+            HostCall::Search { chats, query, limit } => {
+                if !need(Permission::ReadChats) {
+                    return self.denied("no read_chats permission");
+                }
+                self.search(chats, query, limit)
+            }
+            HostCall::Chats => {
+                if !need(Permission::ReadChats) && !need(Permission::SendMessages) {
+                    return self.denied("no read_chats or send_messages permission");
+                }
+                self.chats()
+            }
+            HostCall::Members { chat } => {
+                if !need(Permission::ReadChats) {
+                    return self.denied("no read_chats permission");
+                }
+                self.members(chat)
+            }
+            HostCall::ReadFile {
+                chat,
+                thread,
+                ts,
+                file,
+                offset,
+                limit,
+            } => {
+                if !need(Permission::ReadChats) || !need(Permission::ReadFiles) {
+                    return self.denied("no read_files permission");
+                }
+                self.read_file(chat, thread, ts, file, offset, limit)
+            }
             HostCall::Log { message } => {
                 if cfg!(debug_assertions) {
                     eprintln!(
@@ -4488,6 +5876,8 @@ impl mostik_plugin_host::Host for PluginHost {
                 values: self.settings.switches.clone(),
                 choices: self.settings.choices.clone(),
             },
+            // Of a permission this Mostik does not give plugins yet.
+            HostCall::OwnChat { .. } => self.denied("no chat permission"),
         }
     }
 }
@@ -4680,6 +6070,102 @@ fn without_code(text: &str, sign: &str) -> String {
         .collect()
 }
 
+/// Something in `chat` is new, edited or gone: what plugins read of it is read anew.
+pub(super) fn note_change(app: &AppHandle, chat: &str) {
+    app.state::<AppState>().plugins.kept.changed(chat);
+}
+
+/// The connection ended: what changes from now on is read anew.
+pub(super) fn note_closed(app: &AppHandle) {
+    app.state::<AppState>().plugins.kept.clear();
+}
+
+/// Plugins make no requests for as long as Telemost wants none of the app's: kept over a restart.
+pub fn watch_throttle(app: &AppHandle) {
+    let app = app.clone();
+    mostik_yandex::web::on_throttled(move |left| {
+        // Only where plugins would ask: a user without them gets no files and no waits for it. Off the
+        // worker that met the refusal: the lock and the file may take a while.
+        let state = app.state::<AppState>();
+        if state.plugins.safe_mode || lock(&state.plugins.inner).plugins.is_empty() {
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(dir) = dir(&app)
+                && still_held(&app)
+            {
+                app.state::<AppState>().plugins.gate.hold(&dir, left);
+            }
+        });
+    });
+}
+
+/// Whether a plugin may be given chats by sections of the sidebar, so that the folders are needed for it.
+pub(super) fn may_have_sections(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let may = |p: &Permission| matches!(p, Permission::ReadChats | Permission::SendMessages);
+    !state.plugins.safe_mode
+        && lock(&state.plugins.inner)
+            .plugins
+            .iter()
+            .any(|e| e.record.permissions.iter().any(may))
+}
+
+/// The chat the user left or was removed from: no plugin reads it any more.
+pub(super) fn forget_chat(app: &AppHandle, chat: &str) {
+    keep_chats(app, None, |c| c != chat);
+}
+
+/// Ends the grants of chats that are not the user's any more (left on another device while this
+/// one was offline): only chats `known` keeps stay granted. With `generation`, only that session's
+/// grants are looked at (a connection of an ended session changes nothing of the next one's).
+pub(super) fn keep_chats(app: &AppHandle, generation: Option<u64>, known: impl Fn(&str) -> bool) {
+    let state = app.state::<AppState>();
+    state.plugins.kept.clear();
+    let ended = {
+        let mut inner = lock(&state.plugins.inner);
+        inner.left += 1;
+        let mut ended = false;
+        for grants in inner.grants.values_mut() {
+            let before = grants.len();
+            grants.retain(|g| generation.is_some_and(|n| g.generation != n) || known(&g.chat));
+            ended |= grants.len() != before;
+        }
+        for s in inner.sections.values_mut().flatten() {
+            if generation.is_none_or(|n| s.generation == n) {
+                s.chats.retain(|c| known(c));
+                s.pending.retain(|c| known(c));
+            }
+        }
+        // Of a connection, once the account is known to be theirs (see `restore_grants`).
+        if generation.is_none() {
+            let mut gone = Vec::new();
+            for e in &mut inner.plugins {
+                let r = &mut e.record;
+                let before = r.granted.len();
+                r.granted.retain(|g| known(&g.chat));
+                let mut left = r.granted.len() != before;
+                for s in &mut r.sections {
+                    let before = s.chats.len();
+                    s.chats.retain(|c| known(c));
+                    left |= s.chats.len() != before;
+                }
+                if left {
+                    gone.push(r.id.clone());
+                }
+            }
+            drop(inner);
+            ended |= !gone.is_empty();
+            save_ended_later(app, gone);
+        }
+        ended
+    };
+    if ended {
+        changed(app);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4719,14 +6205,47 @@ mod tests {
     }
 
     #[test]
+    fn an_update_says_when_it_starts_or_stops_reading_all_chats() {
+        let manifest = |permissions: &str| -> Manifest {
+            serde_json::from_str(&format!(
+                r#"{{"id":"org.example.x","name":"X","version":"1.1","description":"","permissions":[{permissions}]}}"#
+            ))
+            .unwrap()
+        };
+        let record = |permissions: &str| -> Record {
+            serde_json::from_str(&format!(
+                r#"{{"id":"org.example.x","sha256":"00","permissions":[{permissions}],"enabled":true,
+                    "installedMs":1,"name":"X","version":"1.0","publisher":"key"}}"#
+            ))
+            .unwrap()
+        };
+        let text = |m: &Manifest, old: &Record| update_text(Lang::En, (m, "ab".repeat(32).as_str()), Some("key"), old);
+        let (closed, open) = (r#""read_chats","drafts""#, r#""read_chats","drafts","open_links""#);
+        assert!(text(&manifest(closed), &record(open)).contains("⚠ The new version reads all your chats"));
+        assert!(text(&manifest(open), &record(closed)).contains("⚠ Reading all chats ends"));
+        let same = text(&manifest(closed), &record(closed));
+        assert!(
+            !same.contains("all your chats") && !same.contains("Reading all chats"),
+            "{same}"
+        );
+        // Reading comes new: its line says all chats.
+        let new = text(&manifest(closed), &record(r#""drafts""#));
+        assert!(
+            new.contains("• read all your chats, those you are added to later too"),
+            "{new}"
+        );
+        assert!(!new.contains("⚠ The new version reads all your chats"), "{new}");
+    }
+
+    #[test]
     fn an_update_says_what_changes() {
         let m: Manifest = serde_json::from_str(
             r#"{"id":"org.example.x","name":"X","version":"1.1","description":"",
-                "permissions":["commands","storage","open_links"]}"#,
+                "permissions":["commands","storage","read_chats","read_files"]}"#,
         )
         .unwrap();
         let old: Record = serde_json::from_str(
-            r#"{"id":"org.example.x","sha256":"00","permissions":["commands","notices"],
+            r#"{"id":"org.example.x","sha256":"00","permissions":["commands","read_chats","drafts"],
                 "enabled":false,"installedMs":1,"name":"X","version":"1.0","publisher":"key"}"#,
         )
         .unwrap();
@@ -4739,23 +6258,19 @@ mod tests {
         );
         // What is new, with the warnings only it brings.
         assert!(
-            groups[1].starts_with("New permissions:\n• store its own data\n• ask to open links"),
+            groups[1].starts_with("New permissions:\n• store its own data\n• read text files"),
             "{en}"
         );
-        assert!(groups[1].contains("⚠ It can store what you give it"), "{en}");
-        assert_eq!(groups[2], "Unchanged: slash commands.\nNo longer needed: notices.");
+        assert!(groups[1].contains("⚠ What it reads may stay in its data"), "{en}");
+        assert!(!groups[1].contains("into a text it suggests"), "{en}");
+        assert_eq!(
+            groups[2],
+            "Unchanged: slash commands, reading chats.\nNo longer needed: drafts."
+        );
         assert!(groups[3].contains("same publisher"), "{en}");
         assert_eq!(groups[4], format!("ID: org.example.x\nSHA-256: {}…", "ab".repeat(16)));
         assert!(text(Lang::Ru).starts_with("«X»: v1.1 вместо v1.0."));
         assert!(!en.contains(['→', '←', '—']));
-        // A warning the old version had is not told again.
-        let had: Record = serde_json::from_str(
-            r#"{"id":"org.example.x","sha256":"00","permissions":["commands","drafts"],
-                "enabled":true,"installedMs":1,"name":"X","version":"1.0","publisher":"key"}"#,
-        )
-        .unwrap();
-        let again = update_text(Lang::En, (&m, "ab".repeat(32).as_str()), Some("key"), &had);
-        assert!(!again.contains("⚠ It can store what you give it"), "{again}");
     }
 
     #[test]
@@ -4790,12 +6305,15 @@ mod tests {
             }],
             message_actions: vec![],
             texts: BTreeMap::new(),
+            granted: vec![],
+            sections: vec![],
             settings: BTreeMap::new(),
             choices: BTreeMap::new(),
             icon: None,
             publisher: None,
             install: 1,
             chat_key: String::new(),
+            withdrawn: None,
             mac: String::new(),
         };
         let ok = load_entry(&runtime, &dir, approved.clone());
@@ -4850,6 +6368,17 @@ mod tests {
             ..record.clone()
         };
         assert!(verified(&key, &signed));
+        let section = GrantedSection {
+            section: mostik_ipc::plugins::SectionRef {
+                org: "1".into(),
+                folder: "f".into(),
+            },
+            title: "Work".into(),
+            owner: owner_of("me"),
+            right: ChatRight::Ask,
+            chats: BTreeSet::from(["0/0/x".to_owned()]),
+            off: BTreeSet::new(),
+        };
         // Any change written by something else (a hash, a permission, the publisher) does not verify.
         for changed in [
             Record {
@@ -4872,10 +6401,64 @@ mod tests {
                 texts: BTreeMap::from([(Lang::Ru, signed.texts_in(Lang::Ru))]),
                 ..signed.clone()
             },
+            Record {
+                granted: vec![Granted {
+                    chat: "0/0/x".into(),
+                    owner: owner_of("me"),
+                    right: ChatRight::Read,
+                }],
+                ..signed.clone()
+            },
+            Record {
+                sections: vec![section.clone()],
+                ..signed.clone()
+            },
+            Record {
+                withdrawn: Some((1, "Bad".into())),
+                ..signed.clone()
+            },
         ] {
             assert!(!verified(&key, &changed));
         }
+        // Nor is a withdrawal taken off the record, or dated earlier.
+        let withdrawn = Record {
+            withdrawn: Some((5, "Bad".into())),
+            ..record.clone()
+        };
+        let mac = record_mac(&key, &withdrawn);
+        for other in [None, Some((4, "Bad".into()))] {
+            let changed = Record {
+                withdrawn: other,
+                mac: mac.clone(),
+                ..withdrawn.clone()
+            };
+            assert!(!verified(&key, &changed));
+        }
         assert!(!verified(&new_chat_key(), &signed));
+        // Nor is a right to ask made one to send without, or a chat put into a section.
+        let with = |granted: ChatRight, section: GrantedSection| Record {
+            granted: vec![Granted {
+                chat: "0/0/x".into(),
+                owner: owner_of("me"),
+                right: granted,
+            }],
+            sections: vec![section],
+            ..record.clone()
+        };
+        let asks = with(ChatRight::Ask, section.clone());
+        let mac = record_mac(&key, &asks);
+        let mut more = section.clone();
+        more.chats.insert("0/0/y".into());
+        for other in [with(ChatRight::Send, section), with(ChatRight::Ask, more)] {
+            assert!(!verified(
+                &key,
+                &Record {
+                    mac: mac.clone(),
+                    ..other
+                }
+            ));
+        }
+        assert!(verified(&key, &Record { mac, ..asks }));
     }
 
     #[test]
@@ -5348,14 +6931,21 @@ mod tests {
     }
 
     #[test]
-    fn the_user_s_switches_are_what_the_user_did() {
-        let entry = |event: &str| {
-            let line =
-                format!(r#"{{"atMs":1,"plugin":"org.example.x","event":"{event}","chatId":null,"outcome":"ok"}}"#);
-            serde_json::from_str::<AuditEntry>(&line).unwrap()
+    fn a_file_read_is_in_the_log_as_a_read_of_its_chat() {
+        let line = |event: &str| {
+            format!(r#"{{"atMs":1,"plugin":"org.example.files","event":"{event}","chatId":"0/0/a","outcome":"ok"}}"#)
         };
-        // They push out no command or notice.
-        assert_eq!(quota(&entry("setting")), quota(&entry("install")));
+        let shown = shown_log(&format!("{}\n", line("file")));
+        assert!(
+            shown.iter().any(|e| e.event == "file" && e.outcome == "ok"),
+            "{shown:?}"
+        );
+        let entry = |event: &str| serde_json::from_str::<AuditEntry>(&line(event)).unwrap();
+        assert_eq!(quota(&entry("file")), quota(&entry("read")));
+        // The user's own switches are what the user did: they push out no command or notice.
+        for event in ["setting", "limit"] {
+            assert_eq!(quota(&entry(event)), quota(&entry("grant")), "{event}");
+        }
         assert_ne!(quota(&entry("setting")), quota(&entry("command")));
     }
 
@@ -5366,13 +6956,13 @@ mod tests {
         };
         let mut text = String::new();
         for n in 0..50 {
-            text += &(line("org.example.quiet", n, "command", "ok") + "\n");
+            text += &(line("org.example.quiet", n, "read", "ok") + "\n");
         }
-        // The noisy one: turned on, a link opened, then commands it is refused, on and on.
-        text += &(line("org.example.noisy", 0, "enable", "ok") + "\n");
-        text += &(line("org.example.noisy", 1, "open_link", "ok") + "\n");
+        // The noisy one: a grant and a read, then reads it is refused, on and on.
+        text += &(line("org.example.noisy", 0, "grant", "ok") + "\n");
+        text += &(line("org.example.noisy", 1, "read", "ok") + "\n");
         for n in 2..2000 {
-            text += &(line("org.example.noisy", n, "command", "denied") + "\n");
+            text += &(line("org.example.noisy", n, "read", "denied") + "\n");
         }
         let kept = trimmed_log(&text);
         let lines: Vec<&str> = kept.lines().collect();
@@ -5382,11 +6972,13 @@ mod tests {
         );
         assert_eq!(lines.iter().filter(|l| l.contains("org.example.quiet")).count(), 50);
         // What it was allowed and got stays, in sight too.
-        assert!(lines.iter().any(|l| l.contains("enable")));
-        assert!(lines.iter().any(|l| l.contains("open_link")));
+        assert!(lines.iter().any(|l| l.contains("grant")));
+        assert!(lines.iter().any(|l| {
+            l.contains(r#""atMs":1,"plugin":"org.example.noisy","event":"read","chatId":null,"outcome":"ok""#)
+        }));
         let shown = shown_log(&kept);
         assert!(
-            shown.iter().any(|e| e.event == "enable")
+            shown.iter().any(|e| e.event == "grant")
                 && shown
                     .iter()
                     .any(|e| e.plugin == "org.example.noisy" && e.outcome == "ok")
@@ -5395,16 +6987,44 @@ mod tests {
             shown.iter().filter(|e| e.outcome == "denied").count(),
             AUDIT_SHOWN_PER_QUOTA
         );
-        // A line put in by hand does not show.
-        let mut text = line("org.example.noisy", 0, "command", "ok") + "\n";
-        text += &(line("not an id\u{202E}", 300, "command", "ok") + "\n");
+        // Reads of one chat over and over do not push out the read of another, nor a line put in
+        // by hand show.
+        let mut text = line("org.example.noisy", 0, "read", "ok").replace("null", r#""secret""#) + "\n";
+        for n in 1..200 {
+            text += &(line("org.example.noisy", n, "read", "ok").replace("null", r#""plain""#) + "\n");
+        }
+        text += &(line("not an id\u{202E}", 300, "read", "ok") + "\n");
         text += &(line("org.example.noisy", 301, "made up", "ok") + "\n");
         let shown = shown_log(&trimmed_log(&text));
-        assert_eq!(shown.len(), 1);
         assert!(
             shown
                 .iter()
-                .all(|e| e.plugin == "org.example.noisy" && e.event == "command")
+                .any(|e| e.chat_id.as_ref().is_some_and(|c| c.0 == "secret"))
+        );
+        assert!(
+            shown
+                .iter()
+                .all(|e| e.plugin == "org.example.noisy" && e.event == "read")
+        );
+        // Reads of many chats over and over stay within the plugin's quota of reads: the grant
+        // and another plugin's lines stay.
+        let mut text = line("org.example.other", 0, "command", "ok") + "\n";
+        text += &(line("org.example.noisy", 1, "grant", "ok") + "\n");
+        for n in 2..1200 {
+            let chat = format!(r#""chat{}""#, n % 10);
+            text += &(line("org.example.noisy", n, "read", "ok").replace("null", &chat) + "\n");
+        }
+        let kept = trimmed_log(&text);
+        assert!(kept.contains("org.example.other") && kept.contains("grant"));
+        assert_eq!(
+            kept.lines().filter(|l| l.contains(r#""read""#)).count(),
+            AUDIT_KEEP_PER_QUOTA
+        );
+        let shown = shown_log(&kept);
+        assert!(shown.iter().any(|e| e.plugin == "org.example.other") && shown.iter().any(|e| e.event == "grant"));
+        assert_eq!(
+            shown.iter().filter(|e| e.event == "read").count(),
+            AUDIT_SHOWN_PER_QUOTA
         );
         // The newest of the noisy one are kept, in their order.
         assert!(lines.last().unwrap().contains("1999"));

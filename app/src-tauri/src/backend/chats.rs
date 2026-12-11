@@ -2,6 +2,8 @@
 //! settings (notifications, folders, stars), browsing and joining public channels.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use mostik_core::{Chat, ChatId, ChatKind, Message, NotifyLevel, Timestamp, User, UserId};
 use mostik_ipc::cmd::{
@@ -13,7 +15,7 @@ use mostik_yandex::clock;
 use mostik_yandex::convert;
 use mostik_yandex::wire::HistoryRequest;
 use serde_json::{Value, json};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use super::{AppState, Live, fill_profiles, live, note_files, rpc, rpc_ok, service, web_error};
 
@@ -494,6 +496,7 @@ pub async fn update_chat(
 
 #[tauri::command]
 pub async fn leave_chat(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     args: Args<cmd::LeaveChat>,
 ) -> Result<Out<cmd::LeaveChat>, String> {
@@ -506,6 +509,7 @@ pub async fn leave_chat(
     if let Ok(mut sh) = live.shared.lock() {
         sh.forget_title(&chat_id);
     }
+    super::plugins::forget_chat(&app, &chat_id);
     Ok(())
 }
 
@@ -587,13 +591,64 @@ pub(super) async fn put_notify_level(live: &Live, chat_id: &str, level: NotifyLe
 /// Returns the folders of every organization as they now are.
 #[tauri::command]
 pub async fn save_chat_folders(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     args: Args<cmd::SaveChatFolders>,
 ) -> Result<Out<cmd::SaveChatFolders>, String> {
     let FoldersArgs { org, folders } = args;
+    // One at a time: the answer of an earlier save does not come after that of a later one.
+    static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = SAVING.lock().await;
     let live = live(&state).await?;
+    // Looked at before: the change comes back as an event, which may be here first.
+    let moved = super::plugins::chats_moved(&live, &org, &folders);
     let value = update_bucket(&live, "folders", move |v| convert::put_chat_folders(v, &org, &folders)).await?;
-    Ok(convert::chat_folders(&value))
+    let now = convert::chat_folders(&value);
+    if let Ok(mut sh) = live.shared.lock() {
+        let before = sh.folders.replace(now.clone());
+        super::plugins::note_folders(&app, before.as_deref(), &now);
+    }
+    super::plugins::note_moved(&app, moved);
+    Ok(now)
+}
+
+/// How many times the sections are asked for again, and how long after each other.
+const FOLDER_TRIES: u32 = 5;
+const FOLDER_PAUSE: Duration = Duration::from_secs(20);
+
+/// Asks for the sidebar sections again when they did not come with the connection: what plugins have in
+/// them waits for that.
+pub(super) fn learn_folders(app: &AppHandle, generation: u64, live: &Arc<Live>) {
+    let unknown = |live: &Live| live.shared.lock().is_ok_and(|sh| sh.folders.is_none());
+    if !unknown(live) {
+        return;
+    }
+    let (app, live) = (app.clone(), live.clone());
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..FOLDER_TRIES {
+            tokio::time::sleep(FOLDER_PAUSE).await;
+            let current = app.state::<AppState>().session.is_current(generation);
+            // Learned for plugins given chats by sections alone: without one, nothing is asked.
+            if !current || live.xiva.is_closed() || !unknown(&live) || !super::plugins::may_have_sections(&app) {
+                return;
+            }
+            let Ok(buckets) = live.web.clone_light().buckets().await else {
+                continue;
+            };
+            let value = convert::bucket(&buckets, "folders").map(|b| &b["bucket_value"]);
+            let Some(value) = value.filter(|v| v.is_object()) else {
+                return;
+            };
+            let folders = convert::chat_folders(value);
+            if let Ok(mut sh) = live.shared.lock()
+                && sh.folders.is_none()
+            {
+                sh.folders = Some(folders.clone());
+                super::plugins::note_folders(&app, None, &folders);
+            }
+            return;
+        }
+    });
 }
 
 /// "Star" / "Unstar" (the `pinned_chats` bucket). Returns the new list.

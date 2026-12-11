@@ -54,6 +54,12 @@ fn plain(picture: &image::RgbaImage) -> bool {
         && shape.all(|p| p.0[..3].iter().all(|c| *c <= PLAIN_DARK))
 }
 
+/// The PNG file `png` drawn as a manifest's picture is: the catalog's pictures are those of the
+/// plugins' manifests.
+pub(super) fn of_png(png: &[u8]) -> Option<(String, bool)> {
+    drawn(&base64::engine::general_purpose::STANDARD.encode(png))
+}
+
 /// The `data:` address of `icon` drawn anew, and whether it is only a shape; none when it does not
 /// decode.
 fn drawn(icon: &str) -> Option<(String, bool)> {

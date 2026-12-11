@@ -1,6 +1,12 @@
 //! The frame every dialog shares: the dialog panel on a dimmed backdrop.
 
+use std::time::Duration;
+
 use leptos::prelude::*;
+
+/// How long the buttons of what came by itself (a plugin's offer above a field) do nothing: a press
+/// was on its way to what was there before.
+pub const STILL: Duration = Duration::from_millis(900);
 
 /// A dialog panel on a dimmed backdrop. A click on the backdrop closes the dialog with
 /// `on_close`, a click in the panel does not. Esc is the App's business: it closes the topmost

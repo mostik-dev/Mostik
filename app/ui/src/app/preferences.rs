@@ -14,7 +14,10 @@ use crate::settings::{
 };
 use crate::{bridge, ops};
 
+use super::info_sign::OpenSign;
 use super::org::current_org;
+use super::plugin_page::PrefPluginPage;
+use super::plugins::{PrefPlugins, has_page, icon_of};
 use super::state::{Ctx, ctx};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -29,6 +32,9 @@ pub enum PrefTab {
     Advanced,
     Updates,
     Emoji,
+    Plugins,
+    /// A plugin's own page (which plugin: the dialog's `plugin_tab`).
+    PluginPage,
 }
 
 /// "Preferences" modelled on Slack's Preferences (only what applies to Telemost).
@@ -47,6 +53,29 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
         let _ = selection.remove_all_ranges();
     }
     let tab = c.pref_tab;
+    // Which plugin's page is open; a dialog opened again starts from "Plugins".
+    let plugin_tab: RwSignal<Option<String>> = RwSignal::new(None);
+    if tab.get_untracked() == PrefTab::PluginPage {
+        tab.set(PrefTab::Plugins);
+    }
+    provide_context(OpenSign::new());
+    let open_plugin = Callback::new(move |id: String| {
+        plugin_tab.set(Some(id));
+        tab.set(PrefTab::PluginPage);
+    });
+    // A page for each plugin that has one, under "Plugins".
+    let plugin_tabs = Memo::new(move |_| {
+        c.plugins.with(|s| {
+            if s.safe_mode {
+                return vec![];
+            }
+            s.plugins
+                .iter()
+                .filter(|p| has_page(p))
+                .map(|p| (p.id.clone(), p.name.clone(), icon_of(p)))
+                .collect::<Vec<_>>()
+        })
+    });
     let tabs = [
         (PrefTab::Notifications, I::Bell, tr().p_notifications),
         (PrefTab::Appearance, I::Star, tr().p_appearance),
@@ -57,8 +86,16 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
         (PrefTab::Accessibility, I::Users, tr().p_accessibility),
         (PrefTab::Advanced, I::Kebab, tr().p_advanced),
         (PrefTab::Emoji, I::Smile, tr().custom_emoji),
-        (PrefTab::Updates, I::Download, tr().p_updates),
+        (PrefTab::Plugins, I::Puzzle, tr().p_plugins),
     ];
+    let tail = [(PrefTab::Updates, I::Download, tr().p_updates)];
+    let nav_button = move |(id, icon, label): (PrefTab, I, &'static str)| {
+        view! {
+            <button class:active=move || tab.get() == id on:click=move |_| tab.set(id)>
+                <Icon icon=icon size=16/><span>{label}</span>
+            </button>
+        }
+    };
     view! {
         <Modal class="prefs" on_close=Callback::new(move |_| c.prefs.set(false))>
             <header>
@@ -69,11 +106,20 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
             </header>
             <div class="prefs-body">
                 <nav class="prefs-nav">
-                    {tabs.into_iter().map(|(id, icon, label)| view! {
-                        <button class:active=move || tab.get() == id on:click=move |_| tab.set(id)>
-                            <Icon icon=icon size=16/><span>{label}</span>
-                        </button>
-                    }).collect_view()}
+                    {tabs.into_iter().map(nav_button).collect_view()}
+                    <For each=move || plugin_tabs.get() key=|t| t.clone() children=move |(id, name, icon)| {
+                        let active = {
+                            let id = id.clone();
+                            move || tab.get() == PrefTab::PluginPage && plugin_tab.with(|t| t.as_ref() == Some(&id))
+                        };
+                        view! {
+                            // The plugin's own name, under "Plugins" and with its mark: not one of Mostik's sections.
+                            <button class="plugin-tab" class:active=active title=name.clone() on:click=move |_| open_plugin.run(id.clone())>
+                                {super::plugins::plugin_icon(icon.as_ref(), 16)}<span>{name.clone()}</span>
+                            </button>
+                        }
+                    }/>
+                    {tail.into_iter().map(nav_button).collect_view()}
                 </nav>
                 <section class="prefs-section">
                     {move || match tab.get() {
@@ -87,6 +133,11 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
                         PrefTab::Advanced => view! { <PrefAdvanced/> }.into_any(),
                         PrefTab::Updates => view! { <PrefUpdates/> }.into_any(),
                         PrefTab::Emoji => view! { <PrefEmoji/> }.into_any(),
+                        PrefTab::Plugins => view! { <PrefPlugins open=open_plugin/> }.into_any(),
+                        PrefTab::PluginPage => match plugin_tab.get() {
+                            Some(id) => view! { <PrefPluginPage id/> }.into_any(),
+                            None => view! { <PrefPlugins open=open_plugin/> }.into_any(),
+                        },
                     }}
                 </section>
             </div>

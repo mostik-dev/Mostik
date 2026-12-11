@@ -11,9 +11,12 @@ mod feed;
 mod field;
 mod file_kind;
 mod files;
+mod info_sign;
 mod menus;
 mod message;
 mod org;
+mod plugin_page;
+mod plugins;
 mod preferences;
 mod profile;
 mod rail;
@@ -179,6 +182,9 @@ pub fn App() -> impl IntoView {
         audience: RwSignal::new(None),
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
+        plugins: RwSignal::new(Default::default()),
+        plugins_known: RwSignal::new(!live),
+        offers: RwSignal::new(vec![]),
     };
     provide_context(c);
     apply_settings(&c.settings.get_untracked());
@@ -522,7 +528,15 @@ pub fn App() -> impl IntoView {
             c.me_menu.set(false);
         }
     });
-    scoped_window_listener(ev::wheel, move |_| c.ctx_menu.set(None));
+    scoped_window_listener(ev::wheel, move |e| {
+        // Its part of plugins scrolls.
+        let target = e
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        if target.is_none_or(|t| t.closest(".plugin-items").ok().flatten().is_none()) {
+            c.ctx_menu.set(None);
+        }
+    });
     scoped_window_listener(ev::blur, move |_| c.ctx_menu.set(None));
     scoped_window_listener(ev::focus, move |_| {
         ops::refresh_me(c);

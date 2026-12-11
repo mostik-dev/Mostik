@@ -39,6 +39,7 @@ pub fn apply_boot(c: Ctx, boot: Result<bridge::Boot, String>) {
             c.online.set(true);
             refresh_presence(c);
             load_threads(c);
+            super::plugins::load_plugins(c);
             match open {
                 Some(crate::opened::Open { chat, thread }) => {
                     crate::opened::set_restoring(thread.is_some());
@@ -276,7 +277,14 @@ pub fn subscribe(c: Ctx) {
             c.ring.set(ring);
         }
         bridge::listen(bridge::SIGNED_OUT_EVENT, move |reason: String| {
+            // What plugins offered for the chats, and a notice of the session's, go with it.
+            c.offers.set(vec![]);
+            c.notice.set(None);
             c.phase.set(Phase::Login { reason: Some(reason) });
+        })
+        .await;
+        bridge::listen(bridge::PLUGINS_EVENT, move |ev: bridge::PluginEvent| {
+            super::plugins::plugin_event(c, ev)
         })
         .await;
         bridge::listen(bridge::SNAPSHOT_EVENT, move |snapshot: Snapshot| {

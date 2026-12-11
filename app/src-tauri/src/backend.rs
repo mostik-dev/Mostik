@@ -30,6 +30,7 @@ pub mod events;
 pub mod files;
 pub mod messages;
 pub mod notify;
+pub mod plugins;
 pub mod prefs;
 pub mod presence;
 pub mod report;
@@ -286,6 +287,8 @@ pub struct AppState {
     gap: StdMutex<Option<notify::Gap>>,
     /// The people the snapshots fetched lately (see [`fill_profiles_cached`]).
     profiles: StdMutex<ProfileCache>,
+    /// Installed plugins, their grants and limits (see [`plugins`]).
+    pub plugins: plugins::State,
 }
 
 async fn live(state: &AppState) -> Result<Arc<Live>, String> {

@@ -243,6 +243,7 @@
 .popover.menu button.danger:hover { background: var(--badge); color: #fff; }
 /* The right-click menu opens at the cursor, above the whole window. */
 .popover.ctx-menu { position: fixed; right: auto; z-index: 50; }
+.ctx-menu .plugin-items { display: flex; flex-direction: column; flex: none; max-height: clamp(100px, calc(100vh - 380px), 40vh); overflow-y: auto; }
 .ctx-menu.subs-left .me-submenu { left: auto; right: 100%; }
 /* The channel header's "⋮" menu, as in Slack: roomier than the right-click menus. */
 .ctx-menu.header-menu, .ctx-menu.day-menu { min-width: 260px; padding: 10px 0; }
@@ -513,6 +514,9 @@
   text-align: left;
 }
 .prefs-nav button.active { background: var(--highlight); color: #fff; }
+/* A plugin's own section: under "Plugins", and a long name does not widen the list. */
+.prefs-nav button.plugin-tab { padding-left: 26px; }
+.prefs-nav button.plugin-tab span { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .prefs-section h3 { margin: 0; color: var(--text-strong); font-size: 15px; font-weight: 900; }
 .prefs-section p { margin: 8px 0 0; color: var(--text); }
 .link { margin-top: 8px; color: var(--link); }

@@ -3066,9 +3066,12 @@ dependencies = [
 name = "mostik-app"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "futures-util",
+ "getrandom 0.3.4",
  "gtk",
+ "hmac",
  "image",
  "imagesize",
  "keyring",
@@ -3076,14 +3079,18 @@ dependencies = [
  "mime_guess",
  "mostik-core",
  "mostik-ipc",
+ "mostik-plugin-api",
+ "mostik-plugin-host",
  "mostik-yandex",
  "objc2",
  "objc2-foundation",
  "ogg",
  "opus-rs",
+ "rfd",
  "rodio",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -3111,6 +3118,7 @@ name = "mostik-ipc"
 version = "0.8.1"
 dependencies = [
  "mostik-core",
+ "mostik-plugin-api",
  "serde",
  "serde_json",
 ]

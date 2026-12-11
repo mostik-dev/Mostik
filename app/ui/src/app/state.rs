@@ -170,6 +170,13 @@ pub struct Ctx {
     pub voice: RwSignal<Option<super::voice::VoiceNow>>,
     /// Ticks while a voice message plays, to move its player on.
     pub voice_clock: RwSignal<f64>,
+    /// The installed plugins, as the backend last told.
+    pub plugins: RwSignal<bridge::PluginsState>,
+    /// The backend has told the plugins (always so in the browser demo, which has none): until
+    /// then a `/command` is not sent as text, it may be a plugin's.
+    pub plugins_known: RwSignal<bool>,
+    /// Texts plugins offer for the message fields, at most one per field and plugin; in memory only.
+    pub offers: RwSignal<Vec<crate::ops::Offer>>,
 }
 
 /// A stretch of a chat's history away from its latest messages, opened by a jump to a date (see

@@ -11,13 +11,16 @@ use mostik_core::*;
 
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
-use crate::text_edit::utf16_len;
+use crate::text_edit::{put_command, utf16_len};
 use crate::{bridge, ops};
 
 use super::avatar::Avatar;
 use super::drafts::{self, DraftKey};
 use super::feed::typing_line;
-use super::field::{Suggestion, emoji_query, insert_text, mention_query, mention_suggestions, place_caret, selection};
+use super::field::{
+    Suggestion, command_query, command_suggestions, emoji_query, insert_text, mention_query, mention_suggestions,
+    place_caret, selection,
+};
 use super::message::{ReplyBar, human_size};
 use super::state::{ctx, enter_sends};
 
@@ -244,6 +247,13 @@ fn MessageField(thread: bool) -> impl IntoView {
     });
     let (draft, set_draft) = signal(String::new());
     let sending = RwSignal::new(false);
+    // The field a plugin command typed in it is running for: that field waits for it, not the
+    // field of another chat or thread this one moves to meanwhile.
+    let running: RwSignal<Vec<DraftKey>> = RwSignal::new(Vec::new());
+    let running_here = move || {
+        let here = DraftKey::field(c.current.get(), if thread { c.thread.get() } else { None });
+        running.with(|r| r.contains(&here))
+    };
     let area = NodeRef::<html::Div>::new();
     let parent = move || if thread { c.thread.get_untracked() } else { None };
     let suggestions: RwSignal<Vec<Suggestion>> = RwSignal::new(vec![]);
@@ -347,6 +357,57 @@ fn MessageField(thread: bool) -> impl IntoView {
         field.reset_history();
     });
 
+    // What plugins offer for this field, shown above it.
+    let offers = Memo::new(move |_| {
+        let (chat, parent) = (c.current.get(), if thread { c.thread.get() } else { None });
+        c.offers.with(|list| {
+            list.iter()
+                .filter(|o| o.chat == chat && o.thread == parent)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    // A moment after what is offered changes: a press was on its way to what was there before.
+    let offers_still = RwSignal::new(true);
+    Effect::new(
+        move |before: Option<(Vec<ops::Offer>, Option<leptos::leptos_dom::helpers::TimeoutHandle>)>| {
+            let now = offers.get();
+            let (was, timer) = before.unwrap_or_default();
+            if was == now {
+                return (now, timer);
+            }
+            if let Some(timer) = timer {
+                timer.clear();
+            }
+            offers_still.set(true);
+            let timer = set_timeout_with_handle(
+                move || {
+                    offers_still.try_set(false);
+                },
+                crate::modal::STILL,
+            );
+            (now, timer.ok())
+        },
+    );
+    // An offered text goes after what the field has, never over it, and never as a command; the
+    // offer is done then.
+    let insert_offer = move |o: ops::Offer| {
+        // Not into the command that is still running here, nor the message on its way: it is cleared once
+        // it answers.
+        if running_here() || sending.get_untracked() || offers_still.get_untracked() {
+            return;
+        }
+        let edited = field.edit(|el| {
+            let value = ops::with_offer(&crate::editor::value(el), &o.text);
+            place_caret(el, &value, utf16_len(&value));
+            value
+        });
+        let text = edited.unwrap_or_else(|| ops::with_offer(&draft.get_untracked(), &o.text));
+        remember(&text);
+        set_draft.set(text);
+        ops::drop_offer(c, &o);
+    };
+
     let placeholder = move || {
         if thread {
             return tr().reply_placeholder.to_owned();
@@ -362,16 +423,81 @@ fn MessageField(thread: bool) -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    // After what field `key` had (`sent`) went, as a message or a command: the field and its draft
+    // are cleared, unless the user has switched to another chat or thread, or kept typing.
+    let clear_sent = move |key: &DraftKey, chat: &ChatId, thread_parent: Option<Timestamp>, sent: &str| {
+        let unchanged = |d: &str| d.trim() == sent;
+        if unchanged(&drafts::get(c, key).text) {
+            drafts::set_text(c, key, "", None);
+        }
+        let same_place = c.current.get_untracked() == *chat && parent() == thread_parent;
+        if same_place && draft.try_get_untracked().is_some_and(|d| unchanged(&d)) {
+            // Ctrl+Z does not bring back what has gone.
+            field.reset_history();
+            set_draft.set(String::new());
+        }
+    };
+    // `/name args` of an enabled plugin runs it instead of going as a message; on a failure the
+    // text stays in the field, never sent.
+    let run_command = move |typed: String| {
+        let chat = c.current.get_untracked();
+        let thread_parent = parent();
+        let key = DraftKey::field(chat.clone(), thread_parent);
+        running.update(|r| r.push(key.clone()));
+        spawn_local(async move {
+            let result = bridge::run_plugin_command(&chat, thread_parent, &typed).await;
+            running.try_update(|r| {
+                if let Some(i) = r.iter().position(|k| *k == key) {
+                    r.remove(i);
+                }
+            });
+            match result {
+                Ok(()) => clear_sent(&key, &chat, thread_parent, &typed),
+                Err(e) => ops::failed(c, tr().err_plugin_command, e),
+            }
+        });
+    };
     let submit = move || {
-        let text = draft.get_untracked().trim().to_owned();
+        let typed = draft.get_untracked().trim().to_owned();
         let with_files = !ops::attached(c, &c.current.get_untracked(), parent()).is_empty();
-        if (text.is_empty() && !with_files) || sending.get_untracked() {
+        if (typed.is_empty() && !with_files) || sending.get_untracked() || untrack(running_here) {
             return;
         }
+        // Telemost has no commands: any other `/text` goes as it is, and `//text` as `/text`. A
+        // command of a plugin that is off (or of any in safe mode) stays in the field, not sent, and
+        // so does any `/command` until the plugins are known.
+        let text = match ops::slash(&typed) {
+            ops::Slash::Command(..) if !c.plugins_known.get_untracked() => {
+                ops::load_plugins(c);
+                return ops::report(c, tr().plugins_not_known.to_owned());
+            }
+            // The list of plugins did not read, or was changed outside Mostik: no one knows
+            // which words are commands, so none goes as text.
+            ops::Slash::Command(..) if c.plugins.with_untracked(|p| p.changed_outside) => {
+                return ops::report(c, tr().plugins_changed_commands.to_owned());
+            }
+            ops::Slash::Command(..) if c.plugins.with_untracked(|p| p.problem.is_some()) => {
+                return ops::report(c, tr().plugins_unknown_commands.to_owned());
+            }
+            ops::Slash::Command(name, _) => {
+                let owner = c.plugins.with_untracked(|p| {
+                    p.command_plugin(name)
+                        .map(|o| (o.enabled && !p.safe_mode, o.command_on(name), o.name.clone()))
+                });
+                match owner {
+                    Some((true, true, _)) => return run_command(typed),
+                    Some((true, false, plugin)) => return ops::report(c, tr().plugin_command_off(&plugin, name)),
+                    Some((false, _, plugin)) => return ops::report(c, tr().plugin_is_off(&plugin, name)),
+                    None => typed.clone(),
+                }
+            }
+            ops::Slash::Escaped(rest) if ops::slash_escapes(c) => rest.to_owned(),
+            ops::Slash::Escaped(_) | ops::Slash::Text => typed.clone(),
+        };
         let chat = c.current.get_untracked();
         let chat_for_draft = chat.clone();
         let thread_parent = parent();
-        let sent_text = text.clone();
+        let sent_text = typed;
         let replying = reply.get_untracked();
         let options = bridge::SendOptions {
             silent: silent.get_untracked() && can_silent.get_untracked(),
@@ -418,24 +544,13 @@ fn MessageField(thread: bool) -> impl IntoView {
                         silent.try_set(false);
                         important.try_set(false);
                     }
-                    // Clear only what was sent: while the message was on its way the user may have
-                    // switched to another chat or thread, or kept typing.
-                    let unchanged = |d: &str| d.trim() == sent_text;
-                    if unchanged(&drafts::get(c, &key).text) {
-                        drafts::set_text(c, &key, "", None);
-                    }
-                    let same_place = c.current.get_untracked() == chat_for_draft && parent() == thread_parent;
-                    if same_place && draft.try_get_untracked().is_some_and(|d| unchanged(&d)) {
-                        // Ctrl+Z does not bring back what has gone.
-                        field.reset_history();
-                        set_draft.set(String::new());
-                    }
+                    clear_sent(&key, &chat_for_draft, thread_parent, &sent_text);
                 }
                 Err(e) => ops::failed(c, tr().err_not_sent, e),
             }
         });
     };
-    // Picking a suggestion replaces the typed `:code` or `@name`.
+    // Picking a suggestion replaces the typed `:code`, `@name` or `/command`.
     let accept_suggestion = move |i: usize| {
         let Some(pick) = suggestions.with_untracked(|s| s.get(i).cloned()) else {
             return;
@@ -453,6 +568,11 @@ fn MessageField(thread: bool) -> impl IntoView {
                 let code = mostik_core::custom_emoji::caption(&e.name);
                 crate::emoji::remember(crate::emoji::Source::Text, &code);
                 insert_text(el, &code, emoji_query(el).map_or(0, |q| q.chars().count()) + 1)
+            }
+            Suggestion::Command { name, .. } => {
+                let (value, caret) = put_command(&crate::editor::value(el), &name);
+                place_caret(el, &value, caret);
+                value
             }
             Suggestion::Person(_) | Suggestion::Channel(_) | Suggestion::All => {
                 let name = match pick {
@@ -552,6 +672,12 @@ fn MessageField(thread: bool) -> impl IntoView {
     view! {
         <div class=if thread { "composer-wrap in-thread" } else { "composer-wrap" }>
             <div class="composer">
+                // Each by itself, made anew with its text: no press on one is another's.
+                <For each=move || offers.get()
+                    key=|o| (o.plugin_id.clone(), o.install, o.chat.clone(), o.thread, o.text.clone())
+                    let:o>
+                    <OfferBar offer=o still=offers_still insert=Callback::new(insert_offer)/>
+                </For>
                 {move || reply.get().map(|r| view! { <ReplyBar target=r/> })}
                 <Show when=move || !files().is_empty()>
                     <div class="pending-files">
@@ -587,7 +713,9 @@ fn MessageField(thread: bool) -> impl IntoView {
                             set_draft.set(text);
                             ops::typing(c, c.current.get_untracked());
                             let found = area.get_untracked().map(|el| {
-                                if let Some(q) = emoji_query(&el) {
+                                if let Some(q) = command_query(&el) {
+                                    c.plugins.with_untracked(|p| command_suggestions(p, &q, 8))
+                                } else if let Some(q) = emoji_query(&el) {
                                     // Custom emoji first, as in Slack, leaving room for the standard ones.
                                     let standard = crate::emoji::suggest(&q, 8);
                                     let mut found: Vec<Suggestion> = crate::custom::suggest(c, &q, 8).into_iter().map(Suggestion::Custom).collect();
@@ -637,6 +765,14 @@ fn MessageField(thread: bool) -> impl IntoView {
                                     <span class="glyph">"@"</span>
                                     <span class="name">{MENTION_ALL}</span><span class="hint">{tr().mention_all_hint}</span>
                                 }.into_any(),
+                                // The plugin's own texts, as plain text.
+                                Suggestion::Command { name, usage, description, plugin } => view! {
+                                    <span class="glyph">"/"</span>
+                                    <span class="name">{format!("/{name}")}</span>
+                                    <span class="usage">{usage}</span>
+                                    <span class="hint">{description}</span>
+                                    <span class="from">{plugin}</span>
+                                }.into_any(),
                             };
                             view! {
                                 <button class:active=move || suggest_sel.get() == i
@@ -682,6 +818,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                         </button>
                     </Show>
                     {move || sending.get().then(|| view! { <span class="composer-hint">{tr().uploading}</span> })}
+                    {move || running_here().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}
                     // Follows the Enter choice in Preferences at once, not only in a field made after it.
                     <span class="composer-hint">{move || {
                         let enter_sends = c.settings.with(|s| s.enter_sends);
@@ -689,12 +826,44 @@ fn MessageField(thread: bool) -> impl IntoView {
                         if enter_sends { tr().hint_newline(&newline) } else { tr().hint_send(&send) }
                     }}</span>
                     <div class="spacer"></div>
-                    <div class=move || if (draft.with(|d| d.trim().is_empty()) && files().is_empty()) || sending.get() { "send-group empty" } else { "send-group" }>
+                    <div class=move || if (draft.with(|d| d.trim().is_empty()) && files().is_empty()) || sending.get() || running_here() { "send-group empty" } else { "send-group" }>
                         <button class="send" title=tr().send on:click=move |_| submit()><Icon icon=I::Send size=16/></button>
                     </div>
                 </div>
             </div>
             <div class="typing">{typing_text}</div>
+        </div>
+    }
+}
+
+/// Text a plugin offers for the field above it, as plain text with its line breaks: "Insert" puts
+/// it after what the field has, "Hide" lets it go. Never sent by itself.
+#[component]
+fn OfferBar(offer: ops::Offer, still: RwSignal<bool>, insert: Callback<ops::Offer>) -> impl IntoView {
+    let c = ctx();
+    let hide = offer.clone();
+    let head = tr().plugin_offers(&offer.plugin);
+    // How long it is, as the bar shows only its start.
+    let size = tr().offer_size(offer.text.chars().count(), offer.text.lines().count());
+    let text = offer.text.clone();
+    let icon = c.plugins.with_untracked(|s| {
+        s.plugins
+            .iter()
+            .find(|p| p.id == offer.plugin_id)
+            .and_then(|p| Some((p.icon.clone()?, p.icon_plain)))
+    });
+    view! {
+        <div class="plugin-offer">
+            <div class="plugin-offer-head">
+                <span class="plugin-offer-from">{super::plugins::plugin_icon(icon.as_ref(), 16)}<span>{head}</span></span>
+                <span class="plugin-offer-size">{size}</span>
+                // Pressing them keeps the caret in the field.
+                <button class="btn small" disabled=still on:mousedown=|e: ev::MouseEvent| e.prevent_default()
+                    on:click=move |_| insert.run(offer.clone())>{tr().offer_insert}</button>
+                <button class="btn small" on:mousedown=|e: ev::MouseEvent| e.prevent_default()
+                    on:click=move |_| ops::drop_offer(c, &hide)>{tr().offer_hide}</button>
+            </div>
+            <div class="plugin-offer-text">{text}</div>
         </div>
     }
 }

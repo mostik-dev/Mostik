@@ -443,9 +443,11 @@ fn MessageField(thread: bool) -> impl IntoView {
         let chat = c.current.get_untracked();
         let thread_parent = parent();
         let key = DraftKey::field(chat.clone(), thread_parent);
+        // The message the field replies to goes with the command: it stays, for the answer to reply to it too.
+        let quote = reply.get_untracked().map(|r| r.msg.clone());
         running.update(|r| r.push(key.clone()));
         spawn_local(async move {
-            let result = bridge::run_plugin_command(&chat, thread_parent, &typed).await;
+            let result = bridge::run_plugin_command(&chat, thread_parent, &typed, quote).await;
             running.try_update(|r| {
                 if let Some(i) = r.iter().position(|k| *k == key) {
                     r.remove(i);

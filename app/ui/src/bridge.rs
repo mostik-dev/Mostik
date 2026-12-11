@@ -3,9 +3,11 @@
 pub use mostik_core::event::LiveEvent;
 use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
-pub use mostik_ipc::cmd::{ReplyRef, SearchFilter, SendOptions};
+pub use mostik_ipc::cmd::{PluginGive, ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    ActionDecl, AuditEntry, Permission, PluginEvent, PluginInfo, PluginsState, Slash, cleaned, slash,
+    ActionDecl, AuditEntry, CatalogPlugin, ChatGrant, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, MAX_SECTIONS,
+    Permission, PluginEvent, PluginInfo, PluginsState, RequestsLimit, SectionGrant, SectionRef, Slash, cleaned,
+    may_read_all, slash,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -702,6 +704,18 @@ pub async fn install_plugin() -> Result<PluginsState, String> {
     call::<cmd::InstallPlugin>(()).await
 }
 
+/// Mostik's catalog of reviewed plugins, in the plugins returned: read again in the background when
+/// `refresh`, or when the backend finds it old; what comes is news of the plugins.
+pub async fn plugin_catalog(refresh: bool) -> Result<PluginsState, String> {
+    call::<cmd::PluginCatalog>(cmd::CatalogArgs { refresh }).await
+}
+
+/// Installs plugin `id` from the catalog, or updates it to the newest version there, once the user
+/// approves it in a window of the system; returns the plugins.
+pub async fn install_from_catalog(id: &str) -> Result<PluginsState, String> {
+    call::<cmd::InstallFromCatalog>(cmd::PluginIdArgs { id: id.into() }).await
+}
+
 /// Turns plugin `id` off, or on once the user approves it again; returns the plugins.
 pub async fn set_plugin_enabled(id: &str, enabled: bool) -> Result<PluginsState, String> {
     let args = cmd::PluginToggleArgs { id: id.into(), enabled };
@@ -733,7 +747,47 @@ pub async fn remove_plugin(id: &str) -> Result<PluginsState, String> {
     call::<cmd::RemovePlugin>(cmd::PluginIdArgs { id: id.into() }).await
 }
 
-/// Turns every plugin off; returns the plugins.
+/// Gives plugin `id` `rights` in `chats` and `sections` for `hours`, once the user agrees; returns the
+/// plugins.
+pub async fn grant_plugin_chats(id: &str, gives: Vec<PluginGive>) -> Result<PluginsState, String> {
+    let args = cmd::PluginGrantArgs { id: id.into(), gives };
+    call::<cmd::GrantPluginChats>(args).await
+}
+
+/// Ends the access of plugin `id` to `chats` and `sections`, or all of it when none is named: reading or
+/// writing alone where `writes` says; returns the plugins.
+pub async fn revoke_plugin_chats(
+    id: &str,
+    chats: Vec<ChatId>,
+    sections: Vec<SectionRef>,
+    writes: Option<bool>,
+) -> Result<PluginsState, String> {
+    let args = cmd::PluginRevokeArgs {
+        id: id.into(),
+        chats,
+        sections,
+        writes,
+    };
+    call::<cmd::RevokePluginChats>(args).await
+}
+
+/// Lets plugin `id` into the new chats of `section`, once the user agrees, or leaves them out; returns the
+/// plugins.
+pub async fn answer_plugin_section(id: &str, section: SectionRef, allow: bool) -> Result<PluginsState, String> {
+    let args = cmd::PluginSectionArgs {
+        id: id.into(),
+        section,
+        allow,
+    };
+    call::<cmd::AnswerPluginSection>(args).await
+}
+
+/// How many requests to Telemost all plugins together may make; returns the plugins.
+pub async fn set_requests_limit(limit: RequestsLimit) -> Result<PluginsState, String> {
+    call::<cmd::SetRequestsLimit>(cmd::RequestsLimitArgs { limit }).await
+}
+
+/// Turns every plugin off and ends their grants; returns the plugins.
 pub async fn disable_all_plugins() -> Result<PluginsState, String> {
     call::<cmd::DisableAllPlugins>(()).await
 }
@@ -749,12 +803,19 @@ pub async fn plugin_audit() -> Result<Vec<AuditEntry>, String> {
     call::<cmd::PluginAudit>(()).await
 }
 
-/// Runs the plugin command `text` (`/name args`) typed in `chat`, in the thread of `thread`.
-pub async fn run_plugin_command(chat: &ChatId, thread: Option<Timestamp>, text: &str) -> Result<(), String> {
+/// Runs the plugin command `text` (`/name args`) typed in `chat`, in the thread of `thread`, replying to
+/// `quote` when the field had one.
+pub async fn run_plugin_command(
+    chat: &ChatId,
+    thread: Option<Timestamp>,
+    text: &str,
+    quote: Option<Message>,
+) -> Result<(), String> {
     let args = cmd::PluginCommandArgs {
         chat_id: chat.clone(),
         thread,
         text: text.into(),
+        quote,
     };
     call::<cmd::RunPluginCommand>(args).await
 }

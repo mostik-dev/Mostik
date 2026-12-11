@@ -27,6 +27,7 @@ use mostik_core::{
     Chat, ChatFolder, ChatId, ChatMember, Message, NotifyLevel, PresenceInfo, Timestamp, UnreadBadge, UserId,
 };
 
+use crate::plugins::{ChatRight, SectionRef};
 use crate::{Boot, CallInfo, FoundMessages, HistoryPage, PendingFile, Ring, Sent, Threads};
 
 /// The name of the one parameter of every command that takes arguments.
@@ -529,6 +530,13 @@ pub struct PluginIdArgs {
     pub id: String,
 }
 
+/// Mostik's catalog of reviewed plugins: as read before, or `refresh`ed from the network now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogArgs {
+    pub refresh: bool,
+}
+
 /// Turns a plugin on (the backend asks the user first) or off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -555,6 +563,58 @@ pub struct PluginChoiceArgs {
     pub choice: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestsLimitArgs {
+    pub limit: crate::plugins::RequestsLimit,
+}
+
+/// Gives a plugin rights in chats and sections (the backend asks the user first, about all of it at once).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginGrantArgs {
+    pub id: String,
+    /// Each chat and section has one of reading and one of writing at most.
+    pub gives: Vec<PluginGive>,
+}
+
+/// A right given in `chats` and in the chats of `sections`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginGive {
+    #[serde(default)]
+    pub chats: Vec<ChatId>,
+    #[serde(default)]
+    pub sections: Vec<SectionRef>,
+    pub right: ChatRight,
+    /// None for forever, until the user revokes it.
+    pub hours: Option<u8>,
+}
+
+/// Ends a plugin's access to `chats` and `sections`, or all of it when none is named: of reading or of
+/// writing alone where `writes` says. A chat that has it by a section is left out of the section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRevokeArgs {
+    pub id: String,
+    #[serde(default)]
+    pub chats: Vec<ChatId>,
+    #[serde(default)]
+    pub sections: Vec<SectionRef>,
+    #[serde(default)]
+    pub writes: Option<bool>,
+}
+
+/// Lets a plugin into the chats that came to a section from another device (the backend asks the user
+/// first), or leaves them out of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSectionArgs {
+    pub id: String,
+    pub section: SectionRef,
+    pub allow: bool,
+}
+
 /// A slash command typed in a chat or thread: `/name args`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -562,6 +622,9 @@ pub struct PluginCommandArgs {
     pub chat_id: ChatId,
     pub thread: Option<Timestamp>,
     pub text: String,
+    /// The message the field replies to, of the same chat, as the page has it.
+    #[serde(default)]
+    pub quote: Option<Message>,
 }
 
 /// A plugin's item picked in the menu of `message`.
@@ -744,14 +807,20 @@ commands! {
     /// "Report a bug": the address of a new GitHub issue with the version and system filled in.
     BugReport = "bug_report", () => String;
 
-    // Plugins. Installing, turning on and removing ask the user in a window of the system, which
-    // the page cannot answer for them.
+    // Plugins. Installing, turning on, removing and granting chats ask the user in a window of
+    // the system, which the page cannot answer for them.
     Plugins = "plugins", () => crate::plugins::PluginsState;
     InstallPlugin = "install_plugin", () => crate::plugins::PluginsState;
+    PluginCatalog = "plugin_catalog", CatalogArgs => crate::plugins::PluginsState;
+    InstallFromCatalog = "install_from_catalog", PluginIdArgs => crate::plugins::PluginsState;
     SetPluginEnabled = "set_plugin_enabled", PluginToggleArgs => crate::plugins::PluginsState;
     SetPluginSetting = "set_plugin_setting", PluginSettingArgs => crate::plugins::PluginsState;
     SetPluginChoice = "set_plugin_choice", PluginChoiceArgs => crate::plugins::PluginsState;
     RemovePlugin = "remove_plugin", PluginIdArgs => crate::plugins::PluginsState;
+    GrantPluginChats = "grant_plugin_chats", PluginGrantArgs => crate::plugins::PluginsState;
+    RevokePluginChats = "revoke_plugin_chats", PluginRevokeArgs => crate::plugins::PluginsState;
+    AnswerPluginSection = "answer_plugin_section", PluginSectionArgs => crate::plugins::PluginsState;
+    SetRequestsLimit = "set_requests_limit", RequestsLimitArgs => crate::plugins::PluginsState;
     DisableAllPlugins = "disable_all_plugins", () => crate::plugins::PluginsState;
     AcceptPluginsList = "accept_plugins_list", () => crate::plugins::PluginsState;
     PluginAudit = "plugin_audit", () => Vec<crate::plugins::AuditEntry>;

@@ -1022,7 +1022,8 @@ fn state_sync(sync: &Value) -> Option<LiveEvent> {
         "user_bucket" => {
             let value = &d["bucket_value"];
             match s(d, &["bucket_name"])? {
-                "folders" => Some(LiveEvent::Folders {
+                // What is no list of folders says nothing of them.
+                "folders" => value.is_object().then(|| LiveEvent::Folders {
                     folders: chat_folders(value),
                 }),
                 "pinned_chats" => Some(LiveEvent::Starred {
@@ -1467,6 +1468,11 @@ pub fn bucket<'a>(buckets: &'a Value, name: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find(|b| b["bucket_name"] == name)
+}
+
+/// Whether `buckets` (`get_buckets`) has the chat folders.
+pub fn has_folders(buckets: &Value) -> bool {
+    bucket(buckets, "folders").is_some_and(|b| b["bucket_value"].is_object())
 }
 
 /// Applies synced settings (`get_buckets`): chat folders, pinned chats go to the "Starred"

@@ -398,6 +398,8 @@ fn main() {
                 eprintln!("tray icon unavailable: {e}");
             }
             call::cleanup(app.handle());
+            backend::plugins::watch_throttle(app.handle());
+            backend::plugins::catalog::start(app.handle());
             update::start(app.handle());
             Ok(())
         })
@@ -469,10 +471,16 @@ fn main() {
             backend::presence::set_status,
             backend::plugins::plugins,
             backend::plugins::install_plugin,
+            backend::plugins::install_from_catalog,
+            backend::plugins::plugin_catalog,
             backend::plugins::set_plugin_enabled,
             backend::plugins::set_plugin_setting,
             backend::plugins::set_plugin_choice,
             backend::plugins::remove_plugin,
+            backend::plugins::access::grant_plugin_chats,
+            backend::plugins::access::revoke_plugin_chats,
+            backend::plugins::access::answer_plugin_section,
+            backend::plugins::set_requests_limit,
             backend::plugins::disable_all_plugins,
             backend::plugins::accept_plugins_list,
             backend::plugins::plugin_audit,

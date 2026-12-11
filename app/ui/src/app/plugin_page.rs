@@ -1,5 +1,5 @@
-//! A plugin's own page of Preferences: its switches and choices. The page decides nothing: it calls
-//! the backend.
+//! A plugin's own page of Preferences: its switches and choices, and the chats it may read. The page
+//! decides nothing: it calls the backend.
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -7,7 +7,8 @@ use leptos::prelude::*;
 use crate::bridge::{self, PluginInfo};
 use crate::i18n::{plugin_version, tr};
 
-use super::plugins::{PluginFacts, act, has_page, icon_of, plugin_icon};
+use super::plugin_access::PluginAccess;
+use super::plugins::{PluginFacts, act, has_chats, has_page, icon_of, plugin_icon};
 use super::state::{Ctx, ctx};
 
 /// What the page is made of, apart from what changes in place: a switch flipped does not make the
@@ -19,6 +20,7 @@ struct Shape {
     description: String,
     icon: Option<(String, bool)>,
     settings: Vec<Setting>,
+    chats: bool,
 }
 
 impl Shape {
@@ -38,6 +40,7 @@ impl Shape {
                     choices: s.choices.iter().map(|c| (c.id.clone(), c.title.clone())).collect(),
                 })
                 .collect(),
+            chats: has_chats(p),
         }
     }
 }
@@ -123,6 +126,7 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
         {(!shape.description.is_empty()).then(|| view! { <p class="plugin-page-desc">{shape.description}</p> })}
         {move || page.error.get().map(|e| view! { <p class="pref-error">{e}</p> })}
         {switches}
+        {shape.chats.then(|| view! { <PluginAccess id=page.id() info=page.info busy=page.busy error=page.error/> })}
     }
 }
 

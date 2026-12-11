@@ -63,6 +63,13 @@ pub(super) fn PreferencesDialog() -> impl IntoView {
         plugin_tab.set(Some(id));
         tab.set(PrefTab::PluginPage);
     });
+    if let Some(id) = c.hinted.get_untracked() {
+        open_plugin.run(id);
+    }
+    // Once: its page may be gone by then.
+    on_cleanup(move || {
+        c.hinted.try_set(None);
+    });
     // A page for each plugin that has one, under "Plugins".
     let plugin_tabs = Memo::new(move |_| {
         c.plugins.with(|s| {

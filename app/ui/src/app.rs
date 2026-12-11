@@ -1,6 +1,7 @@
 //! The main window: `App` sets up the shared state and its effects and shows the login screen, the
 //! splash or the workspace with the dialogs over it. The parts of the window are in the submodules.
 
+mod agent_ask;
 mod avatar;
 mod composer;
 mod dates;
@@ -11,11 +12,15 @@ mod feed;
 mod field;
 mod file_kind;
 mod files;
+mod hint_card;
 mod info_sign;
 mod menus;
 mod message;
 mod org;
+mod outgoing;
+mod plugin_access;
 mod plugin_page;
+mod plugin_picks;
 mod plugins;
 mod preferences;
 mod profile;
@@ -146,6 +151,7 @@ pub fn App() -> impl IntoView {
         profile: RwSignal::new(None),
         profiles: RwSignal::new(std::collections::HashMap::new()),
         pref_tab: RwSignal::new(PrefTab::Notifications),
+        hinted: RwSignal::new(None),
         sidebar_w: RwSignal::new(stored_width("mostik.sidebar_w", 270.0)),
         thread_w: RwSignal::new(stored_width("mostik.thread_w", 400.0)),
         dragging: RwSignal::new(None),
@@ -453,6 +459,11 @@ pub fn App() -> impl IntoView {
             e.prevent_default();
             return;
         }
+        // What an agent asks is answered with its buttons, and Esc is not for what is under it.
+        if crate::modal::holds_focus() {
+            e.prevent_default();
+            return;
+        }
         let popup = c.ctx_menu.with_untracked(Option::is_some)
             || c.picker.get_untracked().is_some()
             || c.lightbox.with_untracked(Option::is_some)
@@ -593,6 +604,33 @@ pub fn App() -> impl IntoView {
         {move || c.confirm_leave.get().map(|id| view! { <LeaveDialog id=id/> })}
         {move || c.folder_edit.get().map(|edit| view! { <FolderDialog edit=edit/> })}
         {move || c.adding_emoji.get().then(|| view! { <AddEmojiDialog/> })}
+        // What an agent wants of the user: what waits is under what is over it.
+        {
+            let asks = Memo::new(move |_| plugin_access::asked_first(c));
+            // A dialog of its own for each, made anew: nothing of one (what was in sight, what is pressed) is
+            // another's.
+            view! {
+                <For each=move || asks.get() key=|ask| ask.number let:ask>
+                    <plugin_access::AskDialog ask=ask/>
+                </For>
+            }
+        }
+        {
+            let question = Memo::new(move |_| agent_ask::number(c));
+            view! {
+                <For each=move || question.get() key=|number| *number let:number>
+                    <agent_ask::AgentDialog number=number/>
+                </For>
+            }
+        }
+        {
+            let waits = Memo::new(move |_| outgoing::first(c));
+            view! {
+                <For each=move || waits.get() key=|m| m.number let:m>
+                    <outgoing::OutgoingDialog message=m/>
+                </For>
+            }
+        }
         <Show when=move || c.ring.with(Option::is_some)>
             <crate::ring::RingDialog ring=c.ring/>
         </Show>
@@ -609,6 +647,7 @@ pub fn App() -> impl IntoView {
             <viewer::Viewer/>
         </Show>
         <downloads::DownloadCards/>
+        <hint_card::HintCard/>
     }
 }
 

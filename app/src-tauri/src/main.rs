@@ -13,6 +13,7 @@ mod clipboard;
 mod downloads;
 mod instance;
 mod login;
+mod mcp;
 mod ring;
 mod sound;
 #[cfg(target_os = "linux")]
@@ -250,6 +251,10 @@ fn main() {
     if let Some(code) = voice::child_main() {
         std::process::exit(code);
     }
+    // Started by an AI agent as its bridge to the plugins' tools (see mcp.rs): no app either.
+    if let Some(code) = mcp::child_main() {
+        std::process::exit(code);
+    }
     // Before Tauri starts any thread: it sets an environment variable for enchant.
     #[cfg(target_os = "linux")]
     spelling::install();
@@ -398,6 +403,8 @@ fn main() {
                 eprintln!("tray icon unavailable: {e}");
             }
             call::cleanup(app.handle());
+            backend::plugins::watch_throttle(app.handle());
+            backend::plugins::catalog::start(app.handle());
             update::start(app.handle());
             Ok(())
         })
@@ -469,10 +476,24 @@ fn main() {
             backend::presence::set_status,
             backend::plugins::plugins,
             backend::plugins::install_plugin,
+            backend::plugins::install_from_catalog,
+            backend::plugins::plugin_catalog,
             backend::plugins::set_plugin_enabled,
             backend::plugins::set_plugin_setting,
             backend::plugins::set_plugin_choice,
             backend::plugins::remove_plugin,
+            backend::plugins::access::grant_plugin_chats,
+            backend::plugins::access::revoke_plugin_chats,
+            backend::plugins::access::answer_plugin_section,
+            backend::plugins::sends::set_plugin_prefix,
+            backend::plugins::sends::answer_outgoing,
+            backend::plugins::asks::refuse_access,
+            backend::plugins::agents::answer_agent,
+            backend::plugins::hints::dismiss_hint,
+            backend::plugins::set_plugin_tools,
+            backend::plugins::disconnect_agents,
+            backend::plugins::allow_agents,
+            backend::plugins::set_requests_limit,
             backend::plugins::disable_all_plugins,
             backend::plugins::accept_plugins_list,
             backend::plugins::plugin_audit,
@@ -499,6 +520,7 @@ fn main() {
             // The call browser and its profile with the session cookies go with the app.
             if let tauri::RunEvent::Exit = event {
                 instance::release();
+                backend::plugins::agents::release(app);
                 window_size::write(app);
                 call::shutdown(app);
                 #[cfg(target_os = "linux")]

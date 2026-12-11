@@ -108,6 +108,10 @@ struct Shared {
     service_chats: Vec<service::ServiceChat>,
     /// The user's organizations.
     orgs: Vec<u64>,
+    /// The organizations of the group chats, as far as known.
+    chat_orgs: BTreeMap<String, Vec<u64>>,
+    /// The user's sidebar sections (Telemost folders), once they are known.
+    folders: Option<Vec<mostik_core::ChatFolder>>,
     /// Messages that came while the connection before this one was down (see
     /// [`notify::missed`]): they notify once this connection is in place.
     missed: Vec<(Message, mostik_core::event::Alert)>,
@@ -136,6 +140,9 @@ impl Shared {
         if !(stand_in && known) {
             self.titles.insert(chat.id.0.clone(), title);
         }
+        if !chat.organizations.is_empty() {
+            self.chat_orgs.insert(chat.id.0.clone(), chat.organizations.clone());
+        }
         let public = chat.kind == ChatKind::Group { public: true };
         if public && !chat.name.is_empty() && !self.channels.contains(&chat.name) {
             self.channels.push(chat.name.clone());
@@ -149,6 +156,7 @@ impl Shared {
 
     /// Forgets the title of a chat the user has left, and its name among the `@channel` mentions.
     fn forget_title(&mut self, chat_id: &str) {
+        self.chat_orgs.remove(chat_id);
         if let Some(name) = self.titles.remove(chat_id) {
             // Titles keep a group's emoji as `⚠️ Test`, the channel list its raw name `⚠️|Test`.
             self.channels.retain(|c| mostik_core::group_label(c) != name);

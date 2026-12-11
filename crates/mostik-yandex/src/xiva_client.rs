@@ -45,6 +45,9 @@ pub enum XivaError {
     BadResponse(String, String),
     #[error("connection to Telemost closed")]
     Closed,
+    /// Not sent: not wanted any more once the socket was free for it.
+    #[error("the request was given up before it was sent")]
+    Withdrawn,
 }
 
 /// Everything received over the socket except responses to our requests.
@@ -397,6 +400,17 @@ impl XivaClient {
     /// and the send count towards `timeout_s` too: on a connection that died while a large request
     /// filled the socket, the send would hang until the system gives up, minutes later.
     pub async fn call(&self, method: &str, body: &impl Serialize, timeout_s: u64) -> Result<Value, XivaError> {
+        self.call_while(method, body, timeout_s, || true).await
+    }
+
+    /// As [`Self::call`]; sent only if it `goes` still, asked once the socket is free for it.
+    pub async fn call_while(
+        &self,
+        method: &str,
+        body: &impl Serialize,
+        timeout_s: u64,
+        goes: impl Fn() -> bool,
+    ) -> Result<Value, XivaError> {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();
         if let Ok(mut m) = self.pending.lock() {
@@ -417,9 +431,15 @@ impl XivaClient {
         let timeouts_at_send = self.liveness.timeouts.load(Ordering::SeqCst);
         let sent = match xiva::encode_rpc(seq, method, body) {
             Ok(bytes) => {
-                let send = async { self.writer.lock().await.send(WsMessage::Binary(bytes.into())).await };
+                let send = async {
+                    let mut writer = self.writer.lock().await;
+                    if !goes() {
+                        return Err(XivaError::Withdrawn);
+                    }
+                    Ok(writer.send(WsMessage::Binary(bytes.into())).await?)
+                };
                 match tokio::time::timeout_at(deadline, send).await {
-                    Ok(sent) => sent.map_err(XivaError::from),
+                    Ok(sent) => sent,
                     Err(_) => {
                         // The socket takes nothing: the connection is dead. It is dropped, which
                         // releases the other calls, and made again.

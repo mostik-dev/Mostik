@@ -45,7 +45,7 @@ pub use nav::{
 };
 pub use people::{
     PRESENCE_EVERY, StatusChange, expire_presence, message_user, open_profile, refresh_me, refresh_presence,
-    set_status, status_ended, watch_new_people,
+    set_status, show_members, status_ended, watch_new_people,
 };
 pub use plugins::{
     Offer, OfferAnswer, Piece, Slash, drop_offer, load_plugins, run_action, set_plugins, slash, slash_escapes,

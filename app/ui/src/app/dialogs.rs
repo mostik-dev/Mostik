@@ -629,6 +629,9 @@ pub(super) fn ChannelDetailsDialog() -> impl IntoView {
     } = form;
     let members: RwSignal<Vec<ChatMember>> = RwSignal::new(vec![]);
     let members_loaded = RwSignal::new(None::<usize>);
+    // The members show their presence, as people in the sidebar do: their dots follow the snapshot.
+    Effect::new(move |_| members.with(|m| ops::show_members(c, m.iter().map(|x| profile_face(&x.profile)).collect())));
+    on_cleanup(move || ops::show_members(c, vec![]));
     let confirm_leave = RwSignal::new(false);
     // The member list as it was left in this chat (a profile opened from it, then another chat):
     // its words, and where it was scrolled once the members are in and the details show.
@@ -851,7 +854,7 @@ pub(super) fn ChannelDetailsDialog() -> impl IntoView {
                                         <div class="member-row">
                                             // The profile goes over the details, which come back when it closes.
                                             <button class="face-btn" on:click=move |_| ops::open_profile(c, pid.clone())>
-                                                <Avatar user=profile_face(&m.profile) size=36/>
+                                                <Avatar user=profile_face(&m.profile) size=36 presence=true/>
                                             </button>
                                             <span class="dm-body">
                                                 <span class="dm-name">

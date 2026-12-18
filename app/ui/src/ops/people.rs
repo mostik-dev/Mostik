@@ -105,6 +105,8 @@ thread_local! {
         Default::default();
     /// Who the polls of presence have asked about, and who they are still to ask.
     static POLLS: std::cell::RefCell<Polls> = Default::default();
+    /// The members the open channel or group details show: polled after direct chat peers.
+    static SHOWN_MEMBERS: std::cell::RefCell<Vec<UserId>> = Default::default();
     /// The last revision of what is told of statuses: a push or a status set takes the next one when it
     /// comes, a poll when it is asked for, a status that ends here when it ends. One told later is
     /// newer, whatever the wall clock does meanwhile.
@@ -358,9 +360,9 @@ fn direct_peers(s: &Snapshot) -> Vec<UserId> {
     s.chats.iter().filter_map(peer).collect()
 }
 
-/// The people a poll asks about: the open profile, every direct chat peer and ourselves, then others
-/// of the snapshot while there is room in one request.
-fn to_poll(s: &Snapshot, profile: Option<UserId>) -> Vec<UserId> {
+/// The people a poll asks about: the open profile, every direct chat peer, ourselves and the members
+/// the details show, then others of the snapshot while there is room in one request.
+fn to_poll(s: &Snapshot, profile: Option<UserId>, members: &[UserId]) -> Vec<UserId> {
     let mut seen = std::collections::HashSet::new();
     // One not known would be asked about in vain, and seem asked about once they are.
     let profile = profile.filter(|id| s.user(id).is_some());
@@ -368,6 +370,7 @@ fn to_poll(s: &Snapshot, profile: Option<UserId>) -> Vec<UserId> {
         .into_iter()
         .chain(direct_peers(s))
         .chain([s.me.clone()])
+        .chain(members.iter().filter(|id| s.user(id).is_some()).cloned())
         .filter(|id| seen.insert(id.clone()))
         .collect();
     let room = mostik_ipc::cmd::PRESENCE_MAX.saturating_sub(ids.len());
@@ -382,7 +385,7 @@ pub fn refresh_presence(c: Ctx) {
         return;
     }
     let profile = c.profile.get_untracked();
-    let ids = c.snap.with_untracked(|s| to_poll(s, profile));
+    let ids = SHOWN_MEMBERS.with_borrow(|members| c.snap.with_untracked(|s| to_poll(s, profile, members)));
     let number = POLLS.with_borrow_mut(|p| p.begin(ids));
     spawn_local(async move {
         loop {
@@ -445,18 +448,44 @@ pub fn watch_new_people(c: Ctx) {
             c.snap
                 .try_maybe_update(|s| (recall_heartbeats(s, last, &shown, now), ()))
         });
-        let new = POLLS.with_borrow_mut(|p| p.now(peers, profile));
-        if !new.is_empty() {
-            spawn_local(async move {
-                let max = mostik_ipc::cmd::PRESENCE_MAX;
-                for (i, batch) in new.chunks(max).enumerate() {
-                    if !ask_presence(c, batch).await {
-                        return POLLS.with_borrow_mut(|p| p.failed(&new[((i + 1) * max).min(new.len())..]));
-                    }
-                }
-            });
+        ask_now(c, POLLS.with_borrow_mut(|p| p.now(peers, profile)));
+    });
+}
+
+/// Asks about `new` at once, request after request; those a failed request leaves are asked about
+/// when shown, or by the next poll.
+fn ask_now(c: Ctx, new: Vec<UserId>) {
+    if new.is_empty() {
+        return;
+    }
+    spawn_local(async move {
+        let max = mostik_ipc::cmd::PRESENCE_MAX;
+        for (i, batch) in new.chunks(max).enumerate() {
+            if !ask_presence(c, batch).await {
+                return POLLS.with_borrow_mut(|p| p.failed(&new[((i + 1) * max).min(new.len())..]));
+            }
         }
     });
+}
+
+/// The members of a channel or group its details show, as the roster shows people: with their
+/// presence. Those not in the snapshot come into it (the dot follows the snapshot), and no request of
+/// the poll having gone for them, they are asked about at once; while the details show them, polls ask
+/// about them after direct chat peers. `vec![]` once the details close.
+pub fn show_members(c: Ctx, people: Vec<User>) {
+    let ids: Vec<UserId> = people.iter().map(|u| u.id.clone()).collect();
+    SHOWN_MEMBERS.with_borrow_mut(|shown| *shown = ids.clone());
+    if ids.is_empty() {
+        return;
+    }
+    c.snap.try_maybe_update(|s| (s.learn_users(people), ()));
+    // A poll may have heard them before they were in the snapshot: it had no one to show online.
+    let now = js_sys::Date::now();
+    LAST_HEARTBEAT.with_borrow(|last| c.snap.try_maybe_update(|s| (recall_heartbeats(s, last, &ids, now), ())));
+    // The first poll of a session asks about everyone in the snapshot.
+    if c.live && POLLS.with_borrow(|p| p.begun) {
+        ask_now(c, POLLS.with_borrow_mut(|p| p.now(ids, None)));
+    }
 }
 
 /// Own name and photo from the directory, so a new profile picture shows up without a restart.
@@ -983,16 +1012,28 @@ mod tests {
                 ..person.clone()
             });
         }
-        let ids = to_poll(&s, Some(UserId("stranger".into())));
+        let ids = to_poll(&s, Some(UserId("stranger".into())), &[]);
         assert_eq!(ids.len(), max + 31);
         assert_eq!(ids[max + 29], UserId(format!("peer{}", max + 29)));
         assert_eq!(ids[max + 30], s.me);
         // With few peers, others fill the request.
         s.chats.truncate(s.chats.len() - (max + 30) + 10);
-        let ids = to_poll(&s, Some(UserId("other39".into())));
+        let ids = to_poll(&s, Some(UserId("other39".into())), &[]);
         assert_eq!(ids.len(), max);
         assert_eq!(ids[0], UserId("other39".into()));
         assert!(!ids.contains(&UserId("stranger".into())));
+        // The members the details show come after the peers and ourselves, before the others; one not
+        // in the snapshot is not asked about.
+        let members = [
+            UserId("other30".into()),
+            UserId("stranger".into()),
+            UserId("other5".into()),
+        ];
+        let ids = to_poll(&s, None, &members);
+        assert_eq!(ids.len(), max);
+        assert_eq!(ids[11..13], [UserId("other30".into()), UserId("other5".into())]);
+        assert!(!ids.contains(&UserId("stranger".into())));
+        assert_eq!(ids.iter().filter(|id| **id == UserId("other30".into())).count(), 1);
     }
 
     /// A poll that answers after a push, or after a poll asked later, does not bring an older status back.

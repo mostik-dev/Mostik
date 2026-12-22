@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ru" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Плагины Мостика и ИИ-агенты: MCP для Claude Code, Codex и Cursor в чатах Телемоста</title>
+<meta name="description" content="Плагины Мостика на WebAssembly: слэш-команды, меню сообщения, свой чат и инструменты MCP, через которые Claude Code, Codex и Cursor читают разрешённые чаты Яндекс Телемоста и пишут с вашего согласия.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/plugins/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/plugins/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/plugins/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/plugins/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../img/apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Мостик">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/plugins/">
+<meta property="og:title" content="Плагины Мостика и ИИ-агенты: MCP для Claude Code, Codex и Cursor в чатах Телемоста">
+<meta property="og:description" content="Плагины Мостика на WebAssembly: слэш-команды, меню сообщения, свой чат и инструменты MCP, через которые Claude Code, Codex и Cursor читают разрешённые чаты Яндекс Телемоста и пишут с вашего согласия.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-ru.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Мостик: окно приложения с каналом #dev и тредом">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "name": "Мостик",
+   "item": "https://mostik-dev.github.io/Mostik/"
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "name": "Плагины и ИИ",
+   "item": "https://mostik-dev.github.io/Mostik/plugins/"
+  }
+ ]
+}
+</script>
+<script src="../site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="top">
+  <nav class="nav wrap" aria-label="Разделы">
+    <a class="brand" href="../"><img src="../img/logo-96.png" width="36" height="36" alt="">Мостик</a>
+    <ul>
+      <li><a href="../features/">Возможности</a></li>
+      <li><a href="../why/">Почему Мостик</a></li>
+      <li><a href="../plugins/" aria-current="page">Плагины и ИИ</a></li>
+      <li><a href="../download/">Скачать</a></li>
+      <li><a href="../faq/">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li class="lang"><a href="../en/plugins/" hreflang="en" lang="en">English</a></li>
+    </ul>
+  </nav>
+  <div class="page-hero wrap">
+    <ol class="crumbs"><li><a href="../">Мостик</a></li><li aria-current="page">Плагины и ИИ</li></ol>
+    <h1>Плагины и ИИ-агенты</h1>
+    <p class="lead">Плагины добавляют в Мостик слэш-команды, пункты меню сообщения, свой чат и инструменты для ИИ-агентов. Они работают в песочнице WebAssembly и получают только то, что вы разрешили.</p>
+  </div>
+</header>
+<main id="main">
+<section>
+  <div class="wrap">
+    <h2>Что умеют плагины</h2>
+      <ul class="features">
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>
+          <h3>Слэш-команды</h3>
+          <p><code>/hello</code> в начале сообщения: плагин предложит текст над полем ввода, а вставить его или нет, решаете вы.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>
+          <h3>Меню сообщения</h3>
+          <p>Свои пункты в меню сообщения: перевести, разобрать, сохранить в задачу.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+          <h3>Свой чат с кнопками</h3>
+          <p>Плагин пишет в свой чат в Мостике, с кнопками в сообщениях. Этот чат хранится только на вашем компьютере, но плагин с доступом к ИИ-агентам передаёт написанное там агенту и его провайдеру.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+          <h3>По расписанию</h3>
+          <p>Плагин может запускаться сам в выбранное время, пока Мостик открыт: напомнить, собрать сводку.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>
+          <h3>Инструменты для ИИ</h3>
+          <p>Мостик работает как сервер MCP: агенты на вашем компьютере вызывают инструменты плагинов.</p>
+        </li>
+        <li>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+          <h3>Свои настройки</h3>
+          <p>Переключатели и выбор значений в разделе плагина в настройках Мостика.</p>
+        </li>
+      </ul>
+  </div>
+</section>
+
+<section class="alt" id="mcp">
+  <div class="wrap split">
+    <div>
+      <h2>MCP для агентов</h2>
+      <p>Официальный плагин из каталога Мостика. ИИ-агенты (Claude Code, Codex, Cursor и другие клиенты MCP) читают разрешённые вами чаты Телемоста и текстовые файлы в них, ждут новых сообщений, собирают требования к задачам и пишут от вашего имени там, где вы разрешили.</p>
+      <ol>
+        <li>В Мостике: «Настройки» → «Плагины» → «Каталог плагинов», установите «MCP для агентов».</li>
+        <li>На странице плагина откройте «Доступ к чатам» и выберите чаты и срок.</li>
+        <li>Там же «Как подключить агента»: команда или настройки JSON для вашего клиента MCP.</li>
+      </ol>
+      <p><a class="more" href="https://github.com/mostik-dev/mostik-plugin-mcp">Плагин на GitHub →</a></p>
+    </div>
+    <a class="zoom" href="../img/shots/ru/plugin-tools-2560.webp"><img class="frame" src="../img/shots/ru/plugin-tools-1280.webp" srcset="../img/shots/ru/plugin-tools-1280.webp 1280w, ../img/shots/ru/plugin-tools-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Страница плагина «MCP для агентов»: инструменты для ИИ-агентов, каждый со своим переключателем"></a>
+  </div>
+  <div class="wrap">
+    <h3 style="margin-top:40px">Инструменты и сценарии</h3>
+    <div class="table-wrap">
+      <table>
+        <tbody>
+<tr><td><code>list_sources</code></td><td>какие чаты доступны</td></tr>
+<tr><td><code>search_messages</code></td><td>поиск сообщений</td></tr>
+<tr><td><code>find_discussions</code></td><td>поиск обсуждений по теме</td></tr>
+<tr><td><code>read_discussion, read_chat</code></td><td>чтение обсуждения и чата подряд</td></tr>
+<tr><td><code>read_file</code></td><td>чтение текстовых файлов из сообщений</td></tr>
+<tr><td><code>statement_history, trace_artifact</code></td><td>кто что говорил, где упоминалась задача, ссылка или файл</td></tr>
+<tr><td><code>open_questions, waiting_for_me</code></td><td>вопросы без ответа и что ждёт вашего ответа</td></tr>
+<tr><td><code>check_evidence</code></td><td>проверка цитаты: есть ли сообщение, дословна ли цитата, тот ли автор</td></tr>
+<tr><td><code>list_participants</code></td><td>кто в чате</td></tr>
+<tr><td><code>request_access</code></td><td>запрос доступа к чатам: агент объясняет, что ищет и зачем</td></tr>
+<tr><td><code>wait_for_messages</code></td><td>ожидание новых сообщений</td></tr>
+<tr><td><code>send_message, draft_message</code></td><td>сообщение от вашего имени или черновик, только где вы разрешили</td></tr>
+<tr><td><code>collect_requirements, watch_chats</code></td><td>не инструменты, а готовые сценарии MCP (prompts): собрать требования к задаче, следить за чатами</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="control">
+  <div class="wrap">
+    <h2>Вы решаете, что можно агенту</h2>
+    <div class="cols two">
+      <div><h3>Впустить или нет</h3><p>При первом обращении агента Мостик спрашивает, пускать ли его, и показывает, какая программа его запустила, если это удаётся узнать. Разрешение даётся на одно подключение и не дольше 8 часов.</p></div>
+      <div><h3>Только нужные чаты</h3><p>Агент видит только чаты, к которым вы дали доступ, на выбранный срок или бессрочно. Попросить доступ он может, сказав, что ищет и зачем; выдать или отказать решаете вы.</p></div>
+      <div><h3>Сообщения с вашего согласия</h3><p>В режиме «спрашивать каждый раз» вы видите каждое сообщение до отправки. Можно разрешить писать и без вопросов. Сообщения агента начинаются с заданной вами метки (сначала «AI:»), никого не упоминают и ограничены на все плагины вместе: 5 в минуту, 30 в час, 100 в сутки.</p></div>
+      <div><h3>Каждый инструмент отдельно</h3><p>Выключенный инструмент агент не видит и вызвать не может. Общий лимит запросов к Телемосту бережёт аккаунт, а журнал показывает, что делали плагины, без текста сообщений.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="safety">
+  <div class="wrap split flip">
+    <div>
+      <h2>Безопасность</h2>
+      <ul>
+        <li>Песочница WebAssembly: ни файлов, ни сети, ни часов, ни переменных окружения, только две функции Мостика. Каждый вызов в новом экземпляре, 3 секунды и 64 МБ.</li>
+        <li>Перед установкой окно системы показывает, что плагин сможет; ответ «ничего не давать» стоит первым.</li>
+        <li>Мостик помнит хеш одобренного модуля и проверяет его перед каждым запуском. Подписанный плагин заменит только модуль, подписанный тем же ключом издателя.</li>
+        <li>Каталог подписан ключом, встроенным в Мостик; отозванный каталогом плагин выключается и не включится, пока отзыв в силе.</li>
+        <li>Плагины не видят друг друга, а запуск с <code>--safe-mode</code> не загружает ни одного.</li>
+      </ul>
+    </div>
+    <a class="zoom" href="../img/shots/ru/plugins-2560.webp"><img class="frame" src="../img/shots/ru/plugins-1280.webp" srcset="../img/shots/ru/plugins-1280.webp 1280w, ../img/shots/ru/plugins-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Настройки, «Плагины»: карточка установленного плагина и каталог проверенных плагинов"></a>
+  </div>
+</section>
+
+<section id="develop">
+  <div class="wrap"><div class="prose">
+    <h2>Свой плагин</h2>
+    <p>Плагин это модуль WebAssembly с манифестом: что он умеет и какие разрешения просит. Проще всего начать на Rust с крейта <code>mostik-plugin-api</code> и примера <code>examples/plugins/hello</code>.</p>
+    <pre><code>[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mostik-plugin-api = { git = "https://github.com/mostik-dev/Mostik", features = ["guest"] }</code></pre>
+    <pre><code>rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown</code></pre>
+    <p>Установка своей сборки: «Настройки» → «Плагины» → «Установить из файла…». Чтобы плагин попал в каталог, предложите его в <a href="https://github.com/mostik-dev/mostik-catalog">mostik-catalog</a>.</p>
+    <p><a class="more" href="https://github.com/mostik-dev/Mostik/blob/main/docs/plugins.md">Документация по плагинам →</a></p>
+  </div></div>
+</section>
+</main>
+<section class="cta">
+  <div class="wrap">
+    <h2>Попробуйте Мостик</h2>
+    <p>Бесплатно, без регистрации: войдите своим Яндекс ID, и чаты Телемоста откроются в отдельном окне.</p>
+    <ul class="downloads">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Скачать для Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Скачать для Windows</strong><span>Windows 10 и 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Скачать для macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul>
+    <p class="hero-note"><span class="version" data-version></span><a href="../download/">Как установить</a> ·
+      <a href="https://github.com/mostik-dev/Mostik/releases/latest">Все файлы релиза</a></p>
+  </div>
+</section>
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="../features/">Возможности</a></li>
+      <li><a href="../why/">Сравнение с веб-версией</a></li>
+      <li><a href="../plugins/">Плагины</a></li>
+      <li><a href="../download/">Установка</a></li>
+      <li><a href="../faq/">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">Исходный код</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Список изменений</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Ошибки и предложения</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">Лицензия MIT</a></li>
+    </ul>
+    <p>Мостик не связан с ООО «Яндекс» и не поддерживается им. «Яндекс» и «Телемост» являются товарными знаками их правообладателя.</p>
+  </div>
+</footer>
+</body>
+</html>

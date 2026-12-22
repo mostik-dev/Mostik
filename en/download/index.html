@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Mostik for Linux, Windows and macOS: installing the Telemost client</title>
+<meta name="description" content="Download Mostik, a Yandex Telemost client: an AppImage for Linux, an installer for Windows 10 and 11, a DMG for Apple Silicon Macs. Requirements, updates and building from source.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/en/download/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/download/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/download/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/download/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../../img/apple-touch-icon.png">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mostik">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/en/download/">
+<meta property="og:title" content="Download Mostik for Linux, Windows and macOS: installing the Telemost client">
+<meta property="og:description" content="Download Mostik, a Yandex Telemost client: an AppImage for Linux, an installer for Windows 10 and 11, a DMG for Apple Silicon Macs. Requirements, updates and building from source.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-en.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Mostik: the app window with the #dev channel and a thread">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "name": "Mostik",
+   "item": "https://mostik-dev.github.io/Mostik/en/"
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "name": "Download",
+   "item": "https://mostik-dev.github.io/Mostik/en/download/"
+  }
+ ]
+}
+</script>
+<script src="../../site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <nav class="nav wrap" aria-label="Sections">
+    <a class="brand" href="../../en/"><img src="../../img/logo-96.png" width="36" height="36" alt="">Mostik</a>
+    <ul>
+      <li><a href="../../en/features/">Features</a></li>
+      <li><a href="../../en/why/">Why Mostik</a></li>
+      <li><a href="../../en/plugins/">Plugins & AI</a></li>
+      <li><a href="../../en/download/" aria-current="page">Download</a></li>
+      <li><a href="../../en/faq/">FAQ</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li class="lang"><a href="../../download/" hreflang="ru" lang="ru">Русский</a></li>
+    </ul>
+  </nav>
+  <div class="page-hero wrap">
+    <ol class="crumbs"><li><a href="../../en/">Mostik</a></li><li aria-current="page">Download</li></ol>
+    <h1>Download Mostik</h1>
+    <p class="lead">Free for Linux, Windows and macOS. Builds are in the GitHub releases; updates install from the app itself.</p>
+    <div style="margin-top:28px"><ul class="downloads" style="justify-content:flex-start">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Download for Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Download for Windows</strong><span>Windows 10 and 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Download for macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul></div>
+    <p class="hero-note" style="margin:0"><span class="version" data-version></span><a href="https://github.com/mostik-dev/Mostik/releases/latest">All release files</a></p>
+  </div>
+</header>
+<main id="main">
+<section>
+  <div class="wrap">
+    <div class="install">
+      <div id="linux">
+        <h2 style="font-size:1.4rem">Linux</h2>
+        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage">Mostik_linux_amd64.AppImage</a>, make it executable and run it:</p>
+        <pre><code>chmod +x Mostik_linux_amd64.AppImage
+./Mostik_linux_amd64.AppImage</code></pre>
+        <p class="note">Needs glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40, Arch Linux. On Arch Linux install <code>fuse3</code>. Ubuntu 22.04 and Debian 12 have a <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage">separate build</a>.</p>
+        <p class="note">Calls open in a window of an installed Chromium-based browser (Chromium, Google Chrome, Yandex Browser, Edge, Brave, Vivaldi) without tabs and with a throwaway profile; without one, in the default browser.</p>
+      </div>
+      <div id="windows">
+        <h2 style="font-size:1.4rem">Windows</h2>
+        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe">Mostik_windows_x64-setup.exe</a> and run it. Mostik installs for the current user, no administrator rights needed.</p>
+        <p class="note">Windows 10 and 11, x64. If SmartScreen warns about an unknown publisher, click More info, then Run anyway.</p>
+      </div>
+      <div id="macos">
+        <h2 style="font-size:1.4rem">macOS</h2>
+        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg">Mostik_macos_aarch64.dmg</a> and drag Mostik to Applications.</p>
+        <p class="note">For Macs with Apple Silicon (M1 and newer). The build is not notarized by Apple, so on first launch macOS asks you to confirm: allow Mostik in Privacy & Security in System Settings.</p>
+      </div>
+    </div>
+    <div class="cols">
+      <div class="prose">
+        <h3 style="margin-top:0">Updates</h3>
+        <p>Mostik checks GitHub for new versions at start and every 4 hours. When one comes out, an Update button appears in the top bar; nothing installs without your click. Updates are signed, and Mostik checks the signature before installing. The check can be turned off in Preferences.</p>
+      </div>
+      <div class="prose">
+        <h3 style="margin-top:0">First start</h3>
+        <p>Click Sign in: the Yandex ID page opens, corporate SSO included. After that your chats, sections and statuses appear.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="build">
+  <div class="wrap"><div class="prose">
+    <h2>Building from source</h2>
+    <p>Mostik is written in Rust (Tauri 2 and Leptos). You need Rust 1.94+, the <code>wasm32-unknown-unknown</code> target, <code>wasm-bindgen-cli</code> of the version in <code>Cargo.lock</code> and <code>tauri-cli</code> 2; on Linux also WebKitGTK 4.1, AppIndicator, librsvg and ALSA (on Debian and Ubuntu <code>libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev</code>).</p>
+    <pre><code>git clone https://github.com/mostik-dev/Mostik.git && cd Mostik
+scripts/ui.sh serve            # the interface in a browser on demo data
+cargo tauri dev --no-dev-server
+cargo tauri build              # an AppImage on Linux, an installer on Windows
+cargo tauri build --bundles app,dmg   # .app and DMG on macOS</code></pre>
+    <p><a class="more" href="https://github.com/mostik-dev/Mostik/blob/main/README.md">Details in the README →</a></p>
+  </div></div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="../../en/features/">Features</a></li>
+      <li><a href="../../en/why/">Compared with the web client</a></li>
+      <li><a href="../../en/plugins/">Plugins</a></li>
+      <li><a href="../../en/download/">Install</a></li>
+      <li><a href="../../en/faq/">FAQ</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">Source code</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Bugs and ideas</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">MIT license</a></li>
+    </ul>
+    <p>Mostik is not affiliated with or endorsed by Yandex LLC. Yandex and Telemost are trademarks of their owner.</p>
+  </div>
+</footer>
+</body>
+</html>

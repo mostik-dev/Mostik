@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mostik FAQ: questions about the Yandex Telemost client</title>
+<meta name="description" content="Answers about Mostik: is it official, what it costs, whether colleagues need it, SSO sign-in, where data lives, calls, notifications and plugins for AI agents.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/en/faq/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/faq/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/faq/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/faq/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../../img/apple-touch-icon.png">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mostik">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/en/faq/">
+<meta property="og:title" content="Mostik FAQ: questions about the Yandex Telemost client">
+<meta property="og:description" content="Answers about Mostik: is it official, what it costs, whether colleagues need it, SSO sign-in, where data lives, calls, notifications and plugins for AI agents.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-en.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Mostik: the app window with the #dev channel and a thread">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Is this an official Yandex app?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. Mostik is not affiliated with or supported by Yandex. It uses the undocumented protocol of the Telemost web client. If Yandex changes it, Mostik may stop working for a while; fixes come as ordinary updates installed with the Update button, from the sign-in screen too."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How much does Mostik cost?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Nothing. It is open-source software under the MIT license."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Do my colleagues need Mostik?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. Mostik works with the same chats as Telemost: colleagues see your messages, replies and reactions as usual. Only custom emoji are seen just by those who use Mostik too."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How is Mostik better than the web client?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Its own window and tray, search by word forms, the New line and chats that open where you left them, Slack shortcuts, plugins and AI agents. In detail, honestly, on the <a href=\"../../en/why/\">comparison page</a>."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What languages is the interface in?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Russian and English; switch in Preferences."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do I sign in? Does corporate SSO work?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "With Yandex ID on Yandex’s page in the app window, corporate SSO included. Mostik never sees or keeps the password."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Where does Mostik keep data?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Session cookies are in the system password store, and during a call also in the call window’s profile, which is deleted afterwards. Sign out ends the Yandex ID session and removes the account’s data from the computer; files you downloaded stay."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What does Mostik connect to?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Only Yandex servers, and GitHub for updates, the plugin catalog and the plugins. Mostik has no servers of its own and collects no statistics."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do calls work?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "On Windows and macOS 12+ a meeting opens in a separate Mostik window. On Linux in a window of an installed Chromium-based browser without tabs, with a throwaway profile deleted after the call; without one, in the default browser. A Mostik or Chromium window needs no second sign-in; the default browser may ask you to sign in."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Will I get notifications with the window closed?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, with Minimize to the tray on close in Appearance (Linux and Windows): Mostik stays in the tray, and a dot on its icon shows unread messages. On macOS the app stays in the Dock."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I remap shortcuts?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, in Preferences. The default list is on the <a href=\"../../en/features/#keys\">features page</a>."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Is there a version for Intel Macs, ARM Linux or phones?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. Builds are for Linux x86-64, Windows x64 and Apple Silicon Macs. On a phone use the official Telemost: it works with the same chats."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Are plugins safe?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "A plugin runs in a WebAssembly sandbox with no access to files, the network or your session, and gets only the permissions you approved. Mostik checks the module’s hash before each run, and the catalog is signed. Details on the <a href=\"../../en/plugins/#safety\">plugins page</a>."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Which AI agents can I connect?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Any MCP client on your computer that starts servers over stdio: Claude Code, Codex, Cursor and others. The MCP for agents plugin’s page shows the command or JSON settings to connect."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can an agent write in my name without asking?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Only where you yourself allowed writing without asking. By default you see each agent message before it goes, and agents’ messages start with a label and are limited in number."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do I report a bug or suggest an idea?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "The easiest way is Report a bug in the profile menu: Mostik opens a new GitHub issue with the version and system filled in. Or write in <a href=\"https://github.com/mostik-dev/Mostik/issues\">Issues</a> directly."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I build Mostik from source?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. It is written in Rust (Tauri 2 and Leptos); see the <a href=\"../../en/download/#build\">download page</a> and the <a href=\"https://github.com/mostik-dev/Mostik/blob/main/README.md\">README</a>."
+   }
+  }
+ ]
+}
+</script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "name": "Mostik",
+   "item": "https://mostik-dev.github.io/Mostik/en/"
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "name": "FAQ",
+   "item": "https://mostik-dev.github.io/Mostik/en/faq/"
+  }
+ ]
+}
+</script>
+<script src="../../site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <nav class="nav wrap" aria-label="Sections">
+    <a class="brand" href="../../en/"><img src="../../img/logo-96.png" width="36" height="36" alt="">Mostik</a>
+    <ul>
+      <li><a href="../../en/features/">Features</a></li>
+      <li><a href="../../en/why/">Why Mostik</a></li>
+      <li><a href="../../en/plugins/">Plugins & AI</a></li>
+      <li><a href="../../en/download/">Download</a></li>
+      <li><a href="../../en/faq/" aria-current="page">FAQ</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li class="lang"><a href="../../faq/" hreflang="ru" lang="ru">Русский</a></li>
+    </ul>
+  </nav>
+  <div class="page-hero wrap">
+    <ol class="crumbs"><li><a href="../../en/">Mostik</a></li><li aria-current="page">FAQ</li></ol>
+    <h1>Questions and answers</h1>
+    <p class="lead">In short: what Mostik is, how it works with Telemost, where it keeps data and how plugins work.</p>
+  </div>
+</header>
+<main id="main">
+<section>
+  <div class="wrap"><div class="faq">
+      <h2>About Mostik</h2>
+      <details>
+        <summary>Is this an official Yandex app?</summary>
+        <p>No. Mostik is not affiliated with or supported by Yandex. It uses the undocumented protocol of the Telemost web client. If Yandex changes it, Mostik may stop working for a while; fixes come as ordinary updates installed with the Update button, from the sign-in screen too.</p>
+      </details>
+      <details>
+        <summary>How much does Mostik cost?</summary>
+        <p>Nothing. It is open-source software under the MIT license.</p>
+      </details>
+      <details>
+        <summary>Do my colleagues need Mostik?</summary>
+        <p>No. Mostik works with the same chats as Telemost: colleagues see your messages, replies and reactions as usual. Only custom emoji are seen just by those who use Mostik too.</p>
+      </details>
+      <details>
+        <summary>How is Mostik better than the web client?</summary>
+        <p>Its own window and tray, search by word forms, the New line and chats that open where you left them, Slack shortcuts, plugins and AI agents. In detail, honestly, on the <a href="../../en/why/">comparison page</a>.</p>
+      </details>
+      <details>
+        <summary>What languages is the interface in?</summary>
+        <p>Russian and English; switch in Preferences.</p>
+      </details>
+      <h2>Sign-in and data</h2>
+      <details>
+        <summary>How do I sign in? Does corporate SSO work?</summary>
+        <p>With Yandex ID on Yandex’s page in the app window, corporate SSO included. Mostik never sees or keeps the password.</p>
+      </details>
+      <details>
+        <summary>Where does Mostik keep data?</summary>
+        <p>Session cookies are in the system password store, and during a call also in the call window’s profile, which is deleted afterwards. Sign out ends the Yandex ID session and removes the account’s data from the computer; files you downloaded stay.</p>
+      </details>
+      <details>
+        <summary>What does Mostik connect to?</summary>
+        <p>Only Yandex servers, and GitHub for updates, the plugin catalog and the plugins. Mostik has no servers of its own and collects no statistics.</p>
+      </details>
+      <h2>Using it</h2>
+      <details>
+        <summary>How do calls work?</summary>
+        <p>On Windows and macOS 12+ a meeting opens in a separate Mostik window. On Linux in a window of an installed Chromium-based browser without tabs, with a throwaway profile deleted after the call; without one, in the default browser. A Mostik or Chromium window needs no second sign-in; the default browser may ask you to sign in.</p>
+      </details>
+      <details>
+        <summary>Will I get notifications with the window closed?</summary>
+        <p>Yes, with Minimize to the tray on close in Appearance (Linux and Windows): Mostik stays in the tray, and a dot on its icon shows unread messages. On macOS the app stays in the Dock.</p>
+      </details>
+      <details>
+        <summary>Can I remap shortcuts?</summary>
+        <p>Yes, in Preferences. The default list is on the <a href="../../en/features/#keys">features page</a>.</p>
+      </details>
+      <details>
+        <summary>Is there a version for Intel Macs, ARM Linux or phones?</summary>
+        <p>No. Builds are for Linux x86-64, Windows x64 and Apple Silicon Macs. On a phone use the official Telemost: it works with the same chats.</p>
+      </details>
+      <h2>Plugins and AI</h2>
+      <details>
+        <summary>Are plugins safe?</summary>
+        <p>A plugin runs in a WebAssembly sandbox with no access to files, the network or your session, and gets only the permissions you approved. Mostik checks the module’s hash before each run, and the catalog is signed. Details on the <a href="../../en/plugins/#safety">plugins page</a>.</p>
+      </details>
+      <details>
+        <summary>Which AI agents can I connect?</summary>
+        <p>Any MCP client on your computer that starts servers over stdio: Claude Code, Codex, Cursor and others. The MCP for agents plugin’s page shows the command or JSON settings to connect.</p>
+      </details>
+      <details>
+        <summary>Can an agent write in my name without asking?</summary>
+        <p>Only where you yourself allowed writing without asking. By default you see each agent message before it goes, and agents’ messages start with a label and are limited in number.</p>
+      </details>
+      <h2>Help</h2>
+      <details>
+        <summary>How do I report a bug or suggest an idea?</summary>
+        <p>The easiest way is Report a bug in the profile menu: Mostik opens a new GitHub issue with the version and system filled in. Or write in <a href="https://github.com/mostik-dev/Mostik/issues">Issues</a> directly.</p>
+      </details>
+      <details>
+        <summary>Can I build Mostik from source?</summary>
+        <p>Yes. It is written in Rust (Tauri 2 and Leptos); see the <a href="../../en/download/#build">download page</a> and the <a href="https://github.com/mostik-dev/Mostik/blob/main/README.md">README</a>.</p>
+      </details>
+  </div></div>
+</section>
+</main>
+<section class="cta">
+  <div class="wrap">
+    <h2>Try Mostik</h2>
+    <p>Free, no sign-up: sign in with your Yandex ID and your Telemost chats open in a window of their own.</p>
+    <ul class="downloads">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Download for Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Download for Windows</strong><span>Windows 10 and 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Download for macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul>
+    <p class="hero-note"><span class="version" data-version></span><a href="../../en/download/">How to install</a> ·
+      <a href="https://github.com/mostik-dev/Mostik/releases/latest">All release files</a></p>
+  </div>
+</section>
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="../../en/features/">Features</a></li>
+      <li><a href="../../en/why/">Compared with the web client</a></li>
+      <li><a href="../../en/plugins/">Plugins</a></li>
+      <li><a href="../../en/download/">Install</a></li>
+      <li><a href="../../en/faq/">FAQ</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">Source code</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Bugs and ideas</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">MIT license</a></li>
+    </ul>
+    <p>Mostik is not affiliated with or endorsed by Yandex LLC. Yandex and Telemost are trademarks of their owner.</p>
+  </div>
+</footer>
+</body>
+</html>

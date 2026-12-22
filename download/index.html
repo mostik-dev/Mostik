@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ru" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Скачать Мостик для Linux, Windows и macOS: установка клиента Телемоста</title>
+<meta name="description" content="Скачайте Мостик, клиент Яндекс Телемоста: AppImage для Linux, установщик для Windows 10 и 11, DMG для Mac на Apple Silicon. Требования, обновления и сборка из исходников.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/download/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/download/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/download/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/download/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../img/apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Мостик">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/download/">
+<meta property="og:title" content="Скачать Мостик для Linux, Windows и macOS: установка клиента Телемоста">
+<meta property="og:description" content="Скачайте Мостик, клиент Яндекс Телемоста: AppImage для Linux, установщик для Windows 10 и 11, DMG для Mac на Apple Silicon. Требования, обновления и сборка из исходников.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-ru.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Мостик: окно приложения с каналом #dev и тредом">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "name": "Мостик",
+   "item": "https://mostik-dev.github.io/Mostik/"
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "name": "Скачать",
+   "item": "https://mostik-dev.github.io/Mostik/download/"
+  }
+ ]
+}
+</script>
+<script src="../site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="top">
+  <nav class="nav wrap" aria-label="Разделы">
+    <a class="brand" href="../"><img src="../img/logo-96.png" width="36" height="36" alt="">Мостик</a>
+    <ul>
+      <li><a href="../features/">Возможности</a></li>
+      <li><a href="../why/">Почему Мостик</a></li>
+      <li><a href="../plugins/">Плагины и ИИ</a></li>
+      <li><a href="../download/" aria-current="page">Скачать</a></li>
+      <li><a href="../faq/">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li class="lang"><a href="../en/download/" hreflang="en" lang="en">English</a></li>
+    </ul>
+  </nav>
+  <div class="page-hero wrap">
+    <ol class="crumbs"><li><a href="../">Мостик</a></li><li aria-current="page">Скачать</li></ol>
+    <h1>Скачать Мостик</h1>
+    <p class="lead">Бесплатно для Linux, Windows и macOS. Сборки лежат в релизах на GitHub, обновления ставятся из самого приложения.</p>
+    <div style="margin-top:28px"><ul class="downloads" style="justify-content:flex-start">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Скачать для Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Скачать для Windows</strong><span>Windows 10 и 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Скачать для macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul></div>
+    <p class="hero-note" style="margin:0"><span class="version" data-version></span><a href="https://github.com/mostik-dev/Mostik/releases/latest">Все файлы релиза</a></p>
+  </div>
+</header>
+<main id="main">
+<section>
+  <div class="wrap">
+    <div class="install">
+      <div id="linux">
+        <h2 style="font-size:1.4rem">Linux</h2>
+        <p>Скачайте <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage">Mostik_linux_amd64.AppImage</a>, сделайте файл исполняемым и запустите:</p>
+        <pre><code>chmod +x Mostik_linux_amd64.AppImage
+./Mostik_linux_amd64.AppImage</code></pre>
+        <p class="note">Нужна glibc 2.39 или новее: Ubuntu 24.04, Debian 13, Fedora 40, Arch Linux. На Arch Linux поставьте пакет <code>fuse3</code>. Для Ubuntu 22.04 и Debian 12 есть <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage">отдельная сборка</a>.</p>
+        <p class="note">Созвоны открываются в окне установленного браузера на Chromium (Chromium, Google Chrome, Яндекс Браузер, Edge, Brave, Vivaldi) без вкладок и с временным профилем; без такого браузера в браузере по умолчанию.</p>
+      </div>
+      <div id="windows">
+        <h2 style="font-size:1.4rem">Windows</h2>
+        <p>Скачайте <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe">Mostik_windows_x64-setup.exe</a> и запустите. Мостик ставится для текущего пользователя, права администратора не нужны.</p>
+        <p class="note">Windows 10 и 11, x64. Если SmartScreen предупредит о неизвестном издателе, нажмите «Подробнее», затем «Выполнить в любом случае».</p>
+      </div>
+      <div id="macos">
+        <h2 style="font-size:1.4rem">macOS</h2>
+        <p>Скачайте <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg">Mostik_macos_aarch64.dmg</a> и перетащите Мостик в «Программы».</p>
+        <p class="note">Для Mac на Apple Silicon (M1 и новее). Сборка не заверена Apple, поэтому при первом запуске macOS попросит подтверждения: разрешите открыть Мостик в разделе «Конфиденциальность и безопасность» системных настроек.</p>
+      </div>
+    </div>
+    <div class="cols">
+      <div class="prose">
+        <h3 style="margin-top:0">Обновления</h3>
+        <p>Мостик проверяет новые версии на GitHub при запуске и раз в 4 часа. Когда выходит обновление, в верхней панели появляется кнопка «Обновить»; без вашего клика ничего не устанавливается. Обновления подписаны, и Мостик проверяет подпись перед установкой. Проверку можно выключить в настройках.</p>
+      </div>
+      <div class="prose">
+        <h3 style="margin-top:0">Первый запуск</h3>
+        <p>Нажмите «Войти»: откроется страница Яндекс ID, где можно войти и через корпоративный SSO. После входа появятся ваши чаты, разделы и статусы.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="build">
+  <div class="wrap"><div class="prose">
+    <h2>Сборка из исходников</h2>
+    <p>Мостик написан на Rust (Tauri 2 и Leptos). Нужны Rust 1.94+, цель <code>wasm32-unknown-unknown</code>, <code>wasm-bindgen-cli</code> той же версии, что в <code>Cargo.lock</code>, и <code>tauri-cli</code> 2; на Linux ещё WebKitGTK 4.1, AppIndicator, librsvg и ALSA (на Debian и Ubuntu <code>libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev</code>).</p>
+    <pre><code>git clone https://github.com/mostik-dev/Mostik.git && cd Mostik
+scripts/ui.sh serve            # интерфейс в браузере на демо-данных
+cargo tauri dev --no-dev-server
+cargo tauri build              # AppImage на Linux, установщик на Windows
+cargo tauri build --bundles app,dmg   # .app и DMG на macOS</code></pre>
+    <p><a class="more" href="https://github.com/mostik-dev/Mostik/blob/main/README.md">Подробно в README →</a></p>
+  </div></div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="../features/">Возможности</a></li>
+      <li><a href="../why/">Сравнение с веб-версией</a></li>
+      <li><a href="../plugins/">Плагины</a></li>
+      <li><a href="../download/">Установка</a></li>
+      <li><a href="../faq/">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">Исходный код</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Список изменений</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Ошибки и предложения</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">Лицензия MIT</a></li>
+    </ul>
+    <p>Мостик не связан с ООО «Яндекс» и не поддерживается им. «Яндекс» и «Телемост» являются товарными знаками их правообладателя.</p>
+  </div>
+</footer>
+</body>
+</html>

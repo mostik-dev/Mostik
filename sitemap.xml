@@ -2,16 +2,74 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://mostik-dev.github.io/Mostik/</loc>
-    <lastmod>2026-12-04</lastmod>
     <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/"/>
     <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/"/>
   </url>
   <url>
     <loc>https://mostik-dev.github.io/Mostik/en/</loc>
-    <lastmod>2026-12-04</lastmod>
     <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/"/>
     <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/features/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/features/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/features/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/features/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/en/features/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/features/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/features/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/features/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/why/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/why/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/why/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/why/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/en/why/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/why/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/why/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/why/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/plugins/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/plugins/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/plugins/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/plugins/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/en/plugins/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/plugins/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/plugins/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/plugins/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/download/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/download/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/download/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/download/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/en/download/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/download/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/download/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/download/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/faq/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/faq/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/faq/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/faq/"/>
+  </url>
+  <url>
+    <loc>https://mostik-dev.github.io/Mostik/en/faq/</loc>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/faq/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/faq/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/faq/"/>
   </url>
 </urlset>

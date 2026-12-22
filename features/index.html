@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ru" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Возможности Мостика: треды, поиск, отложенная отправка, статусы, созвоны</title>
+<meta name="description" content="Что умеет Мостик, клиент Яндекс Телемоста: треды сбоку, поиск по организации и формам слов, отложенная отправка, голосовые с расшифровкой, видео, статусы со сроком, уведомления, созвоны, темы и горячие клавиши.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/features/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/features/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/features/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/features/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../img/apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Мостик">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/features/">
+<meta property="og:title" content="Возможности Мостика: треды, поиск, отложенная отправка, статусы, созвоны">
+<meta property="og:description" content="Что умеет Мостик, клиент Яндекс Телемоста: треды сбоку, поиск по организации и формам слов, отложенная отправка, голосовые с расшифровкой, видео, статусы со сроком, уведомления, созвоны, темы и горячие клавиши.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-ru.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Мостик: окно приложения с каналом #dev и тредом">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "name": "Мостик",
+   "item": "https://mostik-dev.github.io/Mostik/"
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "name": "Возможности",
+   "item": "https://mostik-dev.github.io/Mostik/features/"
+  }
+ ]
+}
+</script>
+<script src="../site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="top">
+  <nav class="nav wrap" aria-label="Разделы">
+    <a class="brand" href="../"><img src="../img/logo-96.png" width="36" height="36" alt="">Мостик</a>
+    <ul>
+      <li><a href="../features/" aria-current="page">Возможности</a></li>
+      <li><a href="../why/">Почему Мостик</a></li>
+      <li><a href="../plugins/">Плагины и ИИ</a></li>
+      <li><a href="../download/">Скачать</a></li>
+      <li><a href="../faq/">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li class="lang"><a href="../en/features/" hreflang="en" lang="en">English</a></li>
+    </ul>
+  </nav>
+  <div class="page-hero wrap">
+    <ol class="crumbs"><li><a href="../">Мостик</a></li><li aria-current="page">Возможности</li></ol>
+    <h1>Возможности Мостика</h1>
+    <p class="lead">Всё для ежедневной работы в чатах Телемоста: треды, поиск, файлы, голосовые, статусы, уведомления и созвоны. Ниже по разделам, со скриншотами.</p>
+  </div>
+</header>
+<main id="main">
+<section>
+  <div class="wrap">
+    <div class="feature split" id="chats">
+      <div>
+        <h2>Каналы, группы, личные и треды</h2>
+        <p>Все виды чатов Телемоста: каналы, группы, личные сообщения, чат с собой, чаты встреч и каналы-рассылки. Боковая панель разбита на разделы, как в Slack: «Избранное», «Каналы», «Личные сообщения», «Чаты встреч» и ваши собственные, со своим порядком и emoji.</p><ul><li>Треды открываются панелью рядом с чатом, в том числе в личных сообщениях.</li><li>«Треды» собирают треды, за которыми вы следите, «Черновики и отправленные» черновики чатов и тредов.</li><li>«Найти беседу…» находит и публичные каналы, где вас нет, и людей без переписки.</li><li>Ссылки Телемоста на чаты, сообщения и ответы открываются прямо в Мостике.</li></ul>
+      </div>
+      <a class="zoom" href="../img/shots/ru/dark-thread-2560.webp"><img class="frame" src="../img/shots/ru/dark-thread-1280.webp" srcset="../img/shots/ru/dark-thread-1280.webp 1280w, ../img/shots/ru/dark-thread-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Канал #dev, справа открыт тред с тремя ответами"></a>
+    </div>
+
+    <div class="feature prose" id="unread">
+      <h2>Непрочитанное под контролем</h2>
+      <ul><li>Черта «Новые» показывает, откуда начинаются непрочитанные, а кнопка «N новых сообщений» ведёт к первому из них.</li><li>Открытый чат Мостик отмечает прочитанным или, как вы выберете в настройках, оставляет непрочитанным то, до чего вы не дошли.</li><li>Каждый чат открывается таким, каким вы его оставили: тот же тред, то же место в ленте, тот же поиск.</li><li>Кнопка «Ещё непрочитанные» в списке чатов ведёт к беседам за краем экрана, красная к личным и упоминаниям.</li><li>Отметки о прочтении своих сообщений и «Кто прочитал» в группах.</li></ul>
+    </div>
+
+    <div class="feature split flip" id="search">
+      <div>
+        <h2>Поиск по всей организации</h2>
+        <p>Ctrl+K (⌘K на macOS) ищет сразу ваши чаты по названию, людей и сообщения во всех чатах организации на сервере. Фильтры: «Важные», «Мои» и по отправителю. Открытые каналы, в которых вас нет, находит «Найти беседу…» над списком чатов.</p><p>Телемост ищет слова ровно в той форме, в которой их написали. Если так ничего не нашлось, Мостик ищет другие формы: по «крокодила» найдутся и «крокодилов».</p>
+      </div>
+      <a class="zoom" href="../img/shots/ru/search-2560.webp"><img class="frame" src="../img/shots/ru/search-1280.webp" srcset="../img/shots/ru/search-1280.webp 1280w, ../img/shots/ru/search-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Поиск Ctrl+K по слову «релиз»: чат «Демо релиза» и четыре сообщения из разных чатов"></a>
+    </div>
+
+    <div class="feature split" id="schedule">
+      <div>
+        <h2>Сообщения и отложенная отправка</h2>
+        <ul><li>Форматирование видно сразу при наборе, как в Slack: жирный, курсив, код, блоки кода, ссылки.</li><li>Ответ на сообщение и цитата выделенного фрагмента, совместимые с официальным клиентом.</li><li>Правка, удаление, реакции, упоминания людей и каналов, отметка «Важное».</li><li>Отправка без звука или сразу важным; длинное сообщение уходит частями.</li><li>Отправить позже: завтра в 9:00, в понедельник или в своё время. Телемост отправит сам, даже если Мостик закрыт.</li></ul>
+      </div>
+      <a class="zoom" href="../img/shots/ru/schedule-2560.webp"><img class="frame" src="../img/shots/ru/schedule-1280.webp" srcset="../img/shots/ru/schedule-1280.webp 1280w, ../img/shots/ru/schedule-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Меню «Отправить позже» у кнопки отправки: завтра в 09:00, в понедельник в 09:00, своё время"></a>
+    </div>
+
+    <div class="feature split flip" id="media">
+      <div>
+        <h2>Файлы, картинки, голосовые и видео</h2>
+        <ul><li>Файлы и картинки через «+», перетаскиванием или из буфера, с прогрессом и отменой каждого; до 10 файлов в сообщении.</li><li>Файлы больше 50 МБ уходят через Яндекс Диск, как в официальном клиенте.</li><li>Голосовые: прослушивание и текст расшифровки.</li><li>Видео играет прямо в сообщении: кадр, длительность, перемотка.</li><li>Просмотр картинок с листанием, масштабом и поворотом; вкладка «Файлы» с файлами из сообщений чата и поиском по имени.</li></ul>
+      </div>
+      <a class="zoom" href="../img/shots/ru/light-2560.webp"><img class="frame" src="../img/shots/ru/light-1280.webp" srcset="../img/shots/ru/light-1280.webp 1280w, ../img/shots/ru/light-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Светлая тема «Мох»: голосовое сообщение с расшифровкой и панель действий над ним"></a>
+    </div>
+
+    <div class="feature split" id="status">
+      <div>
+        <h2>Статусы и присутствие</h2>
+        <ul><li>Готовые статусы со своими сроками: «На встрече» на час, «В дороге» на 30 минут, «В отпуске» до даты.</li><li>Статус до выбранных даты и времени, а в тексте видно, когда он пропадёт: «(до 15:30)».</li><li>Недавние статусы, как в Slack. «Не беспокоить» общий с Телемостом.</li><li>В боковой панели и в списке участников видно, кто в сети, отошёл или занят.</li></ul>
+      </div>
+      <a class="zoom" href="../img/shots/ru/status-2560.webp"><img class="frame" src="../img/shots/ru/status-1280.webp" srcset="../img/shots/ru/status-1280.webp 1280w, ../img/shots/ru/status-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Окно «Обновить статус»: текущий статус, предложения со сроками и «Очистить через»"></a>
+    </div>
+
+    <div class="feature prose" id="notifications">
+      <h2>Уведомления и трей</h2>
+      <ul><li>Обновления в реальном времени и системные уведомления; по клику открывается нужное сообщение.</li><li>Счётчики непрочитанных у чатов, точка на значке в трее (красная при личных сообщениях и упоминаниях), на macOS их число в Dock. Чаты с уведомлениями «Только упоминания» считают лишь упоминания вас, выключенные не считаются.</li><li>Режимы уведомлений чата, в том числе «только упоминания», и набор звуков.</li><li>Сворачивание в трей при закрытии окна на Linux и Windows.</li></ul>
+    </div>
+
+    <div class="feature prose" id="calls">
+      <h2>Созвоны</h2>
+      <ul><li>Встреча открывается в отдельном окне, а чат остаётся под рукой; входящий звонок с мелодией.</li><li>На Windows и macOS 12+ это окно Мостика, на Linux окно браузера на Chromium без вкладок с временным профилем; входить заново не нужно. Если такое окно не открывается, встреча откроется в браузере по умолчанию, и там может понадобиться вход.</li><li>«Пригласить» в окне созвона отправляет выбранным людям личное сообщение со ссылкой.</li><li>Идущий созвон виден внизу боковой панели, там же кнопка выхода из него.</li></ul>
+    </div>
+
+    <div class="feature split flip" id="look">
+      <div>
+        <h2>Оформление и горячие клавиши</h2>
+        <p>Темы Мостика «Сумерки» и «Мох» и пять классических; светлый, тёмный или как в системе. Интерфейс на русском и английском, масштаб, 24-часовые часы, неделя с понедельника или воскресенья. Проверка орфографии на русском и английском со своим словарём.</p><p>Свои emoji в тексте и реакциях общие для всех в организации, кто пользуется Мостиком.</p>
+      </div>
+      <a class="zoom" href="../img/shots/ru/preferences-2560.webp"><img class="frame" src="../img/shots/ru/preferences-1280.webp" srcset="../img/shots/ru/preferences-1280.webp 1280w, ../img/shots/ru/preferences-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Настройки, «Оформление»: цветовой режим, темы Мостика и классические, значок в трее"></a>
+    </div>
+
+    <div class="feature" id="keys">
+      <h2>Горячие клавиши</h2>
+      <p class="section-lead">Как в Slack. Сочетания можно переназначить в настройках, а для отправки выбрать Enter или Ctrl+Enter.</p>
+      <div class="table-wrap">
+        <table class="keys">
+          <thead><tr><th>Linux, Windows</th><th>macOS</th><th>Действие</th></tr></thead>
+          <tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td><kbd>⌘K</kbd></td><td>Поиск</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td><kbd>⌘,</kbd></td><td>Настройки</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>Alt</kbd>+<kbd>→</kbd></td><td><kbd>⌘[</kbd> / <kbd>⌘]</kbd></td><td>Назад и вперёд по чатам</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd></td><td><kbd>⌘B</kbd> / <kbd>⌘I</kbd></td><td>Жирный и курсив</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></td><td><kbd>⇧⌘X</kbd></td><td>Зачёркнутый</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></td><td><kbd>⇧⌘U</kbd></td><td>Ссылка на выделенный текст</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td><kbd>⌘=</kbd> / <kbd>⌘-</kbd> / <kbd>⌘0</kbd></td><td>Масштаб интерфейса</td></tr>
+<tr><td><kbd>Enter</kbd></td><td><kbd>↩</kbd></td><td>Отправить (или новая строка, если отправка по Ctrl+Enter)</td></tr>
+<tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td><kbd>⇧↩</kbd></td><td>Новая строка</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td><kbd>⌘↩</kbd></td><td>Отправить, если так выбрано в настройках</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">На Linux ссылка ещё и Ctrl+Shift+U, если его не занял метод ввода.</p>
+    </div>
+  </div>
+</section>
+</main>
+<section class="cta">
+  <div class="wrap">
+    <h2>Попробуйте Мостик</h2>
+    <p>Бесплатно, без регистрации: войдите своим Яндекс ID, и чаты Телемоста откроются в отдельном окне.</p>
+    <ul class="downloads">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Скачать для Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Скачать для Windows</strong><span>Windows 10 и 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Скачать для macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul>
+    <p class="hero-note"><span class="version" data-version></span><a href="../download/">Как установить</a> ·
+      <a href="https://github.com/mostik-dev/Mostik/releases/latest">Все файлы релиза</a></p>
+  </div>
+</section>
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="../features/">Возможности</a></li>
+      <li><a href="../why/">Сравнение с веб-версией</a></li>
+      <li><a href="../plugins/">Плагины</a></li>
+      <li><a href="../download/">Установка</a></li>
+      <li><a href="../faq/">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">Исходный код</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Список изменений</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Ошибки и предложения</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">Лицензия MIT</a></li>
+    </ul>
+    <p>Мостик не связан с ООО «Яндекс» и не поддерживается им. «Яндекс» и «Телемост» являются товарными знаками их правообладателя.</p>
+  </div>
+</footer>
+</body>
+</html>

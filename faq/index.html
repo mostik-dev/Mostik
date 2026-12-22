@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="ru" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мостик: вопросы и ответы о клиенте Яндекс Телемоста</title>
+<meta name="description" content="Ответы на вопросы о Мостике: официальный ли он, сколько стоит, нужен ли он коллегам, как вход через SSO, где данные, как созвоны, уведомления и плагины для ИИ-агентов.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/faq/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/faq/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/faq/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/faq/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../img/apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Мостик">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/faq/">
+<meta property="og:title" content="Мостик: вопросы и ответы о клиенте Яндекс Телемоста">
+<meta property="og:description" content="Ответы на вопросы о Мостике: официальный ли он, сколько стоит, нужен ли он коллегам, как вход через SSO, где данные, как созвоны, уведомления и плагины для ИИ-агентов.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-ru.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Мостик: окно приложения с каналом #dev и тредом">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Это официальное приложение Яндекса?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Нет. Мостик не связан с ООО «Яндекс» и не поддерживается им. Он работает через недокументированный протокол веб-клиента Телемоста. Если Яндекс его изменит, Мостик может на время перестать работать; исправления выходят как обычные обновления и ставятся кнопкой «Обновить», в том числе с экрана входа."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Сколько стоит Мостик?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Нисколько. Это программа с открытым кодом под лицензией MIT."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Нужно ли коллегам ставить Мостик?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Нет. Мостик работает с теми же чатами, что и Телемост: коллеги видят ваши сообщения, ответы и реакции как обычно. Только свои emoji видны лишь тем, у кого тоже Мостик."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Чем Мостик лучше веб-версии?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Своё окно и трей, поиск по формам слов, черта «Новые» и чаты, которые открываются там, где вы их оставили, горячие клавиши Slack, плагины и ИИ-агенты. Подробно и честно на странице <a href=\"../why/\">сравнения</a>."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "На каких языках интерфейс?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "На русском и английском; язык меняется в настройках."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Как войти? Работает ли корпоративный SSO?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Через Яндекс ID на странице Яндекса в окне приложения, в том числе через корпоративный SSO. Пароль Мостик не видит и не хранит."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Где Мостик хранит данные?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Cookie сессии лежат в системном хранилище паролей, а на время созвона ещё в профиле окна созвона, который удаляется после звонка. «Выйти» завершает сессию Яндекс ID и удаляет данные аккаунта с компьютера; скачанные вами файлы остаются."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Куда Мостик обращается в сети?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Только к серверам Яндекса и к GitHub за обновлениями, каталогом плагинов и самими плагинами. Своих серверов у Мостика нет, статистику он не собирает."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Как работают созвоны?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "На Windows и macOS 12+ встреча открывается в отдельном окне Мостика. На Linux в окне установленного браузера на Chromium без вкладок, с временным профилем, который удаляется после звонка; без такого браузера в браузере по умолчанию. В окне Мостика и в браузере на Chromium входить заново не нужно, а в браузере по умолчанию может понадобиться вход."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Будут ли уведомления, если окно закрыто?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Да, если включить в «Оформлении» сворачивание в трей при закрытии окна (Linux и Windows): Мостик останется в трее, а точка на значке покажет непрочитанное. На macOS приложение остаётся в Dock."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Можно ли переназначить горячие клавиши?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Да, в настройках. Список сочетаний по умолчанию на странице <a href=\"../features/#keys\">возможностей</a>."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Есть ли версия для Mac на Intel, Linux на ARM или телефона?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Нет. Сборки выходят для Linux x86-64, Windows x64 и Mac на Apple Silicon. На телефоне пользуйтесь официальным Телемостом: он работает с теми же чатами."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Безопасны ли плагины?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Плагин работает в песочнице WebAssembly без доступа к файлам, сети и вашей сессии и получает только разрешения, которые вы одобрили. Мостик проверяет хеш модуля перед каждым запуском, а каталог подписан. Подробно на странице <a href=\"../plugins/#safety\">плагинов</a>."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Какие ИИ-агенты можно подключить?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Любой клиент MCP на вашем компьютере, который запускает серверы через stdio: Claude Code, Codex, Cursor и другие. Команду или настройки JSON для подключения показывает страница плагина «MCP для агентов»."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Может ли агент написать что-то от моего имени без спроса?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Только там, где вы сами разрешили писать без вопросов. По умолчанию каждое сообщение агента вы видите до отправки, а сообщения агентов начинаются с метки и ограничены по числу."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Как сообщить об ошибке или предложить идею?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Проще всего через «Сообщить об ошибке» в меню профиля: Мостик откроет на GitHub новый issue, где уже указаны версия и система. Можно написать и напрямую в <a href=\"https://github.com/mostik-dev/Mostik/issues\">Issues</a>."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Можно ли собрать Мостик из исходников?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Да. Он написан на Rust (Tauri 2 и Leptos); как собрать, описано на странице <a href=\"../download/#build\">установки</a> и в <a href=\"https://github.com/mostik-dev/Mostik/blob/main/README.md\">README</a>."
+   }
+  }
+ ]
+}
+</script>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "name": "Мостик",
+   "item": "https://mostik-dev.github.io/Mostik/"
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "name": "Вопросы",
+   "item": "https://mostik-dev.github.io/Mostik/faq/"
+  }
+ ]
+}
+</script>
+<script src="../site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="top">
+  <nav class="nav wrap" aria-label="Разделы">
+    <a class="brand" href="../"><img src="../img/logo-96.png" width="36" height="36" alt="">Мостик</a>
+    <ul>
+      <li><a href="../features/">Возможности</a></li>
+      <li><a href="../why/">Почему Мостик</a></li>
+      <li><a href="../plugins/">Плагины и ИИ</a></li>
+      <li><a href="../download/">Скачать</a></li>
+      <li><a href="../faq/" aria-current="page">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li class="lang"><a href="../en/faq/" hreflang="en" lang="en">English</a></li>
+    </ul>
+  </nav>
+  <div class="page-hero wrap">
+    <ol class="crumbs"><li><a href="../">Мостик</a></li><li aria-current="page">Вопросы</li></ol>
+    <h1>Вопросы и ответы</h1>
+    <p class="lead">Коротко о том, что такое Мостик, как он работает с Телемостом, где хранит данные и как работают плагины.</p>
+  </div>
+</header>
+<main id="main">
+<section>
+  <div class="wrap"><div class="faq">
+      <h2>О Мостике</h2>
+      <details>
+        <summary>Это официальное приложение Яндекса?</summary>
+        <p>Нет. Мостик не связан с ООО «Яндекс» и не поддерживается им. Он работает через недокументированный протокол веб-клиента Телемоста. Если Яндекс его изменит, Мостик может на время перестать работать; исправления выходят как обычные обновления и ставятся кнопкой «Обновить», в том числе с экрана входа.</p>
+      </details>
+      <details>
+        <summary>Сколько стоит Мостик?</summary>
+        <p>Нисколько. Это программа с открытым кодом под лицензией MIT.</p>
+      </details>
+      <details>
+        <summary>Нужно ли коллегам ставить Мостик?</summary>
+        <p>Нет. Мостик работает с теми же чатами, что и Телемост: коллеги видят ваши сообщения, ответы и реакции как обычно. Только свои emoji видны лишь тем, у кого тоже Мостик.</p>
+      </details>
+      <details>
+        <summary>Чем Мостик лучше веб-версии?</summary>
+        <p>Своё окно и трей, поиск по формам слов, черта «Новые» и чаты, которые открываются там, где вы их оставили, горячие клавиши Slack, плагины и ИИ-агенты. Подробно и честно на странице <a href="../why/">сравнения</a>.</p>
+      </details>
+      <details>
+        <summary>На каких языках интерфейс?</summary>
+        <p>На русском и английском; язык меняется в настройках.</p>
+      </details>
+      <h2>Вход и данные</h2>
+      <details>
+        <summary>Как войти? Работает ли корпоративный SSO?</summary>
+        <p>Через Яндекс ID на странице Яндекса в окне приложения, в том числе через корпоративный SSO. Пароль Мостик не видит и не хранит.</p>
+      </details>
+      <details>
+        <summary>Где Мостик хранит данные?</summary>
+        <p>Cookie сессии лежат в системном хранилище паролей, а на время созвона ещё в профиле окна созвона, который удаляется после звонка. «Выйти» завершает сессию Яндекс ID и удаляет данные аккаунта с компьютера; скачанные вами файлы остаются.</p>
+      </details>
+      <details>
+        <summary>Куда Мостик обращается в сети?</summary>
+        <p>Только к серверам Яндекса и к GitHub за обновлениями, каталогом плагинов и самими плагинами. Своих серверов у Мостика нет, статистику он не собирает.</p>
+      </details>
+      <h2>Работа</h2>
+      <details>
+        <summary>Как работают созвоны?</summary>
+        <p>На Windows и macOS 12+ встреча открывается в отдельном окне Мостика. На Linux в окне установленного браузера на Chromium без вкладок, с временным профилем, который удаляется после звонка; без такого браузера в браузере по умолчанию. В окне Мостика и в браузере на Chromium входить заново не нужно, а в браузере по умолчанию может понадобиться вход.</p>
+      </details>
+      <details>
+        <summary>Будут ли уведомления, если окно закрыто?</summary>
+        <p>Да, если включить в «Оформлении» сворачивание в трей при закрытии окна (Linux и Windows): Мостик останется в трее, а точка на значке покажет непрочитанное. На macOS приложение остаётся в Dock.</p>
+      </details>
+      <details>
+        <summary>Можно ли переназначить горячие клавиши?</summary>
+        <p>Да, в настройках. Список сочетаний по умолчанию на странице <a href="../features/#keys">возможностей</a>.</p>
+      </details>
+      <details>
+        <summary>Есть ли версия для Mac на Intel, Linux на ARM или телефона?</summary>
+        <p>Нет. Сборки выходят для Linux x86-64, Windows x64 и Mac на Apple Silicon. На телефоне пользуйтесь официальным Телемостом: он работает с теми же чатами.</p>
+      </details>
+      <h2>Плагины и ИИ</h2>
+      <details>
+        <summary>Безопасны ли плагины?</summary>
+        <p>Плагин работает в песочнице WebAssembly без доступа к файлам, сети и вашей сессии и получает только разрешения, которые вы одобрили. Мостик проверяет хеш модуля перед каждым запуском, а каталог подписан. Подробно на странице <a href="../plugins/#safety">плагинов</a>.</p>
+      </details>
+      <details>
+        <summary>Какие ИИ-агенты можно подключить?</summary>
+        <p>Любой клиент MCP на вашем компьютере, который запускает серверы через stdio: Claude Code, Codex, Cursor и другие. Команду или настройки JSON для подключения показывает страница плагина «MCP для агентов».</p>
+      </details>
+      <details>
+        <summary>Может ли агент написать что-то от моего имени без спроса?</summary>
+        <p>Только там, где вы сами разрешили писать без вопросов. По умолчанию каждое сообщение агента вы видите до отправки, а сообщения агентов начинаются с метки и ограничены по числу.</p>
+      </details>
+      <h2>Помощь</h2>
+      <details>
+        <summary>Как сообщить об ошибке или предложить идею?</summary>
+        <p>Проще всего через «Сообщить об ошибке» в меню профиля: Мостик откроет на GitHub новый issue, где уже указаны версия и система. Можно написать и напрямую в <a href="https://github.com/mostik-dev/Mostik/issues">Issues</a>.</p>
+      </details>
+      <details>
+        <summary>Можно ли собрать Мостик из исходников?</summary>
+        <p>Да. Он написан на Rust (Tauri 2 и Leptos); как собрать, описано на странице <a href="../download/#build">установки</a> и в <a href="https://github.com/mostik-dev/Mostik/blob/main/README.md">README</a>.</p>
+      </details>
+  </div></div>
+</section>
+</main>
+<section class="cta">
+  <div class="wrap">
+    <h2>Попробуйте Мостик</h2>
+    <p>Бесплатно, без регистрации: войдите своим Яндекс ID, и чаты Телемоста откроются в отдельном окне.</p>
+    <ul class="downloads">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Скачать для Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Скачать для Windows</strong><span>Windows 10 и 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Скачать для macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul>
+    <p class="hero-note"><span class="version" data-version></span><a href="../download/">Как установить</a> ·
+      <a href="https://github.com/mostik-dev/Mostik/releases/latest">Все файлы релиза</a></p>
+  </div>
+</section>
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="../features/">Возможности</a></li>
+      <li><a href="../why/">Сравнение с веб-версией</a></li>
+      <li><a href="../plugins/">Плагины</a></li>
+      <li><a href="../download/">Установка</a></li>
+      <li><a href="../faq/">Вопросы</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">Исходный код</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Список изменений</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Ошибки и предложения</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">Лицензия MIT</a></li>
+    </ul>
+    <p>Мостик не связан с ООО «Яндекс» и не поддерживается им. «Яндекс» и «Телемост» являются товарными знаками их правообладателя.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mostik features: threads, search, send later, statuses, calls</title>
+<meta name="description" content="What Mostik, a Yandex Telemost client, can do: threads beside the chat, organization-wide search with word forms, send later, voice transcripts, video, statuses with a term, notifications, calls, themes and shortcuts.">
+<link rel="canonical" href="https://mostik-dev.github.io/Mostik/en/features/">
+<link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/features/">
+<link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/features/">
+<link rel="alternate" hreflang="x-default" href="https://mostik-dev.github.io/Mostik/features/">
+<meta name="theme-color" content="#2a3446">
+<link rel="icon" type="image/png" sizes="32x32" href="../../img/favicon-32.png">
+<link rel="apple-touch-icon" href="../../img/apple-touch-icon.png">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mostik">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta property="og:url" content="https://mostik-dev.github.io/Mostik/en/features/">
+<meta property="og:title" content="Mostik features: threads, search, send later, statuses, calls">
+<meta property="og:description" content="What Mostik, a Yandex Telemost client, can do: threads beside the chat, organization-wide search with word forms, send later, voice transcripts, video, statuses with a term, notifications, calls, themes and shortcuts.">
+<meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-en.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Mostik: the app window with the #dev channel and a thread">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "BreadcrumbList",
+ "itemListElement": [
+  {
+   "@type": "ListItem",
+   "position": 1,
+   "name": "Mostik",
+   "item": "https://mostik-dev.github.io/Mostik/en/"
+  },
+  {
+   "@type": "ListItem",
+   "position": 2,
+   "name": "Features",
+   "item": "https://mostik-dev.github.io/Mostik/en/features/"
+  }
+ ]
+}
+</script>
+<script src="../../site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <nav class="nav wrap" aria-label="Sections">
+    <a class="brand" href="../../en/"><img src="../../img/logo-96.png" width="36" height="36" alt="">Mostik</a>
+    <ul>
+      <li><a href="../../en/features/" aria-current="page">Features</a></li>
+      <li><a href="../../en/why/">Why Mostik</a></li>
+      <li><a href="../../en/plugins/">Plugins & AI</a></li>
+      <li><a href="../../en/download/">Download</a></li>
+      <li><a href="../../en/faq/">FAQ</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">GitHub</a></li>
+      <li class="lang"><a href="../../features/" hreflang="ru" lang="ru">Русский</a></li>
+    </ul>
+  </nav>
+  <div class="page-hero wrap">
+    <ol class="crumbs"><li><a href="../../en/">Mostik</a></li><li aria-current="page">Features</li></ol>
+    <h1>What Mostik can do</h1>
+    <p class="lead">Everything for daily work in Telemost chats: threads, search, files, voice, statuses, notifications and calls. Section by section, with screenshots.</p>
+  </div>
+</header>
+<main id="main">
+<section>
+  <div class="wrap">
+    <div class="feature split" id="chats">
+      <div>
+        <h2>Channels, groups, direct messages and threads</h2>
+        <p>Every kind of Telemost chat: channels, groups, direct messages, notes to self, meeting chats and broadcast channels. The sidebar has sections, as in Slack: Starred, Channels, Direct messages, Meeting chats and your own, in your order and with emoji.</p><ul><li>Threads open in a pane beside the chat, in direct messages too.</li><li>Threads gathers the threads you follow, Drafts & sent the drafts of chats and threads.</li><li>Find a conversation… finds public channels you are not in and people you never wrote to.</li><li>Telemost links to chats, messages and replies open right in Mostik.</li></ul>
+      </div>
+      <a class="zoom" href="../../img/shots/en/dark-thread-2560.webp"><img class="frame" src="../../img/shots/en/dark-thread-1280.webp" srcset="../../img/shots/en/dark-thread-1280.webp 1280w, ../../img/shots/en/dark-thread-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="The #dev channel with a thread of three replies open on the right"></a>
+    </div>
+
+    <div class="feature prose" id="unread">
+      <h2>Unread under control</h2>
+      <ul><li>The New line shows where unread messages start, and the N new messages button leads to the first one.</li><li>Mostik marks a chat you open as read or, as you choose in Preferences, leaves what you have not reached unread.</li><li>Each chat opens as you left it: the same thread, the same place in the feed, the same search.</li><li>More unreads in the chat list leads to conversations off screen, red for direct messages and mentions.</li><li>Read receipts on your messages and Who read it in groups.</li></ul>
+    </div>
+
+    <div class="feature split flip" id="search">
+      <div>
+        <h2>Search across the organization</h2>
+        <p>Ctrl+K (⌘K on macOS) finds your chats by name, and people and messages in all of the organization’s chats on the server, at once. Filters: Important, Mine and by sender. Public channels you are not in are found by Find a conversation above the chat list.</p><p>Telemost searches words exactly in the form typed. When that finds nothing, Mostik looks for other forms of Russian and English words: «крокодила» also finds «крокодилов», “stories” finds “story”.</p>
+      </div>
+      <a class="zoom" href="../../img/shots/en/search-2560.webp"><img class="frame" src="../../img/shots/en/search-1280.webp" srcset="../../img/shots/en/search-1280.webp 1280w, ../../img/shots/en/search-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Ctrl+K search for “release”: two chats and four messages from different chats"></a>
+    </div>
+
+    <div class="feature split" id="schedule">
+      <div>
+        <h2>Messages and send later</h2>
+        <ul><li>Formatting shows as you type, as in Slack: bold, italic, code, code blocks, links.</li><li>Replies and quotes of a selected fragment, compatible with the official client.</li><li>Edit, delete, reactions, mentions of people and channels, the Important mark.</li><li>Send silently or as important; a long message goes in parts.</li><li>Send later: tomorrow at 9:00, on Monday or at your time. Telemost sends it even with Mostik closed.</li></ul>
+      </div>
+      <a class="zoom" href="../../img/shots/en/schedule-2560.webp"><img class="frame" src="../../img/shots/en/schedule-1280.webp" srcset="../../img/shots/en/schedule-1280.webp 1280w, ../../img/shots/en/schedule-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="The Schedule for later menu by the Send button: tomorrow at 09:00, Monday at 09:00, custom time"></a>
+    </div>
+
+    <div class="feature split flip" id="media">
+      <div>
+        <h2>Files, images, voice and video</h2>
+        <ul><li>Files and images with +, drag and drop or paste, with progress and cancel for each; up to 10 files a message.</li><li>Files over 50 MB go through Yandex Disk, as in the official client.</li><li>Voice messages: playback and the transcript.</li><li>Videos play right in the message: a frame, the length, seeking.</li><li>An image viewer with paging, zoom and rotation; a Files tab with the files of the chat’s messages and search by name.</li></ul>
+      </div>
+      <a class="zoom" href="../../img/shots/en/light-2560.webp"><img class="frame" src="../../img/shots/en/light-1280.webp" srcset="../../img/shots/en/light-1280.webp 1280w, ../../img/shots/en/light-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="The light Moss theme: a voice message with its transcript and the actions above it"></a>
+    </div>
+
+    <div class="feature split" id="status">
+      <div>
+        <h2>Statuses and presence</h2>
+        <ul><li>Ready-made statuses with their terms: In a meeting for an hour, Commuting for 30 minutes, Vacationing until a date.</li><li>A status until a date and time you pick, and its text shows when it goes: “(until 15:30)”.</li><li>Recent statuses, as in Slack. Do not disturb is shared with Telemost.</li><li>The sidebar and the member list show who is online, away or busy.</li></ul>
+      </div>
+      <a class="zoom" href="../../img/shots/en/status-2560.webp"><img class="frame" src="../../img/shots/en/status-1280.webp" srcset="../../img/shots/en/status-1280.webp 1280w, ../../img/shots/en/status-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="The Update your status window: the current status, suggestions with terms and Clear after"></a>
+    </div>
+
+    <div class="feature prose" id="notifications">
+      <h2>Notifications and the tray</h2>
+      <ul><li>Real-time updates and system notifications; a click opens the message.</li><li>Unread counts on chats, a dot on the tray icon (red for direct messages and mentions), their number in the macOS Dock. Chats set to mentions only count mentions of you, chats with notifications off count nothing.</li><li>Per-chat notification modes, mentions only among them, and a choice of sounds.</li><li>Minimize to the tray when the window is closed, on Linux and Windows.</li></ul>
+    </div>
+
+    <div class="feature prose" id="calls">
+      <h2>Calls</h2>
+      <ul><li>A meeting opens in a separate window, the chat stays at hand; incoming calls ring.</li><li>On Windows and macOS 12+ it is a Mostik window, on Linux a Chromium-based browser window without tabs and with a throwaway profile; no second sign-in. If such a window cannot open, the meeting opens in the default browser, which may ask you to sign in.</li><li>Invite in the call window sends the people you pick a direct message with the link.</li><li>The ongoing call shows at the bottom of the sidebar, with a button to leave it.</li></ul>
+    </div>
+
+    <div class="feature split flip" id="look">
+      <div>
+        <h2>Look and keyboard shortcuts</h2>
+        <p>Mostik’s Dusk and Moss themes and five classic ones; light, dark or as the system. The interface in Russian and English, zoom, a 24-hour clock, weeks from Monday or Sunday. Spell checking in Russian and English with your own dictionary.</p><p>Custom emoji in text and reactions are shared by everyone in the organization who uses Mostik.</p>
+      </div>
+      <a class="zoom" href="../../img/shots/en/preferences-2560.webp"><img class="frame" src="../../img/shots/en/preferences-1280.webp" srcset="../../img/shots/en/preferences-1280.webp 1280w, ../../img/shots/en/preferences-2560.webp 2560w" sizes="(min-width: 940px) 600px, calc(100vw - 48px)" width="1280" height="860" loading="lazy" decoding="async" alt="Preferences, Appearance: colour mode, Mostik and classic themes, the tray icon"></a>
+    </div>
+
+    <div class="feature" id="keys">
+      <h2>Keyboard shortcuts</h2>
+      <p class="section-lead">As in Slack. Shortcuts can be remapped in Preferences, and Send can be Enter or Ctrl+Enter.</p>
+      <div class="table-wrap">
+        <table class="keys">
+          <thead><tr><th>Linux, Windows</th><th>macOS</th><th>Action</th></tr></thead>
+          <tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td><kbd>⌘K</kbd></td><td>Search</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td><kbd>⌘,</kbd></td><td>Preferences</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>Alt</kbd>+<kbd>→</kbd></td><td><kbd>⌘[</kbd> / <kbd>⌘]</kbd></td><td>Back and forward between chats</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd></td><td><kbd>⌘B</kbd> / <kbd>⌘I</kbd></td><td>Bold and italic</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></td><td><kbd>⇧⌘X</kbd></td><td>Strikethrough</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></td><td><kbd>⇧⌘U</kbd></td><td>Link on the selected text</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td><kbd>⌘=</kbd> / <kbd>⌘-</kbd> / <kbd>⌘0</kbd></td><td>Zoom the interface</td></tr>
+<tr><td><kbd>Enter</kbd></td><td><kbd>↩</kbd></td><td>Send (or a new line, if Ctrl+Enter sends)</td></tr>
+<tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td><kbd>⇧↩</kbd></td><td>New line</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td><kbd>⌘↩</kbd></td><td>Send, if so chosen in Preferences</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">On Linux, Ctrl+Shift+U also adds a link where the input method leaves it free.</p>
+    </div>
+  </div>
+</section>
+</main>
+<section class="cta">
+  <div class="wrap">
+    <h2>Try Mostik</h2>
+    <p>Free, no sign-up: sign in with your Yandex ID and your Telemost chats open in a window of their own.</p>
+    <ul class="downloads">
+      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Download for Linux</strong><span>AppImage, x86-64</span></a></li>
+      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Download for Windows</strong><span>Windows 10 and 11, x64</span></a></li>
+      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Download for macOS</strong><span>Apple Silicon, DMG</span></a></li>
+    </ul>
+    <p class="hero-note"><span class="version" data-version></span><a href="../../en/download/">How to install</a> ·
+      <a href="https://github.com/mostik-dev/Mostik/releases/latest">All release files</a></p>
+  </div>
+</section>
+<footer>
+  <div class="wrap">
+    <ul>
+      <li><a href="../../en/features/">Features</a></li>
+      <li><a href="../../en/why/">Compared with the web client</a></li>
+      <li><a href="../../en/plugins/">Plugins</a></li>
+      <li><a href="../../en/download/">Install</a></li>
+      <li><a href="../../en/faq/">FAQ</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik">Source code</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/issues">Bugs and ideas</a></li>
+      <li><a href="https://github.com/mostik-dev/Mostik/blob/main/LICENSE">MIT license</a></li>
+    </ul>
+    <p>Mostik is not affiliated with or endorsed by Yandex LLC. Yandex and Telemost are trademarks of their owner.</p>
+  </div>
+</footer>
+</body>
+</html>

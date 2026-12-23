@@ -586,9 +586,6 @@ fn MessageField(thread: bool) -> impl IntoView {
         }
         suggestions.set(vec![]);
     };
-    if !thread {
-        crate::compose::attach_dropped(c);
-    }
     let on_key = move |ev: web_sys::KeyboardEvent| {
         // While the field is being scheduled, Enter neither sends nor changes it: a line break
         // would keep the field from emptying once Telemost has taken the message.

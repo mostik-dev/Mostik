@@ -879,6 +879,8 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
 fn Workspace() -> impl IntoView {
     let c = ctx();
     let pane_open = move || c.thread.get().is_some() || c.profile.get().is_some();
+    // Here, not with the field of the chat: a thread takes files where the chat has no field.
+    crate::compose::attach_dropped(c);
     view! {
         <div class=move || {
             if c.dragging.get().is_some() {

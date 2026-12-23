@@ -678,9 +678,13 @@ pub fn drop_zone(x: f64, y: f64) -> Option<DropZone> {
         .map(|_| DropZone::Chat)
 }
 
-/// Whether the area has a message field: the thread pane has none while it shows a profile.
+/// Whether the area has a message field: the thread pane has none while it shows a profile. The field of
+/// a plugin's chat takes no files: they would go to the chat left behind it.
 fn has_field(area: &web_sys::Element) -> bool {
-    area.query_selector(".composer-wrap").ok().flatten().is_some()
+    area.query_selector(".composer-wrap:not(.plugin-wrap)")
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// [`drop_zone`] for a point in logical pixels of the window, as the app reports a drag from a

@@ -1311,7 +1311,7 @@ fn Field(
         }
     };
     view! {
-        <div class="composer-wrap" class:in-thread=in_thread>
+        <div class="composer-wrap plugin-wrap" class:in-thread=in_thread>
             <div class="composer plugin-chat-field">
                 // Read only while a message goes: what is typed meanwhile would stay in the conversation it left.
                 <textarea node_ref=field rows="2" maxlength="4000" prop:readOnly=move || sending.get()

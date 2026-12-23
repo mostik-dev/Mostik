@@ -57,6 +57,12 @@ fn box_by_picture(width: u32, height: u32, height_was: f64) -> Option<(f64, f64)
 /// rest of an answer that broke off, saying nothing, and at times even says it has what it needs.
 const STALL_MS: f64 = 30_000.0;
 
+/// How long a video playing may stay where it is, with bytes there to go on with, before the player
+/// is set going again, in milliseconds. WebKitGTK 2.50 and 2.52, those of the AppImage, at times stop
+/// at the first frame a short video whose bytes all came before it began to play, saying they have
+/// that frame and no more; a pause and a play set them going.
+const NUDGE_MS: f64 = 1_500.0;
+
 /// Where a video that stopped at `at` seconds goes on from when played again: from there, past
 /// its first moments.
 fn resume_point(at: f64) -> Option<f64> {
@@ -72,15 +78,27 @@ struct Seen {
     at: f64,
     /// Whether the window is shown.
     visible: bool,
+    /// Whether the player says it has the frame of now and no more (`HAVE_CURRENT_DATA`), though
+    /// it holds bytes to go on with ([`ahead`]).
+    held_up: bool,
 }
 
 impl Seen {
     fn of(el: &web_sys::HtmlVideoElement) -> Self {
+        let at = el.current_time();
+        let held_up = el.ready_state() <= 2 && {
+            let ranges = el.buffered();
+            let buffered: Vec<(f64, f64)> = (0..ranges.length())
+                .filter_map(|i| Some((ranges.start(i).ok()?, ranges.end(i).ok()?)))
+                .collect();
+            ahead(&buffered, at, el.duration())
+        };
         Self {
             paused: el.paused(),
             ended: el.ended(),
-            at: el.current_time(),
+            at,
             visible: crate::ops::document_visible(),
+            held_up,
         }
     }
 
@@ -103,6 +121,8 @@ struct Watch {
     at: Option<f64>,
     /// When that was, in milliseconds.
     moved: f64,
+    /// Where the video was set going again ([`NUDGE_MS`]): not again there.
+    nudged: Option<f64>,
 }
 
 /// What a timer of the watch finds.
@@ -152,6 +172,80 @@ impl Watch {
             Check::Later(STALL_MS - still)
         }
     }
+}
+
+/// Whether the player holds bytes to go on from `at` seconds with, by its `buffered` ranges: a second
+/// of them, or all that is left of a video `duration` seconds long.
+fn ahead(buffered: &[(f64, f64)], at: f64, duration: f64) -> bool {
+    buffered
+        .iter()
+        .any(|&(start, end)| start <= at + 0.1 && (end - at >= 1.0 || (duration.is_finite() && end >= duration - 0.1)))
+}
+
+/// What a timer setting a held up video going again ([`NUDGE_MS`]) finds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Nudge {
+    /// Its count is over, or the video was set going at this place already.
+    Over,
+    /// To be set going now.
+    Now,
+    /// To be looked at again in this many milliseconds.
+    Later(f64),
+}
+
+impl Watch {
+    /// What the timer of count `round` that sets a held up video going finds of the player (`seen`)
+    /// at `now` milliseconds: once at a place, then the stall ([`STALL_MS`]) ends it if it stays.
+    fn nudge(&mut self, round: u64, seen: Seen, now: f64) -> Nudge {
+        let there = self.nudged.is_some_and(|was| (was - seen.at).abs() < 0.1);
+        if round != self.round || self.at.is_none() || !seen.playing() || there {
+            return Nudge::Over;
+        }
+        self.moved(seen.at, now);
+        let still = now - self.moved;
+        if still < NUDGE_MS {
+            return Nudge::Later(NUDGE_MS - still);
+        }
+        if !seen.held_up {
+            return Nudge::Later(NUDGE_MS);
+        }
+        self.nudged = Some(seen.at);
+        Nudge::Now
+    }
+}
+
+/// Looks at player `el` in `after` milliseconds for count `round` of `watch`: sets it going again when
+/// it is held up ([`NUDGE_MS`]), again later while it plays; nothing once `same` says the card has
+/// another player.
+fn keep_going(
+    el: web_sys::HtmlVideoElement,
+    watch: StoredValue<Watch>,
+    round: u64,
+    after: f64,
+    same: impl Fn(&web_sys::HtmlVideoElement) -> bool + Copy + 'static,
+) {
+    set_timeout(
+        move || {
+            if !same(&el) {
+                return;
+            }
+            let seen = Seen::of(&el);
+            match watch.try_update_value(|w| w.nudge(round, seen, monotonic_ms())) {
+                Some(Nudge::Now) => {
+                    let _ = el.pause();
+                    // A play the player refuses leaves it paused, as the user can see.
+                    if let Ok(promise) = el.play() {
+                        spawn_local(async move {
+                            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+                        });
+                    }
+                }
+                Some(Nudge::Later(ms)) => keep_going(el, watch, round, ms, same),
+                _ => {}
+            }
+        },
+        std::time::Duration::from_millis(after.max(0.0) as u64),
+    );
 }
 
 /// Looks at player `el` in `after` milliseconds for count `round` of `watch`: `fail` when it has
@@ -396,6 +490,7 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
             return;
         }
         if let Some(round) = watch.try_update_value(|w| w.start(seen.at, monotonic_ms())) {
+            keep_going(el.clone(), watch, round, NUDGE_MS, same);
             keep_watch(el, watch, round, STALL_MS, same, fail);
         }
     };
@@ -706,7 +801,54 @@ mod tests {
             ended: false,
             at,
             visible: true,
+            held_up: false,
         }
+    }
+
+    #[test]
+    fn bytes_to_go_on_with_are_a_second_of_them_or_the_rest() {
+        assert!(ahead(&[(0.0, 4.0)], 0.0, 4.0));
+        assert!(ahead(&[(0.0, 4.0)], 3.5, 4.0));
+        assert!(ahead(&[(0.0, 1.5)], 0.2, 60.0));
+        // Not yet a second of them, and more to come; none, or only before or after it.
+        assert!(!ahead(&[(0.0, 0.5)], 0.0, 60.0));
+        assert!(!ahead(&[], 0.0, 4.0));
+        assert!(!ahead(&[(0.0, 2.0), (10.0, 20.0)], 5.0, 60.0));
+        // The length not known yet: only a second of them counts.
+        assert!(!ahead(&[(0.0, 0.5)], 0.0, f64::NAN));
+        assert!(ahead(&[(0.0, 2.0)], 0.0, f64::INFINITY));
+    }
+
+    #[test]
+    fn a_video_held_up_with_its_bytes_there_is_set_going_once_at_a_place() {
+        let held = |at| Seen {
+            held_up: true,
+            ..seen(at)
+        };
+        let mut watch = Watch::default();
+        let round = watch.start(0.0, 0.0);
+        assert_eq!(watch.nudge(round, held(0.0), 500.0), Nudge::Later(1_000.0));
+        assert_eq!(watch.nudge(round, held(0.0), NUDGE_MS), Nudge::Now);
+        // The pause and play begin a new count: not set going again there.
+        watch.settle();
+        let again = watch.start(0.0, 2_000.0);
+        assert_eq!(watch.nudge(again, held(0.0), 4_000.0), Nudge::Over);
+        // Going on, held up at another place: once there.
+        let later = watch.start(7.0, 10_000.0);
+        assert_eq!(watch.nudge(later, held(7.0), 12_000.0), Nudge::Now);
+        // Waiting for its bytes, as on a slow network: looked at again, not set going.
+        let mut watch = Watch::default();
+        let round = watch.start(3.0, 0.0);
+        assert_eq!(watch.nudge(round, seen(3.0), 2_000.0), Nudge::Later(NUDGE_MS));
+        // Playing on, or paused: nothing to do.
+        assert_eq!(watch.nudge(round, held(3.5), 2_100.0), Nudge::Later(NUDGE_MS));
+        let paused = Seen {
+            paused: true,
+            ..held(3.5)
+        };
+        assert_eq!(watch.nudge(round, paused, 9_000.0), Nudge::Over);
+        watch.settle();
+        assert_eq!(watch.nudge(round, held(3.5), 9_000.0), Nudge::Over);
     }
 
     #[test]

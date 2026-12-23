@@ -14,6 +14,7 @@ mod downloads;
 mod instance;
 mod login;
 mod mcp;
+mod package;
 mod ring;
 mod sound;
 mod spelling;
@@ -335,6 +336,9 @@ fn main() {
     // And this, for its compositor.
     #[cfg(target_os = "linux")]
     webview::steady_compositor();
+    // And this, for its GStreamer, in an AppImage.
+    #[cfg(target_os = "linux")]
+    appimage::own_media_registry();
     #[cfg(target_os = "macos")]
     webview::allow_spell_checking();
     let context = tauri::generate_context!();
@@ -548,6 +552,7 @@ fn main() {
             backend::scheduled::scheduled_summary,
             backend::scheduled::update_scheduled,
             backend::scheduled::delete_scheduled,
+            backend::scheduled::send_attempt_now,
             backend::scheduled::send_scheduled_now,
             backend::calls::start_call,
             backend::calls::focus_call,

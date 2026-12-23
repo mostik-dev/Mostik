@@ -25,7 +25,7 @@ pub(super) fn with_names<R>(sh: &Shared, f: impl FnOnce(&mostik_core::markup::Me
     })
 }
 
-/// Whether message `m` mentions the user: by id, by name, through a public chat or `@all`.
+/// Whether message `m` mentions the user: by id, by name or with `@all`.
 pub(super) fn mentions_me(sh: &Shared, m: &Message) -> bool {
     sh.me.as_ref().is_some_and(|me| {
         let me = mostik_core::markup::Me {
@@ -131,14 +131,20 @@ pub(super) fn may_ring(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message) 
     state.prefs.lock().is_ok_and(|p| p.notify != NotifyMode::Nothing)
 }
 
-/// A reply must pass the mute settings of both the thread and its parent. Only a
-/// personal mention confirmed by Telemost can get through a mentions-only mute.
+/// A reply must pass the mute settings of both the thread and its parent. What mentions the user, `@all`
+/// too, gets through a mentions-only mute of the chat, as it counts there ([`Chat::counted_mentions`]);
+/// through that of a thread only a personal mention confirmed by Telemost, as in the count of "Threads".
+///
+/// [`Chat::counted_mentions`]: mostik_core::Chat::counted_mentions
 fn mute_allows(sh: &Shared, m: &Message) -> bool {
-    let allows = |id: &ChatId| sh.muted.get(&id.0).is_none_or(|level| level.allows(m.personal_mention));
-    allows(&m.chat_id)
-        && m.thread_parent
-            .and_then(|ts| m.chat_id.thread_id(ts))
-            .is_none_or(|id| allows(&id) && (m.personal_mention || !sh.muted_threads.contains(&id)))
+    let level = |id: &ChatId| sh.muted.get(&id.0).copied().unwrap_or(NotifyLevel::All);
+    let chat = match level(&m.chat_id) {
+        NotifyLevel::Mentions => m.personal_mention || mentions_me(sh, m),
+        level => level.allows(m.personal_mention),
+    };
+    chat && m.thread_parent.and_then(|ts| m.chat_id.thread_id(ts)).is_none_or(|id| {
+        level(&id).allows(m.personal_mention) && (m.personal_mention || !sh.muted_threads.contains(&id))
+    })
 }
 
 /// Message `m` came, as a new one or a change: the read marker may go to it. A thread reply lives
@@ -416,15 +422,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn muted_notifications_require_a_personal_mention_in_chat_and_thread() {
-        let mut sh = Shared::default();
+    fn muted_chats_notify_of_mentions_and_muted_threads_of_personal_ones() {
+        let mut sh = Shared {
+            me: Some(UserId("me".into())),
+            channels: vec!["team".into()],
+            ..Shared::default()
+        };
         let mut m = msg("0/0/c", 42, "anna");
-        m.text = "@all @team @Ivan".into();
+        m.text = "@team hi".into();
         assert!(mute_allows(&sh, &m));
         sh.muted.insert(m.chat_id.0.clone(), NotifyLevel::Mentions);
         assert!(!mute_allows(&sh, &m));
         m.personal_mention = true;
         assert!(mute_allows(&sh, &m));
+        // Everyone is the user too, not in code; a reply as well, unless its thread is muted.
+        m.personal_mention = false;
+        m.text = "`@all`".into();
+        assert!(!mute_allows(&sh, &m));
+        m.text = "@all hi".into();
+        assert!(mute_allows(&sh, &m));
+        sh.muted.insert(m.chat_id.0.clone(), NotifyLevel::Nothing);
+        assert!(!mute_allows(&sh, &m));
+        sh.muted.insert(m.chat_id.0.clone(), NotifyLevel::Mentions);
+        m.thread_parent = Some(5);
+        assert!(mute_allows(&sh, &m));
+        m.personal_mention = true;
         m.thread_parent = Some(5);
         let thread = ChatId("100/0/c_5".into());
         sh.muted.insert(thread.0.clone(), NotifyLevel::Nothing);

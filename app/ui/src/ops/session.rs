@@ -596,8 +596,11 @@ fn merge_fresh(
     // A role change that came while the snapshot was on its way is newer than the snapshot's.
     super::events::apply_held_roles(&mut fresh.chats);
     for ch in &mut fresh.chats {
+        let listed = ch.personal_mentions.len();
         ch.personal_mentions
             .retain(|ts| !deleted.contains(&(ch.id.clone(), *ts)));
+        let gone = (listed - ch.personal_mentions.len()) as u32;
+        ch.mentions = ch.mentions.saturating_sub(gone);
         if let Some(known) = s.chat(&ch.id).and_then(|k| k.role) {
             ch.keep_newer_role(known);
         }
@@ -937,7 +940,7 @@ mod tests {
         ch.mentions = 2;
         fresh.messages = vec![message(3000, 30, "@all")];
         merge_fresh(&mut s, fresh, &Default::default(), &Default::default());
-        assert_eq!(s.unread_badge(), (UnreadBadge::Mention, 2));
+        assert_eq!(s.unread_badge(), (UnreadBadge::Mention, 3));
         assert_eq!(s.chats[0].mentions, 3);
 
         // A partial page overlaps one server entry. It contributes exactly once.
@@ -945,13 +948,31 @@ mod tests {
         m.personal_mention = true;
         s.messages.push(m);
         crate::ops::snapshot::recount_chat(&mut s, &id, &[]);
-        assert_eq!(s.chats[0].counted_mentions(), 2);
+        assert_eq!(s.chats[0].counted_mentions(), 3);
         // The marker is for an unloaded message between the two mentions.
         assert!(s.read_chat_to(&id, 17, 1700, &[]));
         assert_eq!(s.chats[0].personal_mentions, [2400].into());
         s.read_chat(&id);
         assert_eq!(s.unread_badge(), (UnreadBadge::None, 0));
         assert!(s.chats[0].personal_mentions.is_empty());
+    }
+
+    /// A personal mention deleted while the snapshot was on its way does not come back with it.
+    #[test]
+    fn a_deleted_mention_of_a_snapshot_does_not_count() {
+        let id = ChatId("general".into());
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        s.chats.retain(|ch| ch.id == id);
+        s.messages.clear();
+        s.read_chat(&id);
+        let mut fresh = s.clone();
+        let ch = &mut fresh.chats[0];
+        ch.set_notify_level(NotifyLevel::Mentions);
+        (ch.unread, ch.last_seq, ch.seen_seq) = (20, 20, Some(0));
+        (ch.personal_mentions, ch.mentions) = ([1600].into(), 1);
+        fresh.messages = vec![message(2000, 20, "last")];
+        merge_fresh(&mut s, fresh, &[(id, 1600)].into(), &Default::default());
+        assert_eq!(s.unread_badge(), (UnreadBadge::None, 0));
     }
 
     /// A deleted unread message stays out of the count after a reconnection, whether the loaded

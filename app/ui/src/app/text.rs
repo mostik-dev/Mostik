@@ -119,8 +119,8 @@ fn render_span(p: Inline, who: &Mentionable, me: Me, links: bool, in_caption: bo
             }
             .into_any()
         }
-        // The user is in every public chat that can be mentioned, and in the chat for `@all`.
-        Inline::ChannelMention(n) => view! { <span class="mention me group">"@"{n}</span> }.into_any(),
+        // Yellow is what mentions the user, as in Slack: a chat only named is not that.
+        Inline::ChannelMention(n) => view! { <span class="mention group">"@"{n}</span> }.into_any(),
         Inline::MentionAll => view! { <span class="mention me group">"@"{MENTION_ALL}</span> }.into_any(),
     }
 }
@@ -283,6 +283,12 @@ mod tests {
             let html = render_inline(message, &who, me, true).to_html();
             assert!(html.contains("class=\"mention me group\""), "{html}");
         }
+        let named = Mentionable {
+            channels: &["general"],
+            ..Mentionable::default()
+        };
+        let html = render_inline("**@general**", &named, me, true).to_html();
+        assert!(html.contains("class=\"mention group\""), "{html}");
         let html = render_inline("**`@all` https://example.org**", &who, me, true).to_html();
         assert!(!html.contains("class=\"mention"), "{html}");
         assert!(!html.contains("<a "), "{html}");

@@ -22,18 +22,16 @@ use super::typing::typers;
 use super::unread::MoreUnreads;
 use super::views::{ActivityList, DmList};
 
-/// Count a followed thread once, respecting both its own settings and the parent chat's.
-fn unread_threads(s: &Snapshot, list: &[FollowedThread]) -> usize {
-    list.iter()
-        .filter(|t| t.counts_as_unread(s.chat(&t.parent.chat_id).map_or(NotifyLevel::All, Chat::notify_level)))
-        .count()
+/// How many followed threads have new replies, whatever the notifications of their chats.
+fn unread_threads(list: &[FollowedThread]) -> usize {
+    list.iter().filter(|t| t.counts_as_unread()).count()
 }
 
 #[component]
 pub(super) fn Sidebar() -> impl IntoView {
     let c = ctx();
     let elsewhere = find_elsewhere(c);
-    let thread_count = Memo::new(move |_| c.snap.with(|s| c.threads.with(|list| unread_threads(s, list))));
+    let thread_count = Memo::new(move |_| c.threads.with(|list| unread_threads(list)));
     let (list, body) = (NodeRef::<html::Div>::new(), NodeRef::<html::Div>::new());
     let moved = Trigger::new();
     view! {
@@ -1205,7 +1203,7 @@ mod tests {
     }
 
     #[test]
-    fn muted_chats_need_a_personal_mention_to_pass_unread_filters() {
+    fn muted_chats_need_a_mention_to_pass_unread_filters() {
         let mut ch = Chat {
             unread: 4,
             mentions: 2,
@@ -1214,9 +1212,9 @@ mod tests {
         for filter in [SidebarFilter::Unreads, SidebarFilter::Mentions] {
             let shown = |ch: &Chat| shown_in_sidebar(ch, filter, true, 0, false, false);
             ch.set_notify_level(NotifyLevel::Mentions);
-            ch.personal_mentions.clear();
+            ch.mentions = 0;
             assert!(!shown(&ch));
-            ch.personal_mentions.insert(1);
+            ch.mentions = 2;
             assert!(shown(&ch));
             ch.set_notify_level(NotifyLevel::Nothing);
             assert!(!shown(&ch));
@@ -1226,7 +1224,7 @@ mod tests {
     }
 
     #[test]
-    fn threads_total_skips_muted_chats_and_read_threads() {
+    fn threads_total_has_threads_of_muted_chats_and_skips_read_ones() {
         let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
         let thread = |id: &str, unread| FollowedThread {
             level: NotifyLevel::All,
@@ -1243,13 +1241,19 @@ mod tests {
             seen_ts: 0,
         };
         let list = [thread("general", 3), thread("random", 1), thread("dev", 0)];
-        assert_eq!(unread_threads(&s, &list), 1);
-        s.chats
-            .iter_mut()
-            .find(|ch| ch.id.0 == "general")
-            .unwrap()
-            .set_notify_level(NotifyLevel::Nothing);
-        assert_eq!(unread_threads(&s, &list), 0);
+        let mut list = list;
+        let badge = s.unread_badge();
+        for level in [NotifyLevel::All, NotifyLevel::Mentions, NotifyLevel::Nothing] {
+            for ch in &mut s.chats {
+                ch.set_notify_level(level);
+            }
+            assert_eq!(unread_threads(&list), 2, "{level:?}");
+        }
+        // The app icon goes by the chats alone.
+        assert_ne!(s.unread_badge(), badge);
+        assert_eq!(s.unread_badge(), (UnreadBadge::None, 0));
+        list[0].level = NotifyLevel::Mentions;
+        assert_eq!(unread_threads(&list), 1);
     }
 
     #[test]

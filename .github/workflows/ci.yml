@@ -1,7 +1,16 @@
 # dev and pull requests: build and tests on Linux.
-# main: the same, then bundles in parallel (two AppImages for Linux, NSIS setup for Windows, an Apple
-# Silicon .app and DMG for macOS), each after the tests on its platform, and a GitHub release
-# tagged vX.Y.Z with the bundles attached.
+# main: the same, then bundles in parallel (two AppImages, a deb and an rpm for Linux, NSIS setup for
+# Windows, an Apple Silicon .app and DMG for macOS), each after the tests on its platform, and a
+# GitHub release tagged vX.Y.Z with the bundles attached.
+#
+# With two more secrets the deb and the rpm connect the system to Mostik's repositories, and
+# `apt upgrade` and the like bring new versions: REPO_GPG_KEY, a GPG secret key, armored, without a
+# passphrase, and PACKAGES_TOKEN, a token that may write the contents of mostik-dev/packages. The
+# packages are copied to a release there, and the index is the files of its release "repodata", which
+# each version rewrites (packaging/repo).
+#
+# The release then goes to the AUR as mostik-bin, made of the deb (packaging/aur), if the AUR_SSH_KEY
+# secret is set: the private SSH key of an AUR account that maintains the package.
 #
 # macOS bundles are signed ad hoc (signingIdentity "-" in tauri.conf.json), without an Apple
 # Developer ID: Gatekeeper asks the user to allow the first launch.
@@ -149,8 +158,11 @@ jobs:
           # emoji under FreeType 2.13+ (#57), as on Fedora 43. The updater picks one by glibc.
           - platform: linux
             os: ubuntu-24.04
+          # The deb and the rpm come from 22.04 too, one of each for every distribution: they use the
+          # system's WebKit, so only the older glibc matters there.
           - platform: linux-legacy
             os: ubuntu-22.04
+            build-args: --bundles appimage,deb,rpm
           - platform: windows
             os: windows-2025
           # Apple Silicon only, no Intel build. The .app is what the updater installs,
@@ -168,12 +180,48 @@ jobs:
 
       # The AppImage bundles the tray library found here: Ayatana, the one current distributions ship.
       # ALSA plays the notification sounds; the AppImage uses the system's libasound.
+      # WebKitGTK plays the videos of the feed through GStreamer: the plugins are for the next step.
       - name: Install system libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-gl gstreamer1.0-alsa
+
+      # The AppImage carries GStreamer, and AppRun points it to the AppImage's plugins alone: without
+      # them it plays nothing. The bundler takes the plugins of GSTREAMER_PLUGINS_DIR, these, with
+      # their libraries: some 65 MB, most of it FFmpeg's for gst-libav. Only gst-libav decodes HEVC
+      # of 10 bits, the HDR video of iPhones, and the old formats of AVI, FLV, 3GP and WMV.
+      - name: Choose GStreamer plugins
+        if: runner.os == 'Linux'
+        run: |
+          system=/usr/lib/x86_64-linux-gnu/gstreamer-1.0
+          chosen=$RUNNER_TEMP/gstreamer-plugins
+          # GStreamer 1.22 made one plugin of videoconvert and videoscale; 22.04 has 1.20.
+          convert=(videoconvertscale)
+          [ -e "$system/libgstvideoconvertscale.so" ] || convert=(videoconvert videoscale)
+          plugins=(
+            coreelements playback typefindfunctions app pbtypes     # playbin and what it is made of
+            audioconvert audioresample volume "${convert[@]}"       # conversions
+            audiofx videofilter deinterlace                         # speed, colours, interlacing
+            opengl                                                  # frames on to WebKit's GL sink
+            autodetect pulseaudio alsa                              # sound out
+            isomp4 matroska avi flv ogg asf                         # MP4, MOV, 3GP; MKV, WebM; AVI; FLV; Ogg; WMV
+            audioparsers videoparsersbad                            # parsers before the decoders
+            libav                                                   # H.264, HEVC, AAC and the old formats
+            vpx aom jpeg opus vorbis mpg123                         # VP8 and VP9, AV1, MJPEG, Opus, Vorbis, MP3
+          )
+          mkdir -p "$chosen"
+          for name in "${plugins[@]}"; do
+            if [ ! -e "$system/libgst$name.so" ]; then
+              echo "::error::GStreamer plugin $name is not in $system"
+              exit 1
+            fi
+            ln -s "$system/libgst$name.so" "$chosen/"
+          done
+          echo "GSTREAMER_PLUGINS_DIR=$chosen" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
         with:
@@ -206,19 +254,81 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo test --workspace --all-features
 
+      # The packages carry the repositories' addresses and the public key, and the rpm is signed.
+      - name: Connect the packages to the repositories
+        if: matrix.platform == 'linux-legacy'
+        env:
+          REPO_GPG_KEY: ${{ secrets.REPO_GPG_KEY }}
+          CAN_PUBLISH: ${{ secrets.PACKAGES_TOKEN != '' }}
+        run: |
+          # An address with nothing behind it would make every `apt update` fail.
+          if [ -z "$REPO_GPG_KEY" ] || [ "$CAN_PUBLISH" != true ]; then
+            echo "::notice::REPO_GPG_KEY or PACKAGES_TOKEN is not set: the deb and the rpm go without the repositories"
+            exit 0
+          fi
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --import <<< "$REPO_GPG_KEY"
+          mkdir -p target
+          gpg --batch --armor --export > target/mostik.asc
+          gpgconf --kill all
+          rm -rf "$GNUPGHOME"
+          echo "REPO_CONFIG=--config packaging/repo/bundle.json" >> "$GITHUB_ENV"
+
       # The UI is already built: on Windows the hook's `bash` could resolve to WSL instead of Git Bash.
       # The signing key gives the bundles .sig files for the updater.
+      # bundleMediaFramework puts GStreamer's plugins into the AppImage. It is set here, not in
+      # tauri.conf.json: a local `cargo tauri build` would take every plugin of its system.
       - name: Build bundles
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RPM_KEY: ${{ matrix.platform == 'linux-legacy' && secrets.REPO_GPG_KEY || '' }}
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: a release without signed bundles breaks auto-update"
             exit 1
           fi
-          cargo tauri build --ci ${{ matrix.build-args }} \
-            --config '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true}}'
+          # Set but empty, Tauri takes it for a broken key.
+          if [ -n "$RPM_KEY" ]; then export TAURI_SIGNING_RPM_KEY=$RPM_KEY; fi
+          cargo tauri build --ci ${{ matrix.build-args }} ${REPO_CONFIG:-} \
+            --config '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true,"linux":{"appimage":{"bundleMediaFramework":true}}}}'
+
+      # Without its plugins the AppImage still builds and starts, and plays no video at all, as 0.11.0
+      # did: it must carry the chosen ones and no others.
+      - name: Check the GStreamer plugins of the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          appimage=$(realpath target/release/bundle/appimage/*.AppImage)
+          cd "$RUNNER_TEMP"
+          "$appimage" --appimage-extract 'usr/lib/gstreamer-1.0/*' > /dev/null
+          "$appimage" --appimage-extract apprun-hooks/linuxdeploy-plugin-gstreamer.sh > /dev/null
+          if ! diff <(ls "$GSTREAMER_PLUGINS_DIR") <(ls squashfs-root/usr/lib/gstreamer-1.0); then
+            echo "::error::The AppImage does not carry the chosen GStreamer plugins (< chosen, > in the AppImage)"
+            exit 1
+          fi
+          if [ ! -f squashfs-root/apprun-hooks/linuxdeploy-plugin-gstreamer.sh ]; then
+            echo "::error::The AppImage has no hook that gives its GStreamer the plugin scanner it carries"
+            exit 1
+          fi
+
+      # Their dependencies are named by hand in tauri.conf.json: each distribution must have them all.
+      - name: Check that the deb and the rpm install
+        if: matrix.platform == 'linux-legacy'
+        run: |
+          check() {
+            echo "::group::$1"
+            docker run --rm -v "$PWD:/mostik:ro" "$1" bash /mostik/scripts/check-package.sh "/mostik/$2"
+            echo "::endgroup::"
+          }
+          deb=$(echo target/release/bundle/deb/*.deb)
+          rpm=$(echo target/release/bundle/rpm/*.rpm)
+          check debian:12 "$deb"
+          check debian:13 "$deb"
+          check ubuntu:22.04 "$deb"
+          check ubuntu:24.04 "$deb"
+          check fedora:latest "$rpm"
+          check opensuse/tumbleweed "$rpm"
 
       # Without them the hardened runtime gives the call window neither the camera nor the microphone,
       # and nothing else would tell. The .app is the one the DMG and the update are made of.
@@ -252,6 +362,15 @@ jobs:
             rest=${rest#Mostik}
             case $rest in .app.tar.gz*) rest=_aarch64$rest ;; esac
             cp "$file" "dist/Mostik_${PLATFORM}${rest}"
+          done
+          # One deb and one rpm for all: no "legacy" in their names, though built there.
+          for file in target/release/bundle/{deb/*.deb,rpm/*.rpm}{,.sig}; do
+            case $file in
+              *.deb*) name=Mostik_linux_amd64.deb ;;
+              *.rpm*) name=Mostik_linux_x86_64.rpm ;;
+            esac
+            case $file in *.sig) name=$name.sig ;; esac
+            cp "$file" "dist/$name"
           done
           ls -l dist
 
@@ -317,6 +436,8 @@ jobs:
             platform linux-x86_64-new Mostik_linux_amd64.AppImage required
             platform linux-x86_64-legacy Mostik_linux-legacy_amd64.AppImage required
             platform linux-x86_64 Mostik_linux-legacy_amd64.AppImage required
+            platform linux-x86_64-deb Mostik_linux_amd64.deb required
+            platform linux-x86_64-rpm Mostik_linux_x86_64.rpm required
             platform windows-x86_64 '*-setup.exe' required
             platform darwin-aarch64 '*.app.tar.gz'
           } > platforms.json
@@ -333,7 +454,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           shopt -s nullglob
-          files=(dist/*.AppImage dist/*.exe dist/*.dmg dist/*.app.tar.gz)
+          files=(dist/*.AppImage dist/*.deb dist/*.rpm dist/*.exe dist/*.dmg dist/*.app.tar.gz)
           if ! gh release view "v$VERSION" > /dev/null 2>&1; then
             gh release create "v$VERSION" "${files[@]}" latest.json \
               --target "$GITHUB_SHA" --title "Mostik v$VERSION" --generate-notes
@@ -346,3 +467,104 @@ jobs:
           done
           echo "Adding to v$VERSION: ${missing[*]:-nothing}"
           gh release upload "v$VERSION" "${missing[@]}" latest.json --clobber
+
+  # The apt and rpm repositories in mostik-dev/packages (packaging/repo/index.sh), after the release
+  # whose packages they get.
+  repositories:
+    name: Repositories
+    needs: [version, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    env:
+      REPO_GPG_KEY: ${{ secrets.REPO_GPG_KEY }}
+      # For gh; the workflow's own token cannot write to another repository.
+      GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+      GH_REPO: mostik-dev/packages
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.REPO_GPG_KEY != '' && env.GH_TOKEN != ''
+
+      - name: Publish the packages and the index
+        run: |
+          if [ -z "$REPO_GPG_KEY" ] || [ -z "$GH_TOKEN" ]; then
+            echo "::notice::REPO_GPG_KEY or PACKAGES_TOKEN is not set: the apt and rpm repositories are not updated"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm-common
+          mkdir packages
+          for name in Mostik_linux_amd64.deb Mostik_linux_x86_64.rpm; do
+            curl -fsSL --retry 5 --retry-all-errors -o "packages/$name" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$name"
+          done
+
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --import <<< "$REPO_GPG_KEY"
+          bash packaging/repo/index.sh "$VERSION" packages/*.deb packages/*.rpm index
+          gpgconf --kill all
+          rm -rf "$GNUPGHOME"
+
+          link="https://github.com/$GITHUB_REPOSITORY"
+          if ! gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release create "v$VERSION" --title "Mostik v$VERSION" --notes "Packages of [Mostik v$VERSION]($link/releases/tag/v$VERSION)."
+          fi
+          gh release upload "v$VERSION" --clobber packages/*
+          if ! gh release view repodata > /dev/null 2>&1; then
+            gh release create repodata --prerelease --latest=false --title "Index of the repositories" \
+              --notes "Files for apt, dnf and zypper, rewritten by each version. How to install Mostik: [README]($link#readme)."
+          fi
+          # What lists the others goes last. The files of the index before stay until then.
+          before=$(gh release view repodata --json assets --jq '.assets[].name')
+          cd index
+          gh release upload repodata --clobber ./*.xml.* mostik.*
+          gh release upload repodata --clobber repomd.xml Packages InRelease
+          while read -r name; do
+            if [ -n "$name" ] && [ ! -e "$name" ]; then gh release delete-asset repodata "$name" --yes; fi
+          done <<< "$before"
+
+  # mostik-bin in the AUR. Its files come from the release, so it goes after it; a re-run with nothing
+  # new pushes nothing.
+  aur:
+    name: AUR
+    needs: [version, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    env:
+      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.AUR_SSH_KEY != ''
+
+      - name: Publish mostik-bin
+        run: |
+          if [ -z "$AUR_SSH_KEY" ]; then
+            echo "::notice::AUR_SSH_KEY is not set: mostik-bin in the AUR is not updated"
+            exit 0
+          fi
+          # The checksum is of the file people will download.
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/mostik.deb" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Mostik_linux_amd64.deb"
+
+          # The host key by the fingerprint at https://aur.archlinux.org:
+          # SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4
+          ssh=$RUNNER_TEMP/ssh
+          mkdir -m 700 "$ssh"
+          trap 'rm -rf "$ssh"' EXIT
+          (umask 077; printf '%s\n' "$AUR_SSH_KEY" > "$ssh/key")
+          echo "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" > "$ssh/hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh/hosts -o StrictHostKeyChecking=yes"
+
+          # The AUR gives an empty repository for a package that is not there yet: the push makes it.
+          git clone ssh://aur@aur.archlinux.org/mostik-bin.git "$RUNNER_TEMP/aur"
+          bash packaging/aur/render.sh "$VERSION" "$RUNNER_TEMP/mostik.deb" "$RUNNER_TEMP/aur"
+          cd "$RUNNER_TEMP/aur"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "mostik-bin $VERSION is already in the AUR"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Update to $VERSION"
+          git push origin HEAD:master

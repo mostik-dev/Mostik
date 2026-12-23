@@ -299,10 +299,10 @@ pub(super) fn MessageList() -> impl IntoView {
     super::scoped_window_listener(leptos::ev::focus, move |_| look_at_line());
     super::on_uncovered(c, false, look_at_line);
     // Or it shows with nothing to scroll the list: a message that came before the latest page had the chat held
-    // unread for it.
-    Effect::new(move |_| {
+    // unread for it. After a jump the chat is read with no line too, if the list is still at its bottom.
+    Effect::new(move |seen: Option<()>| {
         c.line_awaited.track();
-        if new.line.get().is_some() {
+        if new.line.get().is_some() || seen.is_some() {
             look_at_line();
         }
     });

@@ -1,0 +1,12 @@
+# Mostik for dnf and zypper. The rpm puts this file here again with each version.
+[mostik]
+name=Mostik
+baseurl=https://github.com/mostik-dev/packages/releases/download/
+type=rpm-md
+enabled=1
+autorefresh=1
+metadata_expire=6h
+skip_if_unavailable=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://github.com/mostik-dev/packages/releases/download/repodata/mostik.asc

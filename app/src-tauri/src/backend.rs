@@ -96,7 +96,7 @@ struct Shared {
     muted_threads: BTreeSet<ChatId>,
     titles: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
-    /// Public group chats the user is in: `@<name>` mentions them too.
+    /// Public group chats the user is in: `@<name>` is the chat, not a person called so.
     channels: Vec<String>,
     /// Set once the snapshot is built: until then `muted`, `titles` and `names` are incomplete,
     /// so no notifications are shown.

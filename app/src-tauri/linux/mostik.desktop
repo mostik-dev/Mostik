@@ -1,0 +1,9 @@
+# For KWin on Wayland: it takes the icon of a window from the file named as its app ID, "mostik".
+# The menu entry is Mostik.desktop, which Tauri writes.
+[Desktop Entry]
+Type=Application
+Name=Mostik
+Exec=mostik
+Icon=mostik
+Terminal=false
+NoDisplay=true

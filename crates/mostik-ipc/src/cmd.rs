@@ -225,6 +225,9 @@ pub struct ForwardArgs {
     pub thread: Option<Timestamp>,
     pub to_chat: ChatId,
     pub text: String,
+    /// The payload id it goes with: the same for a retry, which Telemost then takes for the one
+    /// it has, if the first got through.
+    pub payload_id: String,
 }
 
 // Scheduled messages ("Send later").
@@ -271,6 +274,34 @@ pub struct UpdateScheduledArgs {
     pub id: ScheduledId,
     pub send_at: Option<Timestamp>,
     pub text: Option<String>,
+}
+
+/// The text of a field asked to be scheduled before with no word of what became of it, to go now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptArgs {
+    /// The account the UI acts as (see [`ScheduleArgs::owner`]).
+    pub owner: UserId,
+    pub chat_id: ChatId,
+    /// The payload id the attempt went with.
+    pub payload_id: String,
+    pub text: String,
+    /// The switches of the field: one kept with others was changed since.
+    pub options: SendOptions,
+    /// The earliest time it was for.
+    pub first_at: Timestamp,
+}
+
+/// What became of such an attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AttemptNow {
+    /// Telemost had it scheduled and has sent it now.
+    Sent(Box<ScheduledMessage>),
+    /// Telemost had it, but it is not known whether it has sent it: why.
+    Unsure(String),
+    /// Telemost never had it: the text is to be sent as any other.
+    Missing,
 }
 
 /// How scheduling fails when the organization has it off.
@@ -1160,6 +1191,7 @@ commands! {
     UpdateScheduled = "update_scheduled", UpdateScheduledArgs => ScheduledMessage;
     DeleteScheduled = "delete_scheduled", ScheduledArgs => ();
     SendScheduledNow = "send_scheduled_now", ScheduledArgs => ();
+    SendAttemptNow = "send_attempt_now", AttemptArgs => AttemptNow;
 
     // Files.
     /// Downloads an attachment to "Downloads" and returns its path; how far it has got comes as
@@ -1430,8 +1462,9 @@ mod tests {
                 thread: Some(5),
                 to_chat: ChatId("c2".into()),
                 text: "look".into(),
+                payload_id: "up-1".into(),
             },
-            json!({ "fromChat": "c1", "ts": 10, "thread": 5, "toChat": "c2", "text": "look" }),
+            json!({ "fromChat": "c1", "ts": 10, "thread": 5, "toChat": "c2", "text": "look", "payloadId": "up-1" }),
         );
         pinned(
             FileArgs {

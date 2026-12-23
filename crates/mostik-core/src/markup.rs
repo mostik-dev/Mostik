@@ -5,7 +5,7 @@
 //! code blocks between ```` ``` ```` lines. Only mentions are shown inside other markup.
 //! Mentions: `@<guid>` for people, as Telemost writes them (shown by name), and by known names:
 //! `@First Last` for people (how older Mostik versions wrote them), `@<name>` for public group
-//! chats (a group mention, like user groups in Slack) and `@all` for everyone in the chat.
+//! chats (it names the chat and is no mention of the user) and `@all` for everyone in the chat.
 
 use std::ops::Range;
 
@@ -27,7 +27,7 @@ pub enum Inline {
         id: String,
         name: Option<String>,
     },
-    /// Public group chat name without the `@`: mentions its members.
+    /// Public group chat name without the `@`: names the chat, no one in it is mentioned.
     ChannelMention(String),
     /// `@all`: everyone in the chat.
     MentionAll,
@@ -63,6 +63,7 @@ impl Mentionable<'_> {
 
     /// Mention at the start of `after` (the text right after `@`): the span and its length in bytes.
     /// The mention must end at a word boundary; the longest name wins, a person over a chat of the same name.
+    /// `@all` is everyone, also with a chat or a person called so.
     pub(crate) fn find(&self, after: &str) -> Option<(Inline, usize)> {
         if let Some(id) = guid_at(after) {
             let name = self.name_of(id).map(str::to_owned);
@@ -84,16 +85,17 @@ impl Mentionable<'_> {
             (None, Some(c)) => Some(Inline::ChannelMention((*c).to_owned())),
             (None, None) => None,
         };
-        if let Some(span) = best {
-            let len = match &span {
-                Inline::Mention(n) | Inline::ChannelMention(n) => n.len(),
-                _ => 0,
-            };
-            return Some((span, len));
+        let all = after
+            .get(..MENTION_ALL.len())
+            .is_some_and(|all| all.eq_ignore_ascii_case(MENTION_ALL) && ends_word(MENTION_ALL.len()));
+        let len = match &best {
+            Some(Inline::Mention(n) | Inline::ChannelMention(n)) => n.len(),
+            _ => 0,
+        };
+        if all && len <= MENTION_ALL.len() {
+            return Some((Inline::MentionAll, MENTION_ALL.len()));
         }
-        let all = after.get(..MENTION_ALL.len())?;
-        (all.eq_ignore_ascii_case(MENTION_ALL) && ends_word(MENTION_ALL.len()))
-            .then_some((Inline::MentionAll, all.len()))
+        best.map(|span| (span, len))
     }
 }
 
@@ -182,6 +184,21 @@ fn map_mentions(text: &str, mut f: impl FnMut(&str) -> Option<(String, usize)>) 
         }
         out.push(ch);
         rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+/// Where `text` mentions someone of `who` or everyone, with the `@`. Code is not told apart.
+pub(crate) fn mention_ranges(text: &str, who: &Mentionable) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (at, _) in text.match_indices('@') {
+        let word_start = text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        if word_start
+            && out.last().is_none_or(|r| r.end <= at)
+            && let Some((_, len)) = who.find(&text[at + 1..])
+        {
+            out.push(at..at + 1 + len);
+        }
     }
     out
 }
@@ -899,9 +916,9 @@ pub struct Me<'a> {
     pub name: &'a str,
 }
 
-/// Whether `text` mentions the user `me`: by id, by name, through a public chat they are in
-/// (`who.channels` holds only such chats) or with `@all`. A mention inside bold, italic, strike,
-/// underline or a link caption counts; code does not.
+/// Whether `text` mentions the user `me`: by id, by name or with `@all`, as in Slack; the name of
+/// a chat they are in does not. A mention inside bold, italic, strike, underline or a link caption
+/// counts; code does not.
 pub fn mentions_me(text: &str, who: &Mentionable, me: Me) -> bool {
     parse_blocks(text).iter().any(|b| match b {
         Block::Text(t) => inline_mentions(t, who, me),
@@ -913,7 +930,7 @@ fn inline_mentions(text: &str, who: &Mentionable, me: Me) -> bool {
     parse_nested_mentions(text, who).iter().any(|p| match p {
         Inline::Mention(n) => !me.name.is_empty() && n == me.name,
         Inline::UserMention { id, .. } => !me.id.is_empty() && id == me.id,
-        Inline::ChannelMention(_) | Inline::MentionAll => true,
+        Inline::MentionAll => true,
         _ => false,
     })
 }
@@ -1449,8 +1466,10 @@ mod tests {
         assert!(!mentions_me("@backend-team, @backend.team", &who, me("Ivan")));
         assert!(mentions_me("всем @all.", &who, me("Ivan")));
         assert!(mentions_me("@all, привет", &who, me("Ivan")));
-        assert!(mentions_me("в @backend: деплой", &who, me("Ivan")));
-        assert!(mentions_me("@backend's deploy", &who, me("Ivan")));
+        // The name of a chat the user is in mentions no one, but does not hide a mention.
+        assert!(!mentions_me("в @backend: деплой", &who, me("Ivan")));
+        assert!(!mentions_me("@backend's deploy", &who, me("Ivan")));
+        assert!(mentions_me("@backend и @all", &who, me("Ivan")));
     }
 
     #[test]
@@ -1582,6 +1601,16 @@ mod tests {
             vec![t("@backends @allow a@all")]
         );
         assert_eq!(plain("hi @all", &NONE), "hi @all");
+        // `@all` stays everyone with a chat called so; a longer name wins.
+        let who = Mentionable {
+            people: &[],
+            channels: &["all", "all hands"],
+            ids: &[],
+        };
+        assert_eq!(
+            parse_inline("@all @all hands", &who),
+            vec![MentionAll, t(" "), ChannelMention("all hands".into())]
+        );
     }
 
     #[test]
@@ -1593,7 +1622,7 @@ mod tests {
         };
         assert!(mentions_me("hi @Ivan", &who, me("Ivan")));
         assert!(!mentions_me("hi @Anna", &who, me("Ivan")));
-        assert!(mentions_me("ping @backend", &who, me("Ivan")));
+        assert!(!mentions_me("ping @backend", &who, me("Ivan")));
         assert!(mentions_me("@all release", &who, me("Ivan")));
         assert!(!mentions_me("ping @frontend", &who, me("Ivan")));
         assert!(!mentions_me("```\n@all\n```", &who, me("Ivan")));
@@ -1604,15 +1633,18 @@ mod tests {
     const IVAN: &str = "bbbb0002-0000-4000-8000-000000000002";
 
     #[test]
-    fn text_mentions_include_group_and_personal_references() {
+    fn text_mentions_are_of_everyone_and_the_user() {
         let who = Mentionable {
             people: &["Ivan", "here"],
             channels: &["backend", "channel"],
             ids: &[],
         };
         let user = Me { id: IVAN, name: "Ivan" };
-        for text in ["@ALL", "@backend", "@channel", "@all `@Ivan`", "@all **@Ivan**"] {
+        for text in ["@ALL", "@all `@Ivan`", "@backend **@Ivan**"] {
             assert!(mentions_me(text, &who, user), "{text}");
+        }
+        for text in ["@backend", "@channel", "**@backend** `@all`"] {
+            assert!(!mentions_me(text, &who, user), "{text}");
         }
         assert!(mentions_me("@here", &who, me("here")));
         assert!(!mentions_me("@here", &who, user));

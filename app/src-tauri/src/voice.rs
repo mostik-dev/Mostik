@@ -196,7 +196,13 @@ fn confine(
 /// Decodes voice message `ogg` in a process of its own (see the module notes), keeping at most
 /// `max_ms` of it. Blocks: run it off the async runtime.
 pub fn decode_apart(ogg: Vec<u8>, max_ms: u64) -> Result<Audio, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // On Linux the running program itself, by the kernel's link to it: a package upgraded under the
+    // running Mostik replaces the file, and its path then leads nowhere.
+    let exe = if cfg!(target_os = "linux") {
+        "/proc/self/exe".into()
+    } else {
+        std::env::current_exe().map_err(|e| e.to_string())?
+    };
     run_decoder(Command::new(exe), ogg, max_ms.min(MAX_MS), DECODE_TIMEOUT)
 }
 

@@ -417,6 +417,13 @@ pub(super) fn UpdateActions(#[prop(optional)] login: bool) -> impl IntoView {
                 </div>
             }
             .into_any(),
+            bridge::UpdateStatus::Released { version } => view! {
+                <p>{tr().update_released(&version)}</p>
+                <div class="pref-actions">
+                    <button class="btn primary small" on:click=move |_| ops::open_release(c)>{tr().update_download}</button>
+                </div>
+            }
+            .into_any(),
             bridge::UpdateStatus::Installing { percent, .. } => view! {
                 <div class="pref-actions">
                     <button class="btn primary small" disabled=true>{tr().updating(percent)}</button>

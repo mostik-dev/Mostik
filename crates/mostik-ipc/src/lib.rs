@@ -319,10 +319,12 @@ pub enum UpdateStatus {
     /// No update known.
     #[default]
     None,
-    /// This build cannot update itself: it runs from `cargo` or was not installed from a bundle.
+    /// This build does not look for updates: it runs from `cargo`, or someone else's package updates it.
     Unsupported,
     /// A newer release is out: show the "Update" button.
     Available { version: String },
+    /// A newer deb or rpm is out, and the system did not install it when asked: show the link to it.
+    Released { version: String },
     /// Downloading and installing; `percent` is unknown without a Content-Length.
     Installing { version: String, percent: Option<u8> },
 }
@@ -550,6 +552,12 @@ mod tests {
                 version: "0.5.0".into(),
             },
             json!({ "state": "available", "version": "0.5.0" }),
+        );
+        pinned(
+            UpdateStatus::Released {
+                version: "0.5.0".into(),
+            },
+            json!({ "state": "released", "version": "0.5.0" }),
         );
         pinned(
             CallInfo {

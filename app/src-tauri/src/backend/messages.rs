@@ -721,10 +721,11 @@ pub async fn forward_message(
         thread,
         to_chat: ChatId(to_chat),
         text,
+        payload_id,
     } = args;
     let live = live(&state).await?;
     let source = target_chat(&from_chat, thread)?;
-    let msg = wire::forward(&to_chat, &request_id(), &source, ts, &text);
+    let msg = wire::forward(&to_chat, &payload_id, &source, ts, &text);
     sent_from_reply(&push(&live, msg).await?)
 }
 

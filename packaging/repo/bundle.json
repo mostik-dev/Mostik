@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/etc/apt/sources.list.d/mostik.sources": "../../packaging/repo/mostik.sources",
+          "/usr/share/keyrings/mostik.asc": "../../target/mostik.asc"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/etc/yum.repos.d/mostik.repo": "../../packaging/repo/mostik.repo",
+          "/etc/zypp/repos.d/mostik.repo": "../../packaging/repo/mostik.repo"
+        }
+      }
+    }
+  }
+}

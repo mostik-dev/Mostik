@@ -274,7 +274,7 @@ pub(super) fn TopBar() -> impl IntoView {
 const LEFT_FROM_MS: f64 = 1000.0;
 
 /// "Update" in the top bar, as in Slack: shown when a new release is out; a click installs it
-/// and restarts the app.
+/// and restarts the app. It turns to "Download", which opens the release, if a deb or rpm did not install.
 #[component]
 fn UpdateButton() -> impl IntoView {
     let c = ctx();
@@ -287,6 +287,15 @@ fn UpdateButton() -> impl IntoView {
                 <button class="update-btn" title=tr().update_available(&version) on:click=move |_| ops::install_update(c)>
                     <Icon icon=I::Download size=15/>
                     {tr().update_button}
+                </button>
+            }
+            .into_any(),
+        ),
+        bridge::UpdateStatus::Released { version } => Some(
+            view! {
+                <button class="update-btn" title=tr().update_released(&version) on:click=move |_| ops::open_release(c)>
+                    <Icon icon=I::Download size=15/>
+                    {tr().update_download}
                 </button>
             }
             .into_any(),

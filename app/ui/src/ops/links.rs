@@ -275,6 +275,14 @@ fn thread_of_reply(s: &Snapshot, threads: &[FollowedThread], chat: &ChatId, ts: 
         })
 }
 
+/// The page of the latest release, with its deb and rpm packages.
+const RELEASE_PAGE: &str = "https://github.com/mostik-dev/Mostik/releases/latest";
+
+/// Opens the page to download the new deb or rpm from.
+pub fn open_release(c: Ctx) {
+    open_outside(c, RELEASE_PAGE.into());
+}
+
 /// Opens `url` outside Mostik: in the default browser, or in a new tab of the demo.
 fn open_outside(c: Ctx, url: String) {
     if !c.live {

@@ -38,11 +38,42 @@
 |---|---|
 | ![Мостик: светлая тема «Мох», панель действий над сообщением](docs/screenshots/light.png) | ![Мостик: настройки оформления, темы Мостика и классические](docs/screenshots/preferences.png) |
 
+## Установка на Linux
+
+**Debian 12+, Ubuntu 22.04+, Linux Mint 21+:**
+
+```bash
+sudo wget -O /usr/share/keyrings/mostik.asc https://github.com/mostik-dev/packages/releases/download/repodata/mostik.asc
+sudo wget -O /etc/apt/sources.list.d/mostik.sources https://github.com/mostik-dev/packages/releases/download/repodata/mostik.sources
+sudo apt update && sudo apt install mostik
+```
+
+**Fedora:**
+
+```bash
+sudo curl -fLo /etc/yum.repos.d/mostik.repo https://github.com/mostik-dev/packages/releases/download/repodata/mostik.repo
+sudo dnf install mostik
+```
+
+**openSUSE Tumbleweed:**
+
+```bash
+sudo zypper addrepo https://github.com/mostik-dev/packages/releases/download/repodata/mostik.repo
+sudo zypper install mostik
+```
+
+**Файлом:** [deb](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.deb) или [rpm](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_x86_64.rpm), репозиторий они подключат сами;
+[AppImage](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage) для остальных систем, а если glibc старше 2.39, [AppImage legacy](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage).
+
+Созвоны открываются в отдельном окне, если установлен Chromium, Chrome или другой браузер на его основе.
+
 ## Обновления
 
 Мостик проверяет релизы на GitHub при запуске и раз в 4 часа. Когда выходит новая версия, в верхней
 панели появляется кнопка «Обновить»; без вашего клика ничего не устанавливается. Обновления подписаны,
-и Мостик проверяет подпись перед установкой. Автоматическую проверку можно выключить в настройках.
+и Мостик проверяет подпись перед установкой. Пакеты deb и rpm обновляются и вместе с системой
+(`apt upgrade`, `dnf upgrade`, `zypper update`), а по кнопке спрашивают пароль администратора.
+Автоматическую проверку можно выключить в настройках.
 Проверить и установить обновление можно и с экрана входа, если вход перестал работать.
 
 
@@ -74,6 +105,7 @@ cargo install tauri-cli --version 2.12.4 --locked
 scripts/ui.sh serve                              # интерфейс в браузере на демо-данных: http://127.0.0.1:1420
 cargo tauri dev --no-dev-server                  # приложение: сначала собирает интерфейс
 cargo tauri build                                # AppImage на Linux, установщик на Windows
+cargo tauri build --bundles deb,rpm              # пакеты deb и rpm на Linux
 cargo tauri build --bundles app,dmg              # .app и DMG на macOS
 cargo test --workspace                           # тесты
 ```

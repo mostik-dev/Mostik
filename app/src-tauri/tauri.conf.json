@@ -31,6 +31,7 @@
       "appimage",
       "nsis"
     ],
+    "homepage": "https://github.com/mostik-dev/Mostik",
     "category": "SocialNetworking",
     "shortDescription": "Unofficial Yandex Telemost client",
     "longDescription": "Mostik is an unofficial Slack-like client for Yandex Telemost chats and meetings. Not affiliated with Yandex LLC.",
@@ -42,6 +43,49 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "linux": {
+      "deb": {
+        "section": "net",
+        "depends": [
+          "libc6 (>= 2.35)",
+          "libasound2t64 | libasound2",
+          "libdbus-1-3",
+          "ca-certificates",
+          "xdg-utils"
+        ],
+        "recommends": [
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "gstreamer1.0-libav",
+          "gstreamer1.0-gl"
+        ],
+        "files": {
+          "/usr/share/applications/mostik.desktop": "linux/mostik.desktop",
+          "/usr/share/doc/mostik/copyright": "../../LICENSE"
+        }
+      },
+      "rpm": {
+        "depends": [
+          "libc.so.6(GLIBC_2.35)(64bit)",
+          "libasound.so.2()(64bit)",
+          "libdbus-1.so.3()(64bit)",
+          "ca-certificates",
+          "xdg-utils"
+        ],
+        "recommends": [
+          "gstreamer1-plugins-good",
+          "gstreamer1-plugins-bad-free",
+          "gstreamer1-plugin-libav",
+          "gstreamer-plugins-good",
+          "gstreamer-plugins-bad",
+          "gstreamer-plugins-libav"
+        ],
+        "files": {
+          "/usr/share/applications/mostik.desktop": "linux/mostik.desktop",
+          "/usr/share/licenses/mostik/LICENSE": "../../LICENSE"
+        }
+      }
+    },
     "macOS": {
       "signingIdentity": "-",
       "entitlements": "Entitlements.plist"

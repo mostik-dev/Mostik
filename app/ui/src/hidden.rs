@@ -68,19 +68,14 @@ mod tests {
         let hidden = Hidden::from([(ChatId("c".into()), 10)]);
         assert!(hides(&hidden, &chat(10, false, 0)));
         assert!(!hides(&hidden, &chat(11, false, 0)));
-        // A muted chat waits for a personal mention.
+        // A muted chat waits for a mention.
         assert!(hides(&hidden, &chat(11, true, 0)));
-        assert!(hides(&hidden, &chat(11, true, 1)));
-        let personal = Chat {
-            personal_mentions: [11].into(),
-            ..chat(11, true, 1)
-        };
-        assert!(!hides(&hidden, &personal));
+        assert!(!hides(&hidden, &chat(11, true, 1)));
         assert!(hides(
             &hidden,
             &Chat {
                 mute_mentions: true,
-                ..personal
+                ..chat(11, true, 1)
             }
         ));
         assert!(!hides(&Hidden::new(), &chat(10, false, 0)));

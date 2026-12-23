@@ -1,4 +1,4 @@
-//! Starting other programs from inside an AppImage.
+//! Mostik inside an AppImage: other programs started from it, and its own GStreamer.
 //!
 //! The AppImage runtime points `LD_LIBRARY_PATH`, `PATH`, `GIO_MODULE_DIR`, `XDG_DATA_DIRS` and
 //! the like into its mount. A program started from Mostik with that environment would load the
@@ -8,10 +8,53 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
+
+use crate::spelling::IDENTIFIER;
+
+/// The variable that names the file of GStreamer's registry: what it has learned of its plugins.
+const REGISTRY: &str = "GST_REGISTRY_1_0";
+
+/// The registry [`own_media_registry`] has chosen, if it has.
+static OWN_REGISTRY: OnceLock<OsString> = OnceLock::new();
 
 /// The mount of the running AppImage, if Mostik runs from one.
 fn appdir() -> Option<String> {
     std::env::var("APPDIR").ok().filter(|d| !d.is_empty())
+}
+
+/// The GStreamer of the AppImage, which plays the page's videos, keeps its registry in Mostik's
+/// cache folder, not in the system's (`~/.cache/gstreamer-1.0`). Each would otherwise write that
+/// file with only its own plugins, and the system's programs would look through all of theirs
+/// again after every start of Mostik. Not when the user has chosen a registry. Before any thread
+/// starts.
+pub fn own_media_registry() {
+    if appdir().is_none() {
+        return;
+    }
+    let Some(ours) = registry_path(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME")) else {
+        return;
+    };
+    let ours = ours.into_os_string();
+    match std::env::var_os(REGISTRY) {
+        // Left by the Mostik before this one: Tauri restarts the app with its environment.
+        Some(set) if set == ours => {}
+        Some(_) => return,
+        None if std::env::var_os("GST_REGISTRY").is_some() => return,
+        // SAFETY: called at the start of `main`, before Tauri or anything else starts a thread.
+        None => unsafe { std::env::set_var(REGISTRY, &ours) },
+    }
+    let _ = OWN_REGISTRY.set(ours);
+}
+
+/// The registry's file in Mostik's cache folder, where Tauri keeps it: `$XDG_CACHE_HOME` or
+/// `~/.cache`. GStreamer makes the folders it lacks.
+fn registry_path(cache_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let cache = cache_home
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".cache")))?;
+    Some(cache.join(IDENTIFIER).join("gstreamer-1.0/registry.bin"))
 }
 
 /// Prepares `command` to run outside the AppImage: the environment from [`clean_env`] and a
@@ -22,7 +65,8 @@ pub fn outside(command: &mut Command) {
         return;
     };
     command.env_clear();
-    command.envs(clean_env(std::env::vars_os(), &appdir));
+    let vars = without_own_registry(std::env::vars_os(), OWN_REGISTRY.get());
+    command.envs(clean_env(vars, &appdir));
     // AppRun keeps the directory the app was started from in OWD; HOME if that is gone too.
     let cwd = ["OWD", "HOME"]
         .into_iter()
@@ -31,6 +75,16 @@ pub fn outside(command: &mut Command) {
         .find(|d| d.is_dir() && !d.starts_with(&appdir))
         .unwrap_or_else(|| "/".into());
     command.current_dir(cwd);
+}
+
+/// The environment without the registry Mostik chose for its own GStreamer (`own`), which other
+/// programs have no use for; one the user has chosen stays.
+fn without_own_registry(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    own: Option<&OsString>,
+) -> impl Iterator<Item = (OsString, OsString)> {
+    vars.into_iter()
+        .filter(move |(key, value)| !(key == REGISTRY && Some(value) == own))
 }
 
 /// The environment without what points into the AppImage mount `appdir`: such entries of
@@ -52,7 +106,36 @@ fn clean_env(vars: impl IntoIterator<Item = (OsString, OsString)>, appdir: &str)
 
 #[cfg(test)]
 mod tests {
-    use super::clean_env;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::{clean_env, registry_path, without_own_registry};
+
+    #[test]
+    fn the_registry_goes_to_the_cache_folder_of_mostik() {
+        let at = |cache: Option<&str>, home: Option<&str>| registry_path(cache.map(Into::into), home.map(Into::into));
+        let expected = |dir: &str| Some(PathBuf::from(dir).join("dev.mostik.client/gstreamer-1.0/registry.bin"));
+        assert_eq!(at(Some("/c"), Some("/home/me")), expected("/c"));
+        // A relative XDG_CACHE_HOME is not used, as the XDG spec says.
+        assert_eq!(at(Some("c"), Some("/home/me")), expected("/home/me/.cache"));
+        assert_eq!(at(None, Some("/home/me")), expected("/home/me/.cache"));
+        assert_eq!(at(None, None), None);
+    }
+
+    #[test]
+    fn other_programs_get_no_registry_of_mostik() {
+        let vars = |registry: &str| {
+            [("GST_REGISTRY_1_0", registry), ("HOME", "/home/me")].map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        };
+        let own = OsString::from("/home/me/.cache/dev.mostik.client/gstreamer-1.0/registry.bin");
+        let left: Vec<_> = without_own_registry(vars(own.to_str().unwrap()), Some(&own)).collect();
+        assert_eq!(left, [("HOME".into(), "/home/me".into())]);
+        // One the user has chosen is theirs to keep.
+        let theirs = vars("/home/me/gst.bin");
+        for own in [Some(&own), None] {
+            assert_eq!(without_own_registry(theirs.clone(), own).collect::<Vec<_>>(), theirs);
+        }
+    }
 
     fn cleaned(vars: &[(&str, &str)], appdir: &str) -> Vec<(String, String)> {
         let vars = vars.iter().map(|(k, v)| ((*k).into(), (*v).into()));

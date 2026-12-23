@@ -790,14 +790,17 @@ pub(super) fn jump_or(
     let shown = chat.clone();
     let not_there = missing.clone();
     let show = move || {
-        jump_over(c, jump);
         let Some(parent) = thread_parent else {
+            // Over once the list has scrolled there ([`jump_placed`]): till then it may be at the bottom
+            // it has opened at, which the user is not to see.
+            PLACING.set(jump);
             if c.pane_full.get_untracked() {
                 // A pane over the whole chat (a narrow window) would hide the message.
                 super::nav::close_all(c);
             }
             return point_at(c, shown, ts, None);
         };
+        jump_over(c, jump);
         // The reply jumped to, not where the thread was left.
         super::nav::forget_thread_spot(&shown, parent);
         open_thread_at(
@@ -861,6 +864,8 @@ thread_local! {
     static JUMP_TO: std::cell::RefCell<Option<(ChatId, u64)>> = const { std::cell::RefCell::new(None) };
     /// The jumps to a message asked for: the end of one dropped meanwhile is not that of the next.
     static JUMPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The jump whose message the feed is to scroll to.
+    static PLACING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// A jump to a message of chat `chat` is on its way: returns its number, for its end to be told from that of
@@ -881,6 +886,11 @@ fn jump_over(c: Ctx, jump: u64) {
         }
     });
     c.line_awaited.notify();
+}
+
+/// The feed has scrolled to the message highlighted last, or is not to any more.
+pub fn jump_placed(c: Ctx) {
+    jump_over(c, PLACING.get());
 }
 
 /// A message is sent to the feed of chat `id`: a jump to a message on its way there is dropped (see
@@ -1544,6 +1554,40 @@ mod tests {
         assert!(jump_pending(&a));
         jump_over(c, second);
         assert!(!jump_pending(&a));
+    }
+
+    /// A chat with unread messages opened at an old one is not read at the bottom it was left at (#142).
+    #[test]
+    fn a_chat_opened_for_a_jump_is_not_read_on_the_way() {
+        let (c, id) = open_unread(3);
+        let jump = jump_begins(&id);
+        OPENING.with_borrow_mut(|o| *o = Some(id.clone()));
+        latest(c, &id, page_of(5..=13, 50, true));
+        read_end(c);
+        assert_eq!(state(c, &id), (3, Some(10)));
+        // The list has scrolled to the message.
+        PLACING.set(jump);
+        crate::ops::keep_feed_spot(&id, Some((50, 0.0)));
+        jump_placed(c);
+        assert!(!jump_pending(&id));
+        read_end(c);
+        assert_eq!(state(c, &id), (3, Some(10)));
+        // The user gets to the bottom.
+        crate::ops::keep_feed_spot(&id, None);
+        read_end(c);
+        assert_eq!(state(c, &id), (0, Some(13)));
+    }
+
+    /// Given up, a jump leaves the user at the bottom, which is read.
+    #[test]
+    fn a_jump_given_up_has_the_chat_read() {
+        let (c, id) = open_unread(3);
+        let jump = jump_begins(&id);
+        OPENING.with_borrow_mut(|o| *o = Some(id.clone()));
+        latest(c, &id, page_of(5..=13, 50, true));
+        jump_over(c, jump);
+        read_end(c);
+        assert_eq!(state(c, &id), (0, Some(13)));
     }
 
     #[test]

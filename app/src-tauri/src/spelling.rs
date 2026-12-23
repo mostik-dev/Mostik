@@ -213,9 +213,9 @@ fn edits(a: &str, b: &str) -> usize {
 }
 
 #[cfg(target_os = "linux")]
-/// `identifier` in tauri.conf.json: the app data folder is named after it. Tauri does not run yet
-/// when the dictionaries are written.
-const IDENTIFIER: &str = "dev.mostik.client";
+/// `identifier` in tauri.conf.json: the app's data and cache folders are named after it. Tauri does
+/// not run yet when the dictionaries are written, nor when `appimage` chooses GStreamer's registry.
+pub(crate) const IDENTIFIER: &str = "dev.mostik.client";
 
 #[cfg(target_os = "linux")]
 const ENV: &str = "XDG_DATA_DIRS";

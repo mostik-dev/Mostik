@@ -1,0 +1,51 @@
+# Maintainer: Ivan Tsarev
+# Made from packaging/aur in https://github.com/mostik-dev/Mostik: each release fills in the version
+# and the checksums (render.sh) and pushes the result to the AUR.
+pkgname=mostik-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Unofficial Yandex Telemost client'
+arch=('x86_64')
+url='https://github.com/mostik-dev/Mostik'
+license=('MIT')
+depends=(
+  'alsa-lib'
+  'ca-certificates'
+  'cairo'
+  'dbus'
+  'gcc-libs'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libayatana-appindicator'
+  'libsoup3'
+  'webkit2gtk-4.1'
+  'xdg-utils'
+)
+optdepends=(
+  'chromium: calls in a window of their own'
+  'gst-libav: H.264 and other videos in chats'
+  'gst-plugins-good: MP4 and WebM videos in chats'
+  'org.freedesktop.secrets: keeping the session between starts'
+)
+provides=('mostik')
+conflicts=('mostik')
+options=('!strip' '!debug')
+source=(
+  "mostik-$pkgver.deb::$url/releases/download/v$pkgver/Mostik_linux_amd64.deb"
+)
+noextract=("mostik-$pkgver.deb")
+sha256sums=(
+  '@SHA256_DEB@'
+)
+
+package() {
+  bsdtar -xOf "mostik-$pkgver.deb" data.tar.gz | bsdtar -xpf - -C "$pkgdir"
+  # The apt repository is for Debian and Ubuntu only.
+  rm -rf "$pkgdir/etc" "$pkgdir/usr/share/keyrings"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  mv "$pkgdir/usr/share/doc/mostik/copyright" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  rmdir "$pkgdir/usr/share/doc/mostik" "$pkgdir/usr/share/doc"
+}

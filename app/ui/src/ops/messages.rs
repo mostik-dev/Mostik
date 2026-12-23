@@ -1,7 +1,10 @@
 //! Actions on messages: sending with mentions and replies, editing, deleting, reactions,
 //! marks, typing, "Mark unread", pins and forwarding.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::future::poll_fn;
+use std::task::{Poll, Waker};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -913,6 +916,43 @@ pub fn has_attachments(c: Ctx, chat: &ChatId, thread: Option<Timestamp>) -> bool
         .with_untracked(|all| all.get(&(chat.clone(), thread)).is_some_and(|files| !files.is_empty()))
 }
 
+/// A message, for the changes of it going one at a time.
+type MessageKey = (ChatId, Timestamp);
+
+thread_local! {
+    /// The messages a change is on its way for, with who waits for it to end ([`turn`]).
+    static CHANGING: RefCell<HashMap<MessageKey, Vec<Waker>>> = RefCell::new(HashMap::new());
+}
+
+/// The one change of message `.0` on its way; the next one goes once this is dropped.
+struct Turn(MessageKey);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let waiting = CHANGING.with_borrow_mut(|all| all.remove(&self.0)).unwrap_or_default();
+        waiting.into_iter().for_each(Waker::wake);
+    }
+}
+
+/// Waits till no other change of message `key` is on its way: an edit sends the message whole, as
+/// Telemost has it, and one going together with "Important" would take the mark off (#143).
+async fn turn(key: MessageKey) -> Turn {
+    poll_fn(|cx| {
+        CHANGING.with_borrow_mut(|all| match all.get_mut(&key) {
+            Some(waiting) => {
+                waiting.push(cx.waker().clone());
+                Poll::Pending
+            }
+            None => {
+                all.insert(key.clone(), vec![]);
+                Poll::Ready(())
+            }
+        })
+    })
+    .await;
+    Turn(key)
+}
+
 /// Replaces the text of `m`. The new text goes over the message as it is now: `m` is the copy
 /// taken when the editor opened, and its reactions and marks may have changed since.
 pub async fn edit(c: Ctx, m: Message, text: String) -> Result<(), String> {
@@ -920,11 +960,13 @@ pub async fn edit(c: Ctx, m: Message, text: String) -> Result<(), String> {
     let text = with_mention_ids(c, &text, &named_text(c, &m.text).1);
     let key = (m.chat_id.clone(), m.ts);
     c.saving_edits.update(|s| _ = s.insert(key.clone()));
+    let turn = turn(key.clone()).await;
     let sent = if c.live {
-        bridge::edit_message(&m, &text).await
+        bridge::edit_message(&m, &text, edited_whole(as_it_is(c, &m).as_ref())).await
     } else {
         Ok(())
     };
+    drop(turn);
     c.saving_edits.update(|s| _ = s.remove(&key));
     sent?;
     let now = as_it_is(c, &m);
@@ -941,6 +983,12 @@ pub async fn edit(c: Ctx, m: Message, text: String) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Whether an edit of message `now` is to send all it has, not its text alone, which would drop its files
+/// and marks; also for one not in the snapshot any more, whose marks are not known.
+fn edited_whole(now: Option<&Message>) -> bool {
+    now.is_none_or(|m| !m.attachments.is_empty() || !m.forwarded.is_empty() || m.important)
 }
 
 /// Message `m` as the snapshot has it now, if it is still there.
@@ -1051,6 +1099,7 @@ pub fn toggle_important(c: Ctx, m: &Message) {
     let m = m.clone();
     let flag = !m.important;
     spawn_local(async move {
+        let _turn = turn((m.chat_id.clone(), m.ts)).await;
         if c.live
             && let Err(e) = bridge::set_important(&m, flag).await
         {
@@ -1248,7 +1297,41 @@ pub fn forward(c: Ctx, m: Message, to: ChatId, text: String) -> impl Future<Outp
     forward_message(c, m, to, text)
 }
 
+/// What is forwarded where: the message, the chat it goes to and the comment as typed.
+type ForwardKey = (ChatId, Timestamp, ChatId, String);
+
+/// For how long after its last attempt the same forward is a retry of it (µs).
+const FORWARD_RETRY: Timestamp = 10 * 60 * 1_000_000;
+
+thread_local! {
+    /// The forwards on their way or failed, with their payload id and when they were last tried: no answer
+    /// in time may mean Telemost has it, and a retry with a new id would come twice (#145).
+    static FORWARDS: RefCell<HashMap<ForwardKey, (String, Timestamp)>> = RefCell::new(HashMap::new());
+}
+
+/// The payload id forward `key` goes with at `now`: that of its attempt before, or a `new` one.
+fn forward_id(key: &ForwardKey, now: Timestamp, new: impl FnOnce() -> String) -> String {
+    FORWARDS.with_borrow_mut(|all| {
+        all.retain(|_, (_, tried)| now.saturating_sub(*tried) < FORWARD_RETRY);
+        let attempt = all.entry(key.clone()).or_insert_with(|| (new(), now));
+        attempt.1 = now;
+        attempt.0.clone()
+    })
+}
+
+/// Forward `key` was answered at `now`: one that has gone is not to be retried.
+fn forward_answered(key: &ForwardKey, now: Timestamp, gone: bool) {
+    FORWARDS.with_borrow_mut(|all| {
+        if gone {
+            all.remove(key);
+        } else if let Some((_, tried)) = all.get_mut(key) {
+            *tried = now;
+        }
+    });
+}
+
 async fn forward_message(c: Ctx, m: Message, to: ChatId, text: String) -> Result<(), String> {
+    let key = (m.chat_id.clone(), m.ts, to.clone(), text.trim().to_owned());
     let text = with_mention_ids(c, &text, &Picks::new());
     let me = c.snap.with_untracked(|s| s.me.clone());
     let author_name = c
@@ -1256,7 +1339,18 @@ async fn forward_message(c: Ctx, m: Message, to: ChatId, text: String) -> Result
         .with_untracked(|s| s.user(&m.author).map(|u| u.display_name.clone()))
         .unwrap_or_default();
     let (ts, seq_no) = if c.live {
-        let sent = bridge::forward_message(&m, &to.0, &text).await?;
+        let payload_id = forward_id(&key, now_mcs(), || {
+            let id = format!("up-{:x}", super::random_u64());
+            TextSend { id, part: 0 }.payload(0)
+        });
+        let sent = bridge::forward_message(&m, &to.0, &text, payload_id).await;
+        forward_answered(&key, now_mcs(), sent.is_ok());
+        let sent = sent?;
+        // Telemost had it from the attempt before: what has come of it is newer than what is made here.
+        let known = |s: &Snapshot| s.messages.iter().any(|x| x.chat_id == to && x.ts == sent.ts);
+        if c.snap.with_untracked(known) {
+            return Ok(());
+        }
         (sent.ts, sent.seq_no)
     } else {
         (now_mcs(), 0)
@@ -2191,5 +2285,60 @@ mod tests {
                 file("/tmp/c.png", 40, 1)
             ]
         );
+    }
+
+    /// Changes of one message go one at a time, each to its end; those of another do not wait (#143).
+    #[test]
+    fn a_change_of_a_message_waits_for_the_one_before() {
+        use std::pin::pin;
+        use std::task::Context;
+        let key = |ts| (ChatId("turns".into()), ts);
+        let cx = &mut Context::from_waker(Waker::noop());
+        let Poll::Ready(first) = pin!(turn(key(1))).poll(cx) else {
+            panic!("nothing to wait for")
+        };
+        let mut second = pin!(turn(key(1)));
+        let mut third = pin!(turn(key(1)));
+        assert!(second.as_mut().poll(cx).is_pending() && third.as_mut().poll(cx).is_pending());
+        assert!(pin!(turn(key(2))).poll(cx).is_ready());
+        drop(first);
+        let Poll::Ready(turn) = second.poll(cx) else {
+            panic!("its turn")
+        };
+        assert!(third.as_mut().poll(cx).is_pending());
+        drop(turn);
+        assert!(third.poll(cx).is_ready());
+        assert!(CHANGING.with_borrow(HashMap::is_empty));
+    }
+
+    /// "Important" set since the editor opened keeps with the edit (#143).
+    #[test]
+    fn an_edit_sends_whole_what_has_more_than_text() {
+        let mut m = mostik_core::mock::demo(0).messages.remove(0);
+        (m.attachments, m.forwarded, m.important) = (vec![], vec![], false);
+        assert!(!edited_whole(Some(&m)));
+        m.important = true;
+        assert!(edited_whole(Some(&m)) && edited_whole(None));
+    }
+
+    /// A forward tried again goes as the same message till it is known to have gone, so that it never comes
+    /// twice; another one, or one much later, is a new message (#145).
+    #[test]
+    fn a_forward_again_is_the_one_that_failed() {
+        let to = |chat: &str, text: &str| (ChatId("from".into()), 5, ChatId(chat.into()), text.to_owned());
+        let key = to("a", "look");
+        let id = |key: &ForwardKey, now, new: &str| forward_id(key, now, || new.to_owned());
+        assert_eq!(id(&key, 0, "1"), "1");
+        // Still on its way.
+        assert_eq!(id(&key, 5, "2"), "1");
+        assert_eq!(id(&to("b", "look"), 5, "3"), "3");
+        assert_eq!(id(&to("a", ""), 5, "4"), "4");
+        // Failed: the time goes from then on.
+        forward_answered(&key, FORWARD_RETRY, false);
+        assert_eq!(id(&key, 2 * FORWARD_RETRY - 1, "5"), "1");
+        assert_eq!(id(&key, 3 * FORWARD_RETRY, "6"), "6");
+        // Gone: the next one is of its own.
+        forward_answered(&key, 3 * FORWARD_RETRY, true);
+        assert_eq!(id(&key, 3 * FORWARD_RETRY, "7"), "7");
     }
 }

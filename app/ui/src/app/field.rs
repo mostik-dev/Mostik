@@ -124,7 +124,7 @@ pub(super) enum Suggestion {
     /// A custom emoji of the organization: inserted as its `:name:`.
     Custom(mostik_core::custom_emoji::CustomEmoji),
     Person(User),
-    /// Public group chat: mentions its members.
+    /// Public group chat: its name.
     Channel(String),
     /// `@all`: everyone in the chat.
     All,
@@ -167,6 +167,8 @@ pub(super) fn mention_suggestions(s: &Snapshot, chat: &ChatId, query: &str, limi
     let mut channels: Vec<(u8, String)> = s
         .mention_channels()
         .into_iter()
+        // `@all` is everyone, not a chat called so.
+        .filter(|n| !n.eq_ignore_ascii_case(MENTION_ALL))
         .filter_map(|n| mention_rank(&n, &q).map(|r| (r, n)))
         .collect();
     channels.sort();
@@ -279,6 +281,12 @@ mod tests {
                 .any(|p| matches!(p, Suggestion::Channel(n) if *n == general.name))
         );
         assert!(!picks.iter().any(|p| matches!(p, Suggestion::Person(u) if u.id == s.me)));
+        // A chat called so would go as `@all`.
+        let i = s.chats.iter().position(|ch| ch.id == general.id).unwrap();
+        s.chats[i].name = "All".into();
+        let picks = mention_suggestions(&s, &general.id, "all", 50);
+        assert!(!picks.iter().any(|p| matches!(p, Suggestion::Channel(n) if n == "All")));
+        s.chats[i].name = general.name.clone();
         // No `@all` in direct chats.
         let direct = s
             .chats

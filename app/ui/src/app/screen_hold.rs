@@ -40,6 +40,9 @@ pub(super) fn follow_window_size(c: Ctx) {
         request_animation_frame(move || {
             if held.try_get_untracked() == Some(false) {
                 set_class(false);
+                // What came under the video is in view now.
+                crate::ops::read_end(c);
+                c.line_awaited.notify();
             }
         });
     };

@@ -508,12 +508,31 @@ fn MessageField(thread: bool) -> impl IntoView {
             return ops::report(c, tr().only_in_app_files.into());
         }
         let thread_parent = parent();
-        let key = DraftKey::field(chat.clone(), thread_parent);
-        let mut sent = drafts::take_for_send(&mut c.drafts.write(), &key);
-        sent.options = allowed_options(sent.options, can_silent.get_untracked(), can_important.get_untracked());
-        field.reset_history();
-        set_draft.set(String::new());
-        ops::send(c, chat, text, thread_parent, sent);
+        let (silent, important) = (can_silent.get_untracked(), can_important.get_untracked());
+        let to = chat.clone();
+        // Without the text once Telemost has sent it itself: the files alone.
+        let go = move |with_text: bool| {
+            let key = DraftKey::field(to.clone(), thread_parent);
+            let mut sent = drafts::take_for_send(&mut c.drafts.write(), &key);
+            sent.options = allowed_options(sent.options, silent, important);
+            if !with_text {
+                // They follow the text, which has the reply and notifies.
+                sent.reply = None;
+                sent.options.follows = true;
+            }
+            // Another chat may be open by now (see `ops::scheduled::send_field`).
+            if c.current.get_untracked() == to && draft.try_get_untracked().is_some() {
+                field.reset_history();
+                set_draft.set(String::new());
+            }
+            ops::send(c, to, if with_text { text } else { String::new() }, thread_parent, sent);
+        };
+        // Only the chat's own field schedules.
+        if thread {
+            go(true);
+        } else {
+            ops::scheduled::send_field(c, chat, go);
+        }
     };
     // Picking a suggestion replaces the typed `:code`, `@name` or `/command`.
     let accept_suggestion = move |i: usize| {
@@ -805,7 +824,11 @@ fn MessageField(thread: bool) -> impl IntoView {
                         </button>
                     </Show>
                     {move || running_here.get().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}
-                    {move || scheduling_here.get().then(|| view! { <span class="composer-hint">{tr().scheduling_now}</span> })}
+                    {move || scheduling_here.get().then(|| view! {
+                        <span class="composer-hint">{
+                            if ops::scheduled::checking(c, &c.current.get()) { tr().schedule_checking } else { tr().scheduling_now }
+                        }</span>
+                    })}
                     // Follows the Enter choice in Preferences at once, not only in a field made after it.
                     <span class="composer-hint">{move || {
                         let enter_sends = c.settings.with(|s| s.enter_sends);

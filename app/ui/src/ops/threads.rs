@@ -1660,13 +1660,13 @@ mod tests {
             vec![(id, NotifyLevel::Nothing), (other.clone(), NotifyLevel::Mentions)],
         );
         assert_eq!(s.thread_mutings[&other], NotifyLevel::Mentions);
-        assert!(!list[0].counts_as_unread(NotifyLevel::All));
+        assert!(!list[0].counts_as_unread());
         list[0].personal_mentions.insert(44);
-        assert!(!list[0].counts_as_unread(NotifyLevel::All));
+        assert!(!list[0].counts_as_unread());
         super::super::events::apply_mutings(&mut s, &mut list, vec![]);
         assert!(s.thread_mutings.is_empty());
         assert_eq!(list[0].level, NotifyLevel::All);
-        assert!(list[0].counts_as_unread(NotifyLevel::Mentions));
+        assert!(list[0].counts_as_unread());
     }
 
     /// A list asked for before the user left a chat does not bring its threads back; one of a chat

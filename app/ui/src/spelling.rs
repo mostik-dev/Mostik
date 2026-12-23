@@ -4,13 +4,19 @@
 //! of the Windows interface only, and stops checking a field focused from script. Where WebKit has
 //! no highlights the field falls back on the browser's own checking (`spellcheck`).
 //!
+//! The dictionaries are Russian and English, and on Linux that of the system's language. On Windows
+//! and macOS the words of another language are not underlined ([`Unknown`]).
+//!
 //! The answers are kept for the session, so a field asks only about words it has not seen. The
 //! word at the caret is left alone while it is being typed, as browsers do.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use leptos::task::spawn_local;
+use mostik_core::markup::{MentionNames, Mentionable};
+use mostik_core::spelling::{Script, other_language, other_latin, script, words_but_names};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Element, HtmlElement, Node, Range};
 
@@ -60,6 +66,59 @@ thread_local! {
     /// The misspelled words underlined in each field.
     static MARKED: RefCell<Vec<(HtmlElement, Marks)>> = const { RefCell::new(Vec::new()) };
     static HIGHLIGHT: RefCell<Option<JsValue>> = const { RefCell::new(None) };
+    /// Gives who can be mentioned now ([`set_names`]).
+    static NAMES: RefCell<Option<Names>> = const { RefCell::new(None) };
+    static UNKNOWN: Unknown = {
+        let says = |of: fn(&web_sys::Navigator) -> Option<String>| {
+            crate::settings::navigator().and_then(|n| of(&n)).unwrap_or_default()
+        };
+        if says(|n| n.user_agent().ok()).contains("Linux") {
+            Unknown::Wrong
+        } else {
+            Unknown::MaybeOther { latin: other_latin(&says(web_sys::Navigator::language)) }
+        }
+    };
+}
+
+/// What a word no dictionary has is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unknown {
+    /// Misspelled: on Linux there is the dictionary of the system's language too.
+    Wrong,
+    /// Maybe of a language without a dictionary, if the text tells of it ([`other_language`]); `latin`:
+    /// the system is in one in Latin letters.
+    MaybeOther { latin: bool },
+}
+
+impl Unknown {
+    /// Which of `words`, each with whether a dictionary has it if that is known, to underline.
+    fn wrong(self, words: &[(&str, Option<bool>)]) -> Vec<bool> {
+        let told = || words.iter().filter_map(|(w, right)| Some((*w, (*right)?)));
+        let skipped = match self {
+            Unknown::Wrong => None,
+            Unknown::MaybeOther { latin } => Some((
+                other_language(Script::Cyrillic, false, told()),
+                other_language(Script::Latin, latin, told()),
+            )),
+        };
+        let skip = |word| match (skipped, script(word)) {
+            (None, _) => false,
+            (Some((cyrillic, _)), Some(Script::Cyrillic)) => cyrillic,
+            (Some((_, latin)), Some(Script::Latin)) => latin,
+            (Some(_), None) => true,
+        };
+        words
+            .iter()
+            .map(|(w, right)| *right == Some(false) && !skip(w))
+            .collect()
+    }
+}
+
+type Names = Rc<dyn Fn() -> MentionNames>;
+
+/// `names` gives who can be mentioned: the names in mentions are not checked.
+pub fn set_names(names: impl Fn() -> MentionNames + 'static) {
+    NAMES.set(Some(Rc::new(names)));
 }
 
 fn get(target: &JsValue, key: &str) -> Option<JsValue> {
@@ -160,7 +219,7 @@ struct Found {
 }
 
 /// The words of the field's prose, in its text nodes.
-fn words_of(node: &Node, out: &mut Vec<Found>) {
+fn words_of(node: &Node, who: &Mentionable, out: &mut Vec<Found>) {
     let children = node.child_nodes();
     for i in 0..children.length() {
         let Some(n) = children.item(i) else { continue };
@@ -169,7 +228,7 @@ fn words_of(node: &Node, out: &mut Vec<Found>) {
                 let text = n.node_value().unwrap_or_default();
                 // UTF-16 offsets counted on from the last word, not from the start each time.
                 let (mut byte, mut unit) = (0, 0u32);
-                for r in mostik_core::spelling::words(&text) {
+                for r in words_but_names(&text, who) {
                     unit += text[byte..r.start].encode_utf16().count() as u32;
                     let start = unit;
                     let word = text[r.clone()].to_owned();
@@ -187,7 +246,7 @@ fn words_of(node: &Node, out: &mut Vec<Found>) {
             Node::ELEMENT_NODE => {
                 let el: &Element = n.unchecked_ref();
                 if !SKIPPED.iter().any(|c| el.class_list().contains(c)) {
-                    words_of(&n, out);
+                    words_of(&n, who, out);
                 }
             }
             _ => {}
@@ -220,13 +279,19 @@ pub fn refresh(el: &HtmlElement) {
     if composing(el) {
         return;
     }
-    if !ENABLED.get() || !supported() || !crate::editor::spellable(&crate::editor::value(el)) {
+    if !ENABLED.get() || !supported() {
         return clear(el);
     }
+    let value = crate::editor::value(el);
+    if !crate::editor::spellable(&value) {
+        return clear(el);
+    }
+    let names = NAMES.with_borrow(Clone::clone).filter(|_| value.contains('@'));
+    let names = names.map(|names| names()).unwrap_or_default();
     // Adjacent text nodes would cut a word in two.
     el.normalize();
     let mut found = Vec::new();
-    words_of(el, &mut found);
+    names.with(|who| words_of(el, who, &mut found));
     if found.iter().map(|f| f.word.as_str()).collect::<HashSet<_>>().len() > FIELD_MAX {
         return clear(el);
     }
@@ -276,10 +341,16 @@ pub fn refresh(el: &HtmlElement) {
     }
     let Some(doc) = el.owner_document() else { return };
     let wrong: Marks = KNOWN.with_borrow(|known| {
+        let words: Vec<_> = found
+            .iter()
+            .map(|f| (f.word.as_str(), known.get(&f.word).copied()))
+            .collect();
+        let wrong = UNKNOWN.with(|u| u.wrong(&words));
         found
             .into_iter()
-            .filter(|f| known.get(&f.word) == Some(&false) && !at_caret(el, f))
-            .filter_map(|f| {
+            .zip(wrong)
+            .filter(|(f, wrong)| *wrong && !at_caret(el, f))
+            .filter_map(|(f, _)| {
                 let range = doc.create_range().ok()?;
                 range.set_start(&f.node, f.start).ok()?;
                 range.set_end(&f.node, f.end).ok()?;
@@ -386,4 +457,43 @@ pub fn menu_dropped() -> bool {
 /// Corrections for a misspelled word, for its menu.
 pub async fn suggestions(word: String) -> Vec<String> {
     bridge::spelling_suggestions(word).await.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Unknown;
+
+    /// Words of a language without a dictionary are underlined only on Linux, which has that of the
+    /// system's language (#149).
+    #[test]
+    fn another_language_is_not_misspelled() {
+        let ukrainian = [
+            ("Привіт", Some(false)),
+            ("справи", Some(true)),
+            ("буде", Some(false)),
+            ("hous", Some(false)),
+        ];
+        let german = [
+            ("Guten", Some(false)),
+            ("Tag", Some(false)),
+            ("превет", Some(false)),
+            ("ново", None),
+        ];
+        let greek = [("Γειά", Some(false))];
+        let other = |latin| Unknown::MaybeOther { latin };
+        assert_eq!(Unknown::Wrong.wrong(&ukrainian), [true, false, true, true]);
+        assert_eq!(other(false).wrong(&ukrainian), [false, false, false, true]);
+        assert_eq!(other(false).wrong(&german), [true, true, true, false]);
+        assert_eq!(other(true).wrong(&german), [false, false, true, false]);
+        // A slip in English with the system in German.
+        let english = [
+            ("This", Some(true)),
+            ("is", Some(true)),
+            ("simple", Some(true)),
+            ("tset", Some(false)),
+        ];
+        assert_eq!(other(true).wrong(&english), [false, false, false, true]);
+        assert_eq!(Unknown::Wrong.wrong(&greek), [true]);
+        assert_eq!(other(false).wrong(&greek), [false]);
+    }
 }

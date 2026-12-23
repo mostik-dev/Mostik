@@ -3,7 +3,9 @@
 
 use mostik_core::scheduled::{ScheduledHint, ScheduledId, ScheduledMessage};
 use mostik_core::{ChatId, Timestamp, UserId};
-use mostik_ipc::cmd::{self, Args, ChatArgs, Out, ScheduleArgs, ScheduledArgs, UpdateScheduledArgs};
+use mostik_ipc::cmd::{
+    self, Args, AttemptArgs, AttemptNow, ChatArgs, Out, ScheduleArgs, ScheduledArgs, UpdateScheduledArgs,
+};
 use mostik_yandex::scheduled::{self as sched, Full, Sent};
 use mostik_yandex::wire::{self, request_id};
 use serde_json::Value;
@@ -335,6 +337,43 @@ pub async fn send_scheduled_now(
     same_account(&live.me, &owner)?;
     on(&live)?;
     call(&live, sched::SEND_NOW, by_id(&id)?).await.map(|_| ())
+}
+
+/// The user sends now a text whose scheduling was never answered: if Telemost has it scheduled, it
+/// is to send that one now, or the text would come twice, now and at its time. Fails with
+/// [`cmd::SCHEDULE_CHANGED`], [`cmd::SCHEDULE_MAYBE_SENT`] and [`cmd::SCHEDULE_UNCERTAIN`] as
+/// [`schedule_message`] does: nothing has been sent then.
+#[tauri::command]
+pub async fn send_attempt_now(
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::SendAttemptNow>,
+) -> Result<Out<cmd::SendAttemptNow>, String> {
+    let AttemptArgs {
+        owner,
+        chat_id: ChatId(chat_id),
+        payload_id,
+        text,
+        options,
+        first_at,
+    } = args;
+    let live = live(&state).await?;
+    same_account(&live.me, &owner)?;
+    // Also with scheduling turned off since: Telemost may keep what it has.
+    let found = taken(&live, &chat_id, &payload_id)
+        .await
+        .map_err(|e| format!("{}{e}", cmd::SCHEDULE_UNCERTAIN))?;
+    match earlier(found, &text, first_at, mostik_yandex::clock::now_mcs()) {
+        Earlier::Found(m) if (m.silent, m.important) != (options.silent, options.important) => {
+            Err(cmd::SCHEDULE_CHANGED.to_owned())
+        }
+        Earlier::Found(m) => Ok(match call(&live, sched::SEND_NOW, by_id(&m.id)?).await {
+            Ok(_) => AttemptNow::Sent(Box::new(m)),
+            Err(why) => AttemptNow::Unsure(why),
+        }),
+        Earlier::Changed => Err(cmd::SCHEDULE_CHANGED.to_owned()),
+        Earlier::MaybeSent => Err(cmd::SCHEDULE_MAYBE_SENT.to_owned()),
+        Earlier::Missing => Ok(AttemptNow::Missing),
+    }
 }
 
 #[cfg(test)]

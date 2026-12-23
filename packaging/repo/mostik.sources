@@ -1,0 +1,6 @@
+# Mostik for apt. The deb puts this file here again with each version.
+Types: deb
+URIs: https://github.com/mostik-dev/packages/releases/download/
+Suites: repodata/
+Architectures: amd64
+Signed-By: /usr/share/keyrings/mostik.asc

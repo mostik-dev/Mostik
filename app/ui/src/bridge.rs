@@ -210,13 +210,13 @@ pub async fn send_message(
     call::<cmd::SendMessage>(args).await
 }
 
-pub async fn edit_message(m: &Message, text: &str) -> Result<(), String> {
+pub async fn edit_message(m: &Message, text: &str, whole: bool) -> Result<(), String> {
     let args = cmd::EditArgs {
         chat_id: m.chat_id.clone(),
         ts: m.ts,
         text: text.into(),
         thread: m.thread_parent,
-        whole: !m.attachments.is_empty() || !m.forwarded.is_empty() || m.important,
+        whole,
     };
     call::<cmd::EditMessage>(args).await
 }
@@ -654,13 +654,14 @@ pub async fn pin_message(chat_id: &str, ts: Option<Timestamp>) -> Result<(), Str
     call::<cmd::PinMessage>(args).await
 }
 
-pub async fn forward_message(m: &Message, to_chat: &str, text: &str) -> Result<Sent, String> {
+pub async fn forward_message(m: &Message, to_chat: &str, text: &str, payload_id: String) -> Result<Sent, String> {
     let args = cmd::ForwardArgs {
         from_chat: m.chat_id.clone(),
         ts: m.ts,
         thread: m.thread_parent,
         to_chat: ChatId(to_chat.into()),
         text: text.into(),
+        payload_id,
     };
     call::<cmd::ForwardMessage>(args).await
 }
@@ -711,6 +712,10 @@ fn scheduled_args(owner: &UserId, m: &ScheduledMessage) -> cmd::ScheduledArgs {
 
 pub async fn delete_scheduled(owner: &UserId, m: &ScheduledMessage) -> Result<(), String> {
     call::<cmd::DeleteScheduled>(scheduled_args(owner, m)).await
+}
+
+pub async fn send_attempt_now(args: cmd::AttemptArgs) -> Result<cmd::AttemptNow, String> {
+    call::<cmd::SendAttemptNow>(args).await
 }
 
 pub async fn send_scheduled_now(owner: &UserId, m: &ScheduledMessage) -> Result<(), String> {

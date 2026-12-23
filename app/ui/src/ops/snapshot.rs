@@ -139,13 +139,14 @@ fn is_loaded(c: Ctx, chat: &ChatId, ts: Timestamp) -> bool {
 /// Whether chat `id` is in front of the user, so what comes in it is read: it is open and its
 /// messages are on screen ([`super::chats::Front`]: no page of the Home view over it, not "Files" or
 /// "Pinned", no thread or profile over the whole column), the user has not marked it unread while in
-/// it, its feed shows the latest messages rather than a date jumped to, and the window is in sight
-/// ([`in_sight`]).
+/// it, its feed shows the latest messages rather than a date jumped to, no jump to a message takes it
+/// elsewhere, and the window is in sight ([`in_sight`]).
 pub(super) fn reading(c: Ctx, id: &ChatId) -> bool {
     c.current.with_untracked(|cur| cur == id)
         && super::chats::front(c).shown()
         && !super::chats::kept_unread(c, id)
         && !super::dates::detached(c, id)
+        && !super::chats::jump_pending(id)
         && in_sight()
 }
 
@@ -155,10 +156,11 @@ pub(crate) fn document_visible() -> bool {
 
 /// Whether the window is in front of the user: shown and focused. A window under another one is
 /// not hidden, yet what comes into it notifies (see `backend::notify`) and so stays unread, as in
-/// Slack, until the window gets the focus back.
+/// Slack, until the window gets the focus back. Nor is it seen under a video in full screen.
 pub(crate) fn in_sight() -> bool {
     // The native tests have no window; what they open is seen.
-    cfg!(not(target_arch = "wasm32")) || document_visible() && document().has_focus().unwrap_or(true)
+    cfg!(not(target_arch = "wasm32"))
+        || document_visible() && document().has_focus().unwrap_or(true) && document().fullscreen_element().is_none()
 }
 
 /// A channel the user has just joined or created goes on top of "Channels"
@@ -220,7 +222,7 @@ pub(super) fn deleted_of(chat: &ChatId) -> Vec<u64> {
     DELETED_SEQ.with_borrow(|d| d.iter().filter(|(id, _)| id == chat).map(|(_, n)| *n).collect())
 }
 
-/// A partial page can miss group mentions already counted from older messages.
+/// A partial page can miss mentions (`@all`) already counted from older messages.
 /// Only a complete unread feed can replace both counts outright.
 pub(super) fn recount_chat(s: &mut Snapshot, chat: &ChatId, gone: &[u64]) {
     if let Some(n) = s.count_unread(chat, gone)

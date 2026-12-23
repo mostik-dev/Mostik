@@ -317,6 +317,7 @@ pub struct Tr {
     pub about_title: &'static str,
     pub update_failed: &'static str,
     pub update_button: &'static str,
+    pub update_download: &'static str,
     pub p_updates: &'static str,
     pub custom_emoji: &'static str,
     pub custom_emoji_hint: &'static str,
@@ -818,6 +819,8 @@ pub struct Tr {
     pub schedule_unconfirmed: &'static str,
     pub schedule_uncertain: &'static str,
     pub scheduling_now: &'static str,
+    pub schedule_checking: &'static str,
+    pub changed_not_sent: &'static str,
     pub scheduled_text_kept: &'static str,
     pub schedule_changed: &'static str,
     pub schedule_maybe_sent: &'static str,
@@ -1055,7 +1058,7 @@ pub static RU: Tr = Tr {
     pick_emoji: "Выберите эмодзи",
     emoji_btn: "Эмодзи",
     mention_all_hint: "Уведомить всех в этом чате",
-    mention_channel_hint: "Участники канала",
+    mention_channel_hint: "Название канала",
     emoji_groups: [
         "Смайлики и эмоции",
         "Люди и тело",
@@ -1126,6 +1129,7 @@ pub static RU: Tr = Tr {
     about_title: "О Мостике",
     update_failed: "Не удалось обновить Мостик",
     update_button: "Обновить",
+    update_download: "Скачать",
     p_updates: "Обновления",
     custom_emoji: "Кастомные emoji",
     custom_emoji_hint: "Свои emoji видят все в организации, кто пользуется Mostik: в тексте и в реакциях. В официальном Телемосте вместо них будет текст :имя:, а реакция окажется пустой.",
@@ -1153,7 +1157,7 @@ pub static RU: Tr = Tr {
     unknown_custom_emoji: "Удалённый emoji",
     p_auto_update: "Проверять обновления автоматически",
     p_auto_update_hint: "Мостик проверяет релизы на GitHub при запуске и раз в 4 часа и показывает кнопку «Обновить» в верхней панели. Если установлены плагины, он проверяет и каталог плагинов, а их обновления появляются в «Настройки» > «Плагины». Без вашего клика ничего не устанавливается.",
-    update_unsupported: "Обновлять себя умеют только AppImage, версия из установщика для Windows и приложение для macOS.",
+    update_unsupported: "Эта сборка не проверяет обновления. Если Мостик установлен из AUR, он обновляется вместе с системой.",
     up_to_date: "У вас последняя версия.",
     check_updates: "Проверить обновления",
     checking_updates: "Проверяем…",
@@ -1613,6 +1617,8 @@ pub static RU: Tr = Tr {
     schedule_unconfirmed: "Доставка этого текста не подтверждена: проверьте чат и отправьте его снова или измените текст",
     schedule_uncertain: "Не удалось проверить, запланировано ли сообщение. Проверьте вкладку «Запланированные».",
     scheduling_now: "Сообщение планируется…",
+    schedule_checking: "Проверяем, не запланировано ли уже это сообщение…",
+    changed_not_sent: "Поле изменилось во время проверки, сообщение не отправлено. Отправьте его ещё раз.",
     scheduled_text_kept: "Телемост оставил прежний текст",
     schedule_changed: "Запланированное сообщение было изменено",
     schedule_maybe_sent: "Сообщение могло уже уйти, проверьте чат",
@@ -1850,7 +1856,7 @@ pub static EN: Tr = Tr {
     pick_emoji: "Pick an emoji",
     emoji_btn: "Emoji",
     mention_all_hint: "Notify everyone in this chat",
-    mention_channel_hint: "Channel members",
+    mention_channel_hint: "Channel name",
     emoji_groups: [
         "Smileys & Emotion",
         "People & Body",
@@ -1921,6 +1927,7 @@ pub static EN: Tr = Tr {
     about_title: "About Mostik",
     update_failed: "Could not update Mostik",
     update_button: "Update",
+    update_download: "Download",
     p_updates: "Updates",
     custom_emoji: "Custom emoji",
     custom_emoji_hint: "Everyone in the organization who uses Mostik sees these emoji, in texts and reactions. The official Telemost shows the text :name: instead and an empty reaction.",
@@ -1948,7 +1955,7 @@ pub static EN: Tr = Tr {
     unknown_custom_emoji: "Deleted emoji",
     p_auto_update: "Check for updates automatically",
     p_auto_update_hint: "Mostik checks GitHub releases at startup and every 4 hours and shows an Update button in the top bar. With plugins installed, it also checks the plugin catalog, and plugin updates appear in Preferences > Plugins. Nothing is installed until you click.",
-    update_unsupported: "Only the AppImage, the version installed with the Windows setup and the macOS app can update themselves.",
+    update_unsupported: "This build does not check for updates. If you installed Mostik from the AUR, it updates with your system.",
     up_to_date: "You are on the latest version.",
     check_updates: "Check for updates",
     checking_updates: "Checking…",
@@ -2408,6 +2415,8 @@ pub static EN: Tr = Tr {
     schedule_unconfirmed: "Delivery of this text is not confirmed: check the chat and send it again, or change the text",
     schedule_uncertain: "Couldn’t check whether the message was scheduled. See the Scheduled tab.",
     scheduling_now: "Scheduling the message…",
+    schedule_checking: "Checking whether this message is scheduled already…",
+    changed_not_sent: "The field changed while it was being checked, so nothing was sent. Send it again.",
     scheduled_text_kept: "Telemost kept the text it had",
     schedule_changed: "The scheduled message was changed",
     schedule_maybe_sent: "The message may have been sent already, check the chat",
@@ -3006,6 +3015,14 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("Доступна новая версия {v}. Мостик установит её и перезапустится."),
             Lang::En => format!("Version {v} is available. Mostik will install it and restart."),
+        }
+    }
+
+    /// The same for a deb or rpm the system did not install: the "Download" button.
+    pub fn update_released(&self, v: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("Доступна новая версия {v}. Скачайте пакет со страницы релиза и установите его."),
+            Lang::En => format!("Version {v} is available. Download the package from the release page and install it."),
         }
     }
 

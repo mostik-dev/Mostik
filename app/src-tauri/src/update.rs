@@ -1,6 +1,7 @@
 //! Self-update from GitHub releases, as in Slack: a background check shows an "Update" button,
 //! a click downloads the new version, installs it and restarts Mostik. The background check can
-//! be turned off in Preferences → Updates, which also checks and installs on demand.
+//! be turned off in Preferences → Updates, which also checks and installs on demand. A deb or rpm goes
+//! in through the system's package manager (see package.rs).
 //!
 //! The release workflow publishes `latest.json` with minisign signatures of the bundles; the
 //! updater plugin checks them against the public key in tauri.conf.json before installing.
@@ -13,6 +14,8 @@ use mostik_ipc::cmd::{self, Args, AutoUpdateArgs, Out};
 use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
+
+use crate::package::{self, Package};
 
 /// Event with the new [`UpdateStatus`].
 pub const UPDATE_EVENT: &str = "mostik://update";
@@ -45,24 +48,45 @@ impl Default for UpdateState {
     fn default() -> Self {
         Self {
             update: Mutex::new(None),
-            status: Mutex::new(if supported() {
-                UpdateStatus::None
-            } else {
-                UpdateStatus::Unsupported
+            status: Mutex::new(match updates() {
+                Updates::Nowhere => UpdateStatus::Unsupported,
+                Updates::Here | Updates::Package(_) => UpdateStatus::None,
             }),
             auto: AtomicBool::new(true),
         }
     }
 }
 
-/// Only the bundles the updater can replace: the AppImage, the NSIS setup and the macOS .app.
-/// Builds run from `cargo` or installed some other way are left alone.
-fn supported() -> bool {
-    match tauri::utils::platform::bundle_type() {
-        Some(BundleType::AppImage | BundleType::Nsis) => true,
+/// Where dpkg keeps the list of the files of Mostik's deb while it is installed.
+const DPKG_RECORD: &str = "/var/lib/dpkg/info/mostik.list";
+
+/// How this build gets a new version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Updates {
+    /// The updater replaces it: the AppImage, the NSIS setup and the macOS .app.
+    Here,
+    /// The system's package manager installs the new package, given to it by Mostik.
+    Package(Package),
+    /// Not Mostik's business: run from `cargo`, or put into a package by someone else.
+    Nowhere,
+}
+
+fn updates() -> Updates {
+    updates_of(tauri::utils::platform::bundle_type(), in_app_bundle, || {
+        std::path::Path::new(DPKG_RECORD).exists()
+    })
+}
+
+/// `in_app`: whether the executable is in a macOS .app; `by_dpkg`: whether dpkg installed Mostik.
+fn updates_of(bundle: Option<BundleType>, in_app: impl Fn() -> bool, by_dpkg: impl Fn() -> bool) -> Updates {
+    match bundle {
+        Some(BundleType::AppImage | BundleType::Nsis) => Updates::Here,
         // Tauri reports App for every macOS build, so a `cargo` run is told apart by its path.
-        Some(BundleType::App) => cfg!(target_os = "macos") && in_app_bundle(),
-        _ => false,
+        Some(BundleType::App) if cfg!(target_os = "macos") && in_app() => Updates::Here,
+        // The AUR package is the deb unpacked, and says Deb too: pacman updates that one.
+        Some(BundleType::Deb) if by_dpkg() => Updates::Package(Package::Deb),
+        Some(BundleType::Rpm) => Updates::Package(Package::Rpm),
+        _ => Updates::Nowhere,
     }
 }
 
@@ -99,7 +123,7 @@ pub fn auto_checks(app: &AppHandle) -> bool {
 
 /// Starts the periodic update check in the background; it skips its turns while turned off.
 pub fn start(app: &AppHandle) {
-    if !supported() {
+    if updates() == Updates::Nowhere {
         return;
     }
     let app = app.clone();
@@ -123,7 +147,7 @@ fn updater(app: &AppHandle) -> Result<Updater, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
-/// The latest.json key of the AppImage that starts here. One AppImage cannot serve every Linux
+/// The latest.json key of this build: of its kind of package, or of the AppImage that starts here. One AppImage cannot serve every Linux
 /// (#60): the one built on Ubuntu 24.04 needs glibc 2.39, the one built on 22.04 crashes on COLRv1
 /// emoji under FreeType 2.13+ (#57). So the choice is made by the glibc of this system, not by the
 /// AppImage running now: a system updated to a newer glibc moves to the newer build with the
@@ -133,6 +157,12 @@ fn updater(app: &AppHandle) -> Result<Updater, String> {
 /// them only, and the release workflow points `linux-x86_64` to the 22.04 build.
 #[cfg(target_os = "linux")]
 fn linux_target() -> &'static str {
+    if let Updates::Package(package) = updates() {
+        return match package {
+            Package::Deb => "linux-x86_64-deb",
+            Package::Rpm => "linux-x86_64-rpm",
+        };
+    }
     if glibc_at_least(2, 39) {
         "linux-x86_64-new"
     } else {
@@ -200,7 +230,7 @@ pub fn update_status(app: AppHandle) -> Out<cmd::UpdateStatus> {
 pub fn set_auto_update(app: AppHandle, args: Args<cmd::SetAutoUpdate>) -> Out<cmd::SetAutoUpdate> {
     let AutoUpdateArgs { enabled } = args;
     let was = app.state::<UpdateState>().auto.swap(enabled, Ordering::Relaxed);
-    if enabled && !was && supported() {
+    if enabled && !was && updates() != Updates::Nowhere {
         tauri::async_runtime::spawn(async move {
             if let Err(e) = check(&app).await {
                 eprintln!("update check failed: {e}");
@@ -307,7 +337,9 @@ async fn artifact_bytes(
 }
 
 /// Downloads and installs the update found by the last check, then restarts Mostik.
-/// On Windows the NSIS setup takes over: the app exits and the setup starts it again.
+/// On Windows the NSIS setup takes over: the app exits and the setup starts it again. A deb or rpm
+/// asks for an administrator's password; declined, the update stays on offer. One the system would not
+/// install is left to the user to download.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<Out<cmd::InstallUpdate>, String> {
     let state = app.state::<UpdateState>();
@@ -349,20 +381,32 @@ pub async fn install_update(app: AppHandle) -> Result<Out<cmd::InstallUpdate>, S
     let result = match download_artifact(&update, progress).await {
         Ok(bytes) => {
             let installer = update.clone();
-            // The updater verifies both the bundle signature and the signed version in install().
-            tokio::task::spawn_blocking(move || installer.install(bytes))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|result| result.map_err(|e| e.to_string()))
+            // Both ways verify the bundle signature and the signed version first.
+            tokio::task::spawn_blocking(move || match updates() {
+                Updates::Package(package) => {
+                    installer
+                        .verify(&bytes)
+                        .map_err(|e| package::Failed::NotStarted(e.to_string()))?;
+                    package::install(package, &bytes)
+                }
+                _ => installer
+                    .install(bytes)
+                    .map_err(|e| package::Failed::NotStarted(e.to_string())),
+            })
+            .await
+            .unwrap_or_else(|e| Err(package::Failed::NotStarted(e.to_string())))
         }
-        Err(e) => Err(e),
+        Err(e) => Err(package::Failed::NotStarted(e)),
     };
     match result {
         Ok(()) => {
             // The new process runs while this one is still exiting: it must not hand over to it.
             crate::instance::release();
+            // Of this Mostik: a package started from an AppImage's terminal has the variable too.
             #[cfg(target_os = "linux")]
-            if let Some(appimage) = std::env::var_os("APPIMAGE") {
+            if updates() == Updates::Here
+                && let Some(appimage) = std::env::var_os("APPIMAGE")
+            {
                 match relaunch_appimage(&appimage) {
                     Ok(()) => {
                         app.exit(0);
@@ -373,14 +417,24 @@ pub async fn install_update(app: AppHandle) -> Result<Out<cmd::InstallUpdate>, S
             }
             app.restart()
         }
-        Err(e) => {
-            // Keep the update so that the button can try again.
+        Err(failed) => {
             let mut found = state.update.lock().unwrap_or_else(|e| e.into_inner());
-            *found = Some(update);
-            set_status(&app, UpdateStatus::Available { version });
+            if let package::Failed::Refused(_) = failed {
+                // The next try would end the same: the user installs this one.
+                set_status(&app, UpdateStatus::Released { version });
+            } else {
+                // Keep the update so that the button can try again.
+                *found = Some(update);
+                set_status(&app, UpdateStatus::Available { version });
+            }
             drop(found);
-            eprintln!("update failed: {e}");
-            Err(mostik_ipc::cmd::UPDATE_FAILED.into())
+            match failed {
+                package::Failed::Declined => Ok(()),
+                package::Failed::NotStarted(e) | package::Failed::Refused(e) => {
+                    eprintln!("update failed: {e}");
+                    Err(mostik_ipc::cmd::UPDATE_FAILED.into())
+                }
+            }
         }
     }
 }
@@ -475,8 +529,21 @@ fn close_fds_on_exec() {
 
 #[cfg(test)]
 mod tests {
-    use super::{artifact_bytes, release_redirect_allowed, release_url};
+    use super::{BundleType, Package, Updates, artifact_bytes, release_redirect_allowed, release_url, updates_of};
     use serde_json::Value;
+
+    /// A deb and an rpm go to their package managers, and the AUR package, made of the deb, is left to
+    /// pacman.
+    #[test]
+    fn packages_are_updated_as_packages_and_others_packages_not_at_all() {
+        let of = |bundle, by_dpkg: bool| updates_of(bundle, || false, || by_dpkg);
+        assert_eq!(of(Some(BundleType::AppImage), true), Updates::Here);
+        assert_eq!(of(Some(BundleType::Nsis), false), Updates::Here);
+        assert_eq!(of(Some(BundleType::Deb), true), Updates::Package(Package::Deb));
+        assert_eq!(of(Some(BundleType::Deb), false), Updates::Nowhere);
+        assert_eq!(of(Some(BundleType::Rpm), false), Updates::Package(Package::Rpm));
+        assert_eq!(of(None, true), Updates::Nowhere);
+    }
 
     #[test]
     fn only_approved_https_release_urls_are_used() {

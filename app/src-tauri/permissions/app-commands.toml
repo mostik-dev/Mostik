@@ -30,6 +30,7 @@ permissions = [
   "allow-update-scheduled",
   "allow-delete-scheduled",
   "allow-send-scheduled-now",
+  "allow-send-attempt-now",
   "allow-save-file",
   "allow-show-saved-file",
   "allow-open-yandex-id",

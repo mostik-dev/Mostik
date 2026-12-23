@@ -594,6 +594,21 @@ impl Outgoing {
             .collect()
     }
 
+    /// The texts of `outbox` for the page about to load again, as a session has expired: those going with
+    /// files too, without them. The page knows nothing of the files after, and does not send them.
+    pub fn texts_to_keep(outbox: &[Self]) -> Vec<Self> {
+        outbox
+            .iter()
+            .filter(|m| m.invite.is_none() && !m.text.trim().is_empty())
+            .cloned()
+            .map(|mut m| {
+                m.files.clear();
+                m.text_part.get_or_insert(0);
+                m
+            })
+            .collect()
+    }
+
     /// The app may have closed before delivery was confirmed. Never resend automatically.
     pub fn recover(&mut self) {
         if self.failed.is_none() {
@@ -2170,6 +2185,13 @@ mod tests {
         });
         let mut caption = failed.clone();
         caption.text_part = None;
+        // A page that loads again by itself keeps the texts that were to go with files too.
+        let mut captioned = with_files.clone();
+        captioned.text_part = None;
+        let mut no_text = with_files.clone();
+        no_text.text.clear();
+        let kept = Outgoing::texts_to_keep(&[failed.clone(), with_files.clone(), captioned, no_text]);
+        assert_eq!(kept, [failed.clone(), failed.clone(), failed.clone()]);
         let saved = Outgoing::saved_texts(&[failed.clone(), pending, with_files, caption]);
         let mut loaded: Vec<Outgoing> = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         for message in &mut loaded {

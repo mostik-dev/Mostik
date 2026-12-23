@@ -312,6 +312,9 @@ pub fn chat_has_text(d: &Drafts, chat: &ChatId) -> bool {
 
 const DRAFTS_KEY: &str = "mostik.drafts";
 
+/// The edits not saved of a page that loads again by itself, taken out as it has ([`save_edits`]).
+const EDITS_KEY: &str = "mostik.edits";
+
 // Separate from the editable field: any number of failed texts can belong to one chat.
 // File sends need the backend's attachment permissions and are never saved here.
 const OUTBOX_KEY: &str = "mostik.unsent_texts";
@@ -328,9 +331,28 @@ pub fn save_outbox(list: &[Outgoing]) {
     storage::save(OUTBOX_KEY, list);
 }
 
-/// The drafts kept on this device. Earlier versions kept only the text of chats, as
-/// `[[chat, text]]`: those are read too.
+/// Keeps the edits of `d` for the page about to load again: the user has not closed Mostik.
+pub fn save_edits(d: &Drafts) {
+    let list: Vec<_> = d.iter().filter(|(k, _)| !k.kept()).collect();
+    if !list.is_empty() {
+        storage::save(EDITS_KEY, &list);
+    }
+}
+
+/// The drafts kept on this device, with the edits of the page before this one, if it loaded again by itself.
 pub fn load() -> Drafts {
+    let edits = storage::load::<Vec<(DraftKey, Draft)>>(EDITS_KEY).unwrap_or_default();
+    if !edits.is_empty() {
+        storage::remove(EDITS_KEY);
+    }
+    let mut drafts = load_kept();
+    drafts.extend(edits);
+    drafts
+}
+
+/// The drafts kept between runs. Earlier versions kept only the text of chats, as
+/// `[[chat, text]]`: those are read too.
+fn load_kept() -> Drafts {
     if let Some(list) = storage::load::<Vec<(DraftKey, Draft)>>(DRAFTS_KEY) {
         return list
             .into_iter()
@@ -381,6 +403,30 @@ mod tests {
         // Cancelled meanwhile.
         edit_saved(c, &key, "B");
         assert_eq!(text(), None);
+    }
+
+    /// An edit not saved outlives a page that loads again as the session expires, once; not a restart.
+    #[test]
+    fn an_edit_outlives_the_page_loading_again_once() {
+        storage::forget_account();
+        let c = crate::ops::test_ctx();
+        let (chat, edit) = (
+            DraftKey::Chat(ChatId("c".into())),
+            DraftKey::Edit(ChatId("c".into()), 5),
+        );
+        set_text(c, &chat, "draft", None);
+        set_text(c, &edit, "", None);
+        c.drafts.with_untracked(save);
+        assert_eq!(load().len(), 1);
+        c.drafts.with_untracked(save_edits);
+        let loaded = load();
+        // Emptied on purpose is an edit too.
+        assert_eq!(
+            (loaded.len(), loaded.get(&edit).map(|d| d.text.as_str())),
+            (2, Some(""))
+        );
+        assert!(!load().contains_key(&edit));
+        storage::forget_account();
     }
 
     #[test]

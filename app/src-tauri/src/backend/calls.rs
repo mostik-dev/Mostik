@@ -298,7 +298,9 @@ pub(crate) async fn open_call(
     // The connection the user asked over: while the call waits for another one to open, they may
     // sign in as someone else.
     let asked = live(&state).await;
-    let ring = url.as_deref().and_then(|url| crate::ring::answer(app, &chat_id, url));
+    let ring = url
+        .as_deref()
+        .and_then(|url| crate::ring::answer(app, Some(&chat_id), url));
     let joined = url.clone();
     // Runs only when no call is open: `create_meeting` announces the call in the chat. An open
     // call comes to the front even without a connection.

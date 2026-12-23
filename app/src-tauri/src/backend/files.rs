@@ -1025,11 +1025,20 @@ pub async fn open_url(
             label: text(&app, "Встреча в Телемосте", "Telemost meeting").to_owned(),
             generation: 0,
         };
+        // The meeting rings for the user: joining it by its link answers it, and the ringtone
+        // does not play while the window opens.
+        let ring = crate::ring::answer(&app, None, &url);
         let opened = call::open(&app, &url, info, (live.web.jar(), super::call_owner(&live)), session).await;
-        // The meeting rings for the user: joining it by its link answers it.
         if opened.is_ok() {
             crate::ring::accept(&app, &url);
+        } else if let Some(ring) = ring {
+            crate::ring::answered(&app, &ring.id, false);
         }
+        return opened;
+    }
+    if call::is_meeting_url(&url)
+        && let Some(opened) = call::open_already(&app, &url).await
+    {
         return opened;
     }
     open_external(&url)

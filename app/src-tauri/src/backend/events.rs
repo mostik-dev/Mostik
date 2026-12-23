@@ -173,7 +173,6 @@ pub(super) fn handle_incoming(
                 changed,
                 ..
             } = &ev
-                && !message.is_ringing()
             {
                 notify_pushed(app, shared, message, author.as_ref(), *alert, *changed);
             }
@@ -432,7 +431,7 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
 
 /// A pushed message may notify. A change of one sent before (`changed`: edited, marked important
 /// or not) is no new message: it notifies no one and subscribes no one to a thread, but it tells
-/// how far its chat goes, as a new one does.
+/// how far its chat goes, as a new one does. A ringing call has its dialog and ringtone.
 fn notify_pushed(
     app: &AppHandle,
     shared: &Arc<StdMutex<Shared>>,
@@ -441,6 +440,9 @@ fn notify_pushed(
     alert: Alert,
     changed: bool,
 ) {
+    if m.is_ringing() {
+        return;
+    }
     if changed {
         if let Ok(mut sh) = shared.lock() {
             note_last(&mut sh, m);

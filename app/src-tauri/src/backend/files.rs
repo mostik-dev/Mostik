@@ -249,8 +249,11 @@ impl KnownFiles {
         Some(SaveRule { limit, saved })
     }
 
-    /// File `id` named `name` has been saved at `path`.
+    /// File `id` named `name` has been saved at `path`. One saved there before is there no more.
     fn saved(&mut self, id: &str, name: &str, path: std::path::PathBuf) {
+        for at in self.files.values_mut().flat_map(|k| k.names.values_mut()) {
+            at.take_if(|at| *at == path);
+        }
         if let Some(saved) = self.files.get_mut(id).and_then(|k| k.names.get_mut(name)) {
             *saved = Some(path);
         }
@@ -351,7 +354,7 @@ impl SavedFiles {
             .filter(|p| p.is_file())
     }
 
-    /// Account `me` has saved file `id` named `name` at `path`.
+    /// Account `me` has saved file `id` named `name` at `path`. One saved there before is there no more.
     fn add(&mut self, me: &UserId, id: &str, name: &str, path: std::path::PathBuf) {
         if self.owner != me.0 {
             *self = Self {
@@ -359,7 +362,7 @@ impl SavedFiles {
                 files: Vec::new(),
             };
         }
-        self.files.retain(|f| !(f.id == id && f.name == name));
+        self.files.retain(|f| !(f.id == id && f.name == name) && f.path != path);
         self.files.push(SavedFile {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -2551,7 +2554,7 @@ mod tests {
         saved.add(&me, "file/1", "Cargo.toml", path.clone());
         assert_eq!(saved.files.len(), 1);
         for i in 0..SAVED_FILES_KEPT {
-            saved.add(&me, &format!("file/x{i}"), "a", dir.join("a"));
+            saved.add(&me, &format!("file/x{i}"), "a", dir.join(format!("a{i}")));
         }
         assert_eq!(saved.files.len(), SAVED_FILES_KEPT);
         assert_eq!(saved.find(&me, "file/1", "Cargo.toml"), None);
@@ -2819,6 +2822,28 @@ mod tests {
             known.rule(&me, "f1", "a.pdf").and_then(|r| r.saved),
             Some("/d/a.pdf".into())
         );
+    }
+
+    /// A file saved where another one of the same name was before (deleted since) is not shown as that one,
+    /// in this session or after a restart.
+    #[test]
+    fn a_file_saved_in_the_place_of_another_is_not_taken_for_it() {
+        let me = Owner::new(&UserId("u1".into()), 1);
+        let mut known = KnownFiles::default();
+        known.adopt(&me);
+        let two = message(vec![file("f1", "a.pdf", 10), file("f2", "a.pdf", 20)], vec![]);
+        known.note(&me, [&two]);
+        known.saved("f1", "a.pdf", "/d/a.pdf".into());
+        known.saved("f2", "a.pdf", "/d/a.pdf".into());
+        let saved = |id| known.rule(&me, id, "a.pdf").and_then(|r| r.saved);
+        assert_eq!((saved("f1"), saved("f2")), (None, Some("/d/a.pdf".into())));
+
+        let mut kept = SavedFiles::default();
+        for id in ["f1", "f2"] {
+            kept.add(&UserId("u1".into()), id, "a.pdf", "/d/a.pdf".into());
+        }
+        let ids: Vec<_> = kept.files.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["f2"]);
     }
 
     #[tokio::test]

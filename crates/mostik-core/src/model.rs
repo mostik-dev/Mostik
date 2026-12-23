@@ -1333,6 +1333,20 @@ impl ThreadSummary {
         }
     }
 
+    /// Takes what the summary of a page, `page`, knows more of a thread whose last replies came by pushes,
+    /// maybe the only ones counted here: the larger count, and one more for a page from before the last reply;
+    /// the people not here, last.
+    pub fn join_page(&mut self, page: ThreadSummary) {
+        let missed = u32::from(page.last_reply_ts < self.last_reply_ts && self.reply_count > 0);
+        self.reply_count = self.reply_count.max(page.reply_count.saturating_add(missed));
+        self.last_reply_ts = self.last_reply_ts.max(page.last_reply_ts);
+        for u in page.participants {
+            if !self.participants.contains(&u) {
+                self.participants.push(u);
+            }
+        }
+    }
+
     /// `author` replied at `ts`: first among the participants when it is the thread's latest reply
     /// (a push that comes late does not put its author before those who replied since), else
     /// among them where they were, or last.

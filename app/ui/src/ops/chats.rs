@@ -651,6 +651,42 @@ fn parent_fate(
     }
 }
 
+/// How many messages [`PLACED`] keeps, but for the last.
+const PLACED_KEPT: usize = 20;
+
+thread_local! {
+    /// Messages put into the feed from the followed-thread list, not by a push: what is known of their
+    /// threads is whole, unlike what a push says ([`with_placed`]). As they were put there.
+    static PLACED: std::cell::RefCell<Vec<Message>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Message `m` is put into the feed from the followed-thread list.
+pub(super) fn placed(m: &Message) {
+    PLACED.with_borrow_mut(|p| {
+        // Of chats whose page did not come: the last few are enough.
+        p.drain(..p.len().saturating_sub(PLACED_KEPT));
+        p.push(m.clone());
+    });
+}
+
+/// `had`, the messages of chat `id` when its page was asked for, with those of `now` put there since from the
+/// followed-thread list; `None` when there are none.
+fn with_placed(
+    id: &ChatId,
+    had: &std::collections::HashMap<Timestamp, Message>,
+    now: &[Message],
+) -> Option<std::collections::HashMap<Timestamp, Message>> {
+    let placed: Vec<_> = PLACED.with_borrow_mut(|p| p.extract_if(.., |m| m.chat_id == *id).collect());
+    let mut since = placed
+        .into_iter()
+        .filter(|m| !had.contains_key(&m.ts) && now.iter().any(|n| n.ts == m.ts))
+        .peekable();
+    since.peek()?;
+    let mut had = had.clone();
+    had.extend(since.map(|m| (m.ts, m)));
+    Some(had)
+}
+
 /// Puts the latest page of chat `id` in place of its loaded history; `had` is what the feed had
 /// when the page was asked for.
 fn apply_latest(
@@ -737,7 +773,15 @@ fn apply_latest(
                     .collect();
                 let mut parent = kept.and_then(|ts| old.iter().find(|m| m.ts == ts).cloned());
                 let before = old.clone();
-                let feed = apply::merge_page(page.messages, page.newest, old, had, &deleted, &reacted_since(mark));
+                let had_all = with_placed(id, had, &old);
+                let feed = apply::merge_page(
+                    page.messages,
+                    page.newest,
+                    old,
+                    had_all.as_ref().unwrap_or(had),
+                    &deleted,
+                    &reacted_since(mark),
+                );
                 // Deleted while no push could tell (offline): the page has them no more. Each
                 // leaves the counts once, even where they cannot be counted afresh below.
                 let gone = vanished(&before, &feed, from);

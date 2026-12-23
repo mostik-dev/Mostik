@@ -1609,6 +1609,7 @@ pub fn open_followed_thread(c: Ctx, parent: Message) {
             .any(|m| m.chat_id == parent.chat_id && m.ts == parent.ts)
         {
             s.messages.push(parent.clone());
+            super::chats::placed(&parent);
         }
     });
     // Its chat becomes current as any other way to it would make it (the chat left keeps what it

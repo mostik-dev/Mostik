@@ -76,12 +76,13 @@ pub(super) fn MessageRow(
     };
     let can = move |right: Right| role.get().is_none_or(|r| r.can(right));
     let thread = Memo::new(move |_| msg.with(|m| m.thread.clone().filter(|t| !in_thread && t.reply_count > 0)));
-    // A small thread's count may hold deleted replies only: asked for once (see `thread_check`).
+    // A small thread's count may hold deleted replies only: one known to is set right before it shows, the
+    // others are asked for with their line in view (see `thread_check`).
     {
         let chat = chat_id.clone();
         Effect::new(move |_| {
             if let Some(t) = thread.get() {
-                ops::check_thread(c, chat.clone(), ts, &t);
+                ops::settle_thread(c, &chat, ts, &t);
             }
         });
     }
@@ -440,6 +441,8 @@ fn ThreadLine(chat: ChatId, parent: Timestamp, thread: Memo<Option<ThreadSummary
                 && c.online.get()
                 && let Some(t) = thread.get()
             {
+                // Its page brings who replied too: asked first.
+                ops::check_thread(c, key.clone(), &t);
                 ops::want_faces(c, key.clone(), &t);
             }
         });

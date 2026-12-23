@@ -620,13 +620,9 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
             .map(|ch| ch.id.clone())
             .collect()
     });
-    for id in &gone {
-        super::nav::forget(id);
-        super::threads::forget_chat(c, id);
-        super::scheduled::forget_chat(c, id);
-    }
     c.kept_unread
         .with_untracked(|kept| c.snap.update(|s| merge_fresh(s, fresh, &deleted, kept)));
+    drop_gone(c, &gone);
     super::sidebar::resume_folders(c);
     super::thread_faces::accepted(c);
     check_calls(c);
@@ -639,6 +635,26 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
             load_thread(c, current.clone(), parent, false);
         }
         spawn_local(async move { load_latest(c, &current).await });
+    }
+}
+
+/// The chats `gone` are not in the fresh snapshot: the user has left them, or was removed, while
+/// offline. They go as when that comes live; the one open gives way to another chat. A personal chat
+/// with no message yet is not in the list, and stays if it is open.
+fn drop_gone(c: Ctx, gone: &[ChatId]) {
+    for id in gone {
+        if c.call_activity.with_untracked(|calls| calls.contains_key(id)) {
+            c.call_activity.update(|calls| {
+                calls.remove(id);
+            });
+        }
+        if id.is_personal() {
+            super::nav::forget(id);
+            super::threads::forget_chat(c, id);
+            super::scheduled::forget_chat(c, id);
+        } else {
+            super::chats::drop_chat(c, id);
+        }
     }
 }
 
@@ -1163,6 +1179,24 @@ mod tests {
         merge_fresh(&mut s, fresh, &Default::default(), &kept);
         let ch = s.chat(&general).unwrap();
         assert_eq!((ch.unread, ch.mentions, ch.seen_seq), (2, 1, Some(7)));
+    }
+
+    /// Nothing leads back to a chat the user left or was removed from while offline.
+    #[test]
+    fn a_chat_lost_while_offline_is_nowhere_to_go_back_to() {
+        let c = test_ctx();
+        let (general, dev) = (ChatId("general".into()), ChatId("dev".into()));
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        s.chats.retain(|ch| ch.id != general);
+        c.snap.set(s);
+        // The one open is another: opening the next chat needs a page.
+        c.current.set(dev.clone());
+        c.nav_back.set(vec![dev.clone(), general.clone()]);
+        c.recent.set(vec![general.clone(), dev.clone()]);
+        drop_gone(c, std::slice::from_ref(&general));
+        assert_eq!(c.current.get_untracked(), dev);
+        assert_eq!(c.nav_back.get_untracked(), std::slice::from_ref(&dev));
+        assert_eq!(c.recent.get_untracked(), [dev]);
     }
 
     /// The messages of a chat the user left or was removed from while offline go with it after a

@@ -539,8 +539,10 @@ fn SidebarSection(section: Section) -> impl IntoView {
         id if folders::is_folder(id) => Some(SectionAdd::Channel(Some(id.to_owned()))),
         _ => None,
     };
+    // Looked at as a whole: the section is not built again with every letter of the search.
+    let shown = Memo::new(move |_| (always && !searching(c)) || !empty.get());
     move || {
-        ((always && !searching(c)) || !empty.get()).then(|| {
+        shown.get().then(|| {
         let section_id = section_id.clone();
         view! {
             <div class="sb-section" class:drop-into=move || drop_into.get() data-section=section_id.clone()>

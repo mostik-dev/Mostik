@@ -265,8 +265,18 @@ pub(super) fn add_page(c: Ctx, users: Vec<User>, mut messages: Vec<Message>) {
 
 fn merge_older(s: &mut Snapshot, users: Vec<User>, messages: Vec<Message>, deleted: &Deleted) -> bool {
     let mut changed = s.learn_users(users);
+    let Some(chat) = messages.first().map(|m| m.chat_id.clone()) else {
+        return changed;
+    };
+    // One pass over all that is loaded, which may be a lot, not one for each message of the page.
+    let mut there: std::collections::HashSet<Timestamp> =
+        s.messages.iter().filter(|m| m.chat_id == chat).map(|m| m.ts).collect();
     for m in messages {
-        if !is_deleted(deleted, &m) && !s.messages.iter().any(|x| x.chat_id == m.chat_id && x.ts == m.ts) {
+        let known = match m.chat_id == chat {
+            true => !there.insert(m.ts),
+            false => s.messages.iter().any(|x| x.chat_id == m.chat_id && x.ts == m.ts),
+        };
+        if !known && !is_deleted(deleted, &m) {
             s.messages.push(m);
             changed = true;
         }
@@ -1813,6 +1823,14 @@ mod tests {
         assert!(merge_older(&mut s, vec![], page, &deleted));
         assert_eq!(s.messages, [m(20, "there"), elsewhere]);
         assert!(!merge_older(&mut s, vec![], vec![m(10, "deleted")], &deleted));
+        // One twice in the page is there once.
+        assert!(merge_older(
+            &mut s,
+            vec![],
+            vec![m(30, "twice"), m(30, "twice")],
+            &deleted
+        ));
+        assert_eq!(s.messages.iter().filter(|x| x.ts == 30).count(), 1);
     }
 
     /// An important mark, an edit and a reaction pushed while an older page was on its way stay with the

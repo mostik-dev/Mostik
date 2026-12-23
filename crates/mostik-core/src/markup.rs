@@ -970,10 +970,12 @@ pub struct Me<'a> {
 /// a chat they are in does not. A mention inside bold, italic, strike, underline or a link caption
 /// counts; code does not.
 pub fn mentions_me(text: &str, who: &Mentionable, me: Me) -> bool {
-    parse_blocks(text).iter().any(|b| match b {
-        Block::Text(t) => inline_mentions(t, who, me),
-        Block::Code(_) => false,
-    })
+    // Most messages have none: every loaded one is asked about, and over again.
+    text.contains('@')
+        && parse_blocks(text).iter().any(|b| match b {
+            Block::Text(t) => inline_mentions(t, who, me),
+            Block::Code(_) => false,
+        })
 }
 
 fn inline_mentions(text: &str, who: &Mentionable, me: Me) -> bool {

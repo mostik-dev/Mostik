@@ -630,6 +630,18 @@ enum ActivityKind {
     Reactions(Vec<String>),
 }
 
+/// The threads of the loaded messages the user started or replied in.
+fn my_threads(s: &Snapshot) -> HashSet<(&ChatId, Timestamp)> {
+    let mine = s.messages.iter().filter(|m| m.author == s.me);
+    mine.flat_map(|m| {
+        [Some(m.ts), m.thread_parent]
+            .into_iter()
+            .flatten()
+            .map(|ts| (&m.chat_id, ts))
+    })
+    .collect()
+}
+
 /// "Mentions" in the rail, like Activity in Slack: mentions of you, replies in your threads and reactions
 /// to your messages, from loaded data and (in the app) from a search over recent chats.
 #[component]
@@ -699,6 +711,7 @@ pub(super) fn ActivityList() -> impl IntoView {
                 id: &me.0,
                 name: &my_name,
             };
+            let mine = my_threads(s);
             let mut seen = HashSet::new();
             let mut out: Vec<(Message, ActivityKind)> = vec![];
             for m in s.messages.iter().chain(extra.iter()) {
@@ -709,13 +722,9 @@ pub(super) fn ActivityList() -> impl IntoView {
                     out.push((m.clone(), ActivityKind::Mention));
                 } else if let Some(parent) = m.thread_parent
                     && m.author != me
+                    && mine.contains(&(&m.chat_id, parent))
                 {
-                    let mine = s.messages.iter().any(|p| {
-                        p.chat_id == m.chat_id && p.author == me && (p.ts == parent || p.thread_parent == Some(parent))
-                    });
-                    if mine {
-                        out.push((m.clone(), ActivityKind::Reply));
-                    }
+                    out.push((m.clone(), ActivityKind::Reply));
                 }
                 if m.author == me {
                     let others: Vec<String> = m
@@ -1064,6 +1073,32 @@ mod tests {
         // Avatar tracks presence itself, so the list need not redraw for a heartbeat.
         s.users.iter_mut().find(|u| u.id.0 == "anna").unwrap().presence = Presence::Offline;
         assert!(rows == dm_rows(&s));
+    }
+
+    /// The threads whose replies the "Mentions" feed shows: started by the user or with their reply.
+    #[test]
+    fn threads_of_the_user_are_those_started_or_replied_in() {
+        let mut s = mostik_core::mock::demo(0);
+        let me = s.me.clone();
+        let msg = |author: &UserId, ts, thread_parent| Message {
+            chat_id: ChatId("general".into()),
+            ts,
+            author: author.clone(),
+            thread_parent,
+            ..s.messages[0].clone()
+        };
+        let anna = UserId("anna".into());
+        s.messages = vec![
+            msg(&me, 10, None),
+            msg(&anna, 20, None),
+            msg(&me, 21, Some(20)),
+            msg(&anna, 30, None),
+        ];
+        let mine = my_threads(&s);
+        let general = ChatId("general".into());
+        assert!(mine.contains(&(&general, 10)) && mine.contains(&(&general, 20)));
+        assert!(!mine.contains(&(&general, 30)));
+        assert!(!mine.contains(&(&ChatId("other".into()), 10)));
     }
 
     #[test]

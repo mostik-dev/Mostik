@@ -92,8 +92,10 @@ fn read_revision(chat: &ChatId) -> (u64, u64) {
 /// History can carry older counters than a push that arrived during the request.
 pub(super) async fn history_with_reads(c: Ctx, id: &ChatId, request: Page) -> Result<bridge::HistoryPage, String> {
     let revision = read_revision(id);
+    let mark = reactions_mark();
     let mut page = bridge::history(&id.0, request, None, None, false).await?;
     protect_reads(c, id, revision, &mut page);
+    keep_changes(&mut page.messages, mark);
     Ok(page)
 }
 
@@ -438,7 +440,10 @@ pub(super) async fn load_latest(c: Ctx, id: &ChatId) {
         let had = feed_now(c, id);
         let mark = reactions_mark();
         let revision = read_revision(id);
-        let page = bridge::history(&id.0, Page::Latest, None, None, false).await;
+        let mut page = bridge::history(&id.0, Page::Latest, None, None, false).await;
+        if let Ok(page) = &mut page {
+            keep_changes(&mut page.messages, mark);
+        }
         let answer = LATEST_LOADS.with_borrow_mut(|l| match l.get_mut(id) {
             Some(load) if load.number == number => {
                 if load.connection == CONNECTION.get() {
@@ -519,6 +524,53 @@ pub(super) fn reactions_mark() -> u64 {
 /// The reactions pushes set after `mark`, the latest last.
 pub(super) fn reacted_since(mark: u64) -> Vec<Reactions> {
     REACTED.with_borrow(|(_, list)| list.iter().filter(|(n, _)| *n > mark).map(|(_, r)| r.clone()).collect())
+}
+
+thread_local! {
+    /// Messages pushed as changed (edited, marked important or not), with the number of the last reaction
+    /// update before each: one not loaded shows as it is now once its page comes.
+    static CHANGED: std::cell::RefCell<std::collections::VecDeque<(u64, Message)>> = Default::default();
+}
+
+/// A push changed message `m`, loaded or not.
+pub(super) fn note_change(m: &Message) {
+    let n = REACTED.with_borrow_mut(|(n, _)| {
+        *n += 1;
+        *n
+    });
+    CHANGED.with_borrow_mut(|list| {
+        if list.len() >= REACTED_KEPT {
+            list.pop_front();
+        }
+        list.push_back((n, m.clone()));
+    });
+}
+
+/// `page` may be from before the changes and reactions pushed since `mark`, when it was asked for: its
+/// messages get them.
+pub(super) fn keep_changes(page: &mut [Message], mark: u64) {
+    fn find<'a>(page: &'a mut [Message], chat: &ChatId, ts: Timestamp) -> Option<&'a mut Message> {
+        page.iter_mut().find(|m| m.chat_id == *chat && m.ts == ts)
+    }
+    CHANGED.with_borrow(|list| {
+        for (_, new) in list.iter().filter(|(n, _)| *n > mark) {
+            if let Some(m) = find(page, &new.chat_id, new.ts) {
+                // Its thread and readers may have grown since the push: those of the page then.
+                let (thread, reads) = (m.thread.clone(), m.reads.clone());
+                apply::merge_pushed(m, new);
+                let last = |t: &Option<ThreadSummary>| t.as_ref().map(|t| t.last_reply_ts);
+                if last(&thread) > last(&m.thread) {
+                    m.thread = thread;
+                }
+                m.reads = reads;
+            }
+        }
+    });
+    for (chat, ts, reactions) in reacted_since(mark) {
+        if let Some(m) = find(page, &chat, ts) {
+            m.reactions = reactions;
+        }
+    }
 }
 
 /// The numbered feed messages loaded `before` a page that the feed after it, `feed`, no longer has
@@ -1761,6 +1813,42 @@ mod tests {
         assert!(merge_older(&mut s, vec![], page, &deleted));
         assert_eq!(s.messages, [m(20, "there"), elsewhere]);
         assert!(!merge_older(&mut s, vec![], vec![m(10, "deleted")], &deleted));
+    }
+
+    /// An important mark, an edit and a reaction pushed while an older page was on its way stay with the
+    /// messages of the page, which is from before them; those from before the request do not.
+    #[test]
+    fn an_older_page_takes_the_changes_pushed_meanwhile() {
+        let before = Message {
+            important: true,
+            ..m(10, "earlier")
+        };
+        note_change(&before);
+        let mark = reactions_mark();
+        let changed = Message {
+            important: true,
+            seq_no: 0,
+            ..m(20, "edited")
+        };
+        note_change(&changed);
+        note_reactions(&changed.chat_id, 20, &[]);
+        note_change(&Message {
+            chat_id: ChatId("d".into()),
+            ..m(10, "same time, another chat")
+        });
+        let mut page = vec![
+            m(10, "now"),
+            Message {
+                seq_no: 7,
+                ..m(20, "old")
+            },
+        ];
+        keep_changes(&mut page, mark);
+        assert_eq!(page[0], m(10, "now"));
+        assert_eq!(
+            (page[1].text.as_str(), page[1].important, page[1].seq_no),
+            ("edited", true, 7)
+        );
     }
 
     /// The latest page in place of the feed keeps the parent of the thread open, older than the

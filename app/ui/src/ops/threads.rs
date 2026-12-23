@@ -975,7 +975,9 @@ impl Asked {
     }
 
     async fn answer(&self, (chat, parent): &Thread) -> Result<HistoryPage, String> {
-        bridge::history(&chat.0, self.page, Some(*parent), None, false).await
+        let mut page = bridge::history(&chat.0, self.page, Some(*parent), None, false).await?;
+        super::chats::keep_changes(&mut page.messages, self.reactions);
+        Ok(page)
     }
 
     /// Whether the connection the page was asked for over is still there. The answer is not taken

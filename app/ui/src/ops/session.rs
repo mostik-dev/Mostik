@@ -103,6 +103,12 @@ fn connected_again(c: Ctx, boot: bridge::Boot) {
     if SIGNING_IN.get().is_some() {
         return SIGNING_IN.set(Some(true));
     }
+    let boot = Ok(boot);
+    // Told late: the chats are open by a newer connection.
+    if overtaken(c, &boot) {
+        return;
+    }
+    let Ok(boot) = boot else { return };
     match boot {
         bridge::Boot::Ready { connection, snapshot } if c.phase.with_untracked(|p| *p == Phase::Ready) => {
             CONNECTED.set(connection);
@@ -717,9 +723,67 @@ fn merge_fresh(
             .filter(|m| !gone(m) && !there.contains(&(m.chat_id.clone(), m.ts))),
     );
     fresh.messages = messages;
+    count_newer(&mut fresh, s);
     *s = fresh;
     // Telemost's counts take in the messages deleted since they came.
     recount_loaded(s);
+}
+
+/// Messages came by push while the snapshot `fresh` was on its way: those newer than its chat list, kept
+/// from `s`, go into the chats' counts and places in the sidebar, which are from before them. What was read
+/// up to one of them is read, and what the user saw as it came is not counted. [`recount_loaded`] then
+/// makes the counts exact where all that is unread is loaded.
+fn count_newer(fresh: &mut Snapshot, s: &Snapshot) {
+    let listed: std::collections::HashMap<&ChatId, u64> = fresh
+        .chats
+        .iter()
+        .filter(|ch| ch.last_seq > 0)
+        .map(|ch| (&ch.id, ch.last_seq))
+        .collect();
+    let mut newer: std::collections::HashMap<ChatId, Vec<(&Message, bool)>> = Default::default();
+    for m in &fresh.messages {
+        let after = |last: &u64| m.seq_no > *last;
+        if m.thread_parent.is_none() && !m.is_ringing() && listed.get(&m.chat_id).is_some_and(after) {
+            let mention = m.personal_mention || fresh.mentions_me(&m.text);
+            newer.entry(m.chat_id.clone()).or_default().push((m, mention));
+        }
+    }
+    if newer.is_empty() {
+        return;
+    }
+    for ch in &mut fresh.chats {
+        let Some(messages) = newer.get(&ch.id) else { continue };
+        let known = s.chat(&ch.id);
+        let last = ch.last_seq;
+        let read = known.and_then(|k| Some((k.seen_seq?, k.seen_ts)));
+        if let Some((seen, at)) = read.filter(|(n, _)| *n > last) {
+            (ch.seen_seq, ch.seen_ts) = (Some(seen), at);
+            (ch.unread, ch.mentions) = (0, 0);
+            ch.personal_mentions.clear();
+        }
+        let shown = known.map_or(&[][..], |k| &k.uncounted);
+        ch.uncounted.extend(
+            shown
+                .iter()
+                .copied()
+                .filter(|n| *n > last && past_seen(ch.seen_seq, *n)),
+        );
+        for (m, mention) in messages {
+            ch.last_seq = ch.last_seq.max(m.seq_no);
+            ch.last_ts = ch.last_ts.max(m.ts);
+            if m.author == fresh.me || !past_seen(ch.seen_seq, m.seq_no) || ch.uncounted.contains(&m.seq_no) {
+                continue;
+            }
+            ch.unread = ch.unread.saturating_add(1);
+            if m.personal_mention {
+                ch.personal_mentions.insert(m.ts);
+            }
+            if *mention {
+                ch.mentions = ch.mentions.saturating_add(1);
+            }
+        }
+    }
+    apply::sort_sections(fresh);
 }
 
 /// Installs the available update; the app restarts on success, so only an error comes back.
@@ -1101,6 +1165,43 @@ mod tests {
         s.read_chat(&id);
         assert_eq!(s.unread_badge(), (UnreadBadge::None, 0));
         assert!(s.chats[0].personal_mentions.is_empty());
+    }
+
+    /// A message that came while the snapshot was on its way, after its chat list, stays unread in a chat
+    /// read till then; one the list counts already is not counted twice, nor one seen or answered.
+    #[test]
+    fn what_came_while_the_snapshot_was_made_stays_unread() {
+        let id = ChatId("general".into());
+        let snapshot = |unread, last_seq, seen, messages: Vec<Message>| {
+            let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+            s.chats.retain(|ch| ch.id == id);
+            let ch = &mut s.chats[0];
+            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (unread, 0, last_seq, Some(seen));
+            ch.personal_mentions.clear();
+            ch.uncounted.clear();
+            s.messages = messages;
+            s
+        };
+        let merged = |mut s: Snapshot, fresh| {
+            merge_fresh(&mut s, fresh, &Default::default(), &Default::default());
+            (s.chats[0].unread, s.chats[0].last_seq)
+        };
+        let two = || vec![message(1100, 11, "one"), message(1200, 12, "two")];
+        // The list is from before both, from between them, from after them.
+        assert_eq!(merged(snapshot(2, 12, 10, two()), snapshot(0, 10, 10, vec![])), (2, 12));
+        let listed = snapshot(1, 11, 10, vec![message(1100, 11, "one")]);
+        assert_eq!(merged(snapshot(2, 12, 10, two()), listed), (2, 12));
+        let listed = snapshot(2, 12, 10, vec![message(1200, 12, "two")]);
+        assert_eq!(merged(snapshot(2, 12, 10, two()), listed), (2, 12));
+        // Unread already, and not all of it is loaded.
+        assert_eq!(merged(snapshot(7, 12, 5, two()), snapshot(5, 10, 5, vec![])), (7, 12));
+        // Seen here as they came.
+        assert_eq!(merged(snapshot(0, 12, 12, two()), snapshot(0, 10, 10, vec![])), (0, 12));
+        // Answered from another device.
+        let mut own = message(1300, 13, "mine");
+        own.author = snapshot(0, 0, 0, vec![]).me;
+        let all = two().into_iter().chain([own]).collect();
+        assert_eq!(merged(snapshot(0, 13, 13, all), snapshot(0, 10, 10, vec![])), (0, 13));
     }
 
     /// A personal mention deleted while the snapshot was on its way does not come back with it.

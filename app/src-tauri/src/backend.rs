@@ -101,6 +101,15 @@ struct Shared {
     /// Set once the snapshot is built: until then `muted`, `titles` and `names` are incomplete,
     /// so no notifications are shown.
     ready: bool,
+    /// The new messages and chats pushed before that: they notify once the connection is in place (see
+    /// `events::take_early`).
+    early: Vec<EarlyPush>,
+    /// The settings of all chats pushed before the UI has its snapshot, the latest of each kind, and the user's
+    /// read markers from other devices, the last of each chat: the snapshot may be from before them (see
+    /// `events::take_early_settings`).
+    early_settings: Vec<LiveEvent>,
+    /// The UI has its snapshot, and what came before it is handled.
+    in_place: bool,
     /// Events of chats that are not in the list yet, held until the chat itself is fetched, so
     /// the UI gets the chat first and then its messages in order.
     pending: BTreeMap<String, Vec<LiveEvent>>,
@@ -141,6 +150,35 @@ struct Shared {
     reactions_seen: BTreeMap<(String, Timestamp), u64>,
 }
 
+/// A new message or chat pushed before the snapshot was built (`Shared::early`).
+struct EarlyPush {
+    chat: ChatId,
+    /// The parent of the thread a reply is in.
+    thread: Option<Timestamp>,
+    /// The time of the message; none for a chat joined.
+    ts: Option<Timestamp>,
+    /// Its number, 0 if the push had none.
+    seq: u64,
+    /// The push as it came.
+    body: Value,
+    /// The push of its last edit.
+    edited: Option<Value>,
+}
+
+impl EarlyPush {
+    /// Whether it is a message of `chat`, or of its thread `thread`, that a marker at message `seq` of time
+    /// `ts` reads. One that does not say how far reads all there was.
+    fn read(&self, chat: &ChatId, thread: Option<Timestamp>, seq: u64, ts: Timestamp) -> bool {
+        self.chat == *chat
+            && self.thread == thread
+            && self.ts.is_some_and(|at| match (self.seq, seq) {
+                (_, 0) if ts == 0 => true,
+                (0, _) | (_, 0) => at <= ts,
+                (own, seq) => own <= seq,
+            })
+    }
+}
+
 impl Shared {
     /// The latest message of `chat` known so far is at `ts`, numbered `seq`: the read marker goes
     /// there. It only moves forward, its time and number together, so a history page that was on its
@@ -164,6 +202,7 @@ impl Shared {
         self.received.remove(id);
         self.muted.remove(id);
         self.pending.remove(id);
+        self.early.retain(|e| e.chat.0 != id);
     }
 
     /// How many times the user has left chat `id`: taken when a fetch of it begins.

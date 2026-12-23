@@ -22,6 +22,9 @@ pub fn upsert_pushed(c: Ctx, m: Message, author: Option<User>, changed: bool) {
     if c.snap.with_untracked(|s| departed(s, &m.chat_id)) {
         return;
     }
+    if change {
+        super::chats::note_change(&m);
+    }
     let open_thread = super::nav::visible_thread(c);
     // Further up the feed the user does not see it come: it is unread till they are at the bottom, if
     // that reads it, or till they mark it read with "Mark as read on open" off.

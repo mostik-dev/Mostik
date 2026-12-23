@@ -24,7 +24,7 @@ build() {
   rm -rf "$DIST"
   mkdir -p "$DIST"
   wasm-bindgen --target web --no-typescript --out-dir "$DIST" --out-name mostik_ui \
-    "$ROOT/target/wasm32-unknown-unknown/$PROFILE/mostik-ui.wasm"
+    "${CARGO_TARGET_DIR:-$ROOT/target}/wasm32-unknown-unknown/$PROFILE/mostik-ui.wasm"
   cp "$ROOT/app/ui/index.html" "$DIST/"
   cp -r "$ROOT/app/ui/assets/." "$DIST/"
 }

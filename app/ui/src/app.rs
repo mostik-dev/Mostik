@@ -36,6 +36,7 @@ mod sight;
 mod state;
 mod text;
 mod timers;
+mod titlebar;
 mod topbar;
 mod typing;
 mod unread;
@@ -90,6 +91,7 @@ use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
     follow_system_mode, pane_layout, set_locale, store_width, stored_width,
 };
+use titlebar::{TitleBarStrip, is_custom};
 use topbar::TopBar;
 pub(crate) use views::on_resize;
 use views::{DraftsView, ThreadPane, ThreadsView};
@@ -195,6 +197,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         pane_under: pane.under,
         browsing: RwSignal::new(false),
         settings,
+        window_frame: RwSignal::new(None),
         status_dialog: RwSignal::new(false),
         pending_files: RwSignal::new(std::collections::HashMap::new()),
         sending: RwSignal::new(HashSet::new()),
@@ -276,6 +279,14 @@ pub fn App() -> impl IntoView {
     provide_context(c);
     apply_settings(&c.settings.get_untracked());
     follow_system_mode(c.settings);
+    if live {
+        spawn_local(async move {
+            if let Ok(frame) = bridge::window_frame().await {
+                c.window_frame.set(Some(frame));
+            }
+        });
+    }
+    Effect::new(move |_| titlebar::mark_document(c));
     // Preferences: save, apply the language, time format and theme, and pass them to the backend.
     Effect::new(move |_| {
         let st = c.settings.get();
@@ -848,8 +859,12 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn Splash(text: &'static str) -> impl IntoView {
+    let c = ctx();
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="splash">
                 <div class="spinner"></div>
                 <p>{text}</p>
@@ -869,6 +884,9 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
     };
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>

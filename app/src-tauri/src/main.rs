@@ -23,6 +23,7 @@ mod spelling;
 mod update;
 mod voice;
 mod webview;
+mod window_frame;
 mod window_size;
 
 use mostik_app::store;
@@ -232,6 +233,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     };
     let min = (config.min_width.unwrap_or(0.0), config.min_height.unwrap_or(0.0));
     let saved = window_size::load(app, min);
+    let saved_titlebar = window_frame::load(app);
     let mut builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(debug_assertions)]
     if let Some(origin) = mostik_yandex::endpoints::stand_origin() {
@@ -239,6 +241,20 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     }
     if let Some(size) = saved {
         builder = builder.inner_size(size.width, size.height);
+    }
+    if saved_titlebar == mostik_ipc::cmd::Titlebar::Custom {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            builder = builder.decorations(false).visible(false);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Keep the native traffic lights over our top bar, without a separate title bar.
+            builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::<f64>::new(14.0, 26.0));
+        }
     }
     let window = builder
         .on_navigation(|url| {
@@ -258,6 +274,13 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
+    if let Ok(mut prefs) = app.state::<backend::AppState>().prefs.lock() {
+        prefs.titlebar = saved_titlebar;
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if saved_titlebar == mostik_ipc::cmd::Titlebar::Custom {
+        let _ = window.show();
+    }
     // Maximized as it was closed, or when the saved size does not fit this screen any more.
     let too_big = || {
         let monitor = window.current_monitor().ok().flatten()?;
@@ -605,6 +628,7 @@ fn main() {
             backend::threads::followed_threads,
             backend::threads::mark_thread_read,
             backend::prefs::set_preferences,
+            backend::prefs::window_frame,
             backend::prefs::set_zoom,
             backend::speller::check_spelling,
             backend::speller::spelling_suggestions,
@@ -723,7 +747,17 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert_eq!(
             capability["permissions"],
-            serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten", "app-commands"])
+            serde_json::json!([
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:window:allow-close",
+                "core:window:allow-internal-toggle-maximize",
+                "core:window:allow-is-maximized",
+                "core:window:allow-minimize",
+                "core:window:allow-start-dragging",
+                "core:window:allow-toggle-maximize",
+                "app-commands"
+            ])
         );
     }
 

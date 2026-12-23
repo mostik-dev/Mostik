@@ -15,7 +15,7 @@ use wasm_bindgen::closure::Closure;
 use crate::i18n::Lang;
 #[cfg(feature = "demo")]
 use crate::ops;
-use crate::settings::Settings;
+use crate::settings::{Settings, Titlebar};
 use crate::{bridge, folders, hidden, order, storage, time};
 
 use super::preferences::PrefTab;
@@ -147,6 +147,8 @@ pub struct Ctx {
     /// The "Browse channels" dialog.
     pub browsing: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
+    /// The title bar mode the running window was created with, once the backend has told it.
+    pub window_frame: RwSignal<Option<Titlebar>>,
     pub status_dialog: RwSignal<bool>,
     /// Files attached to each composer (picked in the dialog, dropped or pasted), by chat and the
     /// thread's parent (`None` for the chat's own field): a file attached in one chat or thread

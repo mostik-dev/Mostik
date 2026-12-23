@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::i18n::Lang;
 
@@ -92,9 +92,29 @@ pub struct Settings {
     pub spell_check: bool,
     /// Closing the window hides it to the tray (Linux and Windows; macOS always does).
     pub close_to_tray: bool,
+    /// How the main window is framed; applied on the next start.
+    pub titlebar: Titlebar,
     /// The user's own keys of shortcuts, by [`crate::keys::Action::id`]; an action without an
     /// entry has its standard keys.
     pub shortcuts: BTreeMap<String, String>,
+}
+
+/// How the main window is framed; System is the native title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Titlebar {
+    #[default]
+    System,
+    /// The Leptos UI draws the title bar, as VS Code or Zed does.
+    Custom,
+}
+
+impl<'de> Deserialize<'de> for Titlebar {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        // Earlier builds briefly offered a GTK header bar; it is gone now.
+        Ok(if value == "custom" { Self::Custom } else { Self::System })
+    }
 }
 
 /// The tray icon from "Preferences → Appearance" on Linux and Windows; macOS always shows the white one,
@@ -172,6 +192,7 @@ impl Default for Settings {
             tray_icon: TrayIcon::default(),
             spell_check: true,
             close_to_tray: false,
+            titlebar: Titlebar::System,
             shortcuts: BTreeMap::new(),
         }
     }
@@ -222,4 +243,29 @@ impl Settings {
 /// Whether the system is in the dark mode: `matches` now, `change` when it goes to the other one.
 pub fn system_dark() -> Option<web_sys::MediaQueryList> {
     web_sys::window()?.match_media("(prefers-color-scheme: dark)").ok()?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_use_the_system_titlebar() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.titlebar, Titlebar::System);
+    }
+
+    #[test]
+    fn titlebar_modes_serialize_stably() {
+        let settings = Settings {
+            titlebar: Titlebar::Custom,
+            ..Settings::default()
+        };
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["titlebar"], "custom");
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.titlebar, Titlebar::Custom);
+        let removed_gtk: Titlebar = serde_json::from_str("\"gtk-header-bar\"").unwrap();
+        assert_eq!(removed_gtk, Titlebar::System);
+    }
 }

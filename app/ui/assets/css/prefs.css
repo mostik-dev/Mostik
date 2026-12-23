@@ -203,7 +203,7 @@
 .access-sample b { color: var(--accent-blue); }
 /* A message an agent wrote, for the user to send or not. */
 /* In a window so small that it does not fit, the whole dialog scrolls to its buttons. */
-.outgoing-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px); overflow-y: auto; }
+.outgoing-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px - var(--frame-top, 0px)); overflow-y: auto; }
 .modal[data-holds-focus]:focus { outline: none; }
 .outgoing-place { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
 .outgoing-place small { color: var(--text-muted); font-weight: 400; }

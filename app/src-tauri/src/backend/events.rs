@@ -69,12 +69,25 @@ pub(super) fn handle_incoming(
             }
             let (me, connection) = shared.lock().map_or((None, 0), |sh| (sh.me.clone(), sh.connection));
             let Some(ev) = convert::from_push(&body, me.as_ref()) else {
+                if let Some(chat) = convert::unnamed_change(&body)
+                    && shared.lock().is_ok_and(|mut sh| {
+                        note_pin_change(&mut sh, chat);
+                        sh.ready && sh.titles.contains_key(chat) && sh.asking_pinned.insert(chat.to_owned())
+                    })
+                {
+                    tauri::async_runtime::spawn(ask_pinned(app.clone(), shared.clone(), chat.to_owned()));
+                }
                 return;
             };
             if let LiveEvent::Upsert { message, .. } = &ev {
                 super::plugins::note_change(app, &message.chat_id.0);
             } else if let LiveEvent::Deleted { chat_id, .. } | LiveEvent::Reactions { chat_id, .. } = &ev {
                 super::plugins::note_change(app, &chat_id.0);
+            }
+            if let LiveEvent::Pinned { chat_id, .. } = &ev
+                && let Ok(mut sh) = shared.lock()
+            {
+                note_pin_change(&mut sh, &chat_id.0);
             }
             if service::swallows(app, shared, &ev) {
                 return;
@@ -498,6 +511,53 @@ async fn join_later(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: Stri
         sh.pending.insert(chat_id.clone(), vec![]);
     }
     add_chat(app, shared, chat_id, departures).await;
+}
+
+/// What is pinned in chat `chat` has changed, or may have.
+fn note_pin_change(sh: &mut Shared, chat: &str) {
+    *sh.pin_changes.entry(chat.to_owned()).or_default() += 1;
+}
+
+/// How long after such a change [`ask_pinned`] asks.
+const PINNED_AFTER: Duration = Duration::from_millis(700);
+
+/// Chat `chat` has changed in something its push does not name ([`convert::unnamed_change`]), as when its
+/// message is unpinned: the UI gets what is pinned there now, if Telemost tells. Asked once for the changes
+/// that come together.
+async fn ask_pinned(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat: String) {
+    tokio::time::sleep(PINNED_AFTER).await;
+    // A change from now on asks again: this answer may be from before it.
+    let Ok(changes) = shared.lock().map(|mut sh| {
+        sh.asking_pinned.remove(&chat);
+        sh.pin_changes.get(&chat).copied()
+    }) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let mut found = None;
+    // Right after a (re)connection the new `Live` may not be stored yet, as in `add_chat`.
+    for _ in 0..10 {
+        match live(&state).await {
+            Ok(live) if Arc::ptr_eq(&live.shared, &shared) => {
+                found = Some(live);
+                break;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+    let Some(live) = found else { return };
+    match super::messages::pinned_now(&live, &chat).await {
+        Ok(Some(ts)) => {
+            if let Ok(sh) = shared.lock()
+                && sh.pin_changes.get(&chat).copied() == changes
+            {
+                let chat_id = ChatId(chat);
+                emit_live(&app, sh.connection, LiveEvent::Pinned { chat_id, ts });
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("pinned message: {e}"),
+    }
 }
 
 /// Fetches a chat that is not in the list yet (`get_chats_info`, plus the profile of a direct

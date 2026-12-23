@@ -110,6 +110,10 @@ struct Shared {
     early_settings: Vec<LiveEvent>,
     /// The UI has its snapshot, and what came before it is handled.
     in_place: bool,
+    /// The chats about to be asked what is pinned in them (see `events::ask_pinned`).
+    asking_pinned: BTreeSet<String>,
+    /// How many changes of what is pinned came for each chat: an answer asked for before the last one is late.
+    pin_changes: BTreeMap<String, u64>,
     /// Events of chats that are not in the list yet, held until the chat itself is fetched, so
     /// the UI gets the chat first and then its messages in order.
     pending: BTreeMap<String, Vec<LiveEvent>>,

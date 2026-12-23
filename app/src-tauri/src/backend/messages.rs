@@ -508,6 +508,17 @@ pub async fn edit_message(
     push(&live, msg).await.map(|_| ())
 }
 
+/// The message pinned in chat `target` now, or none; `None` when Telemost does not tell. The latest record of
+/// its history comes with it.
+pub(super) async fn pinned_now(live: &Live, target: &str) -> Result<Option<Option<Timestamp>>, String> {
+    let page = live
+        .xiva
+        .call("history", &HistoryRequest::page(target, 1, None), HISTORY_TIMEOUT_S)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(convert::pinned_in(&page, target).filter(|_| !has_errors(&page)))
+}
+
 /// The `Plain` of message `ts` in chat `target` as Telemost keeps it, like the web client's
 /// `requestMessage`: the one message before `ts + 1`.
 pub(super) async fn original_plain(live: &Live, target: &str, ts: Timestamp) -> Result<Value, String> {

@@ -54,6 +54,8 @@ thread_local! {
     /// How many changes of the plugins came as events: a list asked for before one of them is
     /// older than it.
     static CHANGES: Cell<u64> = const { Cell::new(0) };
+    /// The page hears the plugins' events: what a command answers comes as one.
+    static LISTENING: Cell<bool> = const { Cell::new(false) };
     /// The answers for fields that ended or were dismissed: a late piece of one brings no card back.
     static ENDED: std::cell::RefCell<std::collections::BTreeSet<u64>> = const {
         std::cell::RefCell::new(std::collections::BTreeSet::new())
@@ -72,12 +74,26 @@ pub fn load_plugins(c: Ctx) {
     });
 }
 
-/// The plugins as the backend tells them: from now on the composer knows their commands.
+/// The page hears the plugins' events from now on. A list that came before is asked for again: a
+/// change of it may have gone unheard, and only now may commands run.
+pub fn listening(c: Ctx) {
+    LISTENING.set(true);
+    // Nor does an answer still on its way count: it may be from before such a change.
+    CHANGES.set(CHANGES.get() + 1);
+    if c.phase.get_untracked() == crate::app::Phase::Ready {
+        load_plugins(c);
+    }
+}
+
+/// The plugins as the backend tells them: from now on the composer knows their commands, once what
+/// they answer is heard ([`listening`]).
 pub fn set_plugins(c: Ctx, state: bridge::PluginsState) {
     if !older(c, &state) {
         c.offers.update(|list| keep_current(list, &state));
         c.plugins.set(state);
-        c.plugins_known.set(true);
+        if !c.live || LISTENING.get() {
+            c.plugins_known.set(true);
+        }
     }
 }
 
@@ -90,7 +106,9 @@ fn older(c: Ctx, state: &bridge::PluginsState) -> bool {
 pub fn plugin_event(c: Ctx, ev: PluginEvent) {
     match ev {
         PluginEvent::Changed { state } => {
-            CHANGES.with(|n| n.set(n.get() + 1));
+            if !older(c, &state) {
+                CHANGES.set(CHANGES.get() + 1);
+            }
             set_plugins(c, *state);
         }
         // What a plugin turned off, removed or approved anew sent before the page heard of it is
@@ -262,10 +280,17 @@ pub fn drop_offer(c: Ctx, offer: &Offer) {
 /// What the field holds after `offer` goes in after its `field`: an offer that would make the
 /// field start with a `/word` gets a second `/`, so it never runs a plugin (perhaps another one,
 /// with rights the offering plugin lacks, or one installed after it went in); one that starts with
-/// more of them gets another. Where `word` is no plugin's command the field goes as it shows.
-pub fn with_offer(field: &str, offer: &str) -> String {
+/// more of them gets another where `word` is a command (`command`), or it would lose one as it goes.
+/// Where `word` is no plugin's command the field goes as it shows.
+pub fn with_offer(field: &str, offer: &str, command: impl Fn(&str) -> bool) -> String {
     let joined = crate::text_edit::append_text(field, offer);
-    if matches!(slash(field), Slash::Text) && !matches!(slash(&joined), Slash::Text) {
+    let guarded = match slash(&joined) {
+        Slash::Text => false,
+        Slash::Command(..) => true,
+        // It runs nothing as it is, whatever is installed later.
+        Slash::Escaped(_) => slash_word(&joined).is_some_and(command),
+    };
+    if matches!(slash(field), Slash::Text) && guarded {
         let at = field.len() + (joined.len() - field.len() - offer.len()) + (offer.len() - offer.trim_start().len());
         return format!("{}/{}", &joined[..at], &joined[at..]);
     }
@@ -336,6 +361,19 @@ mod tests {
         }
     }
 
+    /// A command runs only once its answer would be heard, though the list of plugins came before.
+    #[test]
+    fn commands_wait_until_the_plugins_are_heard() {
+        let _ = crate::ops::test_ctx();
+        let c = crate::app::new_ctx(true, 1280.0, 0.0);
+        set_plugins(c, bridge::PluginsState::default());
+        assert!(!c.plugins_known.get_untracked());
+        listening(c);
+        assert!(!c.plugins_known.get_untracked());
+        set_plugins(c, bridge::PluginsState::default());
+        assert!(c.plugins_known.get_untracked());
+    }
+
     #[test]
     fn a_newer_offer_replaces_the_older_for_the_same_field() {
         let mut list = vec![];
@@ -381,15 +419,18 @@ mod tests {
 
     #[test]
     fn an_offer_never_becomes_a_command() {
-        assert_eq!(with_offer("", "/probe"), "//probe");
-        assert_eq!(with_offer("  ", " /probe x"), "   //probe x");
-        assert_eq!(with_offer("hi", "/probe"), "hi /probe");
-        assert_eq!(with_offer("", "plain"), "plain");
+        assert_eq!(with_offer("", "/probe", |_| true), "//probe");
+        assert_eq!(with_offer("  ", " /probe x", |_| true), "   //probe x");
+        assert_eq!(with_offer("hi", "/probe", |_| true), "hi /probe");
+        assert_eq!(with_offer("", "plain", |_| true), "plain");
         // The user's own command stays theirs.
-        assert_eq!(with_offer("/echo", "text"), "/echo text");
-        assert_eq!(slash(&with_offer("", "/probe")), Slash::Escaped("/probe"));
+        assert_eq!(with_offer("/echo", "text", |_| true), "/echo text");
+        assert_eq!(slash(&with_offer("", "/probe", |_| true)), Slash::Escaped("/probe"));
         // Nor does one lose a slash it shows.
-        assert_eq!(slash(&with_offer("", "//probe")), Slash::Escaped("//probe"));
+        assert_eq!(slash(&with_offer("", "//probe", |_| true)), Slash::Escaped("//probe"));
+        // `//todo` with no such command goes as it is written; `/todo` is guarded all the same.
+        assert_eq!(with_offer("", "//todo", |_| false), "//todo");
+        assert_eq!(with_offer("", "/todo", |_| false), "//todo");
     }
 
     #[test]

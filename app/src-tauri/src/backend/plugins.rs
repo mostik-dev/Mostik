@@ -1872,7 +1872,7 @@ fn load_entry(runtime: &Runtime, dir: &Path, mut record: Record, lang: Lang) -> 
         };
     }
     let (plugin, problem) = match runtime.load(&wasm) {
-        Err(e) => (None, Some(mostik_plugin_api::cleaned(&e.to_string(), false, 300))),
+        Err(e) => (None, Some(load_error(lang, e))),
         Ok(p) if p.manifest.id != record.id => (
             None,
             Some(say("это модуль другого плагина", "the module is another plugin")),
@@ -3420,14 +3420,14 @@ fn short(s: &str, max: usize) -> String {
 /// The name of another installed plugin that reads as `m`'s, if any: two plugins one cannot tell
 /// apart in the windows, the offers and the notices. Not one whose record did not verify, whose
 /// name is whatever wrote it (it would keep the real plugin out).
-fn name_clash(inner: &Inner, plugin: &Plugin, lang: Lang) -> Option<String> {
+fn name_clash<'a>(inner: &'a Inner, plugin: &Plugin) -> Option<&'a Record> {
     let names = || Lang::ALL.into_iter().map(|l| plugin.manifest_in(l).name.as_str());
     inner
         .plugins
         .iter()
         .filter(|e| e.record.id != plugin.manifest.id && !inner.unverified.contains(&e.record.id))
         .find(|e| alike(e.record.names(), names))
-        .map(|e| e.record.name_in(lang).to_owned())
+        .map(|e| &e.record)
 }
 
 /// The other plugins installed, on or off: what they are named and called by stays theirs, so none passes
@@ -3482,11 +3482,12 @@ fn clash(app: &AppHandle, inner: &Inner, plugin: &Plugin) -> Option<String> {
             format!("The plugin {whose} already has the AI agent tool or prompt {tool}"),
         ));
     }
-    name_clash(inner, plugin, lang).map(|other| {
+    name_clash(inner, plugin).map(|other| {
+        let other = whose(other);
         t(
             app,
-            format!("Уже установлен плагин с таким же именем: «{other}»"),
-            format!("A plugin with the same name is already installed: “{other}”"),
+            format!("Уже установлен плагин с таким же именем: {other}"),
+            format!("A plugin with the same name is already installed: {other}"),
         )
     })
 }
@@ -3497,40 +3498,69 @@ fn agent_names(m: &Manifest) -> impl Iterator<Item = &str> {
     tools.chain(m.prompts.iter().map(|p| p.name.as_str()))
 }
 
-/// Why a file is not a plugin, in the words of the interface when it is the contract's version.
-fn load_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
+/// Why a file is not a plugin, in the words of the interface. What exactly is wrong in the module only its
+/// author can use: that stays in English, after a word on whom it is for.
+fn load_error(lang: Lang, e: mostik_plugin_host::Error) -> String {
+    use mostik_plugin_host::Error;
     match e {
-        mostik_plugin_host::Error::Version(v) if v > mostik_plugin_api::API_VERSION => t(
-            app,
+        Error::Version(v) if v > mostik_plugin_api::API_VERSION => tl(
+            lang,
             "Плагину нужна более новая версия Мостика".into(),
             "The plugin needs a newer version of Mostik".into(),
         ),
-        mostik_plugin_host::Error::Version(_) => t(
-            app,
+        Error::Version(_) => tl(
+            lang,
             "Плагин собран для старой версии Мостика: его нужно пересобрать".into(),
             "The plugin was built for an older version of Mostik and needs a rebuild".into(),
         ),
-        // The words of an error may come from the module (an import's name): on one line, short.
-        e => mostik_plugin_api::cleaned(&e.to_string(), false, 300),
+        Error::Invalid(why) => {
+            let why = said(&why);
+            tl(
+                lang,
+                format!("Файл не подходит как плагин. Подробности для автора плагина: {why}"),
+                format!("The file is not a valid plugin. Details for its author: {why}"),
+            )
+        }
+        Error::TimedOut | Error::OutOfFuel | Error::Failed(_) => {
+            let why = run_error(lang, e);
+            tl(
+                lang,
+                format!("Плагин не запускается: {why}"),
+                format!("The plugin does not start: {why}"),
+            )
+        }
     }
 }
 
-/// Why a run failed, in the words of the interface when it was the time or the work.
-fn run_error(app: &AppHandle, e: mostik_plugin_host::Error) -> String {
+/// Why a run failed, in the words of the interface.
+fn run_error(lang: Lang, e: mostik_plugin_host::Error) -> String {
+    use mostik_plugin_host::Error;
     match e {
-        mostik_plugin_host::Error::TimedOut => t(
-            app,
+        Error::TimedOut => tl(
+            lang,
             "плагин работал слишком долго".into(),
             "the plugin took too long".into(),
         ),
-        mostik_plugin_host::Error::OutOfFuel => t(
-            app,
+        Error::OutOfFuel => tl(
+            lang,
             "плагин сделал слишком много работы".into(),
             "the plugin did too much work".into(),
         ),
-        // The words of an error may come from the module (an import's name): on one line, short.
-        e => mostik_plugin_api::cleaned(&e.to_string(), false, 300),
+        Error::Failed(why) => {
+            let why = said(&why);
+            tl(
+                lang,
+                format!("сбой в плагине: {why}"),
+                format!("the plugin failed: {why}"),
+            )
+        }
+        e @ (Error::Invalid(_) | Error::Version(_)) => said(&e.to_string()),
     }
+}
+
+/// The words of an error may come from the module (an import's name): on one line, short.
+fn said(why: &str) -> String {
+    mostik_plugin_api::cleaned(why, false, 300)
 }
 
 fn refuse_in_safe_mode(app: &AppHandle) -> Result<(), String> {
@@ -3732,7 +3762,7 @@ async fn install_module(
     let mut plugin = tauri::async_runtime::spawn_blocking(move || runtime.load(&bytes))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| load_error(app, e))?;
+        .map_err(|e| load_error(lang(app), e))?;
     plugin.speak(lang(app));
     let m = plugin.manifest.clone();
     // From the catalog, the module is the version it names: the same plugin, version, publisher and
@@ -5876,8 +5906,12 @@ async fn run(
             | PluginReply::Message { .. }
             | PluginReply::Await { .. }
             | PluginReply::Access { .. },
-        ) => Err("not an answer to the call".into()),
-        Err(e) => Err(run_error(app, e)),
+        ) => Err(t(
+            app,
+            "ответ плагина не подходит к вызову".into(),
+            "the plugin's reply does not fit the call".into(),
+        )),
+        Err(e) => Err(run_error(lang(app), e)),
     };
     let effects = match effects {
         Ok(effects) => effects,
@@ -8862,5 +8896,27 @@ mod tests {
         assert_eq!(cmp("2.0-alpha", "2.0-beta"), Some(Less));
         assert_eq!(cmp("2.0-1", "2.0-alpha"), Some(Less));
         assert_eq!(cmp("beta", "1.0"), None);
+    }
+
+    /// Why a plugin is refused is told in the language of the interface; only what is for its author stays
+    /// as the module's check says it.
+    #[test]
+    fn a_refusal_speaks_the_language_of_the_interface() {
+        use mostik_plugin_host::Error;
+        let invalid = || Error::Invalid("the name \"Threads\" reads as one of Mostik's own rows".into());
+        let ru = load_error(Lang::Ru, invalid());
+        assert!(
+            ru.starts_with("Файл не подходит как плагин.") && ru.ends_with("own rows"),
+            "{ru}"
+        );
+        assert!(load_error(Lang::En, invalid()).starts_with("The file is not a valid plugin."));
+        assert_eq!(
+            load_error(Lang::Ru, Error::OutOfFuel),
+            "Плагин не запускается: плагин сделал слишком много работы"
+        );
+        assert_eq!(
+            run_error(Lang::Ru, Error::Failed("trap\nat 1".into())).lines().count(),
+            1
+        );
     }
 }

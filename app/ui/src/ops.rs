@@ -54,8 +54,8 @@ pub use people::{
 #[cfg(test)]
 pub(crate) use people::{StatusQueue, confirm, prepare, restart, same_kind, send_now, send_now_with};
 pub use plugins::{
-    Offer, OfferAnswer, Piece, Slash, drop_offer, load_plugins, run_action, set_plugins, slash, slash_escapes,
-    take_outgoing, with_offer,
+    Offer, OfferAnswer, Piece, Slash, drop_offer, is_command, load_plugins, run_action, set_plugins, slash,
+    slash_escapes, take_outgoing, with_offer,
 };
 pub use session::{bootstrap, install_update, login, sign_out, subscribe};
 pub(crate) use sidebar::FolderEdits;

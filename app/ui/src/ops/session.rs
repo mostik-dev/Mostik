@@ -499,6 +499,12 @@ pub fn subscribe(c: Ctx) {
     count_sessions(c.phase);
     spawn_local(async move {
         bridge::listen(bridge::EVENT, move |pushed: Pushed| receive(c, pushed)).await;
+        // Early: a command waits for it.
+        bridge::listen(bridge::PLUGINS_EVENT, move |ev: bridge::PluginEvent| {
+            super::plugins::plugin_event(c, ev)
+        })
+        .await;
+        super::plugins::listening(c);
         bridge::listen(bridge::OPEN_EVENT, move |t: bridge::OpenTarget| {
             jump_to_message(c, t.chat_id, t.ts, t.thread_parent);
         })
@@ -566,10 +572,6 @@ pub fn subscribe(c: Ctx) {
                 reason: Some(session_note(reason)),
                 retry: None,
             });
-        })
-        .await;
-        bridge::listen(bridge::PLUGINS_EVENT, move |ev: bridge::PluginEvent| {
-            super::plugins::plugin_event(c, ev)
         })
         .await;
         bridge::listen(bridge::SNAPSHOT_EVENT, move |boot: bridge::Boot| {

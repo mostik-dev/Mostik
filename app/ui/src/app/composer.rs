@@ -404,11 +404,12 @@ fn MessageField(thread: bool) -> impl IntoView {
             return;
         }
         let edited = field.edit(|el| {
-            let value = ops::with_offer(&crate::editor::value(el), &o.text);
+            let value = ops::with_offer(&crate::editor::value(el), &o.text, |name| ops::is_command(c, name));
             place_caret(el, &value, utf16_len(&value));
             value
         });
-        let text = edited.unwrap_or_else(|| ops::with_offer(&draft.get_untracked(), &o.text));
+        let text =
+            edited.unwrap_or_else(|| ops::with_offer(&draft.get_untracked(), &o.text, |name| ops::is_command(c, name)));
         remember(&text);
         set_draft.set(text);
         ops::drop_offer(c, &o);

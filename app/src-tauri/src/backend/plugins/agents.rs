@@ -24,8 +24,8 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use super::pending::Refusal;
 use super::{
     ForAgent, MAX_GRANT_HOURS, Patience, READS_PER_TOOL, Ran, TOOLS_PER_MINUTE, account_known, audit_in, changed,
-    ensure_loaded, execute, lock, prompts_of, refuse_in_safe_mode, run_error, save_storage, still_held, t, tools_of,
-    within_rate,
+    ensure_loaded, execute, lang, lock, prompts_of, refuse_in_safe_mode, run_error, save_storage, still_held, t,
+    tools_of, within_rate,
 };
 use crate::backend::AppState;
 
@@ -718,7 +718,7 @@ async fn call(
             String::new()
         }
         Ok(_) => return failed(format!("{}: not an answer to the call", manifest.name)),
-        Err(e) => return failed(format!("{}: {}", manifest.name, run_error(app, e))),
+        Err(e) => return failed(format!("{}: {}", manifest.name, run_error(lang(app), e))),
     };
     if let Some(storage) = storage {
         match save_storage(app, &id, install, generation, &storage, Some(&agent)) {

@@ -53,6 +53,9 @@ fn box_by_picture(width: u32, height: u32, height_was: f64) -> Option<(f64, f64)
     Some(((height_was * ratio).clamp(BOX_WIDTH_MIN, BOX_WIDTH_MAX), height_was))
 }
 
+/// How long a video loaded with no size of its picture may take to tell it: then it has none.
+const SIZE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How long a video playing may stay where it is, in milliseconds: WebKit waits for ever for the
 /// rest of an answer that broke off, saying nothing, and at times even says it has what it needs.
 const STALL_MS: f64 = 30_000.0;
@@ -149,6 +152,12 @@ impl Watch {
     fn settle(&mut self) {
         self.round += 1;
         self.at = None;
+    }
+
+    /// The player goes: the next one may be set going again at the same place.
+    fn released(&mut self) {
+        self.settle();
+        self.nudged = None;
     }
 
     /// The video is at `at` seconds at `now` milliseconds: when it has moved, the count goes from
@@ -472,7 +481,7 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
         }
         let at = el.current_time();
         resume.update_value(|r| r.stopped(at));
-        watch.update_value(Watch::settle);
+        watch.update_value(Watch::released);
         release(player);
         stage.set(Stage::Failed);
     };
@@ -613,19 +622,41 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
         // Playing on from there.
         watch_play(el);
     };
-    let loaded = move |_| {
-        let Some(el) = player.get_untracked() else { return };
-        // Sound alone, which GStreamer plays without the picture, or a picture it cannot show.
-        if el.video_width() == 0 {
-            fail(&el);
-            return;
-        }
+    // Its size is known: the frame takes it, and it goes on from where it stopped.
+    let sized = move |el: web_sys::HtmlVideoElement| {
         if !has_hint && let Some(size) = box_by_picture(el.video_width(), el.video_height(), h) {
             frame.set(size);
         }
         resume.update_value(|r| r.loaded(monotonic_ms()));
         go_on();
         // Playing it is already: the player is not made anew.
+    };
+    // Loaded with no size yet: with another video playing, WebKit may tell it later.
+    let size_awaited = StoredValue::new(false);
+    let loaded = move |_| {
+        let Some(el) = player.get_untracked() else { return };
+        size_awaited.set_value(el.video_width() == 0);
+        if el.video_width() > 0 {
+            return sized(el);
+        }
+        // Sound alone, which GStreamer plays without the picture, or a picture it cannot show.
+        set_timeout(
+            move || {
+                if same(&el) && el.video_width() == 0 {
+                    fail(&el);
+                }
+            },
+            SIZE_WAIT,
+        );
+    };
+    let resized = move |_| {
+        if let Some(el) = player.get_untracked()
+            && el.video_width() > 0
+            && size_awaited.get_value()
+        {
+            size_awaited.set_value(false);
+            sized(el);
+        }
     };
     // One video plays at a time, as in Slack: the others in the window pause.
     let only_this = move |_| {
@@ -695,7 +726,7 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
                         <video node_ref=player src=address.get_untracked() controls autoplay playsinline
                             on:pointerdown=move |_| { hold_frame(); } on:keydown=move |_| { hold_frame(); }
                             on:loadeddata=first_frame
-                            preload="auto" on:loadedmetadata=loaded on:error=stopped on:ended=ended
+                            preload="auto" on:loadedmetadata=loaded on:resize=resized on:error=stopped on:ended=ended
                             on:playing=playing on:waiting=playing on:timeupdate=moved on:pause=settle
                             on:seeking=seeking
                             on:seeked=seeked on:progress=move |_| go_on() on:durationchange=move |_| go_on()
@@ -833,6 +864,11 @@ mod tests {
         watch.settle();
         let again = watch.start(0.0, 2_000.0);
         assert_eq!(watch.nudge(again, held(0.0), 4_000.0), Nudge::Over);
+        // Another player of the card is set going there too.
+        let mut next = watch;
+        next.released();
+        let anew = next.start(0.0, 4_000.0);
+        assert_eq!(next.nudge(anew, held(0.0), 4_000.0 + NUDGE_MS), Nudge::Now);
         // Going on, held up at another place: once there.
         let later = watch.start(7.0, 10_000.0);
         assert_eq!(watch.nudge(later, held(7.0), 12_000.0), Nudge::Now);

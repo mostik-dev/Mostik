@@ -117,6 +117,8 @@ pub(super) fn TopBar() -> impl IntoView {
             c.me_menu.set(false);
             if let Some(el) = input.get_untracked() {
                 let _ = el.focus();
+                // The query of a search before is there to go on with; typing begins a new one.
+                el.select();
                 open.set(true);
             }
         } else if e.key() == "Escape" && history_open.get_untracked() {

@@ -430,12 +430,24 @@ pub fn App() -> impl IntoView {
                 .ok()
                 .flatten()
                 .filter(|list| list.client_height() > 0)
-                .and_then(|list| list.query_selector(&format!(".msg[data-ts=\"{ts}\"]")).ok().flatten());
+                .and_then(|list| {
+                    let row = list.query_selector(&format!(".msg[data-ts=\"{ts}\"]")).ok().flatten()?;
+                    Some((list, row))
+                });
             match shown {
-                Some(el) => {
+                Some((list, el)) => {
+                    // One taller than the view shows from its start, below the day pill: its middle would
+                    // say neither whose it is nor what it begins with.
+                    let tall = el.client_height() > list.client_height();
                     let opts = web_sys::ScrollIntoViewOptions::new();
-                    opts.set_block(web_sys::ScrollLogicalPosition::Center);
+                    opts.set_block(match tall {
+                        true => web_sys::ScrollLogicalPosition::Start,
+                        false => web_sys::ScrollLogicalPosition::Center,
+                    });
                     el.scroll_into_view_with_scroll_into_view_options(&opts);
+                    if tall {
+                        list.set_scroll_top(list.scroll_top() - 48);
+                    }
                     // The list takes its new place from the scroll event, which comes before that.
                     request_animation_frame(move || {
                         if ops::last_jump().0 == jump {

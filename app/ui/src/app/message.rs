@@ -941,8 +941,9 @@ pub(super) fn message_menu_items(
     let copy = |text: String| {
         let _ = window().navigator().clipboard().write_text(&text);
     };
-    // Replies go to messages, not to notes; as in Telemost, they lead the menu.
-    let replies = (!msg.is_note() && may_reply).then(|| {
+    // Replies go to messages, not to notes; as in Telemost, they lead the menu. Not for the message the
+    // thread is under, in the thread: a reply to it would go to the field of the chat, not to the one there.
+    let replies = (!msg.is_note() && may_reply && (in_thread || !in_pane)).then(|| {
         let (m_reply, m_quote) = (msg.clone(), msg.clone());
         let selected = quote.clone();
         view! {

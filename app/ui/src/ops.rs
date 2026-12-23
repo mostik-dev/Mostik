@@ -117,6 +117,9 @@ pub fn in_own_words(why: &str) -> String {
     if why.starts_with(mostik_ipc::cmd::NO_ANSWER) {
         return crate::i18n::tr().no_answer.to_owned();
     }
+    if why.starts_with(mostik_ipc::cmd::NETWORK) || why == mostik_ipc::cmd::DOWNLOAD_STALLED {
+        return crate::i18n::tr().network_failed.to_owned();
+    }
     if why.starts_with(mostik_ipc::cmd::NOT_RETURNED) {
         return crate::i18n::tr().not_returned.to_owned();
     }
@@ -217,6 +220,8 @@ mod tests {
         assert_eq!(in_own_words(cmd::CONNECTION_CLOSED), tr.offline);
         assert_eq!(in_own_words("no response to push within 20 s"), tr.no_answer);
         assert_eq!(in_own_words("Telemost did not return the history"), tr.not_returned);
+        assert_eq!(in_own_words("network: error decoding response body"), tr.network_failed);
+        assert_eq!(in_own_words(cmd::DOWNLOAD_STALLED), tr.network_failed);
         assert_eq!(in_own_words(cmd::REQUEST_REJECTED), tr.request_rejected);
         assert_eq!(
             in_own_words("Telemost rejected the request: no rights"),

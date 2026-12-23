@@ -38,6 +38,7 @@ pub enum State {
     /// How many bytes have come.
     Downloading(u64),
     Saved,
+    /// Why, as the backend says: put in words as it is shown, in the language of then.
     Failed(String),
 }
 
@@ -85,7 +86,7 @@ pub(super) fn save(c: Ctx, file: &Attachment) {
                 });
                 return ops::failed(c, tr().err_download, e);
             }
-            Err(e) => State::Failed(ops::in_own_words(&e)),
+            Err(e) => State::Failed(e),
         };
         c.downloads.update(|all| finish(all, number, state));
     });
@@ -257,7 +258,12 @@ fn fields() -> Vec<web_sys::Element> {
 fn Card(number: u64, id: String, name: String) -> impl IntoView {
     let c = ctx();
     let card = Memo::new(move |_| c.downloads.with(|all| all.iter().find(|d| d.number == number).cloned()));
-    let state = move || card.with(|d| d.as_ref().map(|d| d.state.clone()));
+    // The words of the card follow the language, those of a card made before the change too.
+    let lang = Memo::new(move |_| c.settings.with(|s| s.lang));
+    let state = move || {
+        crate::i18n::set_current(lang.get());
+        card.with(|d| d.as_ref().map(|d| d.state.clone()))
+    };
     let running = move || matches!(state(), Some(State::Downloading(_)));
     let close = move |_| {
         let mut stopped = None;
@@ -307,7 +313,7 @@ fn Card(number: u64, id: String, name: String) -> impl IntoView {
         // The reason too, not only in a tooltip (#78).
         Some(State::Failed(why)) => view! {
             <div class="dl-failed">{tr().err_download}</div>
-            <div class="dl-why">{why}</div>
+            <div class="dl-why">{ops::in_own_words(&why)}</div>
         }
         .into_any(),
         None => ().into_any(),

@@ -462,7 +462,7 @@ fn PrefEmoji() -> impl IntoView {
             deleting.try_set(None);
         }
         Err(e) => {
-            error.try_set(Some(e));
+            error.try_set(Some(crate::ops::in_own_words(&e)));
         }
     };
     let row =

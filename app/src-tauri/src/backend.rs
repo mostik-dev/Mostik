@@ -754,6 +754,9 @@ mod tests {
             status: 500,
         };
         assert_eq!(down.to_string(), format!("get_chats_info: {}500)", cmd::NOT_RESPONDING));
+        assert_eq!(WebError::Stalled.to_string(), cmd::DOWNLOAD_STALLED);
+        let network = WebError::from(reqwest::Proxy::all("http://").unwrap_err()).to_string();
+        assert!(network.starts_with(cmd::NETWORK), "{network}");
         let body = json!({"Details": "secret"});
         assert_eq!(
             not_returned("the history", &body),

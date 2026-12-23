@@ -538,6 +538,18 @@ fn to_read(thread: &Thread, goal: Goal, opened: Option<bool>, known: (Timestamp,
     }
 }
 
+/// Thread `thread`, `opened` by the user with this last reply known, is read once they get to its last reply,
+/// whatever the setting ([`TO_READ`]); not for replies come while it opened, which they may not have got to.
+fn note_opened(c: Ctx, thread: &Thread, opened: Option<(Timestamp, u64)>) {
+    match opened {
+        // One open in its place meanwhile keeps its own.
+        _ if !is_open(c, thread) => {}
+        Some(known) if !came_since(known, last_reply(c, thread)) => TO_READ.set(Some((thread.clone(), known))),
+        Some(_) => not_to_read(thread),
+        None => {}
+    }
+}
+
 /// Whether thread `thread` is to be read once it shows its latest replies ([`TO_READ`]): not when a
 /// reply has come since the user opened it, which they may not have got to yet.
 fn to_read_now(c: Ctx, thread: &Thread) -> bool {
@@ -1005,6 +1017,7 @@ fn take_page(c: Ctx, thread: &Thread, asked: &Asked, page: HistoryPage) {
         .try_update(|all| {
             all.get_mut(thread).map(|pages| {
                 pages.join(new);
+                pages.newest = pages.newest.max(page.newest.unwrap_or(0));
                 pages.whole()
             })
         })
@@ -1134,8 +1147,10 @@ async fn load_latest_replies(c: Ctx, thread: Thread, by_user: bool) {
         Err(e) if !has_replies(c, &thread) => leptos::logging::warn!("thread: {e}"),
         Err(e) => failed(c, tr().err_thread, e),
     }
-    // The faces under its message waited for this page.
+    // The faces under its message waited for this page. The user has opened it all the same: it is read once
+    // its replies come.
     if failed_page {
+        note_opened(c, &thread, opened);
         super::thread_faces::reconsider(c, &thread);
     }
     done.finish();
@@ -1260,7 +1275,7 @@ fn take_latest(c: Ctx, thread: Thread, asked: &Asked, page: HistoryPage, opened:
     // to, or not reach back to the first of them: they were never in view. One the user opens shows its first new reply, unless more came while it opened, or
     // it is read by the counts from before the reconnection alone.
     let known = opened.is_some_and(|known| !came_since(known, last_reply(c, &thread)))
-        && (counts_current() || caught_up(c, &thread) != Some(true));
+        && (counts_current() || caught_up(c, &thread) == Some(false));
     if is_open(c, &thread) {
         let gap = !known && misses_unread(c, &thread);
         let first = first_unread(c, &thread).filter(|_| !known);
@@ -1278,15 +1293,7 @@ fn take_latest(c: Ctx, thread: Thread, asked: &Asked, page: HistoryPage, opened:
             c.line_awaited.notify();
         }
     }
-    // Opened by the user, it is read once they get to its last reply, whatever the setting ([`TO_READ`]);
-    // not for replies come while it opened, which they may not have got to.
-    match opened {
-        // One open in its place meanwhile keeps its own.
-        _ if !is_open(c, &thread) => {}
-        Some(known) if !came_since(known, last_reply(c, &thread)) => TO_READ.set(Some((thread.clone(), known))),
-        Some(_) => not_to_read(&thread),
-        None => {}
-    }
+    note_opened(c, &thread, opened);
     // Not while the pane is on its way to a place (the first new reply, after a failed page): where it
     // was says nothing of what the user will see; it is read once it is there and at the bottom.
     if !(unread && latest && shows(c, &id, parent)) || awaited(&thread).is_some() || held(c, &thread) {
@@ -1435,6 +1442,7 @@ pub fn load_threads(c: Ctx) {
                 c.threads.set(t.threads);
                 LIST.set(Listed::Known);
                 LISTED_OVER.set(Some(connection));
+                read_listed(c);
             }
             Err(e) => {
                 leptos::logging::warn!("threads: {e}");
@@ -1470,6 +1478,39 @@ pub(super) fn merge_threads(c: Ctx, mut fresh: Vec<FollowedThread>) {
     });
     LIST.set(Listed::Known);
     LISTED_OVER.set(Some(connection_mark()));
+    read_listed(c);
+}
+
+/// The followed-thread list is in, maybe after the page of the open thread: with that at its bottom, what the
+/// list counts in it is read as if the page came now. Not while the pane is on its way to a place (the first
+/// new reply, for which it waits for this list): it is read once it is there.
+fn read_listed(c: Ctx) {
+    if !in_sight() || AWAITED.with_borrow(Option::is_some) {
+        return;
+    }
+    let shown = super::nav::visible_thread(c).map(|parent| (c.current.get_untracked(), parent));
+    // The list may be ahead of the replies shown: the one on its way reads the thread as it comes.
+    if !shown.is_some_and(|thread| lists_newer(c, &thread)) {
+        read_shown_end(c);
+    }
+}
+
+/// Whether the followed-thread list has a later reply of thread `thread`, its latest page in, than those
+/// known here, deleted ones included: its push is yet to come.
+fn lists_newer(c: Ctx, thread: &Thread) -> bool {
+    let (last, _) = last_reply(c, thread);
+    let loaded = || {
+        c.snap.with_untracked(|s| {
+            s.messages
+                .iter()
+                .any(|m| m.chat_id == thread.0 && m.thread_parent == Some(thread.1) && m.ts >= last)
+        })
+    };
+    let paged = c
+        .thread_pages
+        .with_untracked(|all| all.get(thread).is_some_and(|pages| pages.newest >= last));
+    let deleted = || DELETED_REPLIES.with_borrow(|d| d.iter().any(|(of, _, ts)| of == thread && *ts >= last));
+    c.live && at_latest(c, thread) && !(paged || deleted() || loaded())
 }
 
 /// A new reply in the thread of message `parent`: the thread list follows it. Someone else's
@@ -1563,6 +1604,13 @@ pub(super) fn note_deleted_reply(thread: &Thread, seq: u64, ts: Timestamp) {
             list.retain(|n| *n != seq);
         }
     });
+}
+
+/// Leaves the replies deleted this session out of what is unread in `t`; returns whether that changed it.
+pub(super) fn leave_deleted(t: &mut FollowedThread) -> bool {
+    let before = (t.unread, t.personal_mentions.len());
+    DELETED_REPLIES.with_borrow_mut(|d| apply::leave_deleted(std::slice::from_mut(t), d.make_contiguous()));
+    before != (t.unread, t.personal_mentions.len())
 }
 
 /// Marks a followed thread read up to its last known reply.
@@ -2056,6 +2104,41 @@ mod tests {
         assert_eq!(unread_of(c), (40, Some(10)));
     }
 
+    /// The list comes after the page of the thread open at its bottom, and counts replies the page has: they are
+    /// read. One the user opened while there was no connection is read then whatever the setting.
+    #[test]
+    fn the_list_come_after_the_page_reads_the_open_thread() {
+        let (c, key) = open_unread(0);
+        c.threads.set(vec![]);
+        LISTED_OVER.set(None);
+        // Not known as followed before: what is new in it has to be in view first.
+        latest_in(c, &key, replies_page(5..=30, true), Some((0, 0)));
+        saw_first_new_reply(&key.0, 10);
+        list_comes(c, 20);
+        assert_eq!(unread_of(c), (0, Some(30)));
+
+        // The pane is still to go to the first new reply.
+        let (c, key) = open_unread(20);
+        latest_in(c, &key, replies_page(5..=30, true), None);
+        saw_first_new_reply(&key.0, 10);
+        AWAITED.set(Some((key.clone(), 11)));
+        list_comes(c, 20);
+        assert_eq!(unread_of(c), (20, Some(10)));
+        AWAITED.set(None);
+
+        for opened in [None, Some((3000, 30))] {
+            let (c, key) = open_unread(20);
+            c.settings.update(|s| s.mark_read_on_open = false);
+            TO_READ.set(None);
+            note_opened(c, &key, opened);
+            latest_in(c, &key, replies_page(5..=30, true), None);
+            saw_first_new_reply(&key.0, 10);
+            list_comes(c, 20);
+            assert_eq!(unread_of(c).0, if opened.is_some() { 0 } else { 20 });
+        }
+        TO_READ.set(None);
+    }
+
     /// The list of this connection says that nothing has come: the thread is let go, and what comes next at
     /// its bottom is read.
     #[test]
@@ -2097,6 +2180,31 @@ mod tests {
         let (c, key) = offline();
         merge_threads(c, vec![]);
         assert!(!held(c, &key));
+    }
+
+    /// A list that counts a reply not loaded yet does not read the thread: that reply does, as it comes.
+    #[test]
+    fn a_list_ahead_of_the_replies_shown_does_not_read_them() {
+        let (mut c, key) = open_unread(1);
+        latest_in(c, &key, replies_page(1..=10, false), None);
+        c.live = true;
+        assert!(lists_newer(c, &key));
+        c.snap.update(|s| s.messages.push(reply_of(1100, 11, "anna")));
+        assert!(!lists_newer(c, &key));
+        // Deleted, none is to come: by the page, or as it was deleted here.
+        c.snap.update(|s| s.messages.retain(|m| m.ts != 1100));
+        note_deleted_reply(&key, 11, 1100);
+        assert!(!lists_newer(c, &key));
+        DELETED_REPLIES.with_borrow_mut(|d| d.clear());
+        assert!(lists_newer(c, &key));
+        let gone_after = HistoryPage {
+            newest: Some(1100),
+            ..replies_page(1..=10, false)
+        };
+        c.live = false;
+        latest_in(c, &key, gone_after, None);
+        c.live = true;
+        assert!(!lists_newer(c, &key));
     }
 
     /// After a reconnection a page that reaches back to the last reply read is read at the bottom once the line

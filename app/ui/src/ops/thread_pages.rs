@@ -136,6 +136,8 @@ pub struct ThreadPages {
     asked: u64,
     /// How many replies were deleted since the thread was first loaded ([`total`]).
     deletions: u64,
+    /// The time of the last record a page had, deleted ones included.
+    pub(super) newest: Timestamp,
 }
 
 impl ThreadPages {

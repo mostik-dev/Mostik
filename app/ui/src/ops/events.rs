@@ -179,7 +179,7 @@ fn handle_event(c: Ctx, ev: LiveEvent) {
                 let changed = list
                     .iter_mut()
                     .find(|t| t.parent.chat_id == chat_id && t.parent.ts == parent)
-                    .is_some_and(|t| t.read_to(seq_no, ts));
+                    .is_some_and(|t| t.read_to(seq_no, ts) | super::threads::leave_deleted(t));
                 (changed, ())
             });
         }

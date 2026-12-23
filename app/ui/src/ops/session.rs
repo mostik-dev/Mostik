@@ -60,6 +60,7 @@ fn waiting_to_retry(phase: &Phase) -> bool {
 pub fn login(c: Ctx) {
     connecting(c, tr().finish_login);
     SIGNING_IN.set(Some(false));
+    MEANWHILE.set(None);
     spawn_local(async move { sign_in_ended(c, bridge::login().await) });
 }
 
@@ -69,6 +70,15 @@ pub fn login(c: Ctx) {
 fn sign_in_ended(c: Ctx, boot: Result<bridge::Boot, String>) {
     let connected = SIGNING_IN.take() == Some(true);
     let failed = boot.is_err();
+    // The connection of the sign-in was lost before its answer came, and the backend has connected again.
+    let boot = match (boot, MEANWHILE.take()) {
+        (Ok(bridge::Boot::Ready { connection, .. }), Some(newer @ bridge::Boot::Ready { connection: since, .. }))
+            if since > connection =>
+        {
+            Ok(newer)
+        }
+        (boot, _) => boot,
+    };
     apply_boot_result(c, boot, false);
     if connected && failed {
         connecting(c, tr().connecting);
@@ -91,16 +101,19 @@ thread_local! {
     /// The user is signing in, in the Yandex ID window: whether the backend has connected meanwhile by
     /// the session saved. Its snapshot does not open the chats: the sign-in ends that connection.
     static SIGNING_IN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// The snapshot of that connection, the last one: it counts if it is newer than that of the sign-in.
+    static MEANWHILE: std::cell::Cell<Option<bridge::Boot>> = const { std::cell::Cell::new(None) };
 }
 
-/// The backend has connected again by itself. Not only while the chats are shown: when the connection
-/// of the start itself is lost, the start fails and the login screen comes, but the backend goes on
-/// connecting, and the chats open once it has.
+/// The backend has connected again by itself. Not only while the chats are shown: when a start does not
+/// connect, or loses its connection, the login screen comes, but the backend goes on connecting, and the
+/// chats open once it has.
 fn connected_again(c: Ctx, boot: bridge::Boot) {
     if LEAVING.get() {
         return;
     }
     if SIGNING_IN.get().is_some() {
+        MEANWHILE.set(Some(boot));
         return SIGNING_IN.set(Some(true));
     }
     let boot = Ok(boot);
@@ -243,7 +256,7 @@ fn session_note(reason: String) -> String {
         mostik_ipc::cmd::SESSION_DELETE_FAILED => tr().session_delete_failed.into(),
         mostik_ipc::cmd::SAVED_SESSION_CORRUPT => tr().saved_session_corrupt.into(),
         mostik_ipc::cmd::SAVED_SESSION_MISSING => tr().saved_session_missing.into(),
-        _ => reason,
+        _ => super::in_own_words(&reason),
     }
 }
 
@@ -1097,6 +1110,17 @@ mod tests {
         assert!(sign_out_problem(true).is_none());
     }
 
+    /// A start with no network says so in the user's language; the backend goes on trying, not the page.
+    #[test]
+    fn a_start_with_no_network_says_so() {
+        storage::forget_account();
+        sign_out_problem(false);
+        let c = page();
+        apply_boot_result(c, Err(format!("{}no route", mostik_ipc::cmd::NETWORK)), true);
+        let phase = c.phase.get_untracked();
+        assert!(matches!(phase, Phase::Login { reason: Some(text), retry: None } if text == tr().network_failed));
+    }
+
     /// A session that expires before the chats are there, or while the user signs in, only brings the login
     /// screen; else the page loads again, and says why on the login screen once.
     #[test]
@@ -1156,6 +1180,8 @@ mod tests {
         connected_again(c, ready(2));
         assert!(matches!(c.phase.get_untracked(), Phase::Loading(_)));
         assert_eq!(SIGNING_IN.take(), Some(true));
+        let waits = MEANWHILE.take();
+        assert!(matches!(waits, Some(bridge::Boot::Ready { connection: 2, .. })));
         // Nothing has connected meanwhile: the sign-in called off is told of.
         SIGNING_IN.set(Some(false));
         sign_in_ended(c, Err("Sign-in cancelled".into()));

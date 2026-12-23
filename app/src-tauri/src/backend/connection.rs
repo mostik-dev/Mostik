@@ -409,6 +409,7 @@ async fn connect(
     signed_in: bool,
     generation: u64,
 ) -> Result<Boot, String> {
+    let before = state.live.lock().await.as_ref().map_or(0, |l| number_of(&l.shared));
     match connect_probed(app, state, jar, generation).await {
         Ok((snapshot, live)) => {
             let connection = number_of(&live.shared);
@@ -421,6 +422,10 @@ async fn connect(
                     }
                     super::events::take_early_settings(app, &shared);
                     super::events::take_early(app, &shared, None);
+                    // Its close may have gone to the loop of the session before, which has ended since.
+                    if !connected(state, generation, 0).await {
+                        tauri::async_runtime::spawn(go_on_connecting(app.clone(), generation, connection));
+                    }
                 }
                 // The UI has, or is about to get, the snapshot of the newer one.
                 Installed::Overtaken => {}
@@ -448,8 +453,29 @@ async fn connect(
                 reason: Some(reason.into()),
             })
         }
-        Err(ConnectError::Other(e)) => Err(e),
+        Err(ConnectError::Other(e)) => {
+            tauri::async_runtime::spawn(go_on_connecting(app.clone(), generation, before));
+            Err(e)
+        }
     }
+}
+
+/// A start or a sign-in did not connect, though Telemost has not refused session `generation`: no network
+/// yet, say. Connects it like one that lost its connection, once [`reconnect_loop`] is free: it may still be
+/// at work for the session before, or for this one. `after`: see [`reconnect`].
+async fn go_on_connecting(app: AppHandle, generation: u64, after: u64) {
+    let state = app.state::<AppState>();
+    while state.reconnecting.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    reconnect_loop(app.clone(), generation, after).await;
+}
+
+/// Whether session `generation` has a connection that is up, a later one than number `after`.
+async fn connected(state: &AppState, generation: u64, after: u64) -> bool {
+    let live = state.live.lock().await;
+    live.as_ref()
+        .is_some_and(|l| l.session == generation && number_of(&l.shared) > after && !l.xiva.is_closed())
 }
 
 enum ConnectError {
@@ -467,14 +493,14 @@ impl From<WebError> for ConnectError {
 }
 
 /// Reconnects session `generation` after its connection closed. One loop at a time: the closes
-/// that come while it runs are its own business.
-pub(super) async fn reconnect_loop(app: AppHandle, mut generation: u64) {
+/// that come while it runs are its own business. `after`: see [`reconnect`].
+pub(super) async fn reconnect_loop(app: AppHandle, mut generation: u64, mut after: u64) {
     let state = app.state::<AppState>();
     loop {
         if state.reconnecting.swap(true, Ordering::SeqCst) {
             return;
         }
-        let reconnected = reconnect(&app, &state, generation).await;
+        let reconnected = reconnect(&app, &state, generation, after).await;
         state.reconnecting.store(false, Ordering::SeqCst);
         // A connection that closed while the flag turned its own reconnection away would
         // otherwise stay dead: the new one closing at once, or that of a sign-in that came
@@ -490,14 +516,16 @@ pub(super) async fn reconnect_loop(app: AppHandle, mut generation: u64) {
             return;
         };
         generation = state.session.current();
+        after = connection;
         eprintln!("reconnect: the connection closed while reconnecting");
         emit_live(&app, connection, LiveEvent::Connection { online: false });
     }
 }
 
 /// Connects session `generation` again and again, with growing pauses, until a connection is
-/// up (`true`), there is no session to connect with or it has ended (`false`).
-async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
+/// up (`true`), there is no session to connect with or it has ended (`false`). `after` is the number of the
+/// connection there was: a later one has given the page its chats, this one may not have.
+async fn reconnect(app: &AppHandle, state: &AppState, generation: u64, after: u64) -> bool {
     let mut attempt = 0;
     loop {
         tokio::time::sleep(reconnect_pause(attempt, random())).await;
@@ -505,6 +533,10 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
         // Signed out meanwhile: nothing to restore.
         if !state.session.is_current(generation) {
             return false;
+        }
+        // The page has asked for one meanwhile: another would open the chats again and notify twice.
+        if connected(state, generation, after).await {
+            return true;
         }
         let saved = store_job(store::load).await;
         if !state.session.is_current(generation) {

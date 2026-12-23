@@ -204,7 +204,7 @@ pub(super) fn handle_incoming(
             let connection = shared.lock().map_or(0, |sh| sh.connection);
             emit_live(app, connection, LiveEvent::Connection { online: false });
             let app = app.clone();
-            tauri::async_runtime::spawn(async move { reconnect_loop(app, generation).await });
+            tauri::async_runtime::spawn(async move { reconnect_loop(app, generation, connection).await });
         }
     }
 }

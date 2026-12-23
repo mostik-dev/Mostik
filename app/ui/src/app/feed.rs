@@ -163,11 +163,11 @@ pub(super) fn MessageList() -> impl IntoView {
     let messages = Memo::new(move |_| {
         let id = c.current.get();
         let to = stretch_to.get();
+        c.history_moved.track();
         c.snap.with(|s| {
             let mut list = s.channel_messages(&id);
-            if let Some(to) = to {
-                list.retain(|m| m.ts <= to);
-            }
+            // The parent of a thread open may be from long before what is loaded: it is in its thread only.
+            list.retain(|m| to.is_none_or(|to| m.ts <= to) && ops::in_history(&id, m.ts));
             list
         })
     });

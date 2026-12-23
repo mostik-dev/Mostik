@@ -194,6 +194,8 @@ pub struct Ctx {
     /// The chat or the thread open has come to be held unread till the line "New" is in view, maybe with
     /// nothing in it changed: the lists look whether it is.
     pub line_awaited: Trigger,
+    /// Where the loaded history of a chat starts has moved (see `ops::in_history`).
+    pub history_moved: Trigger,
     /// Chats hidden from the sidebar with "×", kept between runs.
     pub hidden: RwSignal<hidden::Hidden>,
     /// Chats opened from "Find a conversation", shown whatever the sidebar filter, kept between runs.

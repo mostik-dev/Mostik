@@ -307,11 +307,11 @@ fn open_at(c: Ctx, id: &ChatId, after: Timestamp, page: bridge::HistoryPage) -> 
     let (oldest, newest) = (page.oldest, page.newest);
     if meets {
         let left = leave_stretch(c);
-        add_page(c, page.users, page.messages);
-        // One history from the page on.
+        // One history from the page on; before the page is in, for the feed to show it (`in_history`).
         if let Some(oldest) = oldest {
-            set_cursor(id, Some(cursor(id).map_or(oldest, |known| known.min(oldest))));
+            set_cursor(c, id, Some(cursor(id).map_or(oldest, |known| known.min(oldest))));
         }
+        add_page(c, page.users, page.messages);
         if !earlier {
             c.exhausted.update(|e| {
                 e.insert(id.clone());
@@ -336,11 +336,11 @@ fn open_at(c: Ctx, id: &ChatId, after: Timestamp, page: bridge::HistoryPage) -> 
     };
     // An older page on its way belongs to the latest part.
     stop_older(c, id);
+    set_cursor(c, id, oldest);
     add_page(c, page.users, page.messages);
     if replaced {
         close_gone(c, id);
     }
-    set_cursor(id, oldest);
     c.exhausted.update(|e| {
         if earlier {
             e.remove(id);
@@ -401,7 +401,7 @@ fn leave_stretch(c: Ctx) -> Option<ChatId> {
     stop_older(c, &chat);
     drop_before(c, &chat, start);
     ON_DATE.set(None);
-    set_cursor(&chat, start);
+    set_cursor(c, &chat, start);
     c.exhausted.update(|e| {
         if whole {
             e.insert(chat.clone());

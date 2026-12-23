@@ -637,10 +637,13 @@ fn MessageField(thread: bool) -> impl IntoView {
             {
                 let chat = c.current.get_untracked();
                 let tp = parent();
-                // Of a thread, among the replies it shows.
+                // Of a thread, among the replies it shows; of the feed, among the messages it shows.
                 let thread_key = tp.map(|tp| (chat.clone(), tp));
                 let pages = thread_key.and_then(|key| c.thread_pages.with_untracked(|all| all.get(&key).cloned()));
-                let shown = |m: &Message| pages.as_ref().is_none_or(|p| p.shows(m.ts));
+                let shown = |m: &Message| match tp {
+                    Some(_) => pages.as_ref().is_none_or(|p| p.shows(m.ts)),
+                    None => ops::in_history(&chat, m.ts),
+                };
                 let last = c.snap.with_untracked(|s| {
                     // Not where Telemost does not let the user edit.
                     if !s.chat(&chat).is_none_or(|ch| ch.can(Right::EditMessage)) {

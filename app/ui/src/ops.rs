@@ -29,8 +29,8 @@ use crate::bridge;
 
 pub use calls::{call_request, call_user, focus_call, invite_to_call, leave_call, start_call};
 pub use chats::{
-    Front, drop_resume, front, front_changed, history_loaded, history_start, in_view, jump_pending, jump_placed,
-    jump_thread, jump_to_message, last_jump, leave_chat, load_older, mark_chat_read, navigate, open_chat,
+    Front, drop_resume, front, front_changed, history_loaded, history_start, in_history, in_view, jump_pending,
+    jump_placed, jump_thread, jump_to_message, last_jump, leave_chat, load_older, mark_chat_read, navigate, open_chat,
     pinned_message, read_end, recount_soon, resume_feed, saw_first_new, stop_older, take_renewed, uncovered,
 };
 pub use dates::{jump_to_date, jump_to_recent, load_newer};

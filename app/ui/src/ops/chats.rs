@@ -179,11 +179,22 @@ pub fn history_start(id: &ChatId) -> Option<Timestamp> {
     cursor(id)
 }
 
-pub(super) fn set_cursor(id: &ChatId, ts: Option<Timestamp>) {
-    CURSOR.with_borrow_mut(|c| match ts {
+/// Whether a message of time `ts` belongs to the loaded history of chat `id`: one from before it, there
+/// for the thread open under it (`dates::kept_parent`) or for a change that came to it, has a gap after
+/// it that the feed would not tell of. A change of it notifies `Ctx::history_moved`.
+pub fn in_history(id: &ChatId, ts: Timestamp) -> bool {
+    cursor(id).is_none_or(|start| ts >= start)
+}
+
+pub(super) fn set_cursor(c: Ctx, id: &ChatId, ts: Option<Timestamp>) {
+    let was = CURSOR.with_borrow_mut(|c| match ts {
         Some(ts) => c.insert(id.clone(), ts),
         None => c.remove(id),
     });
+    // The page may bring nothing new, and yet the feed shows what it did not (`in_history`).
+    if was != ts {
+        c.history_moved.notify();
+    }
 }
 
 /// Where the loaded part of message `m`'s chat starts: known for a feed message once a history
@@ -217,7 +228,7 @@ pub(super) fn page_start(before: Option<Timestamp>, page: &bridge::HistoryPage) 
 fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryPage) {
     let start = page_start(Some(before), &page);
     if start.is_some() {
-        set_cursor(id, start);
+        set_cursor(c, id, start);
     }
     if !page.more || start.is_none() {
         c.exhausted.update(|e| {
@@ -579,7 +590,7 @@ fn apply_latest(
             FRESH.with_borrow_mut(|f| f.insert(id.clone()));
             RENEWED.with_borrow_mut(|r| r.insert(id.clone()));
             let from = page_start(None, &page);
-            set_cursor(id, from);
+            set_cursor(c, id, from);
             let deleted = c.deleted.get_untracked();
             // The parent of a thread open or left open in the chat stays, even older than the
             // page: the thread would show nothing. One deleted goes with its thread.
@@ -755,7 +766,7 @@ pub(super) fn jump_or(
     thread_parent: Option<Timestamp>,
     missing: impl Fn() + Clone + 'static,
 ) {
-    // A reply is reached through its thread's parent, in the feed.
+    // A reply is reached through its thread's parent.
     let target = thread_parent.unwrap_or(ts);
     super::threads::drop_jump();
     // Another message, in this chat too: what was on its way to the user is for nobody any more.
@@ -780,7 +791,7 @@ pub(super) fn jump_or(
             c.chat_tab.set(ChatTab::Messages);
         }
         // One of the latest messages, below the date open: the date gives way to them.
-        if in_feed(c, &chat, target) && super::dates::hides(c, &chat, target) {
+        if there(c, &chat, target, thread_parent.is_some()) && super::dates::hides(c, &chat, target) {
             super::dates::end_jump(c);
         }
         false
@@ -817,7 +828,7 @@ pub(super) fn jump_or(
     // The bar over the list looks again: nothing was seen while the jump was on its way.
     let given_up = move || jump_over(c, jump);
     // A message already there needs no request: offline it would only fail.
-    if !load && (!c.live || in_feed(c, &chat, target)) {
+    if !load && (!c.live || there(c, &chat, target, thread_parent.is_some())) {
         super::dates::drop_jump(c);
         return show();
     }
@@ -830,7 +841,7 @@ pub(super) fn jump_or(
             if !super::dates::going(token) || c.current.get_untracked() != chat {
                 return given_up();
             }
-            if in_feed(c, &chat, target) {
+            if there(c, &chat, target, thread_parent.is_some()) {
                 return show();
             }
         }
@@ -968,8 +979,12 @@ pub fn drop_resume(c: Ctx) {
     }
 }
 
-/// Whether the feed of chat `chat` has its message `ts`.
-fn in_feed(c: Ctx, chat: &ChatId, ts: Timestamp) -> bool {
+/// Whether message `ts` of chat `chat` is there to be jumped to: shown in the feed, or, for a jump to
+/// a reply of its thread (`for_thread`), loaded at all.
+fn there(c: Ctx, chat: &ChatId, ts: Timestamp, for_thread: bool) -> bool {
+    if !for_thread && !in_history(chat, ts) {
+        return false;
+    }
     c.snap.with_untracked(|s| {
         s.messages
             .iter()
@@ -1495,7 +1510,7 @@ pub fn leave_chat(c: Ctx, id: ChatId) {
 pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
     super::dates::forget_stretch(c, id);
     FRESH.with_borrow_mut(|f| f.remove(id));
-    set_cursor(id, None);
+    set_cursor(c, id, None);
     stop_older(c, id);
     // Its latest page is not taken, and no one waits for it.
     if let Some(load) = LATEST_LOADS.with_borrow_mut(|l| l.remove(id)) {
@@ -1533,6 +1548,31 @@ pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parent of a thread open from "Threads" is from before the history loaded: the feed does not
+    /// show it over today's messages as if nothing came between, and a jump to it loads its place, while
+    /// one to a reply under it needs only its thread.
+    #[test]
+    fn a_thread_parent_from_before_the_history_is_not_in_the_feed() {
+        let c = crate::ops::test_ctx();
+        let general = ChatId("general".into());
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        let mut parent = s.messages.iter().find(|m| m.chat_id == general).cloned().unwrap();
+        parent.ts = 10;
+        s.messages.push(parent);
+        c.snap.set(s);
+        // Nothing loaded yet: what is there shows.
+        set_cursor(c, &general, None);
+        assert!(in_history(&general, 10) && there(c, &general, 10, false));
+        set_cursor(c, &general, Some(1000));
+        assert!(!in_history(&general, 10) && in_history(&general, 1000));
+        assert!(!there(c, &general, 10, false));
+        assert!(there(c, &general, 10, true));
+        // The page with it has come.
+        set_cursor(c, &general, Some(10));
+        assert!(there(c, &general, 10, false));
+        set_cursor(c, &general, None);
+    }
 
     /// A message sent to the feed gives up the jump to a message on its way there at once: nothing waits for it
     /// any more. The end of a jump given up, coming late, leaves the next one on its way.

@@ -59,7 +59,21 @@ fn waiting_to_retry(phase: &Phase) -> bool {
 /// "Sign in": the Yandex ID window, then the account signed in to there.
 pub fn login(c: Ctx) {
     connecting(c, tr().finish_login);
-    spawn_local(async move { apply_boot_result(c, bridge::login().await, false) });
+    SIGNING_IN.set(Some(false));
+    spawn_local(async move { sign_in_ended(c, bridge::login().await) });
+}
+
+/// The sign-in ended with `boot`. If it did not work out and the backend has connected meanwhile by
+/// the session saved, the chats open by asking for them again: whether that connection still counts
+/// depends on how far the sign-in got.
+fn sign_in_ended(c: Ctx, boot: Result<bridge::Boot, String>) {
+    let connected = SIGNING_IN.take() == Some(true);
+    let failed = boot.is_err();
+    apply_boot_result(c, boot, false);
+    if connected && failed {
+        connecting(c, tr().connecting);
+        spawn_local(async move { apply_boot_result(c, bridge::bootstrap().await, false) });
+    }
 }
 
 /// A connection begins, `text` on the splash meanwhile: what is held for a snapshot is of this one
@@ -69,7 +83,59 @@ pub(super) fn connecting(c: Ctx, text: &'static str) {
     c.phase.set(Phase::Loading(text));
 }
 
+thread_local! {
+    /// The connection the snapshot on the page came over.
+    static CONNECTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The page is about to load again (a sign-out, another account): no snapshot opens it.
+    static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The user is signing in, in the Yandex ID window: whether the backend has connected meanwhile by
+    /// the session saved. Its snapshot does not open the chats: the sign-in ends that connection.
+    static SIGNING_IN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The backend has connected again by itself. Not only while the chats are shown: when the connection
+/// of the start itself is lost, the start fails and the login screen comes, but the backend goes on
+/// connecting, and the chats open once it has.
+fn connected_again(c: Ctx, boot: bridge::Boot) {
+    if LEAVING.get() {
+        return;
+    }
+    if SIGNING_IN.get().is_some() {
+        return SIGNING_IN.set(Some(true));
+    }
+    match boot {
+        bridge::Boot::Ready { connection, snapshot } if c.phase.with_untracked(|p| *p == Phase::Ready) => {
+            CONNECTED.set(connection);
+            reconnected(c, *snapshot);
+        }
+        boot => apply_boot_result(c, Ok(boot), false),
+    }
+}
+
+/// Whether an attempt to connect that ended with `boot` is too late: the backend has connected again
+/// by itself meanwhile, and the chats are open.
+fn overtaken(c: Ctx, boot: &Result<bridge::Boot, String>) -> bool {
+    c.phase.with_untracked(|p| *p == Phase::Ready)
+        && match boot {
+            Ok(bridge::Boot::Ready { connection, .. }) => *connection <= CONNECTED.get(),
+            Ok(bridge::Boot::NeedLogin { .. }) => false,
+            Err(_) => true,
+        }
+}
+
 fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: bool) {
+    if overtaken(c, &boot) {
+        return;
+    }
+    let boot = match boot {
+        // Newer than the connection the chats are open by: for them it is a reconnection.
+        Ok(bridge::Boot::Ready { connection, snapshot }) if c.phase.with_untracked(|p| *p == Phase::Ready) => {
+            CONNECTED.set(connection);
+            c.online.set(true);
+            return reconnected(c, *snapshot);
+        }
+        boot => boot,
+    };
     if !matches!(boot, Ok(bridge::Boot::Ready { .. })) {
         forget_held();
     }
@@ -90,6 +156,7 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
             forget_gone_chats(c, &snapshot);
             observe_notes(c, &snapshot.messages, false);
             c.snap.set(*snapshot);
+            CONNECTED.set(connection);
             super::thread_faces::new_session(c);
             super::thread_faces::accepted(c);
             c.phase.set(Phase::Ready);
@@ -323,12 +390,14 @@ fn clear_account(c: Ctx) {
 /// either, as at a sign-out. The fields close first, or what is written in them would be saved again
 /// after its keys are gone.
 fn change_account(c: Ctx, me: String) {
+    LEAVING.set(true);
     c.phase.set(Phase::Loading(tr().connecting));
     set_timeout(
         move || {
             take_storage(c, &me);
             withhold(c);
             if window().location().reload().is_err() {
+                LEAVING.set(false);
                 c.phase.set(Phase::Login {
                     reason: None,
                     retry: None,
@@ -348,6 +417,7 @@ pub fn sign_out(c: Ctx) {
         let problem = bridge::logout().await.err();
         end_sign_out(problem.as_deref());
         if window().location().reload().is_err() {
+            LEAVING.set(false);
             c.phase.set(match problem {
                 Some(problem) => failed_sign_out(problem),
                 None => Phase::Login {
@@ -362,6 +432,7 @@ pub fn sign_out(c: Ctx) {
 /// Until the backend says otherwise the saved session is there: if Mostik is closed meanwhile, it does
 /// not open by itself at the next start.
 fn begin_sign_out(c: Ctx) {
+    LEAVING.set(true);
     storage::set(SIGN_OUT_NOTE, mostik_ipc::cmd::SESSION_DELETE_FAILED);
     c.phase.set(Phase::Loading(tr().signing_out));
 }
@@ -501,8 +572,8 @@ pub fn subscribe(c: Ctx) {
             super::plugins::plugin_event(c, ev)
         })
         .await;
-        bridge::listen(bridge::SNAPSHOT_EVENT, move |snapshot: Snapshot| {
-            reconnected(c, snapshot)
+        bridge::listen(bridge::SNAPSHOT_EVENT, move |boot: bridge::Boot| {
+            connected_again(c, boot)
         })
         .await;
         bridge::listen(
@@ -893,6 +964,63 @@ mod tests {
         storage::set(SIGN_OUT_NOTE, "Yandex ID did not end the session");
         bootstrap(page(), true);
         assert!(sign_out_problem(true).is_none());
+    }
+
+    fn ready(connection: u64) -> bridge::Boot {
+        let mut snapshot = Box::new(mostik_core::mock::demo(1_794_300_000_000_000));
+        snapshot.me = UserId(ANNA.into());
+        bridge::Boot::Ready { connection, snapshot }
+    }
+
+    /// The backend connects again before the start, or a sign-in the user began meanwhile, has ended:
+    /// what comes of those later changes nothing, but a newer connection does. (That the chats open
+    /// needs a page: it is not checked here.)
+    #[test]
+    fn an_attempt_the_backend_was_faster_than_changes_nothing() {
+        storage::forget_account();
+        let c = page();
+        connecting(c, "Connecting");
+        assert!(!overtaken(c, &Ok(ready(1))));
+        assert!(!overtaken(c, &Err("connection to Telemost closed".into())));
+        // The second connection's snapshot is in.
+        CONNECTED.set(2);
+        c.phase.set(Phase::Ready);
+        assert!(overtaken(c, &Ok(ready(1))));
+        assert!(overtaken(c, &Err("Sign-in cancelled".into())));
+        assert!(!overtaken(c, &Ok(ready(3))));
+        assert!(!overtaken(c, &Ok(bridge::Boot::NeedLogin { reason: None })));
+        apply_boot_result(c, Err("Sign-in cancelled".into()), false);
+        assert!(c.phase.get_untracked() == Phase::Ready);
+    }
+
+    /// The backend connects by the session saved while the user signs in in the Yandex ID window: the
+    /// chats wait for the sign-in, which ends that connection.
+    #[test]
+    fn a_snapshot_waits_for_the_sign_in() {
+        storage::forget_account();
+        let c = page();
+        connecting(c, "Finish signing in");
+        SIGNING_IN.set(Some(false));
+        connected_again(c, ready(2));
+        assert!(matches!(c.phase.get_untracked(), Phase::Loading(_)));
+        assert_eq!(SIGNING_IN.take(), Some(true));
+        // Nothing has connected meanwhile: the sign-in called off is told of.
+        SIGNING_IN.set(Some(false));
+        sign_in_ended(c, Err("Sign-in cancelled".into()));
+        assert!(matches!(c.phase.get_untracked(), Phase::Login { .. }));
+        assert_eq!(SIGNING_IN.get(), None);
+    }
+
+    /// A snapshot on its way as the user signs out does not open the chats again.
+    #[test]
+    fn a_snapshot_does_not_open_the_chats_during_a_sign_out() {
+        storage::forget_account();
+        let c = page();
+        begin_sign_out(c);
+        connected_again(c, ready(2));
+        assert!(matches!(c.phase.get_untracked(), Phase::Loading(_)));
+        LEAVING.set(false);
+        end_sign_out(None);
     }
 
     fn message(ts: Timestamp, seq_no: u64, text: &str) -> Message {

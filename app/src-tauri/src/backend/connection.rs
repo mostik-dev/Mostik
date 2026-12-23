@@ -132,9 +132,31 @@ pub(crate) fn known_account(id: &str) -> bool {
     mostik_core::markup::is_guid(id) && id.bytes().any(|b| b != b'0' && b != b'-')
 }
 
+/// What became of a connection made ([`install`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Installed {
+    /// It is the connection now.
+    Yes,
+    /// A newer connection of the session is there: this one closed while it was being prepared, and
+    /// [`reconnect_loop`] was faster.
+    Overtaken,
+    /// The session has ended meanwhile.
+    Ended,
+}
+
+/// What becomes of connection `number`: the session is still the `current` one or not, and `there`
+/// is the number of the connection it has already.
+fn place(current: bool, there: Option<u64>, number: u64) -> Installed {
+    match there {
+        _ if !current => Installed::Ended,
+        Some(there) if there > number => Installed::Overtaken,
+        _ => Installed::Yes,
+    }
+}
+
 /// Makes `live` the connection and starts its work: the heartbeat (once per run) and the service
-/// chats, which also catches up on their changes made while offline. `false` when session
-/// `generation` has ended meanwhile. The files the UI may save and play are those of its account
+/// chats, which also catches up on their changes made while offline. Not in place of a newer one, nor
+/// when session `generation` has ended meanwhile. The files the UI may save and play are those of its account
 /// from then on: of `messages` (its snapshot), and of the messages pushed while it connected.
 async fn install(
     app: &AppHandle,
@@ -142,7 +164,7 @@ async fn install(
     generation: u64,
     live: Live,
     messages: &[mostik_core::Message],
-) -> bool {
+) -> Installed {
     // Chats left while offline (on another device): the grants of them end (see below).
     let known: Option<std::collections::BTreeSet<String>> =
         live.shared.lock().ok().map(|sh| sh.titles.keys().cloned().collect());
@@ -150,8 +172,10 @@ async fn install(
     let live = Arc::new(live);
     {
         let mut slot = state.live.lock().await;
-        if !state.session.is_current(generation) {
-            return false;
+        let there = slot.as_ref().map(|l| number_of(&l.shared));
+        let placed = place(state.session.is_current(generation), there, number_of(&live.shared));
+        if placed != Installed::Yes {
+            return placed;
         }
         // A reconnection that came back as another account (the saved session changed meanwhile,
         // by another Mostik on macOS, say): what the plugins were given for the one before ends,
@@ -194,7 +218,7 @@ async fn install(
     }
     start_heartbeat(app);
     service::start(app.clone(), live);
-    true
+    Installed::Yes
 }
 
 /// The login screen's reason when Telemost no longer accepts the saved session.
@@ -376,12 +400,16 @@ async fn connect(
     match connect_probed(app, state, jar, generation).await {
         Ok((snapshot, live)) => {
             let connection = number_of(&live.shared);
-            if !install(app, state, generation, live, &snapshot.messages).await {
-                return Ok(Boot::NeedLogin { reason: None });
-            }
-            // The UI starts afresh with this chat list: nothing in it is news to notify of.
-            if let Ok(mut gap) = state.gap.lock() {
-                *gap = None;
+            match install(app, state, generation, live, &snapshot.messages).await {
+                // The UI starts afresh with this chat list: nothing in it is news to notify of.
+                Installed::Yes => {
+                    if let Ok(mut gap) = state.gap.lock() {
+                        *gap = None;
+                    }
+                }
+                // The UI has, or is about to get, the snapshot of the newer one.
+                Installed::Overtaken => {}
+                Installed::Ended => return Ok(Boot::NeedLogin { reason: None }),
             }
             Ok(Boot::Ready {
                 connection,
@@ -480,11 +508,16 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
             Ok((_, live)) if live.xiva.is_closed() => eprintln!("reconnect: the new connection closed at once"),
             Ok((snapshot, live)) => {
                 let shared = live.shared.clone();
-                if !install(app, state, generation, live, &snapshot.messages).await {
-                    return false;
+                match install(app, state, generation, live, &snapshot.messages).await {
+                    Installed::Yes => {}
+                    // A sign-in made one meanwhile: it is the session's.
+                    Installed::Overtaken => return true,
+                    Installed::Ended => return false,
                 }
-                emit_live(app, number_of(&shared), LiveEvent::Connection { online: true });
-                let _ = app.emit(SNAPSHOT_EVENT, &snapshot);
+                let connection = number_of(&shared);
+                emit_live(app, connection, LiveEvent::Connection { online: true });
+                let snapshot = Box::new(snapshot);
+                let _ = app.emit(SNAPSHOT_EVENT, &Boot::Ready { connection, snapshot });
                 notify_missed(app, &shared);
                 return true;
             }
@@ -921,9 +954,20 @@ async fn connect_inner(
 
 #[cfg(test)]
 mod tests {
-    use super::reconnect_pause;
+    use super::{Installed, place, reconnect_pause};
     use serde_json::json;
     use std::time::Duration;
+
+    /// The first connection, closed while it was being prepared, does not take the place of the one
+    /// made after it.
+    #[test]
+    fn a_newer_connection_keeps_its_place() {
+        assert_eq!(place(true, None, 1), Installed::Yes);
+        assert_eq!(place(true, Some(1), 2), Installed::Yes);
+        assert_eq!(place(true, Some(2), 1), Installed::Overtaken);
+        assert_eq!(place(false, Some(2), 1), Installed::Ended);
+        assert_eq!(place(false, None, 1), Installed::Ended);
+    }
 
     #[test]
     fn an_error_answer_is_no_chat_list() {

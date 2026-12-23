@@ -107,8 +107,8 @@ pub(super) fn own_seen(
 pub(super) fn receive(c: Ctx, pushed: Pushed) {
     match c.phase.get_untracked() {
         Phase::Ready => handle_event(c, pushed.event),
-        Phase::Loading(_) => hold(pushed),
-        Phase::Login { .. } => {}
+        // On the login screen the backend may still be connecting again (`session::connected_again`).
+        Phase::Loading(_) | Phase::Login { .. } => hold(pushed),
     }
 }
 

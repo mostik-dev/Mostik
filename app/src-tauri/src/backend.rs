@@ -66,7 +66,7 @@ pub fn open_target(extra: &std::collections::HashMap<String, Value>) -> Option<O
         thread_parent: extra.get("thread").and_then(Value::as_u64),
     })
 }
-/// Fresh snapshot after a reconnect.
+/// Fresh snapshot after a reconnect, as [`Boot::Ready`].
 pub const SNAPSHOT_EVENT: &str = "mostik://snapshot";
 /// The session is no longer valid: the UI shows the login screen with this reason.
 pub const SIGNED_OUT_EVENT: &str = "mostik://signed_out";

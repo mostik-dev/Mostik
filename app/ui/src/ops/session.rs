@@ -164,6 +164,7 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
             c.snap.set(*snapshot);
             CONNECTED.set(connection);
             super::thread_faces::new_session(c);
+            super::people::new_session(c);
             super::thread_faces::accepted(c);
             c.phase.set(Phase::Ready);
             c.online.set(true);

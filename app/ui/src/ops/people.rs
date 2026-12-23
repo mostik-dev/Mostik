@@ -1048,9 +1048,65 @@ pub fn set_status_then(
     }
 }
 
+/// `change` as it goes at `now`: a status whose deadline came while it waited is over, and none goes, rather
+/// than that one for a second or for the length of a pause.
+fn lapsed(change: StatusChange, now: Timestamp) -> StatusChange {
+    match change {
+        StatusChange::Custom(Some(_), Some(until)) | StatusChange::Chosen(Some(_), Some(until)) if until <= now => {
+            StatusChange::Custom(None, None)
+        }
+        change => change,
+    }
+}
+
+/// A session begins, its snapshot with no statuses: the own one is not known till Telemost tells it.
+pub(super) fn new_session(c: Ctx) {
+    let me = c.snap.with_untracked(|s| s.me.clone());
+    STATUS_AT.with_borrow_mut(|told| told.remove(&me));
+}
+
+/// How long after the own status was not told it is asked for once more ([`send_change`]).
+const STATUS_ASKED_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
+
+async fn wait(time: std::time::Duration) {
+    let promise = js_sys::Promise::new(&mut |done, _| {
+        set_timeout(move || _ = done.call0(&wasm_bindgen::JsValue::NULL), time);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+/// Whether the status `user` has is known, or that they have none: not right after the start, before the
+/// first answer about presence.
+fn status_known(user: &UserId) -> bool {
+    STATUS_AT.with_borrow(|told| told.contains_key(user))
+}
+
+/// Sends `change` ([`send_reckoned`]), after asking for the own status if it is not known: a change of
+/// availability sends the status on, one of the status sends the availability on, and what is not known
+/// would be taken off.
+fn send_change(c: Ctx, change: StatusChange, now: Timestamp, done: Done) {
+    let me = c.snap.with_untracked(|s| s.me.clone());
+    if !c.live || status_known(&me) {
+        return send_reckoned(c, change, now, done);
+    }
+    spawn_local(async move {
+        ask_presence(c, std::slice::from_ref(&me)).await;
+        // Once more a little later if Telemost did not tell (`Status` 8 when asked too much at once); then the
+        // change goes all the same: a pause is to end when asked.
+        if !status_known(&me) {
+            wait(STATUS_ASKED_AGAIN).await;
+        }
+        if !status_known(&me) {
+            ask_presence(c, std::slice::from_ref(&me)).await;
+        }
+        send_reckoned(c, change, now, done);
+    });
+}
+
 /// Sends `change`, reckoned at `now`, when it was asked for, from what the snapshot has; then the one
 /// waiting. The time left is counted when it goes.
-fn send_change(c: Ctx, change: StatusChange, now: Timestamp, done: Done) {
+fn send_reckoned(c: Ctx, change: StatusChange, now: Timestamp, done: Done) {
+    let change = lapsed(change, now_mcs());
     let (me, out) = c.snap.with_untracked(|s| {
         let sent = sent_status();
         (
@@ -1278,6 +1334,18 @@ mod tests {
             assert_eq!(saved.unwrap().until, expected);
             assert_eq!(until, expected);
         }
+    }
+
+    #[test]
+    fn a_status_whose_deadline_came_while_it_waited_does_not_go() {
+        let s = mostik_core::mock::demo(0);
+        let status = || s.user(&s.me).unwrap().status.clone();
+        assert!(status().is_some());
+        let gone = |change| matches!(lapsed(change, 100), StatusChange::Custom(None, None));
+        assert!(gone(StatusChange::Custom(status(), Some(100))));
+        assert!(gone(StatusChange::Chosen(status(), Some(99))));
+        assert!(!gone(StatusChange::Custom(status(), Some(101))));
+        assert!(!gone(StatusChange::Custom(status(), None)));
     }
 
     #[test]
@@ -2319,6 +2387,33 @@ mod tests {
         let rev = next_status_rev();
         STATUS_AT.with_borrow_mut(|told| drop_stale_statuses(told, &mut next, rev));
         assert!(!next[0].status_unknown);
+    }
+
+    /// The own status is not known till Telemost tells it, "none" included, nor in a session begun anew:
+    /// a change sent before asks first, or it would take the status off.
+    #[test]
+    fn the_own_status_is_not_known_before_telemost_tells_it() {
+        let c = crate::app::new_ctx(true, 1280.0, 0.0);
+        let me = UserId("me-at-start".into());
+        c.snap.update(|s| s.me = me.clone());
+        let told = |status_unknown| PresenceInfo {
+            user: me.clone(),
+            heartbeat_ago_ms: None,
+            heartbeat_at_ms: None,
+            availability: Availability::Default,
+            status: None,
+            status_unknown,
+            heartbeat_unknown: false,
+            status_at: None,
+        };
+        let tell = |p| STATUS_AT.with_borrow_mut(|at| drop_stale_statuses(at, &mut [p], next_status_rev()));
+        assert!(!status_known(&me));
+        tell(told(true));
+        assert!(!status_known(&me));
+        tell(told(false));
+        assert!(status_known(&me));
+        new_session(c);
+        assert!(!status_known(&me));
     }
 
     /// Every direct chat peer is asked about in each poll, past what one request takes; the rest of

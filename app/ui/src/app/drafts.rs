@@ -160,6 +160,16 @@ pub fn pick(c: Ctx, key: &DraftKey, name: String, user: UserId) {
     });
 }
 
+/// Everyone was picked for field `key`: its `@all` is no longer a person called so.
+pub fn pick_everyone(c: Ctx, key: &DraftKey) {
+    let is_all = |name: &String| name.eq_ignore_ascii_case(mostik_core::markup::MENTION_ALL);
+    if c.drafts
+        .with_untracked(|d| d.get(key).is_some_and(|d| d.picked.keys().any(is_all)))
+    {
+        update(c, key, |d| d.picked.retain(|name, _| !is_all(name)));
+    }
+}
+
 /// Starts or ends the reply of field `key`.
 pub fn set_reply(c: Ctx, key: &DraftKey, reply: Option<ReplyTarget>) {
     if c.drafts

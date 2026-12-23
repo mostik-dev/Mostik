@@ -32,12 +32,13 @@ pub type Picks = BTreeMap<String, UserId>;
 
 /// People the text may name in `@Name` mentions, as `(name, id)` for
 /// [`mostik_core::markup::names_to_ids`]: the ones `picked` for it, then everyone known whose name
-/// is unique.
+/// is unique. One called "all" only when picked: typed, `@all` is everyone.
 fn mention_targets(s: &Snapshot, picked: &Picks) -> Vec<(String, String)> {
     let mut known: Vec<(String, String)> = picked.iter().map(|(name, id)| (name.clone(), id.0.clone())).collect();
     for u in s.users.iter().filter(|u| u.has_name()) {
         let unique = s.users.iter().filter(|x| x.display_name == u.display_name).count() == 1;
-        if unique && !picked.contains_key(&u.display_name) {
+        let everyone = u.display_name.eq_ignore_ascii_case(markup::MENTION_ALL);
+        if unique && !everyone && !picked.contains_key(&u.display_name) {
             known.push((u.display_name.clone(), u.id.0.clone()));
         }
     }
@@ -1843,6 +1844,14 @@ mod tests {
             );
         }
         assert_eq!(wire(&Picks::new()), format!("@Alex Smith, @{only}"));
+        // Typed, "@all" is everyone also with a person called so; picked, it is that person.
+        s.users.push(User::named(UserId(one.clone()), "all"));
+        let all = |picked: &Picks| markup::names_to_ids("@all", &mention_targets(&s, picked));
+        assert_eq!(all(&Picks::new()), "@all");
+        assert_eq!(
+            all(&[("all".to_owned(), UserId(one.clone()))].into()),
+            format!("@{one}")
+        );
     }
 
     #[test]

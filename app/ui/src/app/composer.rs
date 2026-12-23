@@ -540,6 +540,7 @@ fn MessageField(thread: bool) -> impl IntoView {
             return;
         };
         let mut person = None;
+        let everyone = matches!(pick, Suggestion::All);
         let picked = field.edit(|el| match pick {
             Suggestion::Emoji { glyph, code } => {
                 crate::emoji::remember(crate::emoji::Source::Text, glyph);
@@ -576,6 +577,9 @@ fn MessageField(thread: bool) -> impl IntoView {
             remember(&text);
             if let (Some((name, user)), Some(key)) = (person, field_key.get_untracked()) {
                 drafts::pick(c, &key, name, user);
+            }
+            if let (true, Some(key)) = (everyone, field_key.get_untracked()) {
+                drafts::pick_everyone(c, &key);
             }
             set_draft.set(text);
         }

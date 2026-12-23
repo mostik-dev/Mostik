@@ -682,13 +682,7 @@ pub(super) fn ActivityList() -> impl IntoView {
                 }
                 error.set(f.error);
                 if !f.users.is_empty() {
-                    c.snap.update(|s| {
-                        for u in f.users {
-                            if s.user(&u.id).is_none() {
-                                s.users.push(u);
-                            }
-                        }
-                    });
+                    c.snap.try_maybe_update(|s| (s.learn_users(f.users), ()));
                 }
                 found.set(f.messages);
                 loading.set(false);

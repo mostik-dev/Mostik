@@ -1011,19 +1011,14 @@ pub(super) fn AudienceDialog(msg: Message) -> impl IntoView {
             let got = bridge::message_audience(&m).await;
             if let Ok(a) = &got {
                 // Their photos and names, for the rows and the rest of the window.
-                c.snap.update(|s| {
-                    for u in a
-                        .reads
-                        .iter()
-                        .map(|r| &r.user)
-                        .chain(a.reactions.iter().map(|r| &r.user))
-                    {
-                        if s.user(&u.id).is_none_or(|known| !known.has_name()) {
-                            s.users.retain(|x| x.id != u.id);
-                            s.users.push(u.clone());
-                        }
-                    }
-                });
+                let people = a
+                    .reads
+                    .iter()
+                    .map(|r| &r.user)
+                    .chain(a.reactions.iter().map(|r| &r.user))
+                    .cloned()
+                    .collect();
+                c.snap.try_maybe_update(|s| (s.learn_users(people), ()));
             }
             // The window may be closed by now.
             data.try_set(Some(got));

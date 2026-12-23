@@ -434,13 +434,8 @@ fn search_answer(
         Err(e) => (vec![], Some(e)),
     };
     if !users.is_empty() || !people.is_empty() {
-        snap.update(|s| {
-            for u in users.into_iter().chain(people.iter().cloned()) {
-                if s.user(&u.id).is_none() {
-                    s.users.push(u);
-                }
-            }
-        });
+        let found = users.into_iter().chain(people.iter().cloned()).collect();
+        snap.try_maybe_update(|s| (s.learn_users(found), ()));
     }
     let failure = error
         .map(|e| (tr().err_search_messages, e))

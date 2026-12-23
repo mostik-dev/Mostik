@@ -153,6 +153,10 @@ pub async fn history(
         newest: times.iter().copied().max(),
         peer_seen,
         replies,
+        deleted: match thread {
+            None => convert::deleted_records(&body),
+            Some(_) => vec![],
+        },
     })
 }
 

@@ -426,6 +426,7 @@ mod tests {
             more,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         }
     }
 

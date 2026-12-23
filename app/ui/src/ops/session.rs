@@ -735,11 +735,6 @@ fn merge_fresh(
     // A role change that came while the snapshot was on its way is newer than the snapshot's.
     super::events::apply_held_roles(&mut fresh.chats);
     for ch in &mut fresh.chats {
-        let listed = ch.personal_mentions.len();
-        ch.personal_mentions
-            .retain(|ts| !deleted.contains(&(ch.id.clone(), *ts)));
-        let gone = (listed - ch.personal_mentions.len()) as u32;
-        ch.mentions = ch.mentions.saturating_sub(gone);
         if let Some(known) = s.chat(&ch.id).and_then(|k| k.role) {
             ch.keep_newer_role(known);
         }
@@ -749,6 +744,16 @@ fn merge_fresh(
             (ch.seen_seq, ch.seen_ts) = (Some(seen), at);
             ch.unread = u32::try_from(ch.last_seq.saturating_sub(seen)).unwrap_or(u32::MAX);
         }
+        // Telemost lists the personal mentions only: the others are those known here and not read since.
+        if ch.unread > 0
+            && let Some(known) = s.chat(&ch.id)
+        {
+            let after = |ts: &&Timestamp| **ts > ch.seen_ts;
+            ch.other_mentions.extend(known.other_mentions.iter().filter(after));
+        }
+        let here = |ts: &Timestamp| !deleted.contains(&(ch.id.clone(), *ts));
+        ch.personal_mentions.retain(here);
+        ch.other_mentions.retain(here);
     }
     let mut messages: Vec<Message> = fresh
         .messages
@@ -802,8 +807,9 @@ fn count_newer(fresh: &mut Snapshot, s: &Snapshot) {
         let read = known.and_then(|k| Some((k.seen_seq?, k.seen_ts)));
         if let Some((seen, at)) = read.filter(|(n, _)| *n > last) {
             (ch.seen_seq, ch.seen_ts) = (Some(seen), at);
-            (ch.unread, ch.mentions) = (0, 0);
+            ch.unread = 0;
             ch.personal_mentions.clear();
+            ch.other_mentions.clear();
         }
         let shown = known.map_or(&[][..], |k| &k.uncounted);
         ch.uncounted.extend(
@@ -821,9 +827,8 @@ fn count_newer(fresh: &mut Snapshot, s: &Snapshot) {
             ch.unread = ch.unread.saturating_add(1);
             if m.personal_mention {
                 ch.personal_mentions.insert(m.ts);
-            }
-            if *mention {
-                ch.mentions = ch.mentions.saturating_add(1);
+            } else if *mention {
+                ch.other_mentions.insert(m.ts);
             }
         }
     }
@@ -1201,7 +1206,6 @@ mod tests {
         ch.set_notify_level(NotifyLevel::Mentions);
         (ch.unread, ch.last_seq, ch.seen_seq) = (20, 20, Some(0));
         ch.personal_mentions = [1600].into();
-        ch.mentions = 1;
         s.messages = vec![message(2000, 20, "last")];
         recount_loaded(&mut s);
         assert_eq!(s.unread_badge(), (UnreadBadge::Mention, 1));
@@ -1212,11 +1216,10 @@ mod tests {
         let ch = &mut fresh.chats[0];
         (ch.unread, ch.last_seq) = (30, 30);
         ch.personal_mentions.insert(2400);
-        ch.mentions = 2;
         fresh.messages = vec![message(3000, 30, "@all")];
         merge_fresh(&mut s, fresh, &Default::default(), &Default::default());
         assert_eq!(s.unread_badge(), (UnreadBadge::Mention, 3));
-        assert_eq!(s.chats[0].mentions, 3);
+        assert_eq!(s.chats[0].mentions(), 3);
 
         // A partial page overlaps one server entry. It contributes exactly once.
         let mut m = message(2400, 24, "@Ivan Petrov");
@@ -1241,7 +1244,7 @@ mod tests {
             let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
             s.chats.retain(|ch| ch.id == id);
             let ch = &mut s.chats[0];
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (unread, 0, last_seq, Some(seen));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (unread, last_seq, Some(seen));
             ch.personal_mentions.clear();
             ch.uncounted.clear();
             s.messages = messages;
@@ -1269,6 +1272,31 @@ mod tests {
         assert_eq!(merged(snapshot(0, 13, 13, all), snapshot(0, 10, 10, vec![])), (0, 13));
     }
 
+    /// An `@all` known here and not loaded any more is still a mention after a reconnection, till it is read:
+    /// Telemost lists the personal ones only.
+    #[test]
+    fn an_unread_all_survives_a_reconnection() {
+        let id = ChatId("general".into());
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        s.chats.retain(|ch| ch.id == id);
+        s.messages = vec![message(2000, 20, "last")];
+        let ch = &mut s.chats[0];
+        (ch.unread, ch.last_seq, ch.seen_seq) = (10, 20, Some(10));
+        ch.other_mentions = [1500].into();
+        let merged = |seen: u64, unread| {
+            let (mut s, mut fresh) = (s.clone(), s.clone());
+            let ch = &mut fresh.chats[0];
+            (ch.unread, ch.seen_seq, ch.seen_ts) = (unread, Some(seen), seen * 100);
+            ch.other_mentions.clear();
+            merge_fresh(&mut s, fresh, &Default::default(), &Default::default());
+            (s.chats[0].unread, s.chats[0].mentions())
+        };
+        assert_eq!(merged(10, 10), (10, 1));
+        // Read on another device while offline: past it, and to the end.
+        assert_eq!(merged(16, 4), (4, 0));
+        assert_eq!(merged(20, 0), (0, 0));
+    }
+
     /// A personal mention deleted while the snapshot was on its way does not come back with it.
     #[test]
     fn a_deleted_mention_of_a_snapshot_does_not_count() {
@@ -1281,7 +1309,7 @@ mod tests {
         let ch = &mut fresh.chats[0];
         ch.set_notify_level(NotifyLevel::Mentions);
         (ch.unread, ch.last_seq, ch.seen_seq) = (20, 20, Some(0));
-        (ch.personal_mentions, ch.mentions) = ([1600].into(), 1);
+        ch.personal_mentions = [1600].into();
         fresh.messages = vec![message(2000, 20, "last")];
         merge_fresh(&mut s, fresh, &[(id, 1600)].into(), &Default::default());
         assert_eq!(s.unread_badge(), (UnreadBadge::None, 0));
@@ -1300,11 +1328,11 @@ mod tests {
         let fresh = |last_seq, unread, last: Message| {
             let mut fresh = mostik_core::mock::demo(1_794_300_000_000_000);
             let ch = fresh.chats.iter_mut().find(|ch| ch.id == general).unwrap();
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (unread, 0, last_seq, Some(7));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (unread, last_seq, Some(7));
             fresh.messages = vec![last];
             fresh
         };
-        let counts = |s: &Snapshot| s.chat(&general).map(|ch| (ch.unread, ch.mentions));
+        let counts = |s: &Snapshot| s.chat(&general).map(|ch| (ch.unread, ch.mentions()));
         // The snapshot was taken before the deletion came: Telemost counts 8 and 9, and its last
         // message is 9. It does not come back, and only 8 counts, with its mention.
         let mut a = s.clone();
@@ -1335,18 +1363,19 @@ mod tests {
         let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
         s.messages = vec![message(700, 7, "read"), message(800, 8, "@all news")];
         if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == general) {
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (1, 1, 8, Some(7));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (1, 8, Some(7));
+            ch.other_mentions = [800].into();
         }
         let mut kept = crate::ops::KeptUnread::new();
         crate::ops::messages::mark_unread_in(&mut s, &mut kept, &message(800, 8, "@all news"), 1);
         // Read to the end on another device; 9 came while offline.
         let mut fresh = mostik_core::mock::demo(1_794_300_000_000_000);
         let ch = fresh.chats.iter_mut().find(|ch| ch.id == general).unwrap();
-        (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (0, 0, 9, Some(9));
+        (ch.unread, ch.last_seq, ch.seen_seq) = (0, 9, Some(9));
         fresh.messages = vec![message(900, 9, "last")];
         merge_fresh(&mut s, fresh, &Default::default(), &kept);
         let ch = s.chat(&general).unwrap();
-        assert_eq!((ch.unread, ch.mentions, ch.seen_seq), (2, 1, Some(7)));
+        assert_eq!((ch.unread, ch.mentions(), ch.seen_seq), (2, 1, Some(7)));
     }
 
     /// Nothing leads back to a chat the user left or was removed from while offline.

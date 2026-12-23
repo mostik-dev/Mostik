@@ -839,7 +839,7 @@ mod tests {
             id: ChatId(id.into()),
             organizations: vec![org],
             unread,
-            mentions: 0,
+            other_mentions: Default::default(),
             personal_mentions: Default::default(),
             ..template.clone()
         })

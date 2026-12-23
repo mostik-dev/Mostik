@@ -611,6 +611,7 @@ mod tests {
             newest: None,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         }
     }
 

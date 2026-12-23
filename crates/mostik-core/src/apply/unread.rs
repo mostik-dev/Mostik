@@ -34,7 +34,7 @@ pub fn add_message(s: &mut Snapshot, m: &Message, viewing: bool, start: Option<T
     let seen = s.chat(&m.chat_id).and_then(|ch| ch.seen_seq);
     let counts =
         !mine && !viewing && !change && m.thread_parent.is_none() && !m.is_ringing() && past_seen(seen, m.seq_no);
-    let mention = counts && (m.personal_mention || s.mentions_me(&m.text));
+    let mention = counts && s.mentions_me(&m.text);
     if let Some(parent) = m.thread_parent {
         if !change && let Some(p) = s.messages.iter_mut().find(|x| x.chat_id == m.chat_id && x.ts == parent) {
             let t = p.thread.get_or_insert(ThreadSummary {
@@ -66,11 +66,10 @@ pub fn add_message(s: &mut Snapshot, m: &Message, viewing: bool, start: Option<T
         }
         if counts && !ch.personal_mentions.contains(&m.ts) {
             ch.unread = ch.unread.saturating_add(1);
-            if mention {
-                ch.mentions = ch.mentions.saturating_add(1);
-            }
             if m.personal_mention {
                 ch.personal_mentions.insert(m.ts);
+            } else if mention {
+                ch.other_mentions.insert(m.ts);
             }
         }
     }
@@ -79,40 +78,43 @@ pub fn add_message(s: &mut Snapshot, m: &Message, viewing: bool, start: Option<T
     true
 }
 
-/// Messages, mentions and personal mentions covered by a change of the read position.
-pub fn unread_counts<'a>(s: &Snapshot, messages: impl Iterator<Item = &'a Message>) -> (u32, u32, BTreeSet<Timestamp>) {
+/// Messages, personal mentions and other ones ([`Chat::other_mentions`]) covered by a change of the read
+/// position, as [`Snapshot::count_unread`] counts them: not the user's own, nor a call ringing.
+pub fn unread_counts<'a>(
+    s: &Snapshot,
+    messages: impl Iterator<Item = &'a Message>,
+) -> (u32, BTreeSet<Timestamp>, BTreeSet<Timestamp>) {
     let mut unread = 0;
-    let mut mentions = 0;
+    let mut others = BTreeSet::new();
     let mut personal = BTreeSet::new();
-    for m in messages {
+    for m in messages.filter(|m| m.author != s.me && !m.is_ringing()) {
         unread += 1;
-        if m.author != s.me && !m.is_ringing() {
-            if m.personal_mention
-                || s.chat(&m.chat_id)
-                    .is_some_and(|ch| ch.personal_mentions.contains(&m.ts))
-            {
-                personal.insert(m.ts);
-            } else if s.mentions_me(&m.text) {
-                mentions += 1;
-            }
+        if m.personal_mention
+            || s.chat(&m.chat_id)
+                .is_some_and(|ch| ch.personal_mentions.contains(&m.ts))
+        {
+            personal.insert(m.ts);
+        } else if s.mentions_me(&m.text) {
+            others.insert(m.ts);
         }
     }
-    (unread, mentions, personal)
+    (unread, personal, others)
 }
 
 /// "Mark unread" from message `m`: its chat unread from it on, its read position just before it,
-/// as Telemost's goes, and every loaded message from it on counted.
+/// as Telemost's goes, and every loaded message of others from it on counted.
 pub fn unread_from(s: &mut Snapshot, m: &Message) {
     let unread = s
         .messages
         .iter()
         .filter(|x| x.chat_id == m.chat_id && x.thread_parent.is_none() && x.ts >= m.ts);
-    let (unread, mentions, personal) = unread_counts(s, unread);
+    let (unread, personal, others) = unread_counts(s, unread);
     if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == m.chat_id) {
         ch.unread = unread.max(1);
         ch.personal_mentions.retain(|ts| *ts >= m.ts);
         ch.personal_mentions.extend(personal);
-        ch.mentions = mentions.saturating_add(ch.personal_mentions.len() as u32);
+        ch.other_mentions.retain(|ts| *ts >= m.ts);
+        ch.other_mentions.extend(others);
         if m.seq_no > 0 {
             (ch.seen_seq, ch.seen_ts) = (Some(m.seq_no - 1), m.ts.saturating_sub(1));
         }
@@ -145,7 +147,7 @@ mod tests {
 
     fn counts(s: &Snapshot) -> (u32, u32, Option<u64>, Vec<u64>) {
         let ch = s.chat(&general()).unwrap();
-        (ch.unread, ch.mentions, ch.seen_seq, ch.uncounted.clone())
+        (ch.unread, ch.mentions(), ch.seen_seq, ch.uncounted.clone())
     }
 
     /// Someone else's message past the read position is unread, its personal mention a mention;
@@ -243,7 +245,28 @@ mod tests {
         assert_eq!((ch.last_ts, ch.last_seq), (100, 6));
     }
 
-    /// "Mark unread" counts every loaded message from it on, and puts the read position just
+    /// Each mention counts once and by itself: an `@all` next to a personal one known from the list. The
+    /// user's own message from another device moves the read position; its marker then takes out what is
+    /// before it, not what came after.
+    #[test]
+    fn a_marker_of_the_users_own_message_reads_the_mentions_before_it() {
+        let all = |ts, seq| Message {
+            text: "@all".into(),
+            ..numbered(ts, seq, "anna")
+        };
+        let mut s = read_to(Some(5));
+        s.chats[0].personal_mentions = [50].into();
+        s.chats[0].unread = 1;
+        for m in [all(100, 6), numbered(110, 7, "me"), all(120, 8)] {
+            assert!(add_new(&mut s, &m, false, None));
+        }
+        assert_eq!(counts(&s), (3, 3, Some(7), vec![]));
+        assert!(s.read_chat_to(&general(), 7, 110, &[]));
+        assert_eq!(counts(&s), (1, 1, Some(7), vec![]));
+        assert!(!s.read_chat_to(&general(), 7, 110, &[]));
+    }
+
+    /// "Mark unread" counts every loaded message of others from it on, and puts the read position just
     /// before it; earlier personal mentions are read.
     #[test]
     fn mark_unread_counts_from_the_message_on() {
@@ -263,11 +286,11 @@ mod tests {
                 ..numbered(140, 0, "anna")
             },
         ];
-        let from = s.messages[1].clone();
+        let from = s.messages[0].clone();
         unread_from(&mut s, &from);
         let ch = s.chat(&general()).unwrap();
-        assert_eq!(counts(&s), (2, 2, Some(6), vec![]));
-        assert_eq!(ch.seen_ts, 109);
+        assert_eq!(counts(&s), (2, 2, Some(5), vec![]));
+        assert_eq!(ch.seen_ts, 99);
         assert_eq!(ch.personal_mentions, [120, 130].into());
         // Not loaded, or with no number: one unread, the position as it was.
         let mut s = read_to(Some(9));

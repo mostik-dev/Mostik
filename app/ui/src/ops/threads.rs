@@ -20,11 +20,17 @@ use super::unread::{self, First, Mark};
 /// A thread: its chat and the message it is under.
 pub type Thread = (ChatId, Timestamp);
 
+/// How many deleted replies [`DELETED_REPLIES`] keeps.
+const DELETED_REPLIES_KEPT: usize = 500;
+
 thread_local! {
     /// Replies seen as they came in a thread open with "Mark as read on open" off, by number, past its read
     /// position: not counted unread, as [`Chat::uncounted`] in a chat. Forgotten as the thread is read or
     /// the followed-thread list comes again with Telemost's counts.
     static UNCOUNTED: std::cell::RefCell<std::collections::HashMap<Thread, Vec<u64>>> = Default::default();
+    /// The replies deleted this session, the latest [`DELETED_REPLIES_KEPT`]: Telemost's unread counts take
+    /// them in ([`apply::leave_deleted`]).
+    static DELETED_REPLIES: std::cell::RefCell<std::collections::VecDeque<apply::DeletedReply>> = Default::default();
     /// Threads Telemost said the user stopped following ([`LiveEvent::ThreadLeft`]), each with
     /// the number of list loads ([`LOADS`]) started by then. A reply there does not bring one
     /// back, though the parent is the user's; Telemost's word does: the user's own reply or a
@@ -1423,6 +1429,7 @@ pub fn load_threads(c: Ctx) {
                 c.snap.try_maybe_update(|s| (s.learn_users(t.users), ()));
                 settle_left(&mut t.threads, load);
                 apply_thread_settings(c, &mut t.threads);
+                DELETED_REPLIES.with_borrow_mut(|d| apply::leave_deleted(&mut t.threads, d.make_contiguous()));
                 // Telemost's counts take in what was seen here and not counted.
                 UNCOUNTED.with_borrow_mut(std::collections::HashMap::clear);
                 c.threads.set(t.threads);
@@ -1455,7 +1462,9 @@ pub(super) fn merge_threads(c: Ctx, mut fresh: Vec<FollowedThread>) {
     apply_thread_settings(c, &mut fresh);
     c.threads.try_maybe_update(|list| {
         (
-            UNCOUNTED.with_borrow_mut(|u| apply::merge_thread_list(list, fresh, u)),
+            UNCOUNTED.with_borrow_mut(|u| {
+                DELETED_REPLIES.with_borrow_mut(|d| apply::merge_thread_list(list, fresh, u, d.make_contiguous()))
+            }),
             (),
         )
     });
@@ -1538,8 +1547,17 @@ pub(super) fn uncounted(thread: &Thread) -> Vec<u64> {
     UNCOUNTED.with_borrow(|u| u.get(thread).cloned().unwrap_or_default())
 }
 
-/// Reply number `seq` of thread `thread` is deleted: it is no reply not counted any more.
-pub(super) fn forget_uncounted(thread: &Thread, seq: u64) {
+/// Reply number `seq` of thread `thread`, written at `ts`, is deleted: it is no reply not counted any more,
+/// and Telemost's counts are to go without it.
+pub(super) fn note_deleted_reply(thread: &Thread, seq: u64, ts: Timestamp) {
+    if seq > 0 {
+        DELETED_REPLIES.with_borrow_mut(|d| {
+            if d.len() >= DELETED_REPLIES_KEPT {
+                d.pop_front();
+            }
+            d.push_back((thread.clone(), seq, ts));
+        });
+    }
     UNCOUNTED.with_borrow_mut(|u| {
         if let Some(list) = u.get_mut(thread) {
             list.retain(|n| *n != seq);
@@ -1876,6 +1894,7 @@ mod tests {
                 newest: None,
                 peer_seen: 0,
                 replies: None,
+                deleted: vec![],
             };
             take_latest(c, of.clone(), &asked, page, Some(last_reply(c, of)));
         };
@@ -1925,6 +1944,7 @@ mod tests {
             more,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         }
     }
 
@@ -2162,6 +2182,9 @@ mod tests {
             super::super::snapshot::remove(c, &key.0, ts, Some(10));
         }
         assert_eq!(c.threads.with_untracked(|l| l[0].unread), 0);
+        // Telemost's count has the two still, and a reply skipped by the connection, which is unread.
+        merge_threads(c, vec![counted(3, 800, 8)]);
+        assert_eq!(c.threads.with_untracked(|l| l[0].unread), 1);
     }
 
     /// The replies of a thread evicted go, those of others and the parent with its count stay.

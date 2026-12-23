@@ -112,23 +112,23 @@ pub(super) fn edit_mention(s: &mut Snapshot, known: Option<usize>, m: &Message) 
     let old = known.map(|i| &s.messages[i]);
     let Some(ch) = s.chat(&m.chat_id) else { return };
     let seq = old.map_or(m.seq_no, |old| old.seq_no.max(m.seq_no));
-    let listed = ch.personal_mentions.contains(&m.ts);
+    let listed = ch.mentioned_at(m.ts);
     if !listed && (ch.unread == 0 || seq == 0 || !past_seen(ch.seen_seq, seq) || ch.uncounted.contains(&seq)) {
         return;
     }
-    let before = listed || old.is_some_and(|old| old.personal_mention || s.mentions_me(&old.text));
-    // Outside the loaded page only a personal mention has a known previous state.
-    let after = m.personal_mention || (old.is_some() && s.mentions_me(&m.text));
+    let named = !m.personal_mention && s.mentions_me(&m.text);
+    // Outside the loaded page a mention not known so far may be an old one, not counted.
+    let known = listed || old.is_some();
     if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == m.chat_id) {
         if m.personal_mention {
             ch.personal_mentions.insert(m.ts);
         } else {
             ch.personal_mentions.remove(&m.ts);
         }
-        match (before, after) {
-            (false, true) => ch.mentions = ch.mentions.saturating_add(1),
-            (true, false) => ch.mentions = ch.mentions.saturating_sub(1),
-            _ => {}
+        if !named {
+            ch.other_mentions.remove(&m.ts);
+        } else if known {
+            ch.other_mentions.insert(m.ts);
         }
     }
 }
@@ -202,6 +202,11 @@ pub(super) fn note_deleted(chat: &ChatId, seq: u64) -> bool {
     })
 }
 
+/// Whether feed message `seq` of chat `chat` is noted as deleted.
+fn is_noted(chat: &ChatId, seq: u64) -> bool {
+    seq > 0 && DELETED_SEQ.with_borrow(|d| d.iter().any(|(id, n)| id == chat && *n == seq))
+}
+
 /// Feed message `m`, gone from the loaded ones, was deleted: noted, and the first time it is, an
 /// unread one leaves the counts ([`Snapshot::counted_unread`]), its mention too.
 pub(super) fn deleted_unseen(s: &mut Snapshot, m: &Message) {
@@ -211,13 +216,32 @@ pub(super) fn deleted_unseen(s: &mut Snapshot, m: &Message) {
     let Some(ch) = s.chat(&m.chat_id) else {
         return;
     };
-    if !ch.personal_mentions.contains(&m.ts) && !s.counted_unread(m, ch.unread, ch.seen_seq, &ch.uncounted) {
+    if !ch.mentioned_at(m.ts) && !s.counted_unread(m, ch.unread, ch.seen_seq, &ch.uncounted) {
         return;
     }
-    let mention = m.personal_mention || s.mentions_me(&m.text);
     if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == m.chat_id) {
-        apply::remove_unread(ch, m.ts, mention);
+        apply::remove_unread(ch, m.ts);
     }
+}
+
+/// A history page of chat `chat` has records of messages deleted while no push could tell, `records` by
+/// number and time: Telemost counts the unread ones among them still ([`recount_chat`] takes them out), and
+/// has their mentions. Returns whether one is news.
+pub(super) fn note_deleted_records(s: &mut Snapshot, chat: &ChatId, records: &[(u64, Timestamp)]) -> bool {
+    let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == chat) else {
+        return false;
+    };
+    let mut news = false;
+    // Those read long ago change no count: they would only take the room of the others.
+    for (n, ts) in records
+        .iter()
+        .filter(|(n, _)| ch.seen_seq.is_some_and(|seen| *n > seen))
+    {
+        news |= note_deleted(chat, *n);
+        news |= ch.personal_mentions.remove(ts);
+        news |= ch.other_mentions.remove(ts);
+    }
+    news
 }
 
 /// The numbers of the feed messages of chat `chat` deleted this session.
@@ -225,21 +249,15 @@ pub(super) fn deleted_of(chat: &ChatId) -> Vec<u64> {
     DELETED_SEQ.with_borrow(|d| d.iter().filter(|(id, _)| id == chat).map(|(_, n)| *n).collect())
 }
 
-/// A partial page can miss mentions (`@all`) already counted from older messages.
-/// Only a complete unread feed can replace both counts outright.
+/// Only a complete unread feed can raise the count; the mentions outside a partial one stay (see
+/// [`Snapshot::count_unread`]).
 pub(super) fn recount_chat(s: &mut Snapshot, chat: &ChatId, gone: &[u64]) {
     if let Some(n) = s.count_unread(chat, gone)
         && let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == chat)
     {
-        if n.exact {
-            ch.unread = n.unread;
-            ch.mentions = n.mentions;
-        } else {
-            ch.unread = ch.unread.min(n.unread);
-            let removed = ch.personal_mentions.difference(&n.personal_mentions).count() as u32;
-            ch.mentions = ch.mentions.saturating_sub(removed).max(n.mentions);
-        }
+        ch.unread = if n.exact { n.unread } else { ch.unread.min(n.unread) };
         ch.personal_mentions = n.personal_mentions;
+        ch.other_mentions = n.other_mentions;
     }
 }
 
@@ -286,6 +304,14 @@ pub fn remove(c: Ctx, chat: &ChatId, ts: Timestamp, thread_parent: Option<Timest
         unread_reply: false,
     };
     c.snap.update(|s| {
+        // One a page's record told of before its push: out of the chat's count already.
+        let counted = s
+            .messages
+            .iter()
+            .find(|m| &m.chat_id == chat && m.ts == ts && m.thread_parent.is_none())
+            .is_some_and(|m| is_noted(chat, m.seq_no))
+            .then(|| s.chat(chat).map(|ch| ch.unread))
+            .flatten();
         let r = apply::remove_message(s, chat, ts, thread_parent, |p| {
             let (unread, seen) = c.threads.with_untracked(|list| {
                 list.iter()
@@ -294,6 +320,11 @@ pub fn remove(c: Ctx, chat: &ChatId, ts: Timestamp, thread_parent: Option<Timest
             });
             (unread, seen, super::threads::uncounted(&(chat.clone(), p)))
         });
+        if let Some(unread) = counted
+            && let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == chat)
+        {
+            ch.unread = unread;
+        }
         // What the session keeps apart: the numbers of deleted feed messages, the replies seen and
         // not counted, the threads checked.
         if let Some(m) = &r.message {
@@ -302,7 +333,7 @@ pub fn remove(c: Ctx, chat: &ChatId, ts: Timestamp, thread_parent: Option<Timest
                     note_deleted(chat, m.seq_no);
                 }
                 None => {}
-                Some(p) => super::threads::forget_uncounted(&(chat.clone(), p), m.seq_no),
+                Some(p) => super::threads::note_deleted_reply(&(chat.clone(), p), m.seq_no, ts),
             }
         }
         if let Some(parent) = r.parent {

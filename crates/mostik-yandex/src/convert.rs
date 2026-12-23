@@ -787,6 +787,26 @@ pub fn oldest_record(v: &Value) -> Option<Timestamp> {
     record_times(v).into_iter().min()
 }
 
+/// The deleted feed messages among the records of a `history` page, by number and time.
+pub fn deleted_records(v: &Value) -> Vec<(u64, Timestamp)> {
+    let records = v.pointer("/Chats/0/Messages").and_then(Value::as_array);
+    let chat = v.pointer("/Chats/0/ChatId").and_then(Value::as_str);
+    let deleted = |item: &Value| {
+        let sm = item.get("ServerMessage").unwrap_or(item);
+        let Parsed::Deleted {
+            ts,
+            thread_parent: None,
+            ..
+        } = parse_server_message(sm, chat, None)
+        else {
+            return None;
+        };
+        let seq = n(sm, &["ServerMessageInfo", "SeqNo"]).filter(|seq| *seq > 0)?;
+        Some((seq, ts))
+    };
+    records.into_iter().flatten().filter_map(deleted).collect()
+}
+
 /// Parses the response of the `history` WS method.
 pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
     let mut users: BTreeMap<String, User> = BTreeMap::new();
@@ -837,14 +857,12 @@ pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
         if public.is_none() && matches!(kind, ChatKind::Group { .. }) && !chat_id.is_meeting() {
             out.visibility_unknown.insert(chat_id.clone());
         }
-        let personal_mentions = mention_times(chat);
         out.chats.push(Chat {
             name: s(info, &["Name"]).unwrap_or_default().to_owned(),
             description: s(info, &["Description"]).filter(|d| !d.is_empty()).map(str::to_owned),
             member_count: count32(n(info, &["MemberCount"]).unwrap_or(0)),
             unread: count32(unread.min(999)),
-            mentions: personal_mentions.len() as u32,
-            personal_mentions,
+            personal_mentions: mention_times(chat),
             muted: chat.get("Muted").and_then(Value::as_bool).unwrap_or(false),
             last_ts,
             peer_seen_ts: n(chat, &["LastSeenTsMcs"]).unwrap_or(0),
@@ -3211,9 +3229,12 @@ mod tests {
         }
         let channel = ChatId("1/0/news".into());
         // The list identifies a personal mention older than the one loaded message, an @all.
-        assert_eq!(snap.chat(&channel).unwrap().mentions, 1);
+        assert_eq!(snap.chat(&channel).unwrap().mentions(), 1);
         let count = snap.count_unread(&channel, &[]).unwrap();
-        assert_eq!((count.unread, count.mentions, count.personal_mentions.len()), (2, 2, 1));
+        assert_eq!(
+            (count.unread, count.other_mentions.len(), count.personal_mentions.len()),
+            (2, 1, 1)
+        );
         assert_eq!(snap.unread_badge(), (UnreadBadge::Mention, 1));
     }
 
@@ -3645,9 +3666,11 @@ mod tests {
             {"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": "0/0/a", "Timestamp": 7}},
               "ServerMessageInfo": {"Timestamp": 7, "From": {"Guid": "u1"}}}},
             {"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": "0/0/a", "Timestamp": 5}},
-              "ServerMessageInfo": {"Timestamp": 5, "Deleted": true}}}]}]});
+              "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 3, "Deleted": true}}}]}]});
         assert!(from_history(&v, None).messages.is_empty());
         assert_eq!(oldest_record(&v), Some(5));
+        // The first has no number.
+        assert_eq!(deleted_records(&v), [(3, 5)]);
         assert_eq!(
             oldest_record(&json!({"Chats": [{"ChatId": "0/0/a", "Messages": []}]})),
             None

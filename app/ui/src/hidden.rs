@@ -56,7 +56,7 @@ mod tests {
         Chat {
             name: "general".into(),
             member_count: 2,
-            mentions,
+            other_mentions: (1..=mentions.into()).collect(),
             muted,
             last_ts,
             ..Chat::new(ChatId("c".into()), ChatKind::Group { public: true })

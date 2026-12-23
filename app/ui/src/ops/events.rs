@@ -442,7 +442,7 @@ mod tests {
                 let parent = s.messages.iter().find(|m| m.chat_id == general && m.ts == 900).unwrap();
                 (
                     ch.unread,
-                    ch.mentions,
+                    ch.mentions(),
                     parent.thread.as_ref().map_or(0, |t| t.reply_count),
                 )
             })

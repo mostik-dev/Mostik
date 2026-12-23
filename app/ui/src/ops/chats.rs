@@ -240,8 +240,34 @@ fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryP
     // By what is there before the page too: it may reach back past messages never shown.
     settle_held(c, id);
     add_page(c, page.users, page.messages);
+    count_deleted(c, id, &page.deleted);
     settle_held(c, id);
     drop_phantom_unread(c, id);
+}
+
+/// The unread messages of chat `id` deleted while Mostik was offline, `records` of a page, leave its count.
+pub(super) fn count_deleted(c: Ctx, id: &ChatId, records: &[(u64, Timestamp)]) {
+    c.snap
+        .try_maybe_update(|s| (super::snapshot::note_deleted_records(s, id, records), ()));
+    leave_out_deleted(c, id);
+}
+
+/// The unread messages of chat `id` known to be deleted leave its count. Not with a stretch of older messages
+/// open or the chat kept unread by the user: as the stretch joins the latest messages, or an older page comes.
+pub(super) fn leave_out_deleted(c: Ctx, id: &ChatId) {
+    if super::dates::detached(c, id) || kept_unread(c, id) {
+        return;
+    }
+    let deleted = super::snapshot::deleted_of(id);
+    c.snap.try_maybe_update(|s| {
+        let count = |s: &Snapshot| s.chat(id).map(|ch| (ch.unread, ch.mentions()));
+        let seen = s.chat(id).and_then(|ch| ch.seen_seq);
+        let before = count(s);
+        if deleted.iter().any(|n| seen.is_some_and(|seen| *n > seen)) {
+            super::snapshot::recount_chat(s, id, &deleted);
+        }
+        (count(s) != before, ())
+    });
 }
 
 /// The latest messages deleted this session ([`Ctx::deleted`]).
@@ -718,6 +744,7 @@ fn apply_latest(
                 for m in &gone {
                     super::snapshot::deleted_unseen(s, m);
                 }
+                super::snapshot::note_deleted_records(s, id, &page.deleted);
                 if let Some(p) = &parent {
                     match parent_fate(p, &feed, had, if full { Some(0) } else { from }, newest) {
                         ParentFate::Stays => {}
@@ -1194,7 +1221,7 @@ fn drop_phantom_unread(c: Ctx, id: &ChatId) {
         return;
     }
     c.snap.try_maybe_update(|s| {
-        let phantom = s.chat(id).is_some_and(|ch| ch.unread > 0 || ch.mentions > 0) && !has_unread(s, id);
+        let phantom = s.chat(id).is_some_and(|ch| ch.unread > 0 || ch.mentions() > 0) && !has_unread(s, id);
         if phantom {
             s.read_chat(id);
         }
@@ -1257,7 +1284,7 @@ fn read_feed(c: Ctx) {
     let had_unread = c
         .snap
         .try_maybe_update(|s| {
-            let had = s.chat(&id).is_some_and(|ch| ch.unread > 0 || ch.mentions > 0);
+            let had = s.chat(&id).is_some_and(|ch| ch.unread > 0 || ch.mentions() > 0);
             if had {
                 s.read_chat(&id);
             }
@@ -1955,6 +1982,7 @@ mod tests {
             more: false,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         }
     }
 
@@ -2175,6 +2203,49 @@ mod tests {
         saw_first_new(&id);
         read_end(c);
         assert_eq!(state(c, &id), (0, Some(30)));
+    }
+
+    /// Messages deleted while Mostik was offline are in Telemost's count: they leave it as the pages with
+    /// their records come.
+    #[test]
+    fn messages_deleted_while_offline_leave_the_count_with_their_pages() {
+        let (c, id) = open_unread(20);
+        let with = |page, deleted: Vec<u64>| bridge::HistoryPage {
+            deleted: deleted.into_iter().map(|n| (n, n * 10)).collect(),
+            ..page
+        };
+        latest(c, &id, with(page_of(NONE, 210, true), (21..=30).collect()));
+        assert_eq!(state(c, &id), (10, Some(10)));
+        older(
+            c,
+            &id,
+            with(page_of(15..=17, 110, true), vec![9, 11, 12, 13, 14, 18, 19, 20]),
+        );
+        assert_eq!(state(c, &id), (3, Some(10)));
+    }
+
+    /// Those in a stretch of older messages are noted alone, and leave the count as it joins the latest.
+    #[test]
+    fn messages_deleted_in_a_stretch_leave_the_count_as_it_joins() {
+        let (c, id) = open_unread(20);
+        c.detached.set(Some(crate::app::Detached {
+            chat: id.clone(),
+            to: 120,
+        }));
+        let records: Vec<_> = (11..=13).map(|n| (n, n * 10)).collect();
+        c.snap.update(|s| {
+            if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == id) {
+                ch.personal_mentions = [120, 150].into();
+            }
+        });
+        count_deleted(c, &id, &records);
+        assert_eq!(state(c, &id).0, 20);
+        c.detached.set(None);
+        // Joined, or closed and the same records with an older page.
+        count_deleted(c, &id, &records);
+        assert_eq!(state(c, &id), (17, Some(10)));
+        // The mention among them went, the other stays.
+        assert_eq!(c.snap.with_untracked(|s| s.chat(&id).map(Chat::mentions)), Some(1));
     }
 
     /// After a reconnection a page with all the unread messages in it is read at the bottom once the line "New"

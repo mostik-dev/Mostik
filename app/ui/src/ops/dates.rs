@@ -14,7 +14,8 @@ use crate::bridge::{self, Page};
 use crate::i18n::tr;
 
 use super::chats::{
-    add_page, cursor, history_loaded, is_deleted, load_latest, older_retry_pause, read_end, set_cursor, stop_older,
+    add_page, count_deleted, cursor, history_loaded, is_deleted, leave_out_deleted, load_latest, older_retry_pause,
+    read_end, set_cursor, stop_older,
 };
 use super::failed;
 use super::threads::departures;
@@ -312,6 +313,7 @@ fn open_at(c: Ctx, id: &ChatId, after: Timestamp, page: bridge::HistoryPage) -> 
             set_cursor(c, id, Some(cursor(id).map_or(oldest, |known| known.min(oldest))));
         }
         add_page(c, page.users, page.messages);
+        count_deleted(c, id, &page.deleted);
         if !earlier {
             c.exhausted.update(|e| {
                 e.insert(id.clone());
@@ -351,6 +353,7 @@ fn open_at(c: Ctx, id: &ChatId, after: Timestamp, page: bridge::HistoryPage) -> 
     let to = newest.unwrap_or(after);
     super::chats::stretch_opened(id);
     c.detached.set(Some(Detached { chat: id.clone(), to }));
+    count_deleted(c, id, &page.deleted);
     Some(to)
 }
 
@@ -513,10 +516,12 @@ pub fn load_newer(c: Ctx) {
         let meets = !page.more || page.newest.zip(start).is_some_and(|(newest, start)| newest >= start);
         let newest = page.newest;
         add_page(c, page.users, page.messages);
+        count_deleted(c, &id, &page.deleted);
         if meets {
             // The latest part goes on from the stretch: one history from the stretch's start.
             LATEST.with_borrow_mut(|l| *l = None);
             c.detached.set(None);
+            leave_out_deleted(c, &id);
         } else if let Some(newest) = newest.filter(|n| *n > to) {
             c.detached.set(Some(Detached { chat: id, to: newest }));
         }
@@ -601,6 +606,7 @@ mod tests {
             newest,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         };
         assert_eq!(further(&page(true, Some(50)), 10, false), Some(50));
         // The end of the history, a jump to that very message, or no progress.

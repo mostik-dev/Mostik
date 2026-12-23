@@ -1155,7 +1155,7 @@ thread_local! {
 pub struct UnreadMark {
     op: u64,
     unread: u32,
-    mentions: u32,
+    other_mentions: BTreeSet<Timestamp>,
     personal_mentions: BTreeSet<Timestamp>,
     seen_seq: Option<u64>,
     seen_ts: Timestamp,
@@ -1212,7 +1212,7 @@ pub(super) fn mark_unread_in(s: &mut Snapshot, kept: &mut KeptUnread, m: &Messag
     let mark = UnreadMark {
         op,
         unread: ch.unread,
-        mentions: ch.mentions,
+        other_mentions: ch.other_mentions.clone(),
         personal_mentions: ch.personal_mentions.clone(),
         seen_seq: ch.seen_seq,
         seen_ts: ch.seen_ts,
@@ -1267,19 +1267,18 @@ pub(super) fn unread_refused(s: &mut Snapshot, kept: &mut KeptUnread, chat: &Cha
         .iter()
         .filter(|m| &m.chat_id == chat && m.thread_parent.is_none() && m.seq_no > mark.latest)
         .filter(|m| m.author != s.me && !m.is_ringing() && !deleted.contains(&m.seq_no));
-    let (came, mentions, personal) = apply::unread_counts(s, came);
+    let (came, personal, others) = apply::unread_counts(s, came);
     let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == chat) else {
         return false;
     };
     ch.unread = mark.unread.saturating_add(came);
-    ch.mentions = mark
-        .mentions
-        .saturating_add(mentions)
-        .saturating_add(personal.len() as u32);
-    ch.personal_mentions = mark.personal_mentions;
+    (ch.personal_mentions, ch.other_mentions) = (mark.personal_mentions, mark.other_mentions);
     ch.personal_mentions.extend(personal);
+    ch.other_mentions.extend(others);
     (ch.seen_seq, ch.seen_ts) = (mark.seen_seq, mark.seen_ts);
     ch.uncounted = mark.uncounted;
+    // Not what was edited or deleted meanwhile.
+    super::snapshot::recount_chat(s, chat, deleted);
     true
 }
 
@@ -1626,7 +1625,7 @@ mod tests {
         };
         s.messages = vec![message(1000, 10), message(1100, 11), message(1200, 12)];
         if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == general) {
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (0, 0, 12, Some(12));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (0, 12, Some(12));
         }
         let state = |s: &Snapshot| s.chat(&general).map(|ch| (ch.unread, ch.seen_seq));
         let ops = |kept: &KeptUnread| kept.get(&general).map(|v| v.iter().map(|k| k.op).collect::<Vec<_>>());

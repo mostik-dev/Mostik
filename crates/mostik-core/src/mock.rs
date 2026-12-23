@@ -22,12 +22,11 @@ fn user(id: &str, name: &str, title: &str, presence: Presence) -> User {
     }
 }
 
-fn chat(id: &str, kind: ChatKind, name: &str, members: u32, unread: u32, mentions: u32, last_ts: Timestamp) -> Chat {
+fn chat(id: &str, kind: ChatKind, name: &str, members: u32, unread: u32, last_ts: Timestamp) -> Chat {
     Chat {
         name: name.to_owned(),
         member_count: members,
         unread,
-        mentions,
         last_ts,
         ..Chat::new(cid(id), kind)
     }
@@ -130,28 +129,20 @@ pub fn demo(now: Timestamp) -> Snapshot {
         ..User::named(uid("ci-bot"), "Build bot")
     };
 
-    let mut general = chat("general", ChatKind::Group { public: true }, "general", 48, 0, 0, today);
+    let mut general = chat("general", ChatKind::Group { public: true }, "general", 48, 0, today);
     general.description = Some("News and announcements for the whole team".into());
-    let mut dev = chat("dev", ChatKind::Group { public: true }, "dev", 17, 4, 1, today);
+    let mut dev = chat("dev", ChatKind::Group { public: true }, "dev", 17, 4, today);
     dev.description = Some("Code, reviews and releases".into());
-    let design = chat("design", ChatKind::Group { public: true }, "design", 9, 0, 0, today);
-    let release = chat(
-        "release",
-        ChatKind::Group { public: false },
-        "release-1-0",
-        6,
-        2,
-        0,
-        today,
-    );
-    let mut random = chat("random", ChatKind::Group { public: true }, "random", 41, 0, 0, today);
+    let design = chat("design", ChatKind::Group { public: true }, "design", 9, 0, today);
+    let release = chat("release", ChatKind::Group { public: false }, "release-1-0", 6, 2, today);
+    let mut random = chat("random", ChatKind::Group { public: true }, "random", 41, 0, today);
     random.muted = true;
-    let news = chat("news", ChatKind::Broadcast, "company-news", 312, 1, 0, today);
-    let mut dm_anna = chat("dm-anna", ChatKind::Direct { peer: uid("anna") }, "", 2, 1, 1, today);
-    let mut dm_boris = chat("dm-boris", ChatKind::Direct { peer: uid("boris") }, "", 2, 0, 0, today);
+    let news = chat("news", ChatKind::Broadcast, "company-news", 312, 1, today);
+    let mut dm_anna = chat("dm-anna", ChatKind::Direct { peer: uid("anna") }, "", 2, 1, today);
+    let mut dm_boris = chat("dm-boris", ChatKind::Direct { peer: uid("boris") }, "", 2, 0, today);
     // Boris has read up to the user's question, not the message after it.
     dm_boris.peer_seen_ts = today + 5 * MIN;
-    let notes = chat("notes", ChatKind::Notes, "Notes", 1, 0, 0, today);
+    let notes = chat("notes", ChatKind::Notes, "Notes", 1, 0, today);
     // Meeting chats live in their own Telemost namespace, `0/22/…`.
     let sync = chat(
         "0/22/weekly-sync",
@@ -159,7 +150,6 @@ pub fn demo(now: Timestamp) -> Snapshot {
         "Weekly sync",
         8,
         1,
-        0,
         today + 75 * MIN,
     );
     let demo_call = chat(
@@ -167,7 +157,6 @@ pub fn demo(now: Timestamp) -> Snapshot {
         ChatKind::Group { public: false },
         "Release demo",
         12,
-        0,
         0,
         today,
     );

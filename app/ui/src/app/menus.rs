@@ -11,12 +11,12 @@ use mostik_core::*;
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::settings::{Settings, SidebarFilter, SidebarSort};
-use crate::{folders, ops, storage};
+use crate::{folders, hidden, ops, storage};
 
 use super::avatar::{avatar_url, display_title};
 use super::dates::day_menu_items;
 use super::message::message_menu_items;
-use super::org::{ORG_KEY, current_org, org_avatar, org_name};
+use super::org::{ORG_KEY, current_org, in_current_org, org_avatar, org_name};
 use super::sidebar::section_icon;
 use super::state::{Ctx, CtxMenu, CtxTarget, DetailsTab, FolderEdit, NewChannel, close_menus, ctx};
 
@@ -207,23 +207,29 @@ fn user_menu_items(c: Ctx, id: UserId) -> impl IntoView {
     }
 }
 
+/// The unread chats "Mark all as read" of a section reads: those of the current organization and not
+/// hidden: the user does not know the section has the others. Those the sidebar filter leaves out are
+/// read too.
+fn section_unread(c: Ctx, id: &str) -> Vec<ChatId> {
+    c.sections.with(|list| {
+        let Some(sec) = list.iter().find(|sec| sec.id == id) else {
+            return vec![];
+        };
+        c.snap.with(|s| {
+            sec.chats
+                .iter()
+                .filter_map(|id| s.chat(id))
+                .filter(|ch| ch.unread > 0 && in_current_org(c, ch) && !c.hidden.with(|h| hidden::hides(h, ch)))
+                .map(|ch| ch.id.clone())
+                .collect()
+        })
+    })
+}
+
 /// Section menu, as in Slack: the "⋮" of a section header or a right click on it. What the
 /// section makes (channels, messages), managing it, the sidebar filter and sorting, deleting it.
 fn section_menu_items(c: Ctx, id: String) -> impl IntoView {
-    let unread = c
-        .sections
-        .with_untracked(|list| {
-            list.iter().find(|sec| sec.id == id).map(|sec| {
-                c.snap.with_untracked(|s| {
-                    sec.chats
-                        .iter()
-                        .filter(|ch| s.chat(ch).is_some_and(|ch| ch.unread > 0))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-            })
-        })
-        .unwrap_or_default();
+    let unread = untrack(|| section_unread(c, &id));
     let title = c
         .sections
         .with_untracked(|list| list.iter().find(|sec| sec.id == id).map(|sec| sec.title.clone()))
@@ -805,5 +811,49 @@ fn move_to_section_items(c: Ctx, id: ChatId, label: &'static str) -> impl IntoVi
                 </div>
             </Show>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_all_read_leaves_what_the_section_does_not_show() {
+        let c = crate::ops::test_ctx();
+        let mut s = mock::demo(1_794_300_000_000_000);
+        let here = s.organizations[0].id;
+        s.organizations.push(Organization {
+            id: here + 1,
+            name: "Other".into(),
+            avatar: None,
+        });
+        let template = s.chats[0].clone();
+        s.chats = [
+            ("shown", here, 2),
+            ("hidden", here, 3),
+            ("other", here + 1, 4),
+            ("read", here, 0),
+        ]
+        .map(|(id, org, unread)| Chat {
+            id: ChatId(id.into()),
+            organizations: vec![org],
+            unread,
+            mentions: 0,
+            personal_mentions: Default::default(),
+            ..template.clone()
+        })
+        .to_vec();
+        s.sections = vec![Section {
+            id: "channels".into(),
+            title: "Channels".into(),
+            chats: s.chats.iter().map(|ch| ch.id.clone()).collect(),
+        }];
+        c.snap.set(s);
+        let last = template.last_ts;
+        c.hidden.update(|h| {
+            h.insert(ChatId("hidden".into()), last);
+        });
+        assert_eq!(untrack(|| section_unread(c, "channels")), [ChatId("shown".into())]);
     }
 }

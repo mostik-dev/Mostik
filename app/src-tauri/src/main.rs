@@ -450,6 +450,18 @@ fn main() {
                 let _ = window.hide();
                 return;
             }
+            // Closed, it quits also with the call or the sign-in window open: those alone would keep Mostik
+            // running with no window to bring back.
+            if let tauri::WindowEvent::Destroyed = event
+                && cfg!(not(target_os = "macos"))
+                && window.label() == "main"
+            {
+                let app = window.app_handle();
+                if app.webview_windows().keys().any(|label| label != "main") {
+                    app.exit(0);
+                }
+                return;
+            }
             if let tauri::WindowEvent::Resized(_) = event
                 && window.label() == "main"
             {

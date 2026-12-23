@@ -615,16 +615,11 @@ enum ActivityTab {
     Reactions,
 }
 
-fn activity_empty(tab: ActivityTab, loading: bool, error: Option<&str>) -> String {
-    if loading {
-        return tr().searching.to_owned();
-    }
-    if matches!(tab, ActivityTab::All | ActivityTab::Mentions)
-        && let Some(e) = error
-    {
-        return format!("{}: {}", tr().err_search_mentions, ops::in_own_words(e));
-    }
-    tr().act_empty.to_owned()
+/// What tab `tab` says of a search for mentions that failed with `error`: also over what is there from
+/// the messages loaded, or the list would pass for the whole one.
+fn activity_error(tab: ActivityTab, error: Option<&str>) -> Option<String> {
+    let e = error.filter(|_| matches!(tab, ActivityTab::All | ActivityTab::Mentions))?;
+    Some(format!("{}: {}", tr().err_search_mentions, ops::in_own_words(e)))
 }
 
 /// An event of the "Mentions" feed: a mention, a thread reply or reactions to your message.
@@ -644,6 +639,7 @@ pub(super) fn ActivityList() -> impl IntoView {
     let found: RwSignal<Vec<Message>> = RwSignal::new(vec![]);
     let loading = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    let retry = Trigger::new();
     // In the app also search for mentions by name: across the current organization, again when
     // another one is picked, or in recent chats without one.
     if c.live {
@@ -658,6 +654,7 @@ pub(super) fn ActivityList() -> impl IntoView {
             super::org::search_org(c)
         });
         Effect::new(move |_| {
+            retry.track();
             let org = org.get();
             let n = seq.get_untracked() + 1;
             seq.set(n);
@@ -757,6 +754,12 @@ pub(super) fn ActivityList() -> impl IntoView {
                 {tab_btn(ActivityTab::Threads, tr().act_threads)}
                 {tab_btn(ActivityTab::Reactions, tr().act_reactions)}
             </div>
+            {move || error.with(|e| activity_error(tab.get(), e.as_deref())).map(|e| view! {
+                <div class="act-error">
+                    <span>{e}</span>
+                    <button class="btn small" on:click=move |_| retry.notify()>{tr().retry}</button>
+                </div>
+            })}
             {move || {
                 let t = tab.get();
                 let list: Vec<(Message, ActivityKind)> = items.get().into_iter().filter(|(_, k)| match t {
@@ -766,10 +769,13 @@ pub(super) fn ActivityList() -> impl IntoView {
                     ActivityTab::Reactions => matches!(k, ActivityKind::Reactions(_)),
                 }).collect();
                 if list.is_empty() {
+                    let failed = move || error.with(|e| activity_error(t, e.as_deref()).is_some());
                     return view! {
-                        <div class="empty-state small">
-                            {move || error.with(|e| activity_empty(t, loading.get(), e.as_deref()))}
-                        </div>
+                        {move || (!failed()).then(|| view! {
+                            <div class="empty-state small">
+                                {if loading.get() { tr().searching } else { tr().act_empty }}
+                            </div>
+                        })}
                     }.into_any();
                 }
                 list.into_iter().map(|(m, kind)| {
@@ -1089,14 +1095,10 @@ mod tests {
     #[test]
     fn a_failed_mention_search_is_not_an_empty_activity_feed() {
         for tab in [ActivityTab::All, ActivityTab::Mentions] {
-            assert!(activity_empty(tab, false, Some("offline")).contains("offline"));
-            assert_eq!(activity_empty(tab, true, None), tr().searching);
-            assert_eq!(activity_empty(tab, false, None), tr().act_empty);
+            assert!(activity_error(tab, Some("offline")).is_some_and(|e| e.contains("offline")));
+            assert_eq!(activity_error(tab, None), None);
         }
-        assert_eq!(
-            activity_empty(ActivityTab::Threads, false, Some("offline")),
-            tr().act_empty
-        );
+        assert_eq!(activity_error(ActivityTab::Threads, Some("offline")), None);
     }
 
     /// Older replies come under the message the thread is under: the first reply in view stays where

@@ -728,7 +728,8 @@ pub(super) fn ChannelDetailsDialog() -> impl IntoView {
                     members_loaded.set(Some(m.len()));
                     members.set(m);
                 }
-                Err(e) => c.error.set(Some(ops::in_own_words(&e))),
+                // Here, with "Try again": the list would look like a chat of nobody.
+                Err(e) => error.set(Some(format!("{}: {}", tr().err_load_members, ops::in_own_words(&e)))),
             }
         });
     };

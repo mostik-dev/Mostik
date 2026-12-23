@@ -604,7 +604,10 @@ pub(super) fn AddEmojiDialog() -> impl IntoView {
             match bridge::add_custom_emoji(&f.path, &n, org).await {
                 Ok(sets) => {
                     c.custom.set(sets);
-                    close();
+                    // Only if this dialog is still open, not one opened again after it was closed.
+                    if !busy.is_disposed() {
+                        close();
+                    }
                 }
                 Err(e) => {
                     error.try_set(Some(crate::ops::in_own_words(&e)));

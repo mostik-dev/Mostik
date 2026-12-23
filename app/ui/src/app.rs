@@ -532,6 +532,8 @@ pub fn App() -> impl IntoView {
             e.prevent_default();
             close_menus(c);
             c.me_menu.set(false);
+            // The image viewer lies over the dialogs: they would not be seen under it.
+            c.lightbox.set(None);
             c.prefs.set(true);
             return;
         }

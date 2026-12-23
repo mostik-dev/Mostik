@@ -64,6 +64,8 @@ pub(super) fn HintCard() -> impl IntoView {
         };
         let pick = move |_| {
             c.hinted.set(Some(to_pick.clone()));
+            // Not under the image viewer.
+            c.lightbox.set(None);
             c.prefs.set(true);
         };
         Some(view! {

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use mostik_core::{Chat, ChatId, ChatKind, Message, NotifyLevel, Timestamp, User, UserId};
 use mostik_ipc::cmd::{
     self, Args, ChatArgs, ChatLinkArgs, CreateChannelArgs, DirectorySearchArgs, FoldersArgs, GuidArgs, JoinLinkedArgs,
@@ -498,13 +499,20 @@ fn search_results(replies: Vec<Result<Value, String>>, me: &UserId) -> FoundMess
     found
 }
 
+/// How many chats are asked at the same time to check what a search found: the answers of a hundred at
+/// once come too late to count, and hold up all else on the connection.
+const CHECKED_AT_ONCE: usize = 8;
+
+/// How long a search waits for the check of what it found: what is not checked by then stays.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How many messages of a chat are asked for to check what a search found in it.
 const CHECKED_PAGE: u32 = 50;
 
 /// Leaves out the messages that are deleted. Asked for a filter alone ("mine", "important" with no
 /// words), Telemost still lists deleted messages (seen on 2026-11-22; words find none of them), so
 /// each chat's history is asked for the messages up to the newest one found there. One older
-/// than that page, or in a chat whose history did not come, stays.
+/// than that page, or in a chat whose history did not come (in time), stays.
 async fn drop_deleted(live: &Live, messages: &mut Vec<Message>) {
     let mut newest: BTreeMap<String, Timestamp> = BTreeMap::new();
     for m in messages.iter() {
@@ -540,11 +548,12 @@ async fn drop_deleted(live: &Live, messages: &mut Vec<Message>) {
             .collect();
         Some((chat, (from, kept)))
     });
-    let checked: BTreeMap<String, (Timestamp, BTreeSet<Timestamp>)> = futures_util::future::join_all(pages)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
+    let checked: BTreeMap<String, (Timestamp, BTreeSet<Timestamp>)> = futures_util::stream::iter(pages)
+        .buffer_unordered(CHECKED_AT_ONCE)
+        .filter_map(std::future::ready)
+        .take_until(tokio::time::sleep(CHECK_TIMEOUT))
+        .collect()
+        .await;
     messages.retain(|m| {
         let Ok(chat) = super::target_chat(&m.chat_id.0, m.thread_parent) else {
             return true;

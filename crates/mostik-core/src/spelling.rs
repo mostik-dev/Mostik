@@ -160,17 +160,17 @@ mod tests {
     #[test]
     fn names_in_mentions_are_not_words_to_check() {
         let who = Mentionable {
-            people: &["Иван Царьков", "Иван"],
+            people: &["Иван Петров", "Иван"],
             channels: &["backend"],
             ids: &[],
         };
         let list =
             |text: &'static str| -> Vec<&str> { words_but_names(text, &who).into_iter().map(|r| &text[r]).collect() };
-        assert_eq!(list("@Иван Царьков, привет"), ["привет"]);
-        assert_eq!(list("(@Иван Царьков) и Царьков"), ["и", "Царьков"]);
+        assert_eq!(list("@Иван Петров, привет"), ["привет"]);
+        assert_eq!(list("(@Иван Петров) и Петров"), ["и", "Петров"]);
         // Not a mention: a name goes on, or an address.
-        assert_eq!(list("@Иван Царьковский"), ["Царьковский"]);
-        assert_eq!(list("Царьков без упоминания"), ["Царьков", "без", "упоминания"]);
+        assert_eq!(list("@Иван Петровский"), ["Петровский"]);
+        assert_eq!(list("Петров без упоминания"), ["Петров", "без", "упоминания"]);
     }
 
     #[test]

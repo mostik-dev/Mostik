@@ -387,6 +387,9 @@ pub(super) fn MessageList() -> impl IntoView {
         // message has moved by it in the view, and that is not to be undone. A step up lets go of
         // the bottom, as in `on_scroll`.
         let mut unseen = last_top.try_get_value().flatten().map_or(0, |last| top - last);
+        if unseen != 0 {
+            before_jump.try_set_value(None);
+        }
         // One of a list cut short is the jump's: the list is where that has put it.
         if unseen != 0 && adrift.try_get_value() == Some(true) {
             adrift.try_set_value(false);
@@ -571,6 +574,8 @@ pub(super) fn MessageList() -> impl IntoView {
             last_top.try_set_value(Some(el.scroll_top()));
             keep.try_set_value(row_offset(el, row_ts).map(|offset| (row_ts, offset)));
             adrift.try_set_value(false);
+            // Still at its bottom as the page came, the list may have begun to follow it again.
+            stick.try_set(false);
             note_line(el);
             // There already, the list sends no scroll event to tell where it is.
             remember(el);
@@ -588,6 +593,7 @@ pub(super) fn MessageList() -> impl IntoView {
         // A place asked for takes that of the place left.
         resuming.set_value(None);
         waiting.set_value(false);
+        before_jump.set_value(None);
         resumed.set_value(matches!(place, ListPlace::At(..)));
         adrift.set_value(false);
         match place {
@@ -623,6 +629,8 @@ pub(super) fn MessageList() -> impl IntoView {
                     last_top.try_set_value(Some(el.scroll_top()));
                     keep.try_set_value(top_here(&el));
                     adrift.try_set_value(false);
+                    // As at a day above.
+                    stick.try_set(false);
                     note_line(&el);
                     remember(&el);
                 });
@@ -845,6 +853,10 @@ pub(super) fn MessageList() -> impl IntoView {
                 return;
             }
             let top = list.scroll_top();
+            // A scroll whose event has not come yet may be the jump's or the user's.
+            if last_top.try_get_value().flatten().is_some_and(|last| last != top) {
+                before_jump.try_set_value(None);
+            }
             // A taller list at the bottom has already been pulled up by the browser: it stays at
             // the bottom. Elsewhere the shift goes from where the list was before, which the
             // browser may have changed already too.
@@ -927,7 +939,10 @@ pub(super) fn MessageList() -> impl IntoView {
         // The bottom of a stretch of history is not where new messages come. Following it, the list lets
         // go only as the user scrolls up: messages coming fast land below it faster than it gets there.
         let below = el.scroll_height() - top - el.client_height();
-        before_jump.set_value(None);
+        // Moved by the user or the jump, not by itself (`restore`) for what comes meanwhile.
+        if up || down {
+            before_jump.set_value(None);
+        }
         let was = stick.get_untracked();
         if placed.get_value() != Some(top) {
             stick.set(!stretch.get_untracked() && follows(below, up, was));

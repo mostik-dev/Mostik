@@ -83,6 +83,13 @@ pub enum I {
     ZoomIn,
     ZoomOut,
     RotateCw,
+    /// The video player's bar: 15 seconds back and on, the sound, full screen.
+    Back15,
+    Forward15,
+    Volume,
+    VolumeOff,
+    FullScreen,
+    FullScreenExit,
     /// Attachment tiles by the kind of file (see `app::file_kind`).
     FileText,
     FileType,
@@ -243,6 +250,24 @@ fn paths(i: I) -> &'static str {
             r#"<circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/><line x1="8" x2="14" y1="11" y2="11"/>"#
         }
         I::RotateCw => r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#,
+        I::Back15 => {
+            r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><text x="12.3" y="15.6" font-size="9" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">15</text>"#
+        }
+        I::Forward15 => {
+            r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><text x="11.7" y="15.6" font-size="9" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">15</text>"#
+        }
+        I::Volume => {
+            r#"<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>"#
+        }
+        I::VolumeOff => {
+            r#"<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#
+        }
+        I::FullScreen => {
+            r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#
+        }
+        I::FullScreenExit => {
+            r#"<path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/>"#
+        }
         I::FileText => {
             r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>"#
         }

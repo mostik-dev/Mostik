@@ -39,6 +39,7 @@ mod topbar;
 mod typing;
 mod unread;
 mod video;
+mod video_bar;
 mod viewer;
 mod views;
 mod voice;

@@ -213,7 +213,7 @@ fn place(over: f64, under: f64) -> (bool, f64) {
 }
 
 /// Hears Esc before the window's other listeners; `handled` says whether it is done with.
-fn escape_first(handled: impl Fn() -> bool + 'static) {
+pub(super) fn escape_first(handled: impl Fn() -> bool + 'static) {
     let hear = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
         if e.key() == "Escape" && handled() {
             e.prevent_default();

@@ -1,6 +1,6 @@
 //! A video file in the feed, as in Slack: a frame of it with its length and ▶ over it, the name
 //! and "Download" above. A press plays it right in the message, with the player's own controls
-//! (volume, seeking, speed, full screen); one video plays at a time. A video that stops short (the
+//! (volume, seeking, speed, full screen), on Linux with ours (`video_bar`); one video plays at a time. A video that stops short (the
 //! connection broke, or the system cannot play its format: WebKit tells them apart no better)
 //! says so and offers to play it again from there or to download it. The video comes from the
 //! backend (see `bridge::video_address`), a part at a time.
@@ -13,6 +13,7 @@ use mostik_core::{Attachment, AttachmentKind, VideoHint};
 
 use super::file_kind::FileKind;
 use super::state::ctx;
+use super::video_bar::VideoBar;
 use crate::bridge;
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
@@ -223,6 +224,15 @@ impl Watch {
     }
 }
 
+/// Plays `el`. A play the player refuses leaves it paused, as the user can see.
+pub(super) fn start(el: &web_sys::HtmlVideoElement) {
+    if let Ok(promise) = el.play() {
+        spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
+}
+
 /// Looks at player `el` in `after` milliseconds for count `round` of `watch`: sets it going again when
 /// it is held up ([`NUDGE_MS`]), again later while it plays; nothing once `same` says the card has
 /// another player.
@@ -242,12 +252,7 @@ fn keep_going(
             match watch.try_update_value(|w| w.nudge(round, seen, monotonic_ms())) {
                 Some(Nudge::Now) => {
                     let _ = el.pause();
-                    // A play the player refuses leaves it paused, as the user can see.
-                    if let Ok(promise) = el.play() {
-                        spawn_local(async move {
-                            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-                        });
-                    }
+                    start(&el);
                 }
                 Some(Nudge::Later(ms)) => keep_going(el, watch, round, ms, same),
                 _ => {}
@@ -364,7 +369,7 @@ pub(super) fn monotonic_ms() -> f64 {
 }
 
 /// How long a video plays: `m:ss`, or `h:mm:ss` from an hour.
-fn length(ms: u64) -> String {
+pub(super) fn length(ms: u64) -> String {
     let s = ms / 1000;
     match s / 3600 {
         0 => format!("{}:{:02}", s / 60, s % 60),
@@ -425,6 +430,9 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
     let player = NodeRef::<html::Video>::new();
     // The frame shown last, under the player (see `hold_frame`).
     let held = NodeRef::<html::Canvas>::new();
+    // What goes full screen: the frame around it keeps its place in the feed.
+    let screen = NodeRef::<html::Div>::new();
+    let own_bar = crate::settings::on_linux();
     on_cleanup(move || release(player));
     // Telemost's preview of the video: a frame of it, when it has made one.
     let poster = if c.live {
@@ -722,8 +730,9 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
                         .into_any()
                     }
                     Stage::Playing => view! {
+                        <div class="video-screen" node_ref=screen>
                         <canvas node_ref=held class="video-held" aria-hidden="true"></canvas>
-                        <video node_ref=player src=address.get_untracked() controls autoplay playsinline
+                        <video node_ref=player src=address.get_untracked() controls=!own_bar autoplay playsinline
                             on:pointerdown=move |_| { hold_frame(); } on:keydown=move |_| { hold_frame(); }
                             on:loadeddata=first_frame
                             preload="auto" on:loadedmetadata=loaded on:resize=resized on:error=stopped on:ended=ended
@@ -732,6 +741,10 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
                             on:seeked=seeked on:progress=move |_| go_on() on:durationchange=move |_| go_on()
                             on:canplay=move |_| go_on()
                             on:play=only_this></video>
+                        {own_bar.then(|| view! {
+                            <VideoBar player frame=screen hinted touched=Callback::new(move |()| { hold_frame(); })/>
+                        })}
+                        </div>
                     }
                     .into_any(),
                     Stage::Failed => {

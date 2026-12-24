@@ -83,7 +83,7 @@ fn updates_of(bundle: Option<BundleType>, in_app: impl Fn() -> bool, by_dpkg: im
         Some(BundleType::AppImage | BundleType::Nsis) => Updates::Here,
         // Tauri reports App for every macOS build, so a `cargo` run is told apart by its path.
         Some(BundleType::App) if cfg!(target_os = "macos") && in_app() => Updates::Here,
-        // The AUR package is the deb unpacked, and says Deb too: pacman updates that one.
+        // A package made of our deb for another system, as Arch, says Deb too: that system updates it.
         Some(BundleType::Deb) if by_dpkg() => Updates::Package(Package::Deb),
         Some(BundleType::Rpm) => Updates::Package(Package::Rpm),
         _ => Updates::Nowhere,
@@ -532,8 +532,8 @@ mod tests {
     use super::{BundleType, Package, Updates, artifact_bytes, release_redirect_allowed, release_url, updates_of};
     use serde_json::Value;
 
-    /// A deb and an rpm go to their package managers, and the AUR package, made of the deb, is left to
-    /// pacman.
+    /// A deb and an rpm go to their package managers, and a deb that dpkg did not install is left to
+    /// whoever put it there.
     #[test]
     fn packages_are_updated_as_packages_and_others_packages_not_at_all() {
         let of = |bundle, by_dpkg: bool| updates_of(bundle, || false, || by_dpkg);

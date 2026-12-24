@@ -28,6 +28,11 @@ pub enum Failed {
 /// What pkexec exits with when its password window is closed.
 const PKEXEC_DECLINED: i32 = 126;
 
+/// What zypper exits with when it installed the package and has something to add: restart the system,
+/// restart zypper, some repositories were skipped (such as Mostik's own, until its key is accepted),
+/// a script of some package failed.
+const ZYPPER_INSTALLED: [i32; 4] = [102, 103, 106, 107];
+
 /// Installs `bytes`, a package already checked against its signature. Asks for an administrator's
 /// password; blocks until all is done.
 pub fn install(package: Package, bytes: &[u8]) -> Result<(), Failed> {
@@ -51,10 +56,14 @@ pub fn install(package: Package, bytes: &[u8]) -> Result<(), Failed> {
         .status()
         .map_err(|e| Failed::Refused(format!("pkexec: {e}")))?;
     match status.code() {
-        Some(0) => Ok(()),
+        Some(code) if installed(&command[0], code) => Ok(()),
         Some(PKEXEC_DECLINED) => Err(Failed::Declined),
         _ => Err(Failed::Refused(format!("{}: {status}", command[0]))),
     }
+}
+
+fn installed(manager: &str, code: i32) -> bool {
+    code == 0 || (manager == "zypper" && ZYPPER_INSTALLED.contains(&code))
 }
 
 /// The package manager's command to install `file` without questions.
@@ -82,5 +91,13 @@ mod tests {
         assert_eq!(of(Package::Rpm, false), ["dnf", "install", "-y", "/tmp/x/mostik"]);
         assert_eq!(of(Package::Rpm, true)[0], "zypper");
         assert_eq!(of(Package::Rpm, true).last().unwrap(), "/tmp/x/mostik");
+    }
+
+    /// zypper skips Mostik's repository until its key is accepted, and says so by its exit code.
+    #[test]
+    fn a_remark_of_zypper_is_not_a_failure() {
+        assert!(installed("zypper", 0) && installed("zypper", 106));
+        assert!(!installed("zypper", 8) && !installed("zypper", 104) && !installed("dnf", 106));
+        assert!(!installed("zypper", PKEXEC_DECLINED));
     }
 }

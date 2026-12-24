@@ -9,9 +9,6 @@
 # packages are copied to a release there, and the index is the files of its release "repodata", which
 # each version rewrites (packaging/repo).
 #
-# The release then goes to the AUR as mostik-bin, made of the deb (packaging/aur), if the AUR_SSH_KEY
-# secret is set: the private SSH key of an AUR account that maintains the package.
-#
 # macOS bundles are signed ad hoc (signingIdentity "-" in tauri.conf.json), without an Apple
 # Developer ID: Gatekeeper asks the user to allow the first launch.
 # The hardened runtime, on by default, gives the app the camera and the microphone for calls only
@@ -254,7 +251,9 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo test --workspace --all-features
 
-      # The packages carry the repositories' addresses and the public key, and the rpm is signed.
+      # The packages carry the repositories' addresses, and the deb the public key too. The rpm itself is
+      # not signed: zypper refuses a file signed with a key it does not know yet. The signed index
+      # vouches for the packages, as in apt.
       - name: Connect the packages to the repositories
         if: matrix.platform == 'linux-legacy'
         env:
@@ -283,14 +282,11 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          RPM_KEY: ${{ matrix.platform == 'linux-legacy' && secrets.REPO_GPG_KEY || '' }}
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: a release without signed bundles breaks auto-update"
             exit 1
           fi
-          # Set but empty, Tauri takes it for a broken key.
-          if [ -n "$RPM_KEY" ]; then export TAURI_SIGNING_RPM_KEY=$RPM_KEY; fi
           cargo tauri build --ci ${{ matrix.build-args }} ${REPO_CONFIG:-} \
             --config '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true,"linux":{"appimage":{"bundleMediaFramework":true}}}}'
 
@@ -523,48 +519,3 @@ jobs:
           while read -r name; do
             if [ -n "$name" ] && [ ! -e "$name" ]; then gh release delete-asset repodata "$name" --yes; fi
           done <<< "$before"
-
-  # mostik-bin in the AUR. Its files come from the release, so it goes after it; a re-run with nothing
-  # new pushes nothing.
-  aur:
-    name: AUR
-    needs: [version, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
-    runs-on: ubuntu-24.04
-    env:
-      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.AUR_SSH_KEY != ''
-
-      - name: Publish mostik-bin
-        run: |
-          if [ -z "$AUR_SSH_KEY" ]; then
-            echo "::notice::AUR_SSH_KEY is not set: mostik-bin in the AUR is not updated"
-            exit 0
-          fi
-          # The checksum is of the file people will download.
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/mostik.deb" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Mostik_linux_amd64.deb"
-
-          # The host key by the fingerprint at https://aur.archlinux.org:
-          # SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4
-          ssh=$RUNNER_TEMP/ssh
-          mkdir -m 700 "$ssh"
-          trap 'rm -rf "$ssh"' EXIT
-          (umask 077; printf '%s\n' "$AUR_SSH_KEY" > "$ssh/key")
-          echo "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" > "$ssh/hosts"
-          export GIT_SSH_COMMAND="ssh -i $ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh/hosts -o StrictHostKeyChecking=yes"
-
-          # The AUR gives an empty repository for a package that is not there yet: the push makes it.
-          git clone ssh://aur@aur.archlinux.org/mostik-bin.git "$RUNNER_TEMP/aur"
-          bash packaging/aur/render.sh "$VERSION" "$RUNNER_TEMP/mostik.deb" "$RUNNER_TEMP/aur"
-          cd "$RUNNER_TEMP/aur"
-          git add PKGBUILD .SRCINFO
-          if git diff --cached --quiet; then
-            echo "mostik-bin $VERSION is already in the AUR"
-            exit 0
-          fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Update to $VERSION"
-          git push origin HEAD:master

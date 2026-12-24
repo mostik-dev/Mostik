@@ -38,10 +38,7 @@ const ZYPPER_INSTALLED: [i32; 4] = [102, 103, 106, 107];
 pub fn install(package: Package, bytes: &[u8]) -> Result<(), Failed> {
     let not_started = |e: std::io::Error| Failed::NotStarted(e.to_string());
     // A folder only this user can look into: nobody else can put another package there.
-    let dir = tempfile::Builder::new()
-        .prefix("mostik-update-")
-        .tempdir()
-        .map_err(not_started)?;
+    let dir = private_dir().map_err(not_started)?;
     let file = dir.path().join(match package {
         Package::Deb => "mostik.deb",
         Package::Rpm => "mostik.rpm",
@@ -64,6 +61,15 @@ pub fn install(package: Package, bytes: &[u8]) -> Result<(), Failed> {
 
 fn installed(manager: &str, code: i32) -> bool {
     code == 0 || (manager == "zypper" && ZYPPER_INSTALLED.contains(&code))
+}
+
+/// A new folder for this user only, whatever the umask: by itself it would go by that.
+fn private_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut dir = tempfile::Builder::new();
+    dir.prefix("mostik-update-");
+    #[cfg(unix)]
+    dir.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    dir.tempdir()
 }
 
 /// The package manager's command to install `file` without questions.
@@ -91,6 +97,15 @@ mod tests {
         assert_eq!(of(Package::Rpm, false), ["dnf", "install", "-y", "/tmp/x/mostik"]);
         assert_eq!(of(Package::Rpm, true)[0], "zypper");
         assert_eq!(of(Package::Rpm, true).last().unwrap(), "/tmp/x/mostik");
+    }
+
+    /// The package waits for the administrator's password where nobody else can replace it.
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_of_a_package_is_the_users_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_dir().unwrap();
+        assert_eq!(dir.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
     }
 
     /// zypper skips Mostik's repository until its key is accepted, and says so by its exit code.

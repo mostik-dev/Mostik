@@ -63,9 +63,10 @@
 /* "Tray icon": the white one on a dark chip, the way a panel shows it. */
 .tray-preview { width: 28px; height: 28px; flex: none; border-radius: 6px; }
 .tray-preview.white { padding: 4px; box-sizing: border-box; background: #24262c; }
-/* Keyboard shortcuts in "Advanced": the action on the left, its keys on the right. */
+/* Keyboard shortcuts in "Advanced": the action on the left, its keys on the right. Why new keys are refused
+   wraps under them: it takes no room from the names. */
 .shortcut-group { margin-top: 16px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
-.shortcuts { display: grid; grid-template-columns: 1fr auto; gap: 8px 24px; align-items: center; margin: 10px 0 0; }
+.shortcuts { display: grid; grid-template-columns: 1fr fit-content(45%); gap: 8px 24px; align-items: center; margin: 10px 0 0; }
 .shortcuts dt { min-width: 0; }
 .shortcuts dd { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; margin: 0; }
 .keycap {
@@ -87,7 +88,7 @@
 .shortcut-reset { width: 24px; height: 24px; }
 .shortcut-refused { flex-basis: 100%; text-align: right; font-size: 12px; color: var(--badge); }
 /* Preferences → Plugins: a card for each plugin, its chat access and the log. */
-.plugin-banner { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--accent-orange); border-radius: 6px; font-size: 13px; }
+.plugin-banner { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--accent-orange); border-radius: 6px; font-size: 13px; overflow-wrap: anywhere; }
 .plugin-banner > p { margin: 0 0 8px; }
 .plugin-card { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; }
 .plugin-card.off .plugin-name { color: var(--text-muted); }

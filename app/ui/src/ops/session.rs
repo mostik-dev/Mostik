@@ -59,7 +59,31 @@ fn waiting_to_retry(phase: &Phase) -> bool {
 /// "Sign in": the Yandex ID window, then the account signed in to there.
 pub fn login(c: Ctx) {
     connecting(c, tr().finish_login);
-    spawn_local(async move { apply_boot_result(c, bridge::login().await, false) });
+    SIGNING_IN.set(Some(false));
+    MEANWHILE.set(None);
+    spawn_local(async move { sign_in_ended(c, bridge::login().await) });
+}
+
+/// The sign-in ended with `boot`. If it did not work out and the backend has connected meanwhile by
+/// the session saved, the chats open by asking for them again: whether that connection still counts
+/// depends on how far the sign-in got.
+fn sign_in_ended(c: Ctx, boot: Result<bridge::Boot, String>) {
+    let connected = SIGNING_IN.take() == Some(true);
+    let failed = boot.is_err();
+    // The connection of the sign-in was lost before its answer came, and the backend has connected again.
+    let boot = match (boot, MEANWHILE.take()) {
+        (Ok(bridge::Boot::Ready { connection, .. }), Some(newer @ bridge::Boot::Ready { connection: since, .. }))
+            if since > connection =>
+        {
+            Ok(newer)
+        }
+        (boot, _) => boot,
+    };
+    apply_boot_result(c, boot, false);
+    if connected && failed {
+        connecting(c, tr().connecting);
+        spawn_local(async move { apply_boot_result(c, bridge::bootstrap().await, false) });
+    }
 }
 
 /// A connection begins, `text` on the splash meanwhile: what is held for a snapshot is of this one
@@ -69,7 +93,68 @@ pub(super) fn connecting(c: Ctx, text: &'static str) {
     c.phase.set(Phase::Loading(text));
 }
 
+thread_local! {
+    /// The connection the snapshot on the page came over.
+    static CONNECTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The page is about to load again (a sign-out, another account): no snapshot opens it.
+    static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The user is signing in, in the Yandex ID window: whether the backend has connected meanwhile by
+    /// the session saved. Its snapshot does not open the chats: the sign-in ends that connection.
+    static SIGNING_IN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// The snapshot of that connection, the last one: it counts if it is newer than that of the sign-in.
+    static MEANWHILE: std::cell::Cell<Option<bridge::Boot>> = const { std::cell::Cell::new(None) };
+}
+
+/// The backend has connected again by itself. Not only while the chats are shown: when a start does not
+/// connect, or loses its connection, the login screen comes, but the backend goes on connecting, and the
+/// chats open once it has.
+fn connected_again(c: Ctx, boot: bridge::Boot) {
+    if LEAVING.get() {
+        return;
+    }
+    if SIGNING_IN.get().is_some() {
+        MEANWHILE.set(Some(boot));
+        return SIGNING_IN.set(Some(true));
+    }
+    let boot = Ok(boot);
+    // Told late: the chats are open by a newer connection.
+    if overtaken(c, &boot) {
+        return;
+    }
+    let Ok(boot) = boot else { return };
+    match boot {
+        bridge::Boot::Ready { connection, snapshot } if c.phase.with_untracked(|p| *p == Phase::Ready) => {
+            CONNECTED.set(connection);
+            reconnected(c, *snapshot);
+        }
+        boot => apply_boot_result(c, Ok(boot), false),
+    }
+}
+
+/// Whether an attempt to connect that ended with `boot` is too late: the backend has connected again
+/// by itself meanwhile, and the chats are open.
+fn overtaken(c: Ctx, boot: &Result<bridge::Boot, String>) -> bool {
+    c.phase.with_untracked(|p| *p == Phase::Ready)
+        && match boot {
+            Ok(bridge::Boot::Ready { connection, .. }) => *connection <= CONNECTED.get(),
+            Ok(bridge::Boot::NeedLogin { .. }) => false,
+            Err(_) => true,
+        }
+}
+
 fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: bool) {
+    if overtaken(c, &boot) {
+        return;
+    }
+    let boot = match boot {
+        // Newer than the connection the chats are open by: for them it is a reconnection.
+        Ok(bridge::Boot::Ready { connection, snapshot }) if c.phase.with_untracked(|p| *p == Phase::Ready) => {
+            CONNECTED.set(connection);
+            c.online.set(true);
+            return reconnected(c, *snapshot);
+        }
+        boot => boot,
+    };
     if !matches!(boot, Ok(bridge::Boot::Ready { .. })) {
         forget_held();
     }
@@ -90,7 +175,9 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
             forget_gone_chats(c, &snapshot);
             observe_notes(c, &snapshot.messages, false);
             c.snap.set(*snapshot);
+            CONNECTED.set(connection);
             super::thread_faces::new_session(c);
+            super::people::new_session(c);
             super::thread_faces::accepted(c);
             c.phase.set(Phase::Ready);
             c.online.set(true);
@@ -169,7 +256,7 @@ fn session_note(reason: String) -> String {
         mostik_ipc::cmd::SESSION_DELETE_FAILED => tr().session_delete_failed.into(),
         mostik_ipc::cmd::SAVED_SESSION_CORRUPT => tr().saved_session_corrupt.into(),
         mostik_ipc::cmd::SAVED_SESSION_MISSING => tr().saved_session_missing.into(),
-        _ => reason,
+        _ => super::in_own_words(&reason),
     }
 }
 
@@ -323,12 +410,14 @@ fn clear_account(c: Ctx) {
 /// either, as at a sign-out. The fields close first, or what is written in them would be saved again
 /// after its keys are gone.
 fn change_account(c: Ctx, me: String) {
+    LEAVING.set(true);
     c.phase.set(Phase::Loading(tr().connecting));
     set_timeout(
         move || {
             take_storage(c, &me);
             withhold(c);
             if window().location().reload().is_err() {
+                LEAVING.set(false);
                 c.phase.set(Phase::Login {
                     reason: None,
                     retry: None,
@@ -348,6 +437,7 @@ pub fn sign_out(c: Ctx) {
         let problem = bridge::logout().await.err();
         end_sign_out(problem.as_deref());
         if window().location().reload().is_err() {
+            LEAVING.set(false);
             c.phase.set(match problem {
                 Some(problem) => failed_sign_out(problem),
                 None => Phase::Login {
@@ -359,9 +449,56 @@ pub fn sign_out(c: Ctx) {
     });
 }
 
+/// Telemost no longer accepts the session, for `reason`: the login screen says so. With chats in memory the
+/// page loads again first, as after a sign-out: what it takes for loaded (histories, threads, an open
+/// dialog) is not up to date for the next session, of the same account too. Its keys of `localStorage`
+/// stay, for that account to sign in again.
+fn session_ended(c: Ctx, reason: String) {
+    // A sign-out of the user's own is on its way: it says what became of the session.
+    if LEAVING.get() {
+        return;
+    }
+    let login = {
+        let reason = reason.clone();
+        move || {
+            c.phase.set(Phase::Login {
+                reason: Some(session_note(reason)),
+                retry: None,
+            });
+        }
+    };
+    if !leaves_chats(c) {
+        return login();
+    }
+    LEAVING.set(true);
+    storage::set(SIGN_OUT_NOTE, &reason);
+    c.phase.set(Phase::Loading(tr().connecting));
+    // The fields close first: what is written in them is saved as drafts, an edit for this once.
+    set_timeout(
+        move || {
+            c.drafts.with_untracked(crate::app::drafts::save_edits);
+            c.outbox
+                .with_untracked(|o| crate::app::drafts::save_outbox(&super::Outgoing::texts_to_keep(o)));
+            if window().location().reload().is_err() {
+                LEAVING.set(false);
+                sign_out_problem(false);
+                login();
+            }
+        },
+        std::time::Duration::ZERO,
+    );
+}
+
+/// Whether a session that ends leaves chats in memory. While the user signs in in the Yandex ID window the
+/// page has to stay: it waits for the answer.
+fn leaves_chats(c: Ctx) -> bool {
+    SIGNING_IN.get().is_none() && c.snap.with_untracked(|s| !s.me.0.is_empty())
+}
+
 /// Until the backend says otherwise the saved session is there: if Mostik is closed meanwhile, it does
 /// not open by itself at the next start.
 fn begin_sign_out(c: Ctx) {
+    LEAVING.set(true);
     storage::set(SIGN_OUT_NOTE, mostik_ipc::cmd::SESSION_DELETE_FAILED);
     c.phase.set(Phase::Loading(tr().signing_out));
 }
@@ -428,6 +565,12 @@ pub fn subscribe(c: Ctx) {
     count_sessions(c.phase);
     spawn_local(async move {
         bridge::listen(bridge::EVENT, move |pushed: Pushed| receive(c, pushed)).await;
+        // Early: a command waits for it.
+        bridge::listen(bridge::PLUGINS_EVENT, move |ev: bridge::PluginEvent| {
+            super::plugins::plugin_event(c, ev)
+        })
+        .await;
+        super::plugins::listening(c);
         bridge::listen(bridge::OPEN_EVENT, move |t: bridge::OpenTarget| {
             jump_to_message(c, t.chat_id, t.ts, t.thread_parent);
         })
@@ -491,18 +634,11 @@ pub fn subscribe(c: Ctx) {
             c.join_link.set(None);
             c.notice.set(None);
             super::scheduled::forget_account(c);
-            c.phase.set(Phase::Login {
-                reason: Some(session_note(reason)),
-                retry: None,
-            });
+            session_ended(c, reason);
         })
         .await;
-        bridge::listen(bridge::PLUGINS_EVENT, move |ev: bridge::PluginEvent| {
-            super::plugins::plugin_event(c, ev)
-        })
-        .await;
-        bridge::listen(bridge::SNAPSHOT_EVENT, move |snapshot: Snapshot| {
-            reconnected(c, snapshot)
+        bridge::listen(bridge::SNAPSHOT_EVENT, move |boot: bridge::Boot| {
+            connected_again(c, boot)
         })
         .await;
         bridge::listen(
@@ -549,13 +685,9 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
             .map(|ch| ch.id.clone())
             .collect()
     });
-    for id in &gone {
-        super::nav::forget(id);
-        super::threads::forget_chat(c, id);
-        super::scheduled::forget_chat(c, id);
-    }
     c.kept_unread
         .with_untracked(|kept| c.snap.update(|s| merge_fresh(s, fresh, &deleted, kept)));
+    drop_gone(c, &gone);
     super::sidebar::resume_folders(c);
     super::thread_faces::accepted(c);
     check_calls(c);
@@ -568,6 +700,26 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
             load_thread(c, current.clone(), parent, false);
         }
         spawn_local(async move { load_latest(c, &current).await });
+    }
+}
+
+/// The chats `gone` are not in the fresh snapshot: the user has left them, or was removed, while
+/// offline. They go as when that comes live; the one open gives way to another chat. A personal chat
+/// with no message yet is not in the list, and stays if it is open.
+fn drop_gone(c: Ctx, gone: &[ChatId]) {
+    for id in gone {
+        if c.call_activity.with_untracked(|calls| calls.contains_key(id)) {
+            c.call_activity.update(|calls| {
+                calls.remove(id);
+            });
+        }
+        if id.is_personal() {
+            super::nav::forget(id);
+            super::threads::forget_chat(c, id);
+            super::scheduled::forget_chat(c, id);
+        } else {
+            super::chats::drop_chat(c, id);
+        }
     }
 }
 
@@ -596,11 +748,6 @@ fn merge_fresh(
     // A role change that came while the snapshot was on its way is newer than the snapshot's.
     super::events::apply_held_roles(&mut fresh.chats);
     for ch in &mut fresh.chats {
-        let listed = ch.personal_mentions.len();
-        ch.personal_mentions
-            .retain(|ts| !deleted.contains(&(ch.id.clone(), *ts)));
-        let gone = (listed - ch.personal_mentions.len()) as u32;
-        ch.mentions = ch.mentions.saturating_sub(gone);
         if let Some(known) = s.chat(&ch.id).and_then(|k| k.role) {
             ch.keep_newer_role(known);
         }
@@ -610,6 +757,16 @@ fn merge_fresh(
             (ch.seen_seq, ch.seen_ts) = (Some(seen), at);
             ch.unread = u32::try_from(ch.last_seq.saturating_sub(seen)).unwrap_or(u32::MAX);
         }
+        // Telemost lists the personal mentions only: the others are those known here and not read since.
+        if ch.unread > 0
+            && let Some(known) = s.chat(&ch.id)
+        {
+            let after = |ts: &&Timestamp| **ts > ch.seen_ts;
+            ch.other_mentions.extend(known.other_mentions.iter().filter(after));
+        }
+        let here = |ts: &Timestamp| !deleted.contains(&(ch.id.clone(), *ts));
+        ch.personal_mentions.retain(here);
+        ch.other_mentions.retain(here);
     }
     let mut messages: Vec<Message> = fresh
         .messages
@@ -628,9 +785,67 @@ fn merge_fresh(
             .filter(|m| !gone(m) && !there.contains(&(m.chat_id.clone(), m.ts))),
     );
     fresh.messages = messages;
+    count_newer(&mut fresh, s);
     *s = fresh;
     // Telemost's counts take in the messages deleted since they came.
     recount_loaded(s);
+}
+
+/// Messages came by push while the snapshot `fresh` was on its way: those newer than its chat list, kept
+/// from `s`, go into the chats' counts and places in the sidebar, which are from before them. What was read
+/// up to one of them is read, and what the user saw as it came is not counted. [`recount_loaded`] then
+/// makes the counts exact where all that is unread is loaded.
+fn count_newer(fresh: &mut Snapshot, s: &Snapshot) {
+    let listed: std::collections::HashMap<&ChatId, u64> = fresh
+        .chats
+        .iter()
+        .filter(|ch| ch.last_seq > 0)
+        .map(|ch| (&ch.id, ch.last_seq))
+        .collect();
+    let mut newer: std::collections::HashMap<ChatId, Vec<(&Message, bool)>> = Default::default();
+    for m in &fresh.messages {
+        let after = |last: &u64| m.seq_no > *last;
+        if m.thread_parent.is_none() && !m.is_ringing() && listed.get(&m.chat_id).is_some_and(after) {
+            let mention = m.personal_mention || fresh.mentions_me(&m.text);
+            newer.entry(m.chat_id.clone()).or_default().push((m, mention));
+        }
+    }
+    if newer.is_empty() {
+        return;
+    }
+    for ch in &mut fresh.chats {
+        let Some(messages) = newer.get(&ch.id) else { continue };
+        let known = s.chat(&ch.id);
+        let last = ch.last_seq;
+        let read = known.and_then(|k| Some((k.seen_seq?, k.seen_ts)));
+        if let Some((seen, at)) = read.filter(|(n, _)| *n > last) {
+            (ch.seen_seq, ch.seen_ts) = (Some(seen), at);
+            ch.unread = 0;
+            ch.personal_mentions.clear();
+            ch.other_mentions.clear();
+        }
+        let shown = known.map_or(&[][..], |k| &k.uncounted);
+        ch.uncounted.extend(
+            shown
+                .iter()
+                .copied()
+                .filter(|n| *n > last && past_seen(ch.seen_seq, *n)),
+        );
+        for (m, mention) in messages {
+            ch.last_seq = ch.last_seq.max(m.seq_no);
+            ch.last_ts = ch.last_ts.max(m.ts);
+            if m.author == fresh.me || !past_seen(ch.seen_seq, m.seq_no) || ch.uncounted.contains(&m.seq_no) {
+                continue;
+            }
+            ch.unread = ch.unread.saturating_add(1);
+            if m.personal_mention {
+                ch.personal_mentions.insert(m.ts);
+            } else if *mention {
+                ch.other_mentions.insert(m.ts);
+            }
+        }
+    }
+    apply::sort_sections(fresh);
 }
 
 /// Installs the available update; the app restarts on success, so only an error comes back.
@@ -895,6 +1110,97 @@ mod tests {
         assert!(sign_out_problem(true).is_none());
     }
 
+    /// A start with no network says so in the user's language; the backend goes on trying, not the page.
+    #[test]
+    fn a_start_with_no_network_says_so() {
+        storage::forget_account();
+        sign_out_problem(false);
+        let c = page();
+        apply_boot_result(c, Err(format!("{}no route", mostik_ipc::cmd::NETWORK)), true);
+        let phase = c.phase.get_untracked();
+        assert!(matches!(phase, Phase::Login { reason: Some(text), retry: None } if text == tr().network_failed));
+    }
+
+    /// A session that expires before the chats are there, or while the user signs in, only brings the login
+    /// screen; else the page loads again, and says why on the login screen once.
+    #[test]
+    fn a_session_expired_says_so_on_the_login_screen() {
+        let c = page();
+        session_ended(c, "Session expired".into());
+        let told = |c: Ctx| matches!(c.phase.get_untracked(), Phase::Login { reason: Some(r), retry: None } if r == "Session expired");
+        assert!(told(c));
+        signed_in(c, ANNA);
+        assert!(leaves_chats(c));
+        SIGNING_IN.set(Some(false));
+        assert!(!leaves_chats(c));
+        SIGNING_IN.set(None);
+        // What the page loaded again finds.
+        storage::set(SIGN_OUT_NOTE, "Session expired");
+        let c = page();
+        bootstrap(c, true);
+        assert!(told(c));
+        assert!(sign_out_problem(true).is_none());
+    }
+
+    fn ready(connection: u64) -> bridge::Boot {
+        let mut snapshot = Box::new(mostik_core::mock::demo(1_794_300_000_000_000));
+        snapshot.me = UserId(ANNA.into());
+        bridge::Boot::Ready { connection, snapshot }
+    }
+
+    /// The backend connects again before the start, or a sign-in the user began meanwhile, has ended:
+    /// what comes of those later changes nothing, but a newer connection does. (That the chats open
+    /// needs a page: it is not checked here.)
+    #[test]
+    fn an_attempt_the_backend_was_faster_than_changes_nothing() {
+        storage::forget_account();
+        let c = page();
+        connecting(c, "Connecting");
+        assert!(!overtaken(c, &Ok(ready(1))));
+        assert!(!overtaken(c, &Err("connection to Telemost closed".into())));
+        // The second connection's snapshot is in.
+        CONNECTED.set(2);
+        c.phase.set(Phase::Ready);
+        assert!(overtaken(c, &Ok(ready(1))));
+        assert!(overtaken(c, &Err("Sign-in cancelled".into())));
+        assert!(!overtaken(c, &Ok(ready(3))));
+        assert!(!overtaken(c, &Ok(bridge::Boot::NeedLogin { reason: None })));
+        apply_boot_result(c, Err("Sign-in cancelled".into()), false);
+        assert!(c.phase.get_untracked() == Phase::Ready);
+    }
+
+    /// The backend connects by the session saved while the user signs in in the Yandex ID window: the
+    /// chats wait for the sign-in, which ends that connection.
+    #[test]
+    fn a_snapshot_waits_for_the_sign_in() {
+        storage::forget_account();
+        let c = page();
+        connecting(c, "Finish signing in");
+        SIGNING_IN.set(Some(false));
+        connected_again(c, ready(2));
+        assert!(matches!(c.phase.get_untracked(), Phase::Loading(_)));
+        assert_eq!(SIGNING_IN.take(), Some(true));
+        let waits = MEANWHILE.take();
+        assert!(matches!(waits, Some(bridge::Boot::Ready { connection: 2, .. })));
+        // Nothing has connected meanwhile: the sign-in called off is told of.
+        SIGNING_IN.set(Some(false));
+        sign_in_ended(c, Err("Sign-in cancelled".into()));
+        assert!(matches!(c.phase.get_untracked(), Phase::Login { .. }));
+        assert_eq!(SIGNING_IN.get(), None);
+    }
+
+    /// A snapshot on its way as the user signs out does not open the chats again.
+    #[test]
+    fn a_snapshot_does_not_open_the_chats_during_a_sign_out() {
+        storage::forget_account();
+        let c = page();
+        begin_sign_out(c);
+        connected_again(c, ready(2));
+        assert!(matches!(c.phase.get_untracked(), Phase::Loading(_)));
+        LEAVING.set(false);
+        end_sign_out(None);
+    }
+
     fn message(ts: Timestamp, seq_no: u64, text: &str) -> Message {
         Message {
             chat_id: ChatId("general".into()),
@@ -926,7 +1232,6 @@ mod tests {
         ch.set_notify_level(NotifyLevel::Mentions);
         (ch.unread, ch.last_seq, ch.seen_seq) = (20, 20, Some(0));
         ch.personal_mentions = [1600].into();
-        ch.mentions = 1;
         s.messages = vec![message(2000, 20, "last")];
         recount_loaded(&mut s);
         assert_eq!(s.unread_badge(), (UnreadBadge::Mention, 1));
@@ -937,11 +1242,10 @@ mod tests {
         let ch = &mut fresh.chats[0];
         (ch.unread, ch.last_seq) = (30, 30);
         ch.personal_mentions.insert(2400);
-        ch.mentions = 2;
         fresh.messages = vec![message(3000, 30, "@all")];
         merge_fresh(&mut s, fresh, &Default::default(), &Default::default());
         assert_eq!(s.unread_badge(), (UnreadBadge::Mention, 3));
-        assert_eq!(s.chats[0].mentions, 3);
+        assert_eq!(s.chats[0].mentions(), 3);
 
         // A partial page overlaps one server entry. It contributes exactly once.
         let mut m = message(2400, 24, "@Ivan Petrov");
@@ -957,6 +1261,68 @@ mod tests {
         assert!(s.chats[0].personal_mentions.is_empty());
     }
 
+    /// A message that came while the snapshot was on its way, after its chat list, stays unread in a chat
+    /// read till then; one the list counts already is not counted twice, nor one seen or answered.
+    #[test]
+    fn what_came_while_the_snapshot_was_made_stays_unread() {
+        let id = ChatId("general".into());
+        let snapshot = |unread, last_seq, seen, messages: Vec<Message>| {
+            let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+            s.chats.retain(|ch| ch.id == id);
+            let ch = &mut s.chats[0];
+            (ch.unread, ch.last_seq, ch.seen_seq) = (unread, last_seq, Some(seen));
+            ch.personal_mentions.clear();
+            ch.uncounted.clear();
+            s.messages = messages;
+            s
+        };
+        let merged = |mut s: Snapshot, fresh| {
+            merge_fresh(&mut s, fresh, &Default::default(), &Default::default());
+            (s.chats[0].unread, s.chats[0].last_seq)
+        };
+        let two = || vec![message(1100, 11, "one"), message(1200, 12, "two")];
+        // The list is from before both, from between them, from after them.
+        assert_eq!(merged(snapshot(2, 12, 10, two()), snapshot(0, 10, 10, vec![])), (2, 12));
+        let listed = snapshot(1, 11, 10, vec![message(1100, 11, "one")]);
+        assert_eq!(merged(snapshot(2, 12, 10, two()), listed), (2, 12));
+        let listed = snapshot(2, 12, 10, vec![message(1200, 12, "two")]);
+        assert_eq!(merged(snapshot(2, 12, 10, two()), listed), (2, 12));
+        // Unread already, and not all of it is loaded.
+        assert_eq!(merged(snapshot(7, 12, 5, two()), snapshot(5, 10, 5, vec![])), (7, 12));
+        // Seen here as they came.
+        assert_eq!(merged(snapshot(0, 12, 12, two()), snapshot(0, 10, 10, vec![])), (0, 12));
+        // Answered from another device.
+        let mut own = message(1300, 13, "mine");
+        own.author = snapshot(0, 0, 0, vec![]).me;
+        let all = two().into_iter().chain([own]).collect();
+        assert_eq!(merged(snapshot(0, 13, 13, all), snapshot(0, 10, 10, vec![])), (0, 13));
+    }
+
+    /// An `@all` known here and not loaded any more is still a mention after a reconnection, till it is read:
+    /// Telemost lists the personal ones only.
+    #[test]
+    fn an_unread_all_survives_a_reconnection() {
+        let id = ChatId("general".into());
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        s.chats.retain(|ch| ch.id == id);
+        s.messages = vec![message(2000, 20, "last")];
+        let ch = &mut s.chats[0];
+        (ch.unread, ch.last_seq, ch.seen_seq) = (10, 20, Some(10));
+        ch.other_mentions = [1500].into();
+        let merged = |seen: u64, unread| {
+            let (mut s, mut fresh) = (s.clone(), s.clone());
+            let ch = &mut fresh.chats[0];
+            (ch.unread, ch.seen_seq, ch.seen_ts) = (unread, Some(seen), seen * 100);
+            ch.other_mentions.clear();
+            merge_fresh(&mut s, fresh, &Default::default(), &Default::default());
+            (s.chats[0].unread, s.chats[0].mentions())
+        };
+        assert_eq!(merged(10, 10), (10, 1));
+        // Read on another device while offline: past it, and to the end.
+        assert_eq!(merged(16, 4), (4, 0));
+        assert_eq!(merged(20, 0), (0, 0));
+    }
+
     /// A personal mention deleted while the snapshot was on its way does not come back with it.
     #[test]
     fn a_deleted_mention_of_a_snapshot_does_not_count() {
@@ -969,7 +1335,7 @@ mod tests {
         let ch = &mut fresh.chats[0];
         ch.set_notify_level(NotifyLevel::Mentions);
         (ch.unread, ch.last_seq, ch.seen_seq) = (20, 20, Some(0));
-        (ch.personal_mentions, ch.mentions) = ([1600].into(), 1);
+        ch.personal_mentions = [1600].into();
         fresh.messages = vec![message(2000, 20, "last")];
         merge_fresh(&mut s, fresh, &[(id, 1600)].into(), &Default::default());
         assert_eq!(s.unread_badge(), (UnreadBadge::None, 0));
@@ -988,11 +1354,11 @@ mod tests {
         let fresh = |last_seq, unread, last: Message| {
             let mut fresh = mostik_core::mock::demo(1_794_300_000_000_000);
             let ch = fresh.chats.iter_mut().find(|ch| ch.id == general).unwrap();
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (unread, 0, last_seq, Some(7));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (unread, last_seq, Some(7));
             fresh.messages = vec![last];
             fresh
         };
-        let counts = |s: &Snapshot| s.chat(&general).map(|ch| (ch.unread, ch.mentions));
+        let counts = |s: &Snapshot| s.chat(&general).map(|ch| (ch.unread, ch.mentions()));
         // The snapshot was taken before the deletion came: Telemost counts 8 and 9, and its last
         // message is 9. It does not come back, and only 8 counts, with its mention.
         let mut a = s.clone();
@@ -1023,18 +1389,37 @@ mod tests {
         let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
         s.messages = vec![message(700, 7, "read"), message(800, 8, "@all news")];
         if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == general) {
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (1, 1, 8, Some(7));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (1, 8, Some(7));
+            ch.other_mentions = [800].into();
         }
         let mut kept = crate::ops::KeptUnread::new();
         crate::ops::messages::mark_unread_in(&mut s, &mut kept, &message(800, 8, "@all news"), 1);
         // Read to the end on another device; 9 came while offline.
         let mut fresh = mostik_core::mock::demo(1_794_300_000_000_000);
         let ch = fresh.chats.iter_mut().find(|ch| ch.id == general).unwrap();
-        (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (0, 0, 9, Some(9));
+        (ch.unread, ch.last_seq, ch.seen_seq) = (0, 9, Some(9));
         fresh.messages = vec![message(900, 9, "last")];
         merge_fresh(&mut s, fresh, &Default::default(), &kept);
         let ch = s.chat(&general).unwrap();
-        assert_eq!((ch.unread, ch.mentions, ch.seen_seq), (2, 1, Some(7)));
+        assert_eq!((ch.unread, ch.mentions(), ch.seen_seq), (2, 1, Some(7)));
+    }
+
+    /// Nothing leads back to a chat the user left or was removed from while offline.
+    #[test]
+    fn a_chat_lost_while_offline_is_nowhere_to_go_back_to() {
+        let c = test_ctx();
+        let (general, dev) = (ChatId("general".into()), ChatId("dev".into()));
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        s.chats.retain(|ch| ch.id != general);
+        c.snap.set(s);
+        // The one open is another: opening the next chat needs a page.
+        c.current.set(dev.clone());
+        c.nav_back.set(vec![dev.clone(), general.clone()]);
+        c.recent.set(vec![general.clone(), dev.clone()]);
+        drop_gone(c, std::slice::from_ref(&general));
+        assert_eq!(c.current.get_untracked(), dev);
+        assert_eq!(c.nav_back.get_untracked(), std::slice::from_ref(&dev));
+        assert_eq!(c.recent.get_untracked(), [dev]);
     }
 
     /// The messages of a chat the user left or was removed from while offline go with it after a

@@ -142,6 +142,17 @@ pub enum WebError {
     OutOfRange(Option<u64>),
 }
 
+impl WebError {
+    /// Whether a transfer that ended with it may go on from where it stopped: the network or the storage
+    /// broke it off.
+    fn breaks_off(&self) -> bool {
+        matches!(
+            self,
+            WebError::Http(_) | WebError::Stalled | WebError::Unavailable { .. }
+        )
+    }
+}
+
 // Upload addresses can contain chat ids or grant access to the user's Disk.
 impl From<reqwest::Error> for WebError {
     fn from(error: reqwest::Error) -> Self {
@@ -207,12 +218,15 @@ pub fn transfer_timeout(bytes: u64) -> Duration {
 /// `stall` is how long a `PUT` may go without a byte taken before it counts as broken off and
 /// goes on like one: shorter than the minute after which the app gives up on a silent upload
 /// (`UPLOAD_STALL`), which a connection that died mid-file would otherwise reach first.
+/// `answer` is the same once the whole body is handed over: its end may still be in the buffers of a
+/// slow line. Shorter than the app's own wait for that (`UPLOAD_ANSWER`).
 #[derive(Debug, Clone, Copy)]
 struct DiskTiming {
     processing: Duration,
     poll: Duration,
     resume_pauses: &'static [Duration],
     stall: Duration,
+    answer: Duration,
 }
 
 const DISK_TIMING: DiskTiming = DiskTiming {
@@ -230,6 +244,7 @@ const DISK_TIMING: DiskTiming = DiskTiming {
         Duration::from_secs(30),
     ],
     stall: Duration::from_secs(40),
+    answer: Duration::from_secs(120),
 };
 
 /// Pauses before the repeats of a reading call that failed for a transient reason.
@@ -553,19 +568,92 @@ impl WebClient {
     }
 
     /// Writes a file of the Messenger storage into `out` as it arrives. A file larger than `limit`
-    /// bytes is refused, or stopped once that much has come. Returns the number of bytes written.
+    /// bytes is refused, or stopped once that much has come. One the storage breaks off goes on from
+    /// there: it does so to some of the files saved at once. Returns the number of bytes written.
     pub async fn download(
         &self,
         file_id: &str,
         out: &mut (impl AsyncWrite + Unpin),
         limit: u64,
     ) -> Result<u64, WebError> {
-        let mut download = self.open(file_url(file_id, None)?, limit, STALL_TIMEOUT).await?;
-        while let Some(chunk) = download.next().await? {
-            out.write_all(&chunk).await?;
-        }
+        let saved = self.save(file_url(file_id, None)?, out, limit, STALL_TIMEOUT, RESUME_PAUSE);
+        // Of all its parts together.
+        let got = tokio::time::timeout(transfer_timeout(limit), saved)
+            .await
+            .map_err(|_| WebError::Stalled)??;
         out.flush().await?;
-        Ok(download.got)
+        Ok(got)
+    }
+
+    /// [`WebClient::download`] from `url`, with the given wait for data and pause before going on.
+    async fn save(
+        &self,
+        url: reqwest::Url,
+        out: &mut (impl AsyncWrite + Unpin),
+        limit: u64,
+        stall: Duration,
+        pause: Duration,
+    ) -> Result<u64, WebError> {
+        let (mut got, mut total, mut tries) = (0, None, 0);
+        // The last part that brought something came in full: the file may end there.
+        let mut whole_part = false;
+        loop {
+            let before = got;
+            let ended = self.save_from(&url, out, limit, stall, (&mut got, &mut total)).await;
+            if got > before {
+                tries = 0;
+                whole_part = matches!(ended, Ok(false));
+            }
+            let why = match ended {
+                Ok(true) if total.is_none_or(|t| got >= t) => return Ok(got),
+                // Nothing after its last byte, its size not said before.
+                Err(WebError::OutOfRange(size))
+                    if got > 0 && total.is_none() && size.map_or(whole_part, |s| s == got) =>
+                {
+                    return Ok(got);
+                }
+                // Not whole: to the user, the transfer has stopped halfway. Nor is it by an answer after this one.
+                Err(WebError::OutOfRange(_)) => {
+                    whole_part = false;
+                    WebError::Stalled
+                }
+                Ok(_) => WebError::Stalled,
+                Err(WebError::BadResponse(why)) if why == ENDED_EARLY => WebError::Stalled,
+                Err(e) => e,
+            };
+            // With nothing of the file yet, it is the first request that failed: the user hears of it at once.
+            if got == 0 || tries == RESUMES || !why.breaks_off() {
+                return Err(why);
+            }
+            tokio::time::sleep(pause * 2u32.pow(tries)).await;
+            tries += 1;
+        }
+    }
+
+    /// The rest of the file at `url`, from byte `got` on, into `out`: `got` tells how much of it is there,
+    /// `total` its size once known. Returns whether that is all: after a part of a file of unknown size there
+    /// may be more.
+    async fn save_from(
+        &self,
+        url: &reqwest::Url,
+        out: &mut (impl AsyncWrite + Unpin),
+        limit: u64,
+        stall: Duration,
+        (got, total): (&mut u64, &mut Option<u64>),
+    ) -> Result<bool, WebError> {
+        let range = (*got > 0).then_some(ByteRange::From { from: *got, to: None });
+        let download = self.open_range(url.clone(), limit, stall, range).await?;
+        let mut part = FilePart::new(download, range)?;
+        // Not where the file stopped, or not the same file.
+        if part.first != *got || (total.is_some() && part.total.is_some() && part.total != *total) {
+            return Err(WebError::BadResponse("file: another range came".into()));
+        }
+        *total = total.or(part.total);
+        while let Some(chunk) = part.next().await? {
+            out.write_all(&chunk).await?;
+            *got += chunk.len() as u64;
+        }
+        Ok(total.is_some() || part.download.part.is_none())
     }
 
     /// [`WebClient::fetch_file`] from `url`, with the given wait for data.
@@ -847,13 +935,16 @@ impl WebClient {
                     known = at;
                     body_at.store(at, Ordering::SeqCst);
                     moved.store(start.elapsed().as_millis() as u64, Ordering::SeqCst);
-                    // A body that stops before its end is a break, not an upload to wait for.
+                    // A body that stops before its end is a break, not an upload to wait for; so is one with no
+                    // answer long after it: the Disk tells how much of it came.
                     let stalled = async {
                         loop {
                             tokio::time::sleep(timing.stall / 10).await;
                             let still =
                                 (start.elapsed().as_millis() as u64).saturating_sub(moved.load(Ordering::SeqCst));
-                            if body_at.load(Ordering::SeqCst) < size && still >= timing.stall.as_millis() as u64 {
+                            let handed_over = body_at.load(Ordering::SeqCst) >= size;
+                            let limit = if handed_over { timing.answer } else { timing.stall };
+                            if still >= limit.as_millis() as u64 {
                                 break;
                             }
                         }
@@ -1534,6 +1625,13 @@ fn part_plan(range: Option<ByteRange>, part: Option<&str>, length: Option<u64>) 
     }
 }
 
+/// What the storage broke off before the end of a part is told by.
+const ENDED_EARLY: &str = "file: the part ended early";
+/// How many times in a row a download goes on after the storage broke it off, with nothing new coming.
+const RESUMES: u32 = 3;
+/// The pause before a download goes on, twice as long each time.
+const RESUME_PAUSE: Duration = Duration::from_secs(1);
+
 /// Part of a file of the Messenger storage as it comes ([`WebClient::file_part`]).
 pub struct FilePart {
     download: Download,
@@ -1591,7 +1689,7 @@ impl FilePart {
             let Some(mut chunk) = self.download.next().await? else {
                 return match self.left {
                     // The storage broke off before the end of the part.
-                    Some(_) => Err(WebError::BadResponse("file: the part ended early".into())),
+                    Some(_) => Err(WebError::BadResponse(ENDED_EARLY.into())),
                     None => Ok(None),
                 };
             };
@@ -2667,6 +2765,7 @@ mod tests {
         poll: Duration::from_millis(10),
         resume_pauses: &[Duration::from_millis(10); 3],
         stall: Duration::from_millis(300),
+        answer: Duration::from_millis(600),
     };
 
     const ACCEPTED: &str = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -2702,6 +2801,34 @@ mod tests {
             assert_eq!((ask.0.as_str(), ask.1.as_deref(), ask.2.len()), ("PUT", None, 0));
         }
         assert_eq!(log.len(), 3);
+    }
+
+    /// A connection that dies with the end of the file in its buffers: no answer comes, and the rest goes from
+    /// where the Disk got to. One that has it whole is waited for.
+    #[tokio::test]
+    async fn a_file_handed_over_with_no_answer_goes_on() {
+        let bytes: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
+        let had = |n: usize| match n {
+            400 => "HTTP/1.1 200 OK\r\nContent-Length: 400\r\nConnection: close\r\n\r\n",
+            _ => "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n",
+        };
+        for got in [400, 1000] {
+            let (url, log) = fake_disk(vec![
+                DiskStep::Hang(1000),
+                DiskStep::Reply(had(got)),
+                DiskStep::Reply(CREATED),
+            ])
+            .await;
+            let file = DiskFile::Memory(bytes.clone().into());
+            let location = client()
+                .disk_put_timed(&url, &file, 1000, false, Arc::new(|_| {}), FAST_DISK)
+                .await
+                .unwrap();
+            assert_eq!(location, "disk:/x.bin");
+            let log = log.lock().unwrap();
+            assert_eq!((log.len(), log[1].0.as_str()), (3, "HEAD"));
+            assert_eq!(log[2].2, bytes[got..]);
+        }
     }
 
     async fn open_disk_file(
@@ -3176,6 +3303,64 @@ mod tests {
 
     fn from(from: u64, to: Option<u64>) -> Option<ByteRange> {
         Some(ByteRange::From { from, to })
+    }
+
+    /// A download the storage breaks off goes on from where it stopped, whatever the storage answers with,
+    /// and is given up only when nothing more comes.
+    #[tokio::test]
+    async fn a_download_broken_off_goes_on() {
+        const START: &str = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123";
+        const BUSY: &str = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        let save = async |answers: Vec<&'static str>| {
+            let (url, asked) = storage(answers).await;
+            let mut out = Vec::new();
+            let short = Duration::from_millis(1);
+            let saved = client().save(url, &mut out, 1000, STALL_TIMEOUT, short).await;
+            let asked: Vec<bool> = asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|h| h.contains("range: bytes=4-"))
+                .collect();
+            (saved, String::from_utf8(out).unwrap(), asked)
+        };
+        let part = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\n456789";
+        let (saved, out, asked) = save(vec![START, BUSY, part]).await;
+        assert_eq!((saved.unwrap(), out.as_str()), (10, "0123456789"));
+        assert_eq!(asked, [false, true, true]);
+        // The whole file again: what is there is not written twice.
+        let whole = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789";
+        assert_eq!(save(vec![START, whole]).await.1, "0123456789");
+        // Another file, or no more of it.
+        let another = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\n\r\nabcd";
+        let (saved, out, _) = save(vec![START, another]).await;
+        assert!(saved.is_err());
+        assert_eq!(out, "0123");
+        let (saved, _, asked) = save(vec![START, BUSY, BUSY, BUSY, part]).await;
+        assert!(matches!(saved, Err(WebError::Unavailable { .. })), "{saved:?}");
+        assert_eq!(asked.len(), 4);
+        // Parts of a file whose size is not said: all of them, up to where the storage has no more.
+        let begun = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n0123\r\n";
+        let more = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/*\r\nContent-Length: 4\r\n\r\n4567";
+        let last = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-9/*\r\nContent-Length: 2\r\n\r\n89";
+        let none = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n";
+        let (saved, out, _) = save(vec![begun, more, last, none]).await;
+        assert_eq!((saved.unwrap(), out.as_str()), (10, "0123456789"));
+        // Nor once the storage has named another size.
+        let other = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */20\r\nContent-Length: 0\r\n\r\n";
+        let (saved, ..) = save(vec![begun, more, other, none, none, none]).await;
+        assert!(matches!(saved, Err(WebError::Stalled)), "{saved:?}");
+        // One broken off in the middle of its part is not whole.
+        let broken = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/*\r\nContent-Length: 6\r\n\r\n45";
+        let (saved, ..) = save(vec![begun, broken, none, none, none, none]).await;
+        assert!(matches!(saved, Err(WebError::Stalled)), "{saved:?}");
+        let short = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\n";
+        let (saved, ..) = save(vec![START, short, short, short, short]).await;
+        assert!(matches!(saved, Err(WebError::Stalled | WebError::Http(_))), "{saved:?}");
+        // The first request is not repeated here.
+        let (saved, _, asked) = save(vec![BUSY, whole]).await;
+        assert!(saved.is_err());
+        assert_eq!(asked.len(), 1);
     }
 
     #[tokio::test]

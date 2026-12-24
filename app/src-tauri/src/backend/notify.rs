@@ -69,6 +69,12 @@ impl Gap {
     pub(super) fn carries_to(&self, generation: u64, me: Option<&UserId>) -> bool {
         self.generation == generation && self.me.is_some() && self.me.as_ref() == me
     }
+
+    /// Whether the connection before saw a message of chat `chat` as late as `ts`.
+    pub(super) fn saw(&self, chat: &ChatId, ts: Timestamp) -> bool {
+        let numbered = self.last.get(&chat.0).map_or(0, |l| l.0);
+        ts <= self.received.get(&chat.0).copied().unwrap_or(0).max(numbered)
+    }
 }
 
 /// The messages to notify of after a reconnection: the last message of each chat in the new chat
@@ -88,9 +94,7 @@ pub(super) fn missed(
     let unread = |chat: &ChatId| chats.iter().any(|c| &c.id == chat && c.unread > 0);
     let mut out: Vec<(Message, Alert)> = Vec::new();
     for m in messages {
-        let numbered = gap.last.get(&m.chat_id.0).map_or(0, |l| l.0);
-        let seen = gap.received.get(&m.chat_id.0).copied().unwrap_or(0).max(numbered);
-        if m.ts <= seen
+        if gap.saw(&m.chat_id, m.ts)
             || m.ts.saturating_add(NOTICED_LATE_MCS) < gap.since
             || m.thread_parent.is_some()
             || m.is_note()

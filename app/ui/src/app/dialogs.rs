@@ -1,6 +1,7 @@
 //! Dialogs: the people picker, browsing, forwarding, a new message, creating a channel, channel
 //! details and adding people, the confirmations, the section name and "About".
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use leptos::ev;
@@ -174,6 +175,8 @@ pub(super) fn BrowseChannelsDialog() -> impl IntoView {
     let query = RwSignal::new(String::new());
     let recommended: RwSignal<Vec<Chat>> = RwSignal::new(vec![]);
     let loading = RwSignal::new(c.live);
+    // Kept here, not in the rows: a push builds them anew.
+    let joining: RwSignal<HashSet<ChatId>> = RwSignal::new(HashSet::new());
     let field = NodeRef::<html::Input>::new();
     Effect::new(move |_| {
         if let Some(el) = field.get() {
@@ -218,24 +221,32 @@ pub(super) fn BrowseChannelsDialog() -> impl IntoView {
     };
     let row = move |ch: Chat, joined: bool| {
         let id = ch.id.clone();
-        let busy = RwSignal::new(false);
+        let busy = {
+            let id = id.clone();
+            move || !joined && joining.with(|j| j.contains(&id))
+        };
         let open = move |_| {
             if joined {
                 close();
                 return ops::open_chat(c, id.clone());
             }
-            busy.set(true);
+            joining.update(|j| {
+                j.insert(id.clone());
+            });
             let id = id.clone();
             spawn_local(async move {
                 match bridge::join_chat(&id.0).await {
                     Ok(chat) => {
                         let cid = ops::add_joined_channel(c.snap, c.kept, chat);
-                        close();
+                        // Only if this dialog is still open, not one opened again after it was closed.
+                        if !joining.is_disposed() {
+                            close();
+                        }
                         ops::open_chat(c, cid);
                     }
                     Err(e) => ops::failed(c, tr().err_join, e),
                 }
-                busy.try_set(false);
+                joining.try_update(|j| j.remove(&id));
             });
         };
         view! {
@@ -249,7 +260,7 @@ pub(super) fn BrowseChannelsDialog() -> impl IntoView {
                         {ch.description.clone().map(|d| format!(" · {d}"))}
                     </span>
                 </span>
-                <button class=if joined { "btn small" } else { "btn small primary" } disabled=move || busy.get() on:click=open>
+                <button class=if joined { "btn small" } else { "btn small primary" } disabled=busy on:click=open>
                     {if joined { tr().open_btn } else { tr().join_btn }}
                 </button>
             </div>
@@ -352,14 +363,11 @@ pub(super) fn ForwardDialog(msg: Message) -> impl IntoView {
         busy.set(true);
         let (m, text) = (msg.clone(), text.get_untracked());
         spawn_local(async move {
-            let key = (m.chat_id.clone(), m.ts);
             match ops::forward(c, m, to, text).await {
                 Ok(()) => {
                     c.notice.set(Some(tr().forwarded_notice.into()));
-                    // Only if it is still this message's dialog: the user may have opened another.
-                    if c.forwarding
-                        .with_untracked(|f| f.as_ref().is_some_and(|f| (&f.chat_id, f.ts) == (&key.0, key.1)))
-                    {
+                    // Only if this dialog is still open, not one opened again after it was closed.
+                    if !busy.is_disposed() {
                         close();
                     }
                 }
@@ -720,7 +728,8 @@ pub(super) fn ChannelDetailsDialog() -> impl IntoView {
                     members_loaded.set(Some(m.len()));
                     members.set(m);
                 }
-                Err(e) => c.error.set(Some(ops::in_own_words(&e))),
+                // Here, with "Try again": the list would look like a chat of nobody.
+                Err(e) => error.set(Some(format!("{}: {}", tr().err_load_members, ops::in_own_words(&e)))),
             }
         });
     };
@@ -1002,19 +1011,14 @@ pub(super) fn AudienceDialog(msg: Message) -> impl IntoView {
             let got = bridge::message_audience(&m).await;
             if let Ok(a) = &got {
                 // Their photos and names, for the rows and the rest of the window.
-                c.snap.update(|s| {
-                    for u in a
-                        .reads
-                        .iter()
-                        .map(|r| &r.user)
-                        .chain(a.reactions.iter().map(|r| &r.user))
-                    {
-                        if s.user(&u.id).is_none_or(|known| !known.has_name()) {
-                            s.users.retain(|x| x.id != u.id);
-                            s.users.push(u.clone());
-                        }
-                    }
-                });
+                let people = a
+                    .reads
+                    .iter()
+                    .map(|r| &r.user)
+                    .chain(a.reactions.iter().map(|r| &r.user))
+                    .cloned()
+                    .collect();
+                c.snap.try_maybe_update(|s| (s.learn_users(people), ()));
             }
             // The window may be closed by now.
             data.try_set(Some(got));

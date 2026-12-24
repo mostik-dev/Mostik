@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::{ChatId, Timestamp};
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::Closure;
 
 use crate::app::{Ctx, place_caret, scoped_window_listener, selection, wrap_selection};
 use crate::i18n::tr;
@@ -213,6 +214,100 @@ impl Field {
     }
 }
 
+/// The selection a field was left with, as text offsets, and the text it had.
+type Left = (u32, u32, String);
+
+/// What to select in a field with `text` that has the focus by Tab or from code, as when a dialog closes:
+/// what it was `left` with, or the end of a text put in meanwhile (another chat's draft). `now` is its
+/// selection, if it has one: at the start (0, or `first`, see [`editor::first_offset`]) the browser may have
+/// put it there, elsewhere it stays.
+fn put_back(now: (Option<u32>, Option<u32>), first: u32, left: Option<&Left>, text: &str) -> Option<(u32, u32)> {
+    let elsewhere = match now {
+        (Some(start), Some(end)) => start != end || start != 0 && start != first,
+        _ => false,
+    };
+    if text.is_empty() || elsewhere {
+        return None;
+    }
+    let end = utf16_len(text);
+    let to = left
+        .filter(|(.., was)| was == text)
+        .map_or((end, end), |&(start, end, _)| (start, end));
+    (now != (Some(to.0), Some(to.1))).then_some(to)
+}
+
+/// Where the caret of a field was when the focus left it.
+#[derive(Clone, Copy)]
+struct Caret {
+    area: NodeRef<html::Div>,
+    /// What was selected last while the field had the focus: by the time of `blur` WebKit has taken the
+    /// selection out of it.
+    last: StoredValue<Option<web_sys::Range>, LocalStorage>,
+    left: StoredValue<Option<Left>>,
+}
+
+impl Caret {
+    fn new(area: NodeRef<html::Div>) -> Self {
+        let last = StoredValue::new_local(None);
+        let note = Closure::<dyn Fn()>::new(move || {
+            let el = area.try_get_untracked().flatten();
+            // Without the focus the selection may stay in the field, and moves as it is filled anew.
+            let focused = el.is_some_and(|el| document().active_element().is_some_and(|a| a == **el));
+            let selection = window().get_selection().ok().flatten().filter(|_| focused);
+            if let Some(range) = selection.and_then(|s| s.get_range_at(0).ok()) {
+                last.try_set_value(Some(range.clone_range()));
+            }
+        });
+        // It does not bubble to the window, but is caught on its way down.
+        let event = "selectionchange";
+        let on = window().add_event_listener_with_callback_and_bool(event, note.as_ref().unchecked_ref(), true);
+        debug_assert!(on.is_ok());
+        let note = leptos::__reexports::send_wrapper::SendWrapper::new(note);
+        on_cleanup(move || {
+            let note = note.take();
+            let note = note.as_ref().unchecked_ref();
+            let _ = window().remove_event_listener_with_callback_and_bool(event, note, true);
+        });
+        Self {
+            area,
+            last,
+            left: StoredValue::new(None),
+        }
+    }
+
+    /// The focus leaves the field.
+    fn leave(self) {
+        let Some(el) = self.area.try_get_untracked().flatten() else {
+            return;
+        };
+        let last = self.last.try_get_value().flatten();
+        let at = match selection(&el) {
+            (Some(start), Some(end)) => Some((start, end)),
+            _ => last.and_then(|range| editor::offsets(&el, &range)),
+        };
+        self.left
+            .try_set_value(at.map(|(start, end)| (start, end, editor::value(&el))));
+    }
+
+    /// The focus is back in the field, not by a press, which puts the caret itself.
+    fn back(self) {
+        let Some(el) = self.area.try_get_untracked().flatten() else {
+            return;
+        };
+        let to = self.left.try_with_value(|left| {
+            put_back(
+                selection(&el),
+                editor::first_offset(&el),
+                left.as_ref(),
+                &editor::value(&el),
+            )
+        });
+        if let Some((start, end)) = to.flatten() {
+            editor::set_selection(&el, start, end);
+        }
+    }
+}
+
 /// The `contenteditable` of a message field, one for the composer of a chat or thread and for the
 /// in-place editor of a message: it shows its text formatted with the markers hidden (see
 /// [`editor`]) and makes the changes next to the markers itself. A key goes to the input method
@@ -258,6 +353,9 @@ pub fn FieldArea(
             crate::spelling::refresh(&el);
         }
     });
+    let caret = Caret::new(area);
+    // A press is going on in the field: it puts the caret where it is.
+    let pressed = StoredValue::new(false);
     // The key that closed the menu of a misspelled word, held down: its repeats go no further.
     let swallowed: StoredValue<Option<String>> = StoredValue::new(None);
     // The field may be gone already: `blur` comes after its component is disposed (#61).
@@ -376,9 +474,22 @@ pub fn FieldArea(
                     field.paste_link(&e);
                 }
             }
+            // What is dropped goes where it is dropped: the browser puts the caret there, then the focus here, all
+            // of it before the timer. A drop of files gives no focus.
+            on:drop=move |_| {
+                pressed.set_value(true);
+                set_timeout(move || _ = pressed.try_set_value(false), std::time::Duration::ZERO);
+            }
+            on:focus=move |_| {
+                if !pressed.try_get_value().unwrap_or(true) {
+                    caret.back();
+                }
+            }
             // A field removed with the focus in it (the chat switched to "Files" or "Pinned") gets
             // `blur` after its component, `on_blur` with it, is disposed (#61).
             on:blur=move |_| {
+                pressed.try_set_value(false);
+                caret.leave();
                 crate::spelling::menu_dropped();
                 recheck();
                 if let Some(blur) = on_blur {
@@ -397,6 +508,7 @@ pub fn FieldArea(
             // A right button keeps the word under it for its menu; another drops a menu waiting
             // for its corrections.
             on:mousedown=move |e: ev::MouseEvent| {
+                pressed.set_value(true);
                 if e.button() == 2 {
                     if let Some(el) = area.try_get_untracked().flatten() {
                         crate::spelling::press(&el, f64::from(e.client_x()), f64::from(e.client_y()));
@@ -406,7 +518,12 @@ pub fn FieldArea(
                 }
             }
             // Not a right button's: a browser may put the caret in the word just before its menu.
-            on:mouseup=move |e: ev::MouseEvent| if e.button() == 0 { recheck() }
+            on:mouseup=move |e: ev::MouseEvent| {
+                pressed.set_value(false);
+                if e.button() == 0 {
+                    recheck();
+                }
+            }
             on:contextmenu=word_menu
         ></div>
     }
@@ -678,9 +795,13 @@ pub fn drop_zone(x: f64, y: f64) -> Option<DropZone> {
         .map(|_| DropZone::Chat)
 }
 
-/// Whether the area has a message field: the thread pane has none while it shows a profile.
+/// Whether the area has a message field: the thread pane has none while it shows a profile. The field of
+/// a plugin's chat takes no files: they would go to the chat left behind it.
 fn has_field(area: &web_sys::Element) -> bool {
-    area.query_selector(".composer-wrap").ok().flatten().is_some()
+    area.query_selector(".composer-wrap:not(.plugin-wrap)")
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// [`drop_zone`] for a point in logical pixels of the window, as the app reports a drag from a
@@ -778,6 +899,32 @@ fn undo_letter(key: &str, code: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field that has the focus back by Tab has its caret where it was, not before the text; with another
+    /// draft put in meanwhile, after it.
+    #[test]
+    fn the_caret_comes_back_where_it_was() {
+        let left = (5, 5, "hello world".to_owned());
+        let (none, start) = ((None, None), (Some(0), Some(0)));
+        // WebKit has no selection in the field yet, Chromium has put it at the start.
+        assert_eq!(put_back(none, 0, Some(&left), "hello world"), Some((5, 5)));
+        assert_eq!(put_back(start, 0, Some(&left), "hello world"), Some((5, 5)));
+        assert_eq!(
+            put_back(start, 0, Some(&(2, 7, left.2.clone())), "hello world"),
+            Some((2, 7))
+        );
+        // Another text, or a field not used yet: its end.
+        assert_eq!(put_back(start, 0, Some(&left), "draft"), Some((5, 5)));
+        assert_eq!(put_back(none, 0, None, "да 👍"), Some((5, 5)));
+        // Left at the start, put somewhere already, or empty: as it is.
+        assert_eq!(put_back(start, 0, Some(&(0, 0, left.2.clone())), "hello world"), None);
+        assert_eq!(put_back((Some(3), Some(4)), 0, Some(&left), "hello world"), None);
+        assert_eq!(put_back(none, 0, Some(&left), ""), None);
+        // The start of a text that begins with bold is past its hidden marker for Chromium.
+        let bold = (13, 13, "**bold** text".to_owned());
+        assert_eq!(put_back((Some(2), Some(2)), 2, Some(&bold), &bold.2), Some((13, 13)));
+        assert_eq!(put_back((Some(3), Some(3)), 2, Some(&bold), &bold.2), None);
+    }
 
     #[test]
     fn pasted_files_get_a_name() {

@@ -514,6 +514,18 @@ pub async fn open(
     open_locked(app, url, info, (jar, owner), None, (session, &cancel)).await
 }
 
+/// Meeting link `url` clicked while Mostik has no connection to open a call with: with a call open its
+/// window comes up, as [`open`] does, and the answer says whether it is that meeting. `None` with no call:
+/// the link is the browser's then.
+pub async fn open_already(app: &AppHandle, url: &str) -> Option<Result<(), String>> {
+    let state = app.state::<CallState>();
+    // One whose window is opening counts too.
+    let _opening = state.opening.lock().await;
+    let (current, handle) = current(app)?;
+    imp::focus(app, &handle).await;
+    Some(if current.url == url { Ok(()) } else { Err(BUSY.into()) })
+}
+
 /// What a chat call opens with: its link, the session cookies and, for a call with a person the
 /// user started or answered here, what ends it when the user leaves it.
 pub struct Prepared {

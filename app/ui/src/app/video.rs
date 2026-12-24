@@ -1,6 +1,6 @@
 //! A video file in the feed, as in Slack: a frame of it with its length and ▶ over it, the name
 //! and "Download" above. A press plays it right in the message, with the player's own controls
-//! (volume, seeking, speed, full screen); one video plays at a time. A video that stops short (the
+//! (volume, seeking, speed, full screen), on Linux with ours (`video_bar`); one video plays at a time. A video that stops short (the
 //! connection broke, or the system cannot play its format: WebKit tells them apart no better)
 //! says so and offers to play it again from there or to download it. The video comes from the
 //! backend (see `bridge::video_address`), a part at a time.
@@ -13,6 +13,7 @@ use mostik_core::{Attachment, AttachmentKind, VideoHint};
 
 use super::file_kind::FileKind;
 use super::state::ctx;
+use super::video_bar::VideoBar;
 use crate::bridge;
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
@@ -52,6 +53,9 @@ fn box_by_picture(width: u32, height: u32, height_was: f64) -> Option<(f64, f64)
     let ratio = ratio(width, height)?;
     Some(((height_was * ratio).clamp(BOX_WIDTH_MIN, BOX_WIDTH_MAX), height_was))
 }
+
+/// How long a video loaded with no size of its picture may take to tell it: then it has none.
+const SIZE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How long a video playing may stay where it is, in milliseconds: WebKit waits for ever for the
 /// rest of an answer that broke off, saying nothing, and at times even says it has what it needs.
@@ -151,6 +155,12 @@ impl Watch {
         self.at = None;
     }
 
+    /// The player goes: the next one may be set going again at the same place.
+    fn released(&mut self) {
+        self.settle();
+        self.nudged = None;
+    }
+
     /// The video is at `at` seconds at `now` milliseconds: when it has moved, the count goes from
     /// there.
     fn moved(&mut self, at: f64, now: f64) {
@@ -214,6 +224,15 @@ impl Watch {
     }
 }
 
+/// Plays `el`. A play the player refuses leaves it paused, as the user can see.
+pub(super) fn start(el: &web_sys::HtmlVideoElement) {
+    if let Ok(promise) = el.play() {
+        spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
+}
+
 /// Looks at player `el` in `after` milliseconds for count `round` of `watch`: sets it going again when
 /// it is held up ([`NUDGE_MS`]), again later while it plays; nothing once `same` says the card has
 /// another player.
@@ -233,12 +252,7 @@ fn keep_going(
             match watch.try_update_value(|w| w.nudge(round, seen, monotonic_ms())) {
                 Some(Nudge::Now) => {
                     let _ = el.pause();
-                    // A play the player refuses leaves it paused, as the user can see.
-                    if let Ok(promise) = el.play() {
-                        spawn_local(async move {
-                            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-                        });
-                    }
+                    start(&el);
                 }
                 Some(Nudge::Later(ms)) => keep_going(el, watch, round, ms, same),
                 _ => {}
@@ -355,7 +369,7 @@ pub(super) fn monotonic_ms() -> f64 {
 }
 
 /// How long a video plays: `m:ss`, or `h:mm:ss` from an hour.
-fn length(ms: u64) -> String {
+pub(super) fn length(ms: u64) -> String {
     let s = ms / 1000;
     match s / 3600 {
         0 => format!("{}:{:02}", s / 60, s % 60),
@@ -416,6 +430,9 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
     let player = NodeRef::<html::Video>::new();
     // The frame shown last, under the player (see `hold_frame`).
     let held = NodeRef::<html::Canvas>::new();
+    // What goes full screen: the frame around it keeps its place in the feed.
+    let screen = NodeRef::<html::Div>::new();
+    let own_bar = crate::settings::on_linux();
     on_cleanup(move || release(player));
     // Telemost's preview of the video: a frame of it, when it has made one.
     let poster = if c.live {
@@ -472,7 +489,7 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
         }
         let at = el.current_time();
         resume.update_value(|r| r.stopped(at));
-        watch.update_value(Watch::settle);
+        watch.update_value(Watch::released);
         release(player);
         stage.set(Stage::Failed);
     };
@@ -613,19 +630,41 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
         // Playing on from there.
         watch_play(el);
     };
-    let loaded = move |_| {
-        let Some(el) = player.get_untracked() else { return };
-        // Sound alone, which GStreamer plays without the picture, or a picture it cannot show.
-        if el.video_width() == 0 {
-            fail(&el);
-            return;
-        }
+    // Its size is known: the frame takes it, and it goes on from where it stopped.
+    let sized = move |el: web_sys::HtmlVideoElement| {
         if !has_hint && let Some(size) = box_by_picture(el.video_width(), el.video_height(), h) {
             frame.set(size);
         }
         resume.update_value(|r| r.loaded(monotonic_ms()));
         go_on();
         // Playing it is already: the player is not made anew.
+    };
+    // Loaded with no size yet: with another video playing, WebKit may tell it later.
+    let size_awaited = StoredValue::new(false);
+    let loaded = move |_| {
+        let Some(el) = player.get_untracked() else { return };
+        size_awaited.set_value(el.video_width() == 0);
+        if el.video_width() > 0 {
+            return sized(el);
+        }
+        // Sound alone, which GStreamer plays without the picture, or a picture it cannot show.
+        set_timeout(
+            move || {
+                if same(&el) && el.video_width() == 0 {
+                    fail(&el);
+                }
+            },
+            SIZE_WAIT,
+        );
+    };
+    let resized = move |_| {
+        if let Some(el) = player.get_untracked()
+            && el.video_width() > 0
+            && size_awaited.get_value()
+        {
+            size_awaited.set_value(false);
+            sized(el);
+        }
     };
     // One video plays at a time, as in Slack: the others in the window pause.
     let only_this = move |_| {
@@ -691,16 +730,21 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
                         .into_any()
                     }
                     Stage::Playing => view! {
+                        <div class="video-screen" node_ref=screen>
                         <canvas node_ref=held class="video-held" aria-hidden="true"></canvas>
-                        <video node_ref=player src=address.get_untracked() controls autoplay playsinline
+                        <video node_ref=player src=address.get_untracked() controls=!own_bar autoplay playsinline
                             on:pointerdown=move |_| { hold_frame(); } on:keydown=move |_| { hold_frame(); }
                             on:loadeddata=first_frame
-                            preload="auto" on:loadedmetadata=loaded on:error=stopped on:ended=ended
+                            preload="auto" on:loadedmetadata=loaded on:resize=resized on:error=stopped on:ended=ended
                             on:playing=playing on:waiting=playing on:timeupdate=moved on:pause=settle
                             on:seeking=seeking
                             on:seeked=seeked on:progress=move |_| go_on() on:durationchange=move |_| go_on()
                             on:canplay=move |_| go_on()
                             on:play=only_this></video>
+                        {own_bar.then(|| view! {
+                            <VideoBar player frame=screen hinted touched=Callback::new(move |()| { hold_frame(); })/>
+                        })}
+                        </div>
                     }
                     .into_any(),
                     Stage::Failed => {
@@ -833,6 +877,11 @@ mod tests {
         watch.settle();
         let again = watch.start(0.0, 2_000.0);
         assert_eq!(watch.nudge(again, held(0.0), 4_000.0), Nudge::Over);
+        // Another player of the card is set going there too.
+        let mut next = watch;
+        next.released();
+        let anew = next.start(0.0, 4_000.0);
+        assert_eq!(next.nudge(anew, held(0.0), 4_000.0 + NUDGE_MS), Nudge::Now);
         // Going on, held up at another place: once there.
         let later = watch.start(7.0, 10_000.0);
         assert_eq!(watch.nudge(later, held(7.0), 12_000.0), Nudge::Now);

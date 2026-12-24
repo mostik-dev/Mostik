@@ -92,8 +92,10 @@ fn read_revision(chat: &ChatId) -> (u64, u64) {
 /// History can carry older counters than a push that arrived during the request.
 pub(super) async fn history_with_reads(c: Ctx, id: &ChatId, request: Page) -> Result<bridge::HistoryPage, String> {
     let revision = read_revision(id);
+    let mark = reactions_mark();
     let mut page = bridge::history(&id.0, request, None, None, false).await?;
     protect_reads(c, id, revision, &mut page);
+    keep_changes(&mut page.messages, mark);
     Ok(page)
 }
 
@@ -179,11 +181,22 @@ pub fn history_start(id: &ChatId) -> Option<Timestamp> {
     cursor(id)
 }
 
-pub(super) fn set_cursor(id: &ChatId, ts: Option<Timestamp>) {
-    CURSOR.with_borrow_mut(|c| match ts {
+/// Whether a message of time `ts` belongs to the loaded history of chat `id`: one from before it, there
+/// for the thread open under it (`dates::kept_parent`) or for a change that came to it, has a gap after
+/// it that the feed would not tell of. A change of it notifies `Ctx::history_moved`.
+pub fn in_history(id: &ChatId, ts: Timestamp) -> bool {
+    cursor(id).is_none_or(|start| ts >= start)
+}
+
+pub(super) fn set_cursor(c: Ctx, id: &ChatId, ts: Option<Timestamp>) {
+    let was = CURSOR.with_borrow_mut(|c| match ts {
         Some(ts) => c.insert(id.clone(), ts),
         None => c.remove(id),
     });
+    // The page may bring nothing new, and yet the feed shows what it did not (`in_history`).
+    if was != ts {
+        c.history_moved.notify();
+    }
 }
 
 /// Where the loaded part of message `m`'s chat starts: known for a feed message once a history
@@ -217,7 +230,7 @@ pub(super) fn page_start(before: Option<Timestamp>, page: &bridge::HistoryPage) 
 fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryPage) {
     let start = page_start(Some(before), &page);
     if start.is_some() {
-        set_cursor(id, start);
+        set_cursor(c, id, start);
     }
     if !page.more || start.is_none() {
         c.exhausted.update(|e| {
@@ -227,8 +240,34 @@ fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryP
     // By what is there before the page too: it may reach back past messages never shown.
     settle_held(c, id);
     add_page(c, page.users, page.messages);
+    count_deleted(c, id, &page.deleted);
     settle_held(c, id);
     drop_phantom_unread(c, id);
+}
+
+/// The unread messages of chat `id` deleted while Mostik was offline, `records` of a page, leave its count.
+pub(super) fn count_deleted(c: Ctx, id: &ChatId, records: &[(u64, Timestamp)]) {
+    c.snap
+        .try_maybe_update(|s| (super::snapshot::note_deleted_records(s, id, records), ()));
+    leave_out_deleted(c, id);
+}
+
+/// The unread messages of chat `id` known to be deleted leave its count. Not with a stretch of older messages
+/// open or the chat kept unread by the user: as the stretch joins the latest messages, or an older page comes.
+pub(super) fn leave_out_deleted(c: Ctx, id: &ChatId) {
+    if super::dates::detached(c, id) || kept_unread(c, id) {
+        return;
+    }
+    let deleted = super::snapshot::deleted_of(id);
+    c.snap.try_maybe_update(|s| {
+        let count = |s: &Snapshot| s.chat(id).map(|ch| (ch.unread, ch.mentions()));
+        let seen = s.chat(id).and_then(|ch| ch.seen_seq);
+        let before = count(s);
+        if deleted.iter().any(|n| seen.is_some_and(|seen| *n > seen)) {
+            super::snapshot::recount_chat(s, id, &deleted);
+        }
+        (count(s) != before, ())
+    });
 }
 
 /// The latest messages deleted this session ([`Ctx::deleted`]).
@@ -252,8 +291,18 @@ pub(super) fn add_page(c: Ctx, users: Vec<User>, mut messages: Vec<Message>) {
 
 fn merge_older(s: &mut Snapshot, users: Vec<User>, messages: Vec<Message>, deleted: &Deleted) -> bool {
     let mut changed = s.learn_users(users);
+    let Some(chat) = messages.first().map(|m| m.chat_id.clone()) else {
+        return changed;
+    };
+    // One pass over all that is loaded, which may be a lot, not one for each message of the page.
+    let mut there: std::collections::HashSet<Timestamp> =
+        s.messages.iter().filter(|m| m.chat_id == chat).map(|m| m.ts).collect();
     for m in messages {
-        if !is_deleted(deleted, &m) && !s.messages.iter().any(|x| x.chat_id == m.chat_id && x.ts == m.ts) {
+        let known = match m.chat_id == chat {
+            true => !there.insert(m.ts),
+            false => s.messages.iter().any(|x| x.chat_id == m.chat_id && x.ts == m.ts),
+        };
+        if !known && !is_deleted(deleted, &m) {
             s.messages.push(m);
             changed = true;
         }
@@ -427,7 +476,10 @@ pub(super) async fn load_latest(c: Ctx, id: &ChatId) {
         let had = feed_now(c, id);
         let mark = reactions_mark();
         let revision = read_revision(id);
-        let page = bridge::history(&id.0, Page::Latest, None, None, false).await;
+        let mut page = bridge::history(&id.0, Page::Latest, None, None, false).await;
+        if let Ok(page) = &mut page {
+            keep_changes(&mut page.messages, mark);
+        }
         let answer = LATEST_LOADS.with_borrow_mut(|l| match l.get_mut(id) {
             Some(load) if load.number == number => {
                 if load.connection == CONNECTION.get() {
@@ -510,6 +562,53 @@ pub(super) fn reacted_since(mark: u64) -> Vec<Reactions> {
     REACTED.with_borrow(|(_, list)| list.iter().filter(|(n, _)| *n > mark).map(|(_, r)| r.clone()).collect())
 }
 
+thread_local! {
+    /// Messages pushed as changed (edited, marked important or not), with the number of the last reaction
+    /// update before each: one not loaded shows as it is now once its page comes.
+    static CHANGED: std::cell::RefCell<std::collections::VecDeque<(u64, Message)>> = Default::default();
+}
+
+/// A push changed message `m`, loaded or not.
+pub(super) fn note_change(m: &Message) {
+    let n = REACTED.with_borrow_mut(|(n, _)| {
+        *n += 1;
+        *n
+    });
+    CHANGED.with_borrow_mut(|list| {
+        if list.len() >= REACTED_KEPT {
+            list.pop_front();
+        }
+        list.push_back((n, m.clone()));
+    });
+}
+
+/// `page` may be from before the changes and reactions pushed since `mark`, when it was asked for: its
+/// messages get them.
+pub(super) fn keep_changes(page: &mut [Message], mark: u64) {
+    fn find<'a>(page: &'a mut [Message], chat: &ChatId, ts: Timestamp) -> Option<&'a mut Message> {
+        page.iter_mut().find(|m| m.chat_id == *chat && m.ts == ts)
+    }
+    CHANGED.with_borrow(|list| {
+        for (_, new) in list.iter().filter(|(n, _)| *n > mark) {
+            if let Some(m) = find(page, &new.chat_id, new.ts) {
+                // Its thread and readers may have grown since the push: those of the page then.
+                let (thread, reads) = (m.thread.clone(), m.reads.clone());
+                apply::merge_pushed(m, new);
+                let last = |t: &Option<ThreadSummary>| t.as_ref().map(|t| t.last_reply_ts);
+                if last(&thread) > last(&m.thread) {
+                    m.thread = thread;
+                }
+                m.reads = reads;
+            }
+        }
+    });
+    for (chat, ts, reactions) in reacted_since(mark) {
+        if let Some(m) = find(page, &chat, ts) {
+            m.reactions = reactions;
+        }
+    }
+}
+
 /// The numbered feed messages loaded `before` a page that the feed after it, `feed`, no longer has
 /// though they are within the page, from its oldest record (`from`) on: they were deleted. Older
 /// ones are only out of the page.
@@ -552,6 +651,42 @@ fn parent_fate(
     }
 }
 
+/// How many messages [`PLACED`] keeps, but for the last.
+const PLACED_KEPT: usize = 20;
+
+thread_local! {
+    /// Messages put into the feed from the followed-thread list, not by a push: what is known of their
+    /// threads is whole, unlike what a push says ([`with_placed`]). As they were put there.
+    static PLACED: std::cell::RefCell<Vec<Message>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Message `m` is put into the feed from the followed-thread list.
+pub(super) fn placed(m: &Message) {
+    PLACED.with_borrow_mut(|p| {
+        // Of chats whose page did not come: the last few are enough.
+        p.drain(..p.len().saturating_sub(PLACED_KEPT));
+        p.push(m.clone());
+    });
+}
+
+/// `had`, the messages of chat `id` when its page was asked for, with those of `now` put there since from the
+/// followed-thread list; `None` when there are none.
+fn with_placed(
+    id: &ChatId,
+    had: &std::collections::HashMap<Timestamp, Message>,
+    now: &[Message],
+) -> Option<std::collections::HashMap<Timestamp, Message>> {
+    let placed: Vec<_> = PLACED.with_borrow_mut(|p| p.extract_if(.., |m| m.chat_id == *id).collect());
+    let mut since = placed
+        .into_iter()
+        .filter(|m| !had.contains_key(&m.ts) && now.iter().any(|n| n.ts == m.ts))
+        .peekable();
+    since.peek()?;
+    let mut had = had.clone();
+    had.extend(since.map(|m| (m.ts, m)));
+    Some(had)
+}
+
 /// Puts the latest page of chat `id` in place of its loaded history; `had` is what the feed had
 /// when the page was asked for.
 fn apply_latest(
@@ -579,7 +714,7 @@ fn apply_latest(
             FRESH.with_borrow_mut(|f| f.insert(id.clone()));
             RENEWED.with_borrow_mut(|r| r.insert(id.clone()));
             let from = page_start(None, &page);
-            set_cursor(id, from);
+            set_cursor(c, id, from);
             let deleted = c.deleted.get_untracked();
             // The parent of a thread open or left open in the chat stays, even older than the
             // page: the thread would show nothing. One deleted goes with its thread.
@@ -638,13 +773,22 @@ fn apply_latest(
                     .collect();
                 let mut parent = kept.and_then(|ts| old.iter().find(|m| m.ts == ts).cloned());
                 let before = old.clone();
-                let feed = apply::merge_page(page.messages, page.newest, old, had, &deleted, &reacted_since(mark));
+                let had_all = with_placed(id, had, &old);
+                let feed = apply::merge_page(
+                    page.messages,
+                    page.newest,
+                    old,
+                    had_all.as_ref().unwrap_or(had),
+                    &deleted,
+                    &reacted_since(mark),
+                );
                 // Deleted while no push could tell (offline): the page has them no more. Each
                 // leaves the counts once, even where they cannot be counted afresh below.
                 let gone = vanished(&before, &feed, from);
                 for m in &gone {
                     super::snapshot::deleted_unseen(s, m);
                 }
+                super::snapshot::note_deleted_records(s, id, &page.deleted);
                 if let Some(p) = &parent {
                     match parent_fate(p, &feed, had, if full { Some(0) } else { from }, newest) {
                         ParentFate::Stays => {}
@@ -755,7 +899,7 @@ pub(super) fn jump_or(
     thread_parent: Option<Timestamp>,
     missing: impl Fn() + Clone + 'static,
 ) {
-    // A reply is reached through its thread's parent, in the feed.
+    // A reply is reached through its thread's parent.
     let target = thread_parent.unwrap_or(ts);
     super::threads::drop_jump();
     // Another message, in this chat too: what was on its way to the user is for nobody any more.
@@ -780,7 +924,7 @@ pub(super) fn jump_or(
             c.chat_tab.set(ChatTab::Messages);
         }
         // One of the latest messages, below the date open: the date gives way to them.
-        if in_feed(c, &chat, target) && super::dates::hides(c, &chat, target) {
+        if there(c, &chat, target, thread_parent.is_some()) && super::dates::hides(c, &chat, target) {
             super::dates::end_jump(c);
         }
         false
@@ -817,7 +961,7 @@ pub(super) fn jump_or(
     // The bar over the list looks again: nothing was seen while the jump was on its way.
     let given_up = move || jump_over(c, jump);
     // A message already there needs no request: offline it would only fail.
-    if !load && (!c.live || in_feed(c, &chat, target)) {
+    if !load && (!c.live || there(c, &chat, target, thread_parent.is_some())) {
         super::dates::drop_jump(c);
         return show();
     }
@@ -830,7 +974,7 @@ pub(super) fn jump_or(
             if !super::dates::going(token) || c.current.get_untracked() != chat {
                 return given_up();
             }
-            if in_feed(c, &chat, target) {
+            if there(c, &chat, target, thread_parent.is_some()) {
                 return show();
             }
         }
@@ -968,8 +1112,12 @@ pub fn drop_resume(c: Ctx) {
     }
 }
 
-/// Whether the feed of chat `chat` has its message `ts`.
-fn in_feed(c: Ctx, chat: &ChatId, ts: Timestamp) -> bool {
+/// Whether message `ts` of chat `chat` is there to be jumped to: shown in the feed, or, for a jump to
+/// a reply of its thread (`for_thread`), loaded at all.
+fn there(c: Ctx, chat: &ChatId, ts: Timestamp, for_thread: bool) -> bool {
+    if !for_thread && !in_history(chat, ts) {
+        return false;
+    }
     c.snap.with_untracked(|s| {
         s.messages
             .iter()
@@ -1117,7 +1265,7 @@ fn drop_phantom_unread(c: Ctx, id: &ChatId) {
         return;
     }
     c.snap.try_maybe_update(|s| {
-        let phantom = s.chat(id).is_some_and(|ch| ch.unread > 0 || ch.mentions > 0) && !has_unread(s, id);
+        let phantom = s.chat(id).is_some_and(|ch| ch.unread > 0 || ch.mentions() > 0) && !has_unread(s, id);
         if phantom {
             s.read_chat(id);
         }
@@ -1180,7 +1328,7 @@ fn read_feed(c: Ctx) {
     let had_unread = c
         .snap
         .try_maybe_update(|s| {
-            let had = s.chat(&id).is_some_and(|ch| ch.unread > 0 || ch.mentions > 0);
+            let had = s.chat(&id).is_some_and(|ch| ch.unread > 0 || ch.mentions() > 0);
             if had {
                 s.read_chat(&id);
             }
@@ -1495,7 +1643,7 @@ pub fn leave_chat(c: Ctx, id: ChatId) {
 pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
     super::dates::forget_stretch(c, id);
     FRESH.with_borrow_mut(|f| f.remove(id));
-    set_cursor(id, None);
+    set_cursor(c, id, None);
     stop_older(c, id);
     // Its latest page is not taken, and no one waits for it.
     if let Some(load) = LATEST_LOADS.with_borrow_mut(|l| l.remove(id)) {
@@ -1533,6 +1681,31 @@ pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parent of a thread open from "Threads" is from before the history loaded: the feed does not
+    /// show it over today's messages as if nothing came between, and a jump to it loads its place, while
+    /// one to a reply under it needs only its thread.
+    #[test]
+    fn a_thread_parent_from_before_the_history_is_not_in_the_feed() {
+        let c = crate::ops::test_ctx();
+        let general = ChatId("general".into());
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        let mut parent = s.messages.iter().find(|m| m.chat_id == general).cloned().unwrap();
+        parent.ts = 10;
+        s.messages.push(parent);
+        c.snap.set(s);
+        // Nothing loaded yet: what is there shows.
+        set_cursor(c, &general, None);
+        assert!(in_history(&general, 10) && there(c, &general, 10, false));
+        set_cursor(c, &general, Some(1000));
+        assert!(!in_history(&general, 10) && in_history(&general, 1000));
+        assert!(!there(c, &general, 10, false));
+        assert!(there(c, &general, 10, true));
+        // The page with it has come.
+        set_cursor(c, &general, Some(10));
+        assert!(there(c, &general, 10, false));
+        set_cursor(c, &general, None);
+    }
 
     /// A message sent to the feed gives up the jump to a message on its way there at once: nothing waits for it
     /// any more. The end of a jump given up, coming late, leaves the next one on its way.
@@ -1721,6 +1894,50 @@ mod tests {
         assert!(merge_older(&mut s, vec![], page, &deleted));
         assert_eq!(s.messages, [m(20, "there"), elsewhere]);
         assert!(!merge_older(&mut s, vec![], vec![m(10, "deleted")], &deleted));
+        // One twice in the page is there once.
+        assert!(merge_older(
+            &mut s,
+            vec![],
+            vec![m(30, "twice"), m(30, "twice")],
+            &deleted
+        ));
+        assert_eq!(s.messages.iter().filter(|x| x.ts == 30).count(), 1);
+    }
+
+    /// An important mark, an edit and a reaction pushed while an older page was on its way stay with the
+    /// messages of the page, which is from before them; those from before the request do not.
+    #[test]
+    fn an_older_page_takes_the_changes_pushed_meanwhile() {
+        let before = Message {
+            important: true,
+            ..m(10, "earlier")
+        };
+        note_change(&before);
+        let mark = reactions_mark();
+        let changed = Message {
+            important: true,
+            seq_no: 0,
+            ..m(20, "edited")
+        };
+        note_change(&changed);
+        note_reactions(&changed.chat_id, 20, &[]);
+        note_change(&Message {
+            chat_id: ChatId("d".into()),
+            ..m(10, "same time, another chat")
+        });
+        let mut page = vec![
+            m(10, "now"),
+            Message {
+                seq_no: 7,
+                ..m(20, "old")
+            },
+        ];
+        keep_changes(&mut page, mark);
+        assert_eq!(page[0], m(10, "now"));
+        assert_eq!(
+            (page[1].text.as_str(), page[1].important, page[1].seq_no),
+            ("edited", true, 7)
+        );
     }
 
     /// The latest page in place of the feed keeps the parent of the thread open, older than the
@@ -1809,6 +2026,7 @@ mod tests {
             more: false,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         }
     }
 
@@ -2029,6 +2247,49 @@ mod tests {
         saw_first_new(&id);
         read_end(c);
         assert_eq!(state(c, &id), (0, Some(30)));
+    }
+
+    /// Messages deleted while Mostik was offline are in Telemost's count: they leave it as the pages with
+    /// their records come.
+    #[test]
+    fn messages_deleted_while_offline_leave_the_count_with_their_pages() {
+        let (c, id) = open_unread(20);
+        let with = |page, deleted: Vec<u64>| bridge::HistoryPage {
+            deleted: deleted.into_iter().map(|n| (n, n * 10)).collect(),
+            ..page
+        };
+        latest(c, &id, with(page_of(NONE, 210, true), (21..=30).collect()));
+        assert_eq!(state(c, &id), (10, Some(10)));
+        older(
+            c,
+            &id,
+            with(page_of(15..=17, 110, true), vec![9, 11, 12, 13, 14, 18, 19, 20]),
+        );
+        assert_eq!(state(c, &id), (3, Some(10)));
+    }
+
+    /// Those in a stretch of older messages are noted alone, and leave the count as it joins the latest.
+    #[test]
+    fn messages_deleted_in_a_stretch_leave_the_count_as_it_joins() {
+        let (c, id) = open_unread(20);
+        c.detached.set(Some(crate::app::Detached {
+            chat: id.clone(),
+            to: 120,
+        }));
+        let records: Vec<_> = (11..=13).map(|n| (n, n * 10)).collect();
+        c.snap.update(|s| {
+            if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == id) {
+                ch.personal_mentions = [120, 150].into();
+            }
+        });
+        count_deleted(c, &id, &records);
+        assert_eq!(state(c, &id).0, 20);
+        c.detached.set(None);
+        // Joined, or closed and the same records with an older page.
+        count_deleted(c, &id, &records);
+        assert_eq!(state(c, &id), (17, Some(10)));
+        // The mention among them went, the other stays.
+        assert_eq!(c.snap.with_untracked(|s| s.chat(&id).map(Chat::mentions)), Some(1));
     }
 
     /// After a reconnection a page with all the unread messages in it is read at the bottom once the line "New"

@@ -32,12 +32,13 @@ pub type Picks = BTreeMap<String, UserId>;
 
 /// People the text may name in `@Name` mentions, as `(name, id)` for
 /// [`mostik_core::markup::names_to_ids`]: the ones `picked` for it, then everyone known whose name
-/// is unique.
+/// is unique. One called "all" only when picked: typed, `@all` is everyone.
 fn mention_targets(s: &Snapshot, picked: &Picks) -> Vec<(String, String)> {
     let mut known: Vec<(String, String)> = picked.iter().map(|(name, id)| (name.clone(), id.0.clone())).collect();
     for u in s.users.iter().filter(|u| u.has_name()) {
         let unique = s.users.iter().filter(|x| x.display_name == u.display_name).count() == 1;
-        if unique && !picked.contains_key(&u.display_name) {
+        let everyone = u.display_name.eq_ignore_ascii_case(markup::MENTION_ALL);
+        if unique && !everyone && !picked.contains_key(&u.display_name) {
             known.push((u.display_name.clone(), u.id.0.clone()));
         }
     }
@@ -207,8 +208,9 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
         .try_update(|all| all.remove(&(chat.clone(), thread)))
         .flatten()
         .unwrap_or_default();
-    let text_first = files.is_empty() || draft.reply.is_some();
-    let retry = draft.retry.filter(|_| files.is_empty());
+    // A text that may have come already goes by itself under its own id, not anew with the files.
+    let text_first = files.is_empty() || draft.reply.is_some() || draft.retry.is_some();
+    let retry = draft.retry;
     let drafts::TextRetry {
         send: TextSend { id, part },
         parts,
@@ -590,6 +592,21 @@ impl Outgoing {
             .iter()
             .filter(|m| m.text_part.is_some() && m.files.is_empty() && m.invite.is_none())
             .cloned()
+            .collect()
+    }
+
+    /// The texts of `outbox` for the page about to load again, as a session has expired: those going with
+    /// files too, without them. The page knows nothing of the files after, and does not send them.
+    pub fn texts_to_keep(outbox: &[Self]) -> Vec<Self> {
+        outbox
+            .iter()
+            .filter(|m| m.invite.is_none() && !m.text.trim().is_empty())
+            .cloned()
+            .map(|mut m| {
+                m.files.clear();
+                m.text_part.get_or_insert(0);
+                m
+            })
             .collect()
     }
 
@@ -1139,7 +1156,7 @@ thread_local! {
 pub struct UnreadMark {
     op: u64,
     unread: u32,
-    mentions: u32,
+    other_mentions: BTreeSet<Timestamp>,
     personal_mentions: BTreeSet<Timestamp>,
     seen_seq: Option<u64>,
     seen_ts: Timestamp,
@@ -1196,7 +1213,7 @@ pub(super) fn mark_unread_in(s: &mut Snapshot, kept: &mut KeptUnread, m: &Messag
     let mark = UnreadMark {
         op,
         unread: ch.unread,
-        mentions: ch.mentions,
+        other_mentions: ch.other_mentions.clone(),
         personal_mentions: ch.personal_mentions.clone(),
         seen_seq: ch.seen_seq,
         seen_ts: ch.seen_ts,
@@ -1251,19 +1268,18 @@ pub(super) fn unread_refused(s: &mut Snapshot, kept: &mut KeptUnread, chat: &Cha
         .iter()
         .filter(|m| &m.chat_id == chat && m.thread_parent.is_none() && m.seq_no > mark.latest)
         .filter(|m| m.author != s.me && !m.is_ringing() && !deleted.contains(&m.seq_no));
-    let (came, mentions, personal) = apply::unread_counts(s, came);
+    let (came, personal, others) = apply::unread_counts(s, came);
     let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == chat) else {
         return false;
     };
     ch.unread = mark.unread.saturating_add(came);
-    ch.mentions = mark
-        .mentions
-        .saturating_add(mentions)
-        .saturating_add(personal.len() as u32);
-    ch.personal_mentions = mark.personal_mentions;
+    (ch.personal_mentions, ch.other_mentions) = (mark.personal_mentions, mark.other_mentions);
     ch.personal_mentions.extend(personal);
+    ch.other_mentions.extend(others);
     (ch.seen_seq, ch.seen_ts) = (mark.seen_seq, mark.seen_ts);
     ch.uncounted = mark.uncounted;
+    // Not what was edited or deleted meanwhile.
+    super::snapshot::recount_chat(s, chat, deleted);
     true
 }
 
@@ -1610,7 +1626,7 @@ mod tests {
         };
         s.messages = vec![message(1000, 10), message(1100, 11), message(1200, 12)];
         if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == general) {
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (0, 0, 12, Some(12));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (0, 12, Some(12));
         }
         let state = |s: &Snapshot| s.chat(&general).map(|ch| (ch.unread, ch.seen_seq));
         let ops = |kept: &KeptUnread| kept.get(&general).map(|v| v.iter().map(|k| k.op).collect::<Vec<_>>());
@@ -1843,6 +1859,14 @@ mod tests {
             );
         }
         assert_eq!(wire(&Picks::new()), format!("@Alex Smith, @{only}"));
+        // Typed, "@all" is everyone also with a person called so; picked, it is that person.
+        s.users.push(User::named(UserId(one.clone()), "all"));
+        let all = |picked: &Picks| markup::names_to_ids("@all", &mention_targets(&s, picked));
+        assert_eq!(all(&Picks::new()), "@all");
+        assert_eq!(
+            all(&[("all".to_owned(), UserId(one.clone()))].into()),
+            format!("@{one}")
+        );
     }
 
     #[test]
@@ -2161,6 +2185,13 @@ mod tests {
         });
         let mut caption = failed.clone();
         caption.text_part = None;
+        // A page that loads again by itself keeps the texts that were to go with files too.
+        let mut captioned = with_files.clone();
+        captioned.text_part = None;
+        let mut no_text = with_files.clone();
+        no_text.text.clear();
+        let kept = Outgoing::texts_to_keep(&[failed.clone(), with_files.clone(), captioned, no_text]);
+        assert_eq!(kept, [failed.clone(), failed.clone(), failed.clone()]);
         let saved = Outgoing::saved_texts(&[failed.clone(), pending, with_files, caption]);
         let mut loaded: Vec<Outgoing> = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         for message in &mut loaded {

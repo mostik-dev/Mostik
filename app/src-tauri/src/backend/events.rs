@@ -20,7 +20,7 @@ use super::chats::chat_info_raw;
 use super::connection::{probing, reconnect_loop};
 use super::notify::{Gap, may_ring, note_last, notify};
 use super::threads::{refresh_threads, reply_notifies_now};
-use super::{AppState, Live, Shared, emit_live, fill_profiles, live, service};
+use super::{AppState, EarlyPush, Live, Shared, emit_live, fill_profiles, live, service};
 
 /// Socket events written to `probe-events.jsonl` per run.
 const MAX_DIAG_EVENTS: usize = 300;
@@ -69,12 +69,25 @@ pub(super) fn handle_incoming(
             }
             let (me, connection) = shared.lock().map_or((None, 0), |sh| (sh.me.clone(), sh.connection));
             let Some(ev) = convert::from_push(&body, me.as_ref()) else {
+                if let Some(chat) = convert::unnamed_change(&body)
+                    && shared.lock().is_ok_and(|mut sh| {
+                        note_pin_change(&mut sh, chat);
+                        sh.ready && sh.titles.contains_key(chat) && sh.asking_pinned.insert(chat.to_owned())
+                    })
+                {
+                    tauri::async_runtime::spawn(ask_pinned(app.clone(), shared.clone(), chat.to_owned()));
+                }
                 return;
             };
             if let LiveEvent::Upsert { message, .. } = &ev {
                 super::plugins::note_change(app, &message.chat_id.0);
             } else if let LiveEvent::Deleted { chat_id, .. } | LiveEvent::Reactions { chat_id, .. } = &ev {
                 super::plugins::note_change(app, &chat_id.0);
+            }
+            if let LiveEvent::Pinned { chat_id, .. } = &ev
+                && let Ok(mut sh) = shared.lock()
+            {
+                note_pin_change(&mut sh, &chat_id.0);
             }
             if service::swallows(app, shared, &ev) {
                 return;
@@ -85,6 +98,8 @@ pub(super) fn handle_incoming(
                 let state = app.state::<AppState>();
                 super::files::note_pushed(&state, shared, generation, message);
             }
+            let early = note_early(shared, &ev, &body);
+            note_early_settings(shared, &ev);
             let forward = match (&ev, &me) {
                 (LiveEvent::Upsert { message, .. }, Some(me)) => {
                     note_calls(&app.state::<AppState>(), generation, me, [message.as_ref()], true);
@@ -141,26 +156,7 @@ pub(super) fn handle_incoming(
                     _ => {}
                 }
             }
-            // A message from a chat the list does not have (someone started a direct chat or
-            // added the user to a group): fetch the chat, then show the message.
-            if let LiveEvent::Upsert { message, .. } = &ev
-                && message.thread_parent.is_none()
-                && let Ok(mut sh) = shared.lock()
-                && sh.ready
-                && !sh.titles.contains_key(&message.chat_id.0)
-            {
-                let chat = message.chat_id.0.clone();
-                let first = !sh.pending.contains_key(&chat);
-                // A note about members brings no chat: it may say the user was just removed.
-                if first && message.system.is_some() {
-                    return;
-                }
-                sh.pending.entry(chat.clone()).or_default().push(ev);
-                if first {
-                    let departures = sh.departures(&chat);
-                    let (app, shared) = (app.clone(), shared.clone());
-                    tauri::async_runtime::spawn(async move { add_chat(app, shared, chat, departures).await });
-                }
+            if !early && waits_for_chat(app, shared, &ev) {
                 return;
             }
             if let LiveEvent::Upsert { message, mentioned, .. } = &ev {
@@ -173,9 +169,12 @@ pub(super) fn handle_incoming(
                 changed,
                 ..
             } = &ev
-                && !message.is_ringing()
             {
-                notify_pushed(app, shared, message, author.as_ref(), *alert, *changed);
+                if !early {
+                    notify_pushed(app, shared, message, author.as_ref(), *alert, *changed);
+                } else if let Ok(mut sh) = shared.lock() {
+                    note_last(&mut sh, message);
+                }
             }
             emit_live(app, connection, ev);
         }
@@ -205,9 +204,194 @@ pub(super) fn handle_incoming(
             let connection = shared.lock().map_or(0, |sh| sh.connection);
             emit_live(app, connection, LiveEvent::Connection { online: false });
             let app = app.clone();
-            tauri::async_runtime::spawn(async move { reconnect_loop(app, generation).await });
+            tauri::async_runtime::spawn(async move { reconnect_loop(app, generation, connection).await });
         }
     }
+}
+
+/// How many pushes [`note_early`] keeps: far more than come while a connection is prepared.
+const EARLY_MAX: usize = 500;
+
+/// Keeps push `body`, of event `ev`, for [`take_early`] if it is a new message or chat and the snapshot is
+/// not built yet. Returns whether it did. Those kept go again once deleted or read, here or on another
+/// device: there is nothing to tell of.
+fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: &serde_json::Value) -> bool {
+    let Ok(mut sh) = shared.lock() else { return false };
+    let kept = match ev {
+        LiveEvent::Upsert {
+            message: m,
+            changed: false,
+            ..
+        } => {
+            if sh.me.as_ref() == Some(&m.author) {
+                sh.early
+                    .retain(|e| !e.read(&m.chat_id, m.thread_parent, m.seq_no, m.ts));
+            }
+            EarlyPush {
+                chat: m.chat_id.clone(),
+                thread: m.thread_parent,
+                ts: Some(m.ts),
+                seq: m.seq_no,
+                body: body.clone(),
+                edited: None,
+            }
+        }
+        LiveEvent::Upsert { message: m, .. } => {
+            if let Some(e) = sh.early.iter_mut().find(|e| e.chat == m.chat_id && e.ts == Some(m.ts)) {
+                e.edited = Some(body.clone());
+            }
+            return false;
+        }
+        LiveEvent::Joined { chat_id } => EarlyPush {
+            chat: chat_id.clone(),
+            thread: None,
+            ts: None,
+            seq: 0,
+            body: body.clone(),
+            edited: None,
+        },
+        LiveEvent::Deleted { chat_id, ts, .. } => {
+            sh.early.retain(|e| e.chat != *chat_id || e.ts != Some(*ts));
+            return false;
+        }
+        LiveEvent::Seen { chat_id, seq_no, ts } => {
+            sh.early.retain(|e| !e.read(chat_id, None, *seq_no, *ts));
+            return false;
+        }
+        LiveEvent::ThreadSeen {
+            chat_id,
+            parent,
+            seq_no,
+            ts,
+        } => {
+            sh.early.retain(|e| !e.read(chat_id, Some(*parent), *seq_no, *ts));
+            return false;
+        }
+        _ => return false,
+    };
+    if sh.ready || sh.early.len() >= EARLY_MAX {
+        return false;
+    }
+    sh.early.push(kept);
+    true
+}
+
+/// Keeps `ev`, a pushed setting of all chats (the mutes, the pause, the folders, the starred) or the user's
+/// read marker of a chat, for [`take_early_settings`] while the UI has no snapshot: that one may be from before
+/// it. Not a marker that does not say how far: it would read what came after it.
+fn note_early_settings(shared: &StdMutex<Shared>, ev: &LiveEvent) {
+    let same: &dyn Fn(&LiveEvent) -> bool = match ev {
+        // The last one, not the furthest: "Mark unread" on another device takes it back.
+        LiveEvent::Seen { chat_id, seq_no, .. } if *seq_no > 0 => {
+            &move |e| matches!(e, LiveEvent::Seen { chat_id: chat, .. } if chat == chat_id)
+        }
+        LiveEvent::Mutings { .. }
+        | LiveEvent::Paused { .. }
+        | LiveEvent::Folders { .. }
+        | LiveEvent::Starred { .. } => &|e| std::mem::discriminant(e) == std::mem::discriminant(ev),
+        _ => return,
+    };
+    if let Ok(mut sh) = shared.lock()
+        && !sh.in_place
+    {
+        sh.early_settings.retain(|e| !same(e));
+        sh.early_settings.push(ev.clone());
+    }
+}
+
+/// The UI has its snapshot: the settings pushed while it was prepared go over it. Before any message
+/// notifies, so that a chat muted meanwhile does not.
+pub(super) fn take_early_settings(app: &AppHandle, shared: &Arc<StdMutex<Shared>>) {
+    loop {
+        let (ev, connection) = match shared.lock() {
+            Ok(mut sh) if sh.early_settings.is_empty() => {
+                sh.in_place = true;
+                return;
+            }
+            // One pushed right now is kept too, and goes after this one.
+            Ok(mut sh) => (sh.early_settings.remove(0), sh.connection),
+            Err(_) => return,
+        };
+        if sync_shared(app, shared, &ev) {
+            emit_live(app, connection, ev);
+        }
+    }
+}
+
+/// Message `m`, kept from before, as its edit `edited` has it: it may mention the user no more.
+fn take_edit(m: &mut Message, edited: LiveEvent) {
+    if let LiveEvent::Upsert { message, .. } = edited {
+        m.text = message.text;
+        m.personal_mention = message.personal_mention;
+    }
+}
+
+/// The connection is in place and the UI has its snapshot: what was pushed while it was prepared is
+/// handled as if it came now, but for what the UI has got already. Its messages notify after a
+/// reconnection, those aside that `seen` says the user knows of; after a start (`None`) the UI begins with
+/// them, and only chats it does not have are fetched: their messages notify as those of any new chat.
+pub(super) fn take_early(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, seen: Option<&dyn Fn(&Message) -> bool>) {
+    let (early, me) = match shared.lock() {
+        Ok(mut sh) => (std::mem::take(&mut sh.early), sh.me.clone()),
+        Err(_) => return,
+    };
+    for EarlyPush { body, edited, .. } in early {
+        // Read again: whose the messages and mentions are may not have been known then.
+        let Some(mut ev) = convert::from_push(&body, me.as_ref()) else {
+            continue;
+        };
+        let edited = edited.and_then(|body| convert::from_push(&body, me.as_ref()));
+        if let (LiveEvent::Upsert { message, .. }, Some(edited)) = (&mut ev, edited) {
+            take_edit(message, edited);
+        }
+        if service::swallows(app, shared, &ev) {
+            continue;
+        }
+        match &ev {
+            LiveEvent::Joined { .. } => {
+                sync_shared(app, shared, &ev);
+            }
+            LiveEvent::Upsert {
+                message,
+                author,
+                alert,
+                changed,
+                ..
+            } => {
+                let waits = waits_for_chat(app, shared, &ev);
+                if !waits && seen.is_some_and(|seen| !seen(message)) {
+                    notify_pushed(app, shared, message, author.as_ref(), *alert, *changed);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A message from a chat the list does not have (someone started a direct chat or added the user to a
+/// group): the chat is fetched, then the message shows. Returns whether `ev` is one, and so is not to be
+/// handled now.
+fn waits_for_chat(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) -> bool {
+    let LiveEvent::Upsert { message, .. } = ev else {
+        return false;
+    };
+    let Ok(mut sh) = shared.lock() else { return false };
+    if message.thread_parent.is_some() || !sh.ready || sh.titles.contains_key(&message.chat_id.0) {
+        return false;
+    }
+    let chat = message.chat_id.0.clone();
+    let first = !sh.pending.contains_key(&chat);
+    // A note about members brings no chat: it may say the user was just removed.
+    if first && message.system.is_some() {
+        return true;
+    }
+    sh.pending.entry(chat.clone()).or_default().push(ev.clone());
+    if first {
+        let departures = sh.departures(&chat);
+        let (app, shared) = (app.clone(), shared.clone());
+        tauri::async_runtime::spawn(async move { add_chat(app, shared, chat, departures).await });
+    }
+    true
 }
 
 /// Applies a chat or settings change from a `StateSync` push to `Shared`. Returns whether the UI
@@ -329,6 +513,53 @@ async fn join_later(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: Stri
     add_chat(app, shared, chat_id, departures).await;
 }
 
+/// What is pinned in chat `chat` has changed, or may have.
+fn note_pin_change(sh: &mut Shared, chat: &str) {
+    *sh.pin_changes.entry(chat.to_owned()).or_default() += 1;
+}
+
+/// How long after such a change [`ask_pinned`] asks.
+const PINNED_AFTER: Duration = Duration::from_millis(700);
+
+/// Chat `chat` has changed in something its push does not name ([`convert::unnamed_change`]), as when its
+/// message is unpinned: the UI gets what is pinned there now, if Telemost tells. Asked once for the changes
+/// that come together.
+async fn ask_pinned(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat: String) {
+    tokio::time::sleep(PINNED_AFTER).await;
+    // A change from now on asks again: this answer may be from before it.
+    let Ok(changes) = shared.lock().map(|mut sh| {
+        sh.asking_pinned.remove(&chat);
+        sh.pin_changes.get(&chat).copied()
+    }) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let mut found = None;
+    // Right after a (re)connection the new `Live` may not be stored yet, as in `add_chat`.
+    for _ in 0..10 {
+        match live(&state).await {
+            Ok(live) if Arc::ptr_eq(&live.shared, &shared) => {
+                found = Some(live);
+                break;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+    let Some(live) = found else { return };
+    match super::messages::pinned_now(&live, &chat).await {
+        Ok(Some(ts)) => {
+            if let Ok(sh) = shared.lock()
+                && sh.pin_changes.get(&chat).copied() == changes
+            {
+                let chat_id = ChatId(chat);
+                emit_live(&app, sh.connection, LiveEvent::Pinned { chat_id, ts });
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("pinned message: {e}"),
+    }
+}
+
 /// Fetches a chat that is not in the list yet (`get_chats_info`, plus the profile of a direct
 /// chat's peer the app does not know) and hands it to the UI together with the events held for it.
 /// Not if the user has left it meanwhile: `departures` is how many times they had by the start.
@@ -432,7 +663,7 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
 
 /// A pushed message may notify. A change of one sent before (`changed`: edited, marked important
 /// or not) is no new message: it notifies no one and subscribes no one to a thread, but it tells
-/// how far its chat goes, as a new one does.
+/// how far its chat goes, as a new one does. A ringing call has its dialog and ringtone.
 fn notify_pushed(
     app: &AppHandle,
     shared: &Arc<StdMutex<Shared>>,
@@ -441,6 +672,9 @@ fn notify_pushed(
     alert: Alert,
     changed: bool,
 ) {
+    if m.is_ringing() {
+        return;
+    }
     if changed {
         if let Ok(mut sh) = shared.lock() {
             note_last(&mut sh, m);
@@ -633,5 +867,174 @@ mod tests {
         assert!(newer_reactions(&mut seen, key(1), 6));
         assert!(newer_reactions(&mut seen, key(2), 1));
         assert_eq!(seen[&key(1)], 6);
+    }
+
+    /// What is pushed before the snapshot is there waits for it, but for what is deleted or read by then: a
+    /// marker of the user's, or an answer of theirs, reads what is before it in that chat or thread.
+    #[test]
+    fn what_is_read_or_deleted_before_the_snapshot_is_not_told_of() {
+        let shared = StdMutex::new(Shared {
+            me: Some(UserId("me".into())),
+            ..Shared::default()
+        });
+        let push = |ev: LiveEvent| note_early(&shared, &ev, &serde_json::Value::Null);
+        let sent = |chat: &str, ts, seq_no, author: &str, thread_parent, changed| {
+            push(LiveEvent::Upsert {
+                message: Box::new(Message {
+                    seq_no,
+                    thread_parent,
+                    ..crate::backend::notify::tests::msg(chat, ts, author)
+                }),
+                author: None,
+                mentioned: vec![],
+                alert: Default::default(),
+                payload_id: None,
+                changed,
+            })
+        };
+        let came = |chat: &str, ts, seq_no, author: &str, parent| sent(chat, ts, seq_no, author, parent, false);
+        let left = || {
+            let sh = shared.lock().unwrap();
+            sh.early.iter().filter_map(|e| e.ts).collect::<Vec<_>>()
+        };
+        let chat = || ChatId("a".into());
+        for (ts, seq) in [(10, 1), (20, 2), (30, 3)] {
+            assert!(came("a", ts, seq, "ann", None));
+        }
+        assert!(came("a", 15, 1, "ann", Some(5)));
+        assert!(came("b", 16, 1, "ann", None));
+        // Edited: told of as it is now, once.
+        assert!(!sent("b", 16, 0, "ann", None, true));
+        assert!(shared.lock().unwrap().early[4].edited.is_some());
+        push(LiveEvent::Deleted {
+            chat_id: chat(),
+            ts: 20,
+            thread_parent: None,
+        });
+        assert_eq!(left(), [10, 30, 15, 16]);
+        push(LiveEvent::Seen {
+            chat_id: chat(),
+            seq_no: 2,
+            ts: 20,
+        });
+        assert_eq!(left(), [30, 15, 16]);
+        push(LiveEvent::ThreadSeen {
+            chat_id: chat(),
+            parent: 5,
+            seq_no: 1,
+            ts: 15,
+        });
+        assert_eq!(left(), [30, 16]);
+        assert!(came("a", 40, 4, "me", None));
+        assert_eq!(left(), [16, 40]);
+        shared.lock().unwrap().ready = true;
+        assert!(!came("a", 50, 5, "ann", None));
+    }
+
+    /// A message edited before the snapshot is there is told of as edited: with no mention of the user left, it
+    /// is not one that mentions them.
+    #[test]
+    fn an_edit_before_the_snapshot_takes_its_mention_back() {
+        let mut m = crate::backend::notify::tests::msg("a", 10, "ann");
+        m.personal_mention = true;
+        let edit = Message {
+            text: "never mind".into(),
+            personal_mention: false,
+            ..m.clone()
+        };
+        let edited = LiveEvent::Upsert {
+            message: Box::new(edit),
+            author: None,
+            mentioned: vec![],
+            alert: Default::default(),
+            payload_id: None,
+            changed: true,
+        };
+        take_edit(&mut m, edited);
+        assert_eq!((m.text.as_str(), m.personal_mention), ("never mind", false));
+    }
+
+    /// A setting pushed before the UI has its snapshot is kept for after it, the latest of each kind.
+    #[test]
+    fn settings_pushed_before_the_snapshot_are_kept() {
+        let shared = StdMutex::new(Shared::default());
+        let paused = |until| LiveEvent::Paused {
+            pause: Some(mostik_core::Pause { until }),
+        };
+        let starred = LiveEvent::Starred {
+            chats: vec![ChatId("a".into())],
+        };
+        note_early_settings(&shared, &paused(Some(1)));
+        note_early_settings(&shared, &starred);
+        note_early_settings(&shared, &paused(Some(2)));
+        note_early_settings(
+            &shared,
+            &LiveEvent::Joined {
+                chat_id: ChatId("a".into()),
+            },
+        );
+        assert_eq!(
+            shared.lock().unwrap().early_settings,
+            [starred.clone(), paused(Some(2))]
+        );
+        // The snapshot is built, but not with the UI yet.
+        shared.lock().unwrap().ready = true;
+        note_early_settings(&shared, &paused(None));
+        assert_eq!(shared.lock().unwrap().early_settings, [starred.clone(), paused(None)]);
+        shared.lock().unwrap().in_place = true;
+        note_early_settings(&shared, &paused(Some(3)));
+        assert_eq!(shared.lock().unwrap().early_settings, [starred, paused(None)]);
+    }
+
+    /// A chat read on another device while its list is on the way: the user is known since `whoami`, so the push
+    /// of the marker is taken for theirs, and the message read does not notify.
+    #[test]
+    fn a_read_marker_that_comes_before_the_chat_list_is_the_users() {
+        let me = "01234567-89ab-cdef-0123-456789abcdef";
+        let shared = StdMutex::new(Shared::default());
+        let who = |id: &str| json!({ "UserInfo": { "Guid": id } });
+        assert_eq!(crate::backend::connection::note_me(&shared, &who("me")), None);
+        assert!(crate::backend::connection::note_me(&shared, &who(me)).is_some());
+        let push = |body: serde_json::Value| {
+            let known = shared.lock().unwrap().me.clone();
+            let ev = convert::from_push(&body, known.as_ref()).expect("a push that says something");
+            note_early(&shared, &ev, &body);
+            note_early_settings(&shared, &ev);
+        };
+        // The chat, and a thread in it.
+        for chat in ["0/0/a", "100/0/a_40"] {
+            push(json!({
+                "ClientMessage": { "Plain": { "ChatId": chat, "PayloadId": "p", "Text": { "MessageText": "hi" } } },
+                "ServerMessageInfo": { "From": { "Guid": "ann" }, "Timestamp": 50, "SeqNo": 5 },
+            }));
+            assert_eq!(shared.lock().unwrap().early.len(), 1);
+            push(json!({
+                "ClientMessage": { "SeenMarker": { "ChatId": chat, "Timestamp": 50, "SeqNo": 5 } },
+                "ServerMessageInfo": { "From": { "Guid": me } },
+            }));
+            assert!(shared.lock().unwrap().early.is_empty());
+        }
+        assert!(matches!(
+            shared.lock().unwrap().early_settings[..],
+            [LiveEvent::Seen { seq_no: 5, .. }]
+        ));
+    }
+
+    /// A chat read on another device before the UI has its snapshot is read after it: its last marker.
+    #[test]
+    fn read_markers_pushed_before_the_snapshot_are_kept() {
+        let shared = StdMutex::new(Shared::default());
+        let seen = |chat: &str, seq_no| LiveEvent::Seen {
+            chat_id: ChatId(chat.into()),
+            seq_no,
+            ts: seq_no * 10,
+        };
+        for ev in [seen("a", 5), seen("b", 2), seen("a", 7), seen("a", 6), seen("b", 0)] {
+            note_early_settings(&shared, &ev);
+        }
+        assert_eq!(shared.lock().unwrap().early_settings, [seen("b", 2), seen("a", 6)]);
+        shared.lock().unwrap().in_place = true;
+        note_early_settings(&shared, &seen("a", 9));
+        assert_eq!(shared.lock().unwrap().early_settings, [seen("b", 2), seen("a", 6)]);
     }
 }

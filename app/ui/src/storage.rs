@@ -8,7 +8,8 @@ use serde::de::DeserializeOwned;
 /// Every key of Mostik's starts with it.
 const PREFIX: &str = "mostik.";
 
-/// What went wrong while signing out, as the backend said it, for the login screen: while the saved
+/// What went wrong while signing out, or why the session ended, as the backend said it, for the login screen
+/// of the page loaded again: while the saved
 /// session may still be there, also of the next starts, so that it does not open by itself.
 pub const SIGN_OUT_NOTE: &str = "mostik.sign_out_note";
 

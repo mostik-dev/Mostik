@@ -173,6 +173,8 @@
 .btn.small { height: 28px; padding: 0 12px; font-size: 13px; }
 /* “Mentions” (Activity). */
 .act-tabs { display: flex; gap: 4px; padding: 4px 12px 8px; flex-wrap: wrap; }
+.act-error { display: flex; align-items: center; gap: 8px; padding: 4px 12px 8px; font-size: 13px; color: rgba(var(--chrome-ink), 0.7); }
+.act-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .act-tab { padding: 3px 10px; border-radius: 12px; border: 1px solid rgba(var(--chrome-ink), 0.2); font-size: 13px; color: rgba(var(--chrome-ink), 0.7); }
 .act-tab.active { background: var(--sidebar-selected); border-color: transparent; color: #fff; }
 .act-what { font-size: 12px; color: rgba(var(--chrome-ink), 0.6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -185,6 +185,11 @@ pub fn line_shown(thread: &Thread, shown: bool) {
     });
 }
 
+/// Whether the line of thread `thread` is in view, in the chat open.
+pub(super) fn in_view(c: Ctx, thread: &Thread) -> bool {
+    SHOWN.with_borrow(|lines| lines.contains_key(thread)) && c.current.with_untracked(|cur| cur == &thread.0)
+}
+
 /// The line of thread `thread`, with summary `t`, is in view: who replied is asked for, unless known.
 pub fn want_faces(c: Ctx, thread: Thread, t: &ThreadSummary) {
     if GOING.with_borrow(|g| g.contains(&thread)) || !wanted(c, &thread, t) {
@@ -222,7 +227,7 @@ fn wanted(c: Ctx, thread: &Thread, t: &ThreadSummary) -> bool {
 
 /// How many replies of thread `thread` are known over this connection: loaded by pages of the pane
 /// that this connection confirmed, or, without the pane, come as they were written over it.
-fn confirmed(c: Ctx, thread: &Thread) -> u32 {
+pub(super) fn confirmed(c: Ctx, thread: &Thread) -> u32 {
     let connection = super::chats::connection_mark();
     let by_pages = c.thread_pages.with_untracked(|all| {
         all.get(thread).map(|pages| {
@@ -331,9 +336,9 @@ fn wait(c: Ctx, ms: f64) {
 fn next(c: Ctx) -> Option<Asked> {
     loop {
         let thread = QUEUE.with_borrow_mut(Vec::pop)?;
-        let shown =
-            SHOWN.with_borrow(|lines| lines.contains_key(&thread)) && c.current.with_untracked(|cur| cur == &thread.0);
-        if shown && let Some(t) = summary(c, &thread).filter(|t| wanted(c, &thread, t)) {
+        if in_view(c, &thread)
+            && let Some(t) = summary(c, &thread).filter(|t| wanted(c, &thread, t))
+        {
             return Some(Asked::new(&thread, t.reply_count, t.last_reply_ts));
         }
         GOING.with_borrow_mut(|g| g.remove(&thread));
@@ -611,6 +616,7 @@ mod tests {
             newest: None,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         }
     }
 

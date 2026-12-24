@@ -207,6 +207,8 @@ pub fn open(app: &AppHandle) -> Result<oneshot::Receiver<CookieJar>, String> {
             "Sign in with Yandex ID | Mostik (unofficial client)",
         ))
         .inner_size(540.0, 760.0)
+        // Nothing to sign in with is a file: a page would save it without asking.
+        .on_download(|_, _| false)
         .on_page_load(move |win, payload| {
             let finished = payload.event() == PageLoadEvent::Finished;
             on_load.note(json!({ if finished { "finished" } else { "started" }: bare(payload.url()) }));

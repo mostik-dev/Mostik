@@ -419,6 +419,12 @@ pub const NO_ANSWER: &str = "no response to ";
 /// a closing bracket follow.
 pub const NOT_RESPONDING: &str = "Telemost is not responding (HTTP ";
 
+/// How an error starts when the network failed; what the HTTP client says of it follows.
+pub const NETWORK: &str = "network: ";
+
+/// A download that got nothing for too long.
+pub const DOWNLOAD_STALLED: &str = "the download stalled";
+
 /// How an error starts when Telemost's answer has not what was asked for; what it was follows.
 pub const NOT_RETURNED: &str = "Telemost did not return ";
 

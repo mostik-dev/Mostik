@@ -6,7 +6,7 @@
 //! They hold only structure (keys and types) and identifier patterns: no message text, names
 //! or tokens.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -132,9 +132,43 @@ pub(crate) fn known_account(id: &str) -> bool {
     mostik_core::markup::is_guid(id) && id.bytes().any(|b| b != b'0' && b != b'-')
 }
 
+/// Who the user is by `who`, the answer to `whoami`, known to the pushes from now on: a read marker from another
+/// device or the user's own message may come before the chat list does. An empty or strange ID names nobody:
+/// then the history says who it is, if it can.
+pub(super) fn note_me(shared: &StdMutex<Shared>, who: &Value) -> Option<UserId> {
+    let guid = who.pointer("/UserInfo/Guid").and_then(Value::as_str)?;
+    let me = known_account(guid).then(|| UserId(guid.to_owned()))?;
+    if let Ok(mut sh) = shared.lock() {
+        sh.me = Some(me.clone());
+    }
+    Some(me)
+}
+
+/// What became of a connection made ([`install`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Installed {
+    /// It is the connection now.
+    Yes,
+    /// A newer connection of the session is there: this one closed while it was being prepared, and
+    /// [`reconnect_loop`] was faster.
+    Overtaken,
+    /// The session has ended meanwhile.
+    Ended,
+}
+
+/// What becomes of connection `number`: the session is still the `current` one or not, and `there`
+/// is the number of the connection it has already.
+fn place(current: bool, there: Option<u64>, number: u64) -> Installed {
+    match there {
+        _ if !current => Installed::Ended,
+        Some(there) if there > number => Installed::Overtaken,
+        _ => Installed::Yes,
+    }
+}
+
 /// Makes `live` the connection and starts its work: the heartbeat (once per run) and the service
-/// chats, which also catches up on their changes made while offline. `false` when session
-/// `generation` has ended meanwhile. The files the UI may save and play are those of its account
+/// chats, which also catches up on their changes made while offline. Not in place of a newer one, nor
+/// when session `generation` has ended meanwhile. The files the UI may save and play are those of its account
 /// from then on: of `messages` (its snapshot), and of the messages pushed while it connected.
 async fn install(
     app: &AppHandle,
@@ -142,7 +176,7 @@ async fn install(
     generation: u64,
     live: Live,
     messages: &[mostik_core::Message],
-) -> bool {
+) -> Installed {
     // Chats left while offline (on another device): the grants of them end (see below).
     let known: Option<std::collections::BTreeSet<String>> =
         live.shared.lock().ok().map(|sh| sh.titles.keys().cloned().collect());
@@ -150,8 +184,10 @@ async fn install(
     let live = Arc::new(live);
     {
         let mut slot = state.live.lock().await;
-        if !state.session.is_current(generation) {
-            return false;
+        let there = slot.as_ref().map(|l| number_of(&l.shared));
+        let placed = place(state.session.is_current(generation), there, number_of(&live.shared));
+        if placed != Installed::Yes {
+            return placed;
         }
         // A reconnection that came back as another account (the saved session changed meanwhile,
         // by another Mostik on macOS, say): what the plugins were given for the one before ends,
@@ -194,7 +230,7 @@ async fn install(
     }
     start_heartbeat(app);
     service::start(app.clone(), live);
-    true
+    Installed::Yes
 }
 
 /// The login screen's reason when Telemost no longer accepts the saved session.
@@ -373,15 +409,27 @@ async fn connect(
     signed_in: bool,
     generation: u64,
 ) -> Result<Boot, String> {
+    let before = state.live.lock().await.as_ref().map_or(0, |l| number_of(&l.shared));
     match connect_probed(app, state, jar, generation).await {
         Ok((snapshot, live)) => {
             let connection = number_of(&live.shared);
-            if !install(app, state, generation, live, &snapshot.messages).await {
-                return Ok(Boot::NeedLogin { reason: None });
-            }
-            // The UI starts afresh with this chat list: nothing in it is news to notify of.
-            if let Ok(mut gap) = state.gap.lock() {
-                *gap = None;
+            let shared = live.shared.clone();
+            match install(app, state, generation, live, &snapshot.messages).await {
+                // The UI starts afresh with this chat list: nothing in it is news to notify of.
+                Installed::Yes => {
+                    if let Ok(mut gap) = state.gap.lock() {
+                        *gap = None;
+                    }
+                    super::events::take_early_settings(app, &shared);
+                    super::events::take_early(app, &shared, None);
+                    // Its close may have gone to the loop of the session before, which has ended since.
+                    if !connected(state, generation, 0).await {
+                        tauri::async_runtime::spawn(go_on_connecting(app.clone(), generation, connection));
+                    }
+                }
+                // The UI has, or is about to get, the snapshot of the newer one.
+                Installed::Overtaken => {}
+                Installed::Ended => return Ok(Boot::NeedLogin { reason: None }),
             }
             Ok(Boot::Ready {
                 connection,
@@ -405,8 +453,29 @@ async fn connect(
                 reason: Some(reason.into()),
             })
         }
-        Err(ConnectError::Other(e)) => Err(e),
+        Err(ConnectError::Other(e)) => {
+            tauri::async_runtime::spawn(go_on_connecting(app.clone(), generation, before));
+            Err(e)
+        }
     }
+}
+
+/// A start or a sign-in did not connect, though Telemost has not refused session `generation`: no network
+/// yet, say. Connects it like one that lost its connection, once [`reconnect_loop`] is free: it may still be
+/// at work for the session before, or for this one. `after`: see [`reconnect`].
+async fn go_on_connecting(app: AppHandle, generation: u64, after: u64) {
+    let state = app.state::<AppState>();
+    while state.reconnecting.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    reconnect_loop(app.clone(), generation, after).await;
+}
+
+/// Whether session `generation` has a connection that is up, a later one than number `after`.
+async fn connected(state: &AppState, generation: u64, after: u64) -> bool {
+    let live = state.live.lock().await;
+    live.as_ref()
+        .is_some_and(|l| l.session == generation && number_of(&l.shared) > after && !l.xiva.is_closed())
 }
 
 enum ConnectError {
@@ -424,14 +493,14 @@ impl From<WebError> for ConnectError {
 }
 
 /// Reconnects session `generation` after its connection closed. One loop at a time: the closes
-/// that come while it runs are its own business.
-pub(super) async fn reconnect_loop(app: AppHandle, mut generation: u64) {
+/// that come while it runs are its own business. `after`: see [`reconnect`].
+pub(super) async fn reconnect_loop(app: AppHandle, mut generation: u64, mut after: u64) {
     let state = app.state::<AppState>();
     loop {
         if state.reconnecting.swap(true, Ordering::SeqCst) {
             return;
         }
-        let reconnected = reconnect(&app, &state, generation).await;
+        let reconnected = reconnect(&app, &state, generation, after).await;
         state.reconnecting.store(false, Ordering::SeqCst);
         // A connection that closed while the flag turned its own reconnection away would
         // otherwise stay dead: the new one closing at once, or that of a sign-in that came
@@ -447,14 +516,16 @@ pub(super) async fn reconnect_loop(app: AppHandle, mut generation: u64) {
             return;
         };
         generation = state.session.current();
+        after = connection;
         eprintln!("reconnect: the connection closed while reconnecting");
         emit_live(&app, connection, LiveEvent::Connection { online: false });
     }
 }
 
 /// Connects session `generation` again and again, with growing pauses, until a connection is
-/// up (`true`), there is no session to connect with or it has ended (`false`).
-async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
+/// up (`true`), there is no session to connect with or it has ended (`false`). `after` is the number of the
+/// connection there was: a later one has given the page its chats, this one may not have.
+async fn reconnect(app: &AppHandle, state: &AppState, generation: u64, after: u64) -> bool {
     let mut attempt = 0;
     loop {
         tokio::time::sleep(reconnect_pause(attempt, random())).await;
@@ -462,6 +533,10 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
         // Signed out meanwhile: nothing to restore.
         if !state.session.is_current(generation) {
             return false;
+        }
+        // The page has asked for one meanwhile: another would open the chats again and notify twice.
+        if connected(state, generation, after).await {
+            return true;
         }
         let saved = store_job(store::load).await;
         if !state.session.is_current(generation) {
@@ -480,12 +555,18 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64) -> bool {
             Ok((_, live)) if live.xiva.is_closed() => eprintln!("reconnect: the new connection closed at once"),
             Ok((snapshot, live)) => {
                 let shared = live.shared.clone();
-                if !install(app, state, generation, live, &snapshot.messages).await {
-                    return false;
+                match install(app, state, generation, live, &snapshot.messages).await {
+                    Installed::Yes => {}
+                    // A sign-in made one meanwhile: it is the session's.
+                    Installed::Overtaken => return true,
+                    Installed::Ended => return false,
                 }
-                emit_live(app, number_of(&shared), LiveEvent::Connection { online: true });
-                let _ = app.emit(SNAPSHOT_EVENT, &snapshot);
-                notify_missed(app, &shared);
+                let connection = number_of(&shared);
+                emit_live(app, connection, LiveEvent::Connection { online: true });
+                let read = read_up_to(&snapshot);
+                let snapshot = Box::new(snapshot);
+                let _ = app.emit(SNAPSHOT_EVENT, &Boot::Ready { connection, snapshot });
+                notify_missed(app, &shared, &read);
                 return true;
             }
             Err(ConnectError::Unauthorized) => {
@@ -536,11 +617,10 @@ async fn reconnect_ended(app: &AppHandle, state: &AppState, generation: u64, rea
 }
 
 /// Notifies of the messages that came while the connection was down (`Shared::missed`), after the
-/// UI has the chat list they are in. The gap is closed: the next drop starts one of its own.
-fn notify_missed(app: &AppHandle, shared: &StdMutex<Shared>) {
-    if let Ok(mut gap) = app.state::<AppState>().gap.lock() {
-        *gap = None;
-    }
+/// UI has the chat list they are in, then of those that came while this one was prepared. The gap is
+/// closed: the next drop starts one of its own. `read` is how far the chats are read ([`read_up_to`]).
+fn notify_missed(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, read: &BTreeMap<ChatId, u64>) {
+    let gap = app.state::<AppState>().gap.lock().ok().and_then(|mut gap| gap.take());
     let missed = shared
         .lock()
         .map(|mut sh| std::mem::take(&mut sh.missed))
@@ -551,9 +631,31 @@ fn notify_missed(app: &AppHandle, shared: &StdMutex<Shared>) {
             missed.len()
         );
     }
-    for (m, alert) in missed {
-        notify::notify(app, shared, &m, None, alert);
+    super::events::take_early_settings(app, shared);
+    for (m, alert) in &missed {
+        notify::notify(app, shared, m, None, *alert);
     }
+    let seen = |m: &mostik_core::Message| {
+        // A reply lives in the chat of its thread, its time says nothing of this one.
+        let before = m.thread_parent.is_none() && gap.as_ref().is_some_and(|gap| gap.saw(&m.chat_id, m.ts));
+        let read = m.thread_parent.is_none() && m.seq_no > 0 && read.get(&m.chat_id).is_some_and(|n| m.seq_no <= *n);
+        before
+            || read
+            || missed
+                .iter()
+                .any(|(told, _)| (&told.chat_id, told.ts) == (&m.chat_id, m.ts))
+    };
+    super::events::take_early(app, shared, Some(&seen));
+}
+
+/// The number of the last message read in each chat of `snapshot`, where it says.
+fn read_up_to(snapshot: &Snapshot) -> BTreeMap<ChatId, u64> {
+    let read = |ch: &mostik_core::Chat| if ch.unread == 0 { Some(ch.last_seq) } else { ch.seen_seq };
+    snapshot
+        .chats
+        .iter()
+        .filter_map(|ch| Some((ch.id.clone(), read(ch)?)))
+        .collect()
 }
 
 /// The pause before reconnection attempt `attempt` (from 0): 4, 8, 16 … 60 s, each stretched by
@@ -698,6 +800,7 @@ async fn connect_inner(
     // Xiva may ignore requests sent before it has subscribed the socket, so wait for that first.
     probe["subscription"] = json!(xiva.wait_subscription(Duration::from_secs(5)).await.is_some());
     let who = whoami(&xiva, probe).await;
+    let guid = note_me(&shared, &who);
 
     let list = xiva.call("history", &wire::chat_list(0), 40).await;
     probe["history"] = list.as_ref().map(id_patterns).unwrap_or_else(err_json);
@@ -708,14 +811,8 @@ async fn connect_inner(
 
     // Without `whoami` every direct chat would show its first member, often yourself: take the
     // GUID from the chat IDs and the name, photo and organization from the directory instead.
-    // An empty or strange ID names nobody: then the history says who it is, if it can.
-    let guid = who
-        .pointer("/UserInfo/Guid")
-        .and_then(Value::as_str)
-        .filter(|g| known_account(g))
-        .map(str::to_owned);
     let (who, known_me) = match guid {
-        Some(guid) => (who, Some(UserId(guid))),
+        Some(me) => (who, Some(me)),
         None => match convert::own_guid(&list).filter(|me| known_account(&me.0)) {
             Some(me) => {
                 let profile = web.rpc("get_users_data", json!({ "guids": [me.0] })).await;
@@ -921,9 +1018,20 @@ async fn connect_inner(
 
 #[cfg(test)]
 mod tests {
-    use super::reconnect_pause;
+    use super::{Installed, place, reconnect_pause};
     use serde_json::json;
     use std::time::Duration;
+
+    /// The first connection, closed while it was being prepared, does not take the place of the one
+    /// made after it.
+    #[test]
+    fn a_newer_connection_keeps_its_place() {
+        assert_eq!(place(true, None, 1), Installed::Yes);
+        assert_eq!(place(true, Some(1), 2), Installed::Yes);
+        assert_eq!(place(true, Some(2), 1), Installed::Overtaken);
+        assert_eq!(place(false, Some(2), 1), Installed::Ended);
+        assert_eq!(place(false, None, 1), Installed::Ended);
+    }
 
     #[test]
     fn an_error_answer_is_no_chat_list() {

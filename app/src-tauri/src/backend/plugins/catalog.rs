@@ -510,6 +510,7 @@ pub(super) fn info(app: &AppHandle, lang: Lang) -> (CatalogInfo, Option<Arc<Veri
     let state = app.state::<AppState>();
     let known = lock(&state.plugins.catalog.known);
     let catalog = known.verified.clone();
+    let expired = catalog.as_ref().is_some_and(|c| c.expired(clock::now_ms()));
     let info = CatalogInfo {
         checking: known.checking,
         signed_ms: catalog
@@ -518,7 +519,7 @@ pub(super) fn info(app: &AppHandle, lang: Lang) -> (CatalogInfo, Option<Arc<Veri
             .map(|s| s.saturating_mul(1000)),
         checked_ms: known.checked_ms,
         problem: known.problem.clone(),
-        expired: catalog.as_ref().is_some_and(|c| c.expired(clock::now_ms())),
+        expired,
         plugins: catalog
             .as_ref()
             .map(|c| {
@@ -537,7 +538,8 @@ pub(super) fn info(app: &AppHandle, lang: Lang) -> (CatalogInfo, Option<Arc<Veri
                             icon_plain: icon.is_some_and(|(_, plain)| *plain),
                             name: e.name.of(lang, 64),
                             summary: e.summary.of(lang, 300),
-                            official: e.official,
+                            // As on the card of the plugin installed (see [`of_record`]).
+                            official: e.official && !expired,
                             publisher: mostik_plugin_host::publisher_id(&e.publisher).unwrap_or_default(),
                             version,
                             permissions,

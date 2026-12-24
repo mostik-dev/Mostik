@@ -82,6 +82,7 @@ pub async fn listen<T: DeserializeOwned + 'static>(event: &str, mut handler: imp
 }
 
 pub const EVENT: &str = "mostik://event";
+/// The backend has connected again by itself: [`Boot::Ready`] with the fresh snapshot.
 pub const SNAPSHOT_EVENT: &str = "mostik://snapshot";
 /// The session expired while the app was running: show the login screen with this reason.
 pub const SIGNED_OUT_EVENT: &str = "mostik://signed_out";

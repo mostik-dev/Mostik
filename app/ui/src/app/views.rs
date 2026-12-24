@@ -615,16 +615,11 @@ enum ActivityTab {
     Reactions,
 }
 
-fn activity_empty(tab: ActivityTab, loading: bool, error: Option<&str>) -> String {
-    if loading {
-        return tr().searching.to_owned();
-    }
-    if matches!(tab, ActivityTab::All | ActivityTab::Mentions)
-        && let Some(e) = error
-    {
-        return format!("{}: {}", tr().err_search_mentions, ops::in_own_words(e));
-    }
-    tr().act_empty.to_owned()
+/// What tab `tab` says of a search for mentions that failed with `error`: also over what is there from
+/// the messages loaded, or the list would pass for the whole one.
+fn activity_error(tab: ActivityTab, error: Option<&str>) -> Option<String> {
+    let e = error.filter(|_| matches!(tab, ActivityTab::All | ActivityTab::Mentions))?;
+    Some(format!("{}: {}", tr().err_search_mentions, ops::in_own_words(e)))
 }
 
 /// An event of the "Mentions" feed: a mention, a thread reply or reactions to your message.
@@ -633,6 +628,18 @@ enum ActivityKind {
     Mention,
     Reply,
     Reactions(Vec<String>),
+}
+
+/// The threads of the loaded messages the user started or replied in.
+fn my_threads(s: &Snapshot) -> HashSet<(&ChatId, Timestamp)> {
+    let mine = s.messages.iter().filter(|m| m.author == s.me);
+    mine.flat_map(|m| {
+        [Some(m.ts), m.thread_parent]
+            .into_iter()
+            .flatten()
+            .map(|ts| (&m.chat_id, ts))
+    })
+    .collect()
 }
 
 /// "Mentions" in the rail, like Activity in Slack: mentions of you, replies in your threads and reactions
@@ -644,6 +651,7 @@ pub(super) fn ActivityList() -> impl IntoView {
     let found: RwSignal<Vec<Message>> = RwSignal::new(vec![]);
     let loading = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    let retry = Trigger::new();
     // In the app also search for mentions by name: across the current organization, again when
     // another one is picked, or in recent chats without one.
     if c.live {
@@ -658,6 +666,7 @@ pub(super) fn ActivityList() -> impl IntoView {
             super::org::search_org(c)
         });
         Effect::new(move |_| {
+            retry.track();
             let org = org.get();
             let n = seq.get_untracked() + 1;
             seq.set(n);
@@ -685,13 +694,7 @@ pub(super) fn ActivityList() -> impl IntoView {
                 }
                 error.set(f.error);
                 if !f.users.is_empty() {
-                    c.snap.update(|s| {
-                        for u in f.users {
-                            if s.user(&u.id).is_none() {
-                                s.users.push(u);
-                            }
-                        }
-                    });
+                    c.snap.try_maybe_update(|s| (s.learn_users(f.users), ()));
                 }
                 found.set(f.messages);
                 loading.set(false);
@@ -708,6 +711,7 @@ pub(super) fn ActivityList() -> impl IntoView {
                 id: &me.0,
                 name: &my_name,
             };
+            let mine = my_threads(s);
             let mut seen = HashSet::new();
             let mut out: Vec<(Message, ActivityKind)> = vec![];
             for m in s.messages.iter().chain(extra.iter()) {
@@ -718,13 +722,9 @@ pub(super) fn ActivityList() -> impl IntoView {
                     out.push((m.clone(), ActivityKind::Mention));
                 } else if let Some(parent) = m.thread_parent
                     && m.author != me
+                    && mine.contains(&(&m.chat_id, parent))
                 {
-                    let mine = s.messages.iter().any(|p| {
-                        p.chat_id == m.chat_id && p.author == me && (p.ts == parent || p.thread_parent == Some(parent))
-                    });
-                    if mine {
-                        out.push((m.clone(), ActivityKind::Reply));
-                    }
+                    out.push((m.clone(), ActivityKind::Reply));
                 }
                 if m.author == me {
                     let others: Vec<String> = m
@@ -757,6 +757,12 @@ pub(super) fn ActivityList() -> impl IntoView {
                 {tab_btn(ActivityTab::Threads, tr().act_threads)}
                 {tab_btn(ActivityTab::Reactions, tr().act_reactions)}
             </div>
+            {move || error.with(|e| activity_error(tab.get(), e.as_deref())).map(|e| view! {
+                <div class="act-error">
+                    <span>{e}</span>
+                    <button class="btn small" on:click=move |_| retry.notify()>{tr().retry}</button>
+                </div>
+            })}
             {move || {
                 let t = tab.get();
                 let list: Vec<(Message, ActivityKind)> = items.get().into_iter().filter(|(_, k)| match t {
@@ -766,10 +772,13 @@ pub(super) fn ActivityList() -> impl IntoView {
                     ActivityTab::Reactions => matches!(k, ActivityKind::Reactions(_)),
                 }).collect();
                 if list.is_empty() {
+                    let failed = move || error.with(|e| activity_error(t, e.as_deref()).is_some());
                     return view! {
-                        <div class="empty-state small">
-                            {move || error.with(|e| activity_empty(t, loading.get(), e.as_deref()))}
-                        </div>
+                        {move || (!failed()).then(|| view! {
+                            <div class="empty-state small">
+                                {if loading.get() { tr().searching } else { tr().act_empty }}
+                            </div>
+                        })}
                     }.into_any();
                 }
                 list.into_iter().map(|(m, kind)| {
@@ -1066,6 +1075,32 @@ mod tests {
         assert!(rows == dm_rows(&s));
     }
 
+    /// The threads whose replies the "Mentions" feed shows: started by the user or with their reply.
+    #[test]
+    fn threads_of_the_user_are_those_started_or_replied_in() {
+        let mut s = mostik_core::mock::demo(0);
+        let me = s.me.clone();
+        let msg = |author: &UserId, ts, thread_parent| Message {
+            chat_id: ChatId("general".into()),
+            ts,
+            author: author.clone(),
+            thread_parent,
+            ..s.messages[0].clone()
+        };
+        let anna = UserId("anna".into());
+        s.messages = vec![
+            msg(&me, 10, None),
+            msg(&anna, 20, None),
+            msg(&me, 21, Some(20)),
+            msg(&anna, 30, None),
+        ];
+        let mine = my_threads(&s);
+        let general = ChatId("general".into());
+        assert!(mine.contains(&(&general, 10)) && mine.contains(&(&general, 20)));
+        assert!(!mine.contains(&(&general, 30)));
+        assert!(!mine.contains(&(&ChatId("other".into()), 10)));
+    }
+
     #[test]
     fn dm_time_updates_at_midnight_without_a_new_message() {
         Owner::new().with(|| {
@@ -1089,14 +1124,10 @@ mod tests {
     #[test]
     fn a_failed_mention_search_is_not_an_empty_activity_feed() {
         for tab in [ActivityTab::All, ActivityTab::Mentions] {
-            assert!(activity_empty(tab, false, Some("offline")).contains("offline"));
-            assert_eq!(activity_empty(tab, true, None), tr().searching);
-            assert_eq!(activity_empty(tab, false, None), tr().act_empty);
+            assert!(activity_error(tab, Some("offline")).is_some_and(|e| e.contains("offline")));
+            assert_eq!(activity_error(tab, None), None);
         }
-        assert_eq!(
-            activity_empty(ActivityTab::Threads, false, Some("offline")),
-            tr().act_empty
-        );
+        assert_eq!(activity_error(ActivityTab::Threads, Some("offline")), None);
     }
 
     /// Older replies come under the message the thread is under: the first reply in view stays where

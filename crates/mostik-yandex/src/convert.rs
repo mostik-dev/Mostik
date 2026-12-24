@@ -787,6 +787,46 @@ pub fn oldest_record(v: &Value) -> Option<Timestamp> {
     record_times(v).into_iter().min()
 }
 
+/// The chat of a push that says it has changed and not in what: an empty `ChatInfoDiff`. Its message unpinned
+/// comes so (empty lists are left out), but other changes too, as its public address set.
+pub fn unnamed_change(body: &Value) -> Option<&str> {
+    let sm = body.get("ServerMessage").unwrap_or(body);
+    let sys = sm.pointer("/ClientMessage/SystemMessage")?;
+    let diff = sys.get("ChatInfoDiff")?.as_object()?;
+    s(sys, &["ChatId"]).filter(|_| diff.is_empty())
+}
+
+/// The message pinned in chat `chat`, or none, by a `history` answer; `None` when it does not tell.
+pub fn pinned_in(v: &Value, chat: &str) -> Option<Option<Timestamp>> {
+    let chats = v.get("Chats")?.as_array()?;
+    let info = chats
+        .iter()
+        .find(|c| s(c, &["ChatId"]) == Some(chat))?
+        .get("PinnedMessageInfo")?
+        .as_object()?;
+    Some(info.get("PinnedMessageTs").and_then(uint).filter(|ts| *ts > 0))
+}
+
+/// The deleted feed messages among the records of a `history` page, by number and time.
+pub fn deleted_records(v: &Value) -> Vec<(u64, Timestamp)> {
+    let records = v.pointer("/Chats/0/Messages").and_then(Value::as_array);
+    let chat = v.pointer("/Chats/0/ChatId").and_then(Value::as_str);
+    let deleted = |item: &Value| {
+        let sm = item.get("ServerMessage").unwrap_or(item);
+        let Parsed::Deleted {
+            ts,
+            thread_parent: None,
+            ..
+        } = parse_server_message(sm, chat, None)
+        else {
+            return None;
+        };
+        let seq = n(sm, &["ServerMessageInfo", "SeqNo"]).filter(|seq| *seq > 0)?;
+        Some((seq, ts))
+    };
+    records.into_iter().flatten().filter_map(deleted).collect()
+}
+
 /// Parses the response of the `history` WS method.
 pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
     let mut users: BTreeMap<String, User> = BTreeMap::new();
@@ -837,14 +877,12 @@ pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
         if public.is_none() && matches!(kind, ChatKind::Group { .. }) && !chat_id.is_meeting() {
             out.visibility_unknown.insert(chat_id.clone());
         }
-        let personal_mentions = mention_times(chat);
         out.chats.push(Chat {
             name: s(info, &["Name"]).unwrap_or_default().to_owned(),
             description: s(info, &["Description"]).filter(|d| !d.is_empty()).map(str::to_owned),
             member_count: count32(n(info, &["MemberCount"]).unwrap_or(0)),
             unread: count32(unread.min(999)),
-            mentions: personal_mentions.len() as u32,
-            personal_mentions,
+            personal_mentions: mention_times(chat),
             muted: chat.get("Muted").and_then(Value::as_bool).unwrap_or(false),
             last_ts,
             peer_seen_ts: n(chat, &["LastSeenTsMcs"]).unwrap_or(0),
@@ -3211,9 +3249,12 @@ mod tests {
         }
         let channel = ChatId("1/0/news".into());
         // The list identifies a personal mention older than the one loaded message, an @all.
-        assert_eq!(snap.chat(&channel).unwrap().mentions, 1);
+        assert_eq!(snap.chat(&channel).unwrap().mentions(), 1);
         let count = snap.count_unread(&channel, &[]).unwrap();
-        assert_eq!((count.unread, count.mentions, count.personal_mentions.len()), (2, 2, 1));
+        assert_eq!(
+            (count.unread, count.other_mentions.len(), count.personal_mentions.len()),
+            (2, 1, 1)
+        );
         assert_eq!(snap.unread_badge(), (UnreadBadge::Mention, 1));
     }
 
@@ -3265,6 +3306,42 @@ mod tests {
             };
             assert_eq!(payload_id.as_deref(), expected);
         }
+    }
+
+    /// A pinned message names it; one unpinned comes as an empty diff, as other changes do, and what is pinned
+    /// then is told by the chat's history: its pin info has no message once none is pinned.
+    #[test]
+    fn a_message_unpinned_elsewhere_is_a_change_not_named() {
+        let push = |diff: Value| {
+            json!({"ServerMessage": {
+                "ClientMessage": {"SystemMessage": {"ChatId": "0/0/c", "ChatInfoDiff": diff}},
+                "ServerMessageInfo": {"Timestamp": 9, "SeqNo": 4, "From": {"Guid": "u"}}}})
+        };
+        let pinned = push(json!({"PinnedMessageTimestamps": [7]}));
+        let told = LiveEvent::Pinned {
+            chat_id: ChatId("0/0/c".into()),
+            ts: Some(7),
+        };
+        assert_eq!((from_push(&pinned, None), unnamed_change(&pinned)), (Some(told), None));
+        let empty = push(json!({}));
+        assert_eq!((from_push(&empty, None), unnamed_change(&empty)), (None, Some("0/0/c")));
+        assert_eq!(unnamed_change(&push(json!({"Name": "renamed"}))), None);
+
+        let history = |info: Value| {
+            let mut chat = json!({"ChatId": "0/0/c", "Messages": []});
+            if !info.is_null() {
+                chat["PinnedMessageInfo"] = info;
+            }
+            pinned_in(&json!({ "Chats": [chat] }), "0/0/c")
+        };
+        assert_eq!(history(json!({"LastActionTsMcs": 8})), Some(None));
+        assert_eq!(
+            history(json!({"LastActionTsMcs": 8, "PinnedMessageTs": 7})),
+            Some(Some(7))
+        );
+        // Not told: what is known stays.
+        assert_eq!(history(Value::Null), None);
+        assert_eq!(pinned_in(&json!({"Chats": []}), "0/0/c"), None);
     }
 
     #[test]
@@ -3645,9 +3722,11 @@ mod tests {
             {"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": "0/0/a", "Timestamp": 7}},
               "ServerMessageInfo": {"Timestamp": 7, "From": {"Guid": "u1"}}}},
             {"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": "0/0/a", "Timestamp": 5}},
-              "ServerMessageInfo": {"Timestamp": 5, "Deleted": true}}}]}]});
+              "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 3, "Deleted": true}}}]}]});
         assert!(from_history(&v, None).messages.is_empty());
         assert_eq!(oldest_record(&v), Some(5));
+        // The first has no number.
+        assert_eq!(deleted_records(&v), [(3, 5)]);
         assert_eq!(
             oldest_record(&json!({"Chats": [{"ChatId": "0/0/a", "Messages": []}]})),
             None

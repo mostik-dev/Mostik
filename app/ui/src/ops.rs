@@ -29,8 +29,8 @@ use crate::bridge;
 
 pub use calls::{call_request, call_user, focus_call, invite_to_call, leave_call, start_call};
 pub use chats::{
-    Front, drop_resume, front, front_changed, history_loaded, history_start, in_view, jump_pending, jump_placed,
-    jump_thread, jump_to_message, last_jump, leave_chat, load_older, mark_chat_read, navigate, open_chat,
+    Front, drop_resume, front, front_changed, history_loaded, history_start, in_history, in_view, jump_pending,
+    jump_placed, jump_thread, jump_to_message, last_jump, leave_chat, load_older, mark_chat_read, navigate, open_chat,
     pinned_message, read_end, recount_soon, resume_feed, saw_first_new, stop_older, take_renewed, uncovered,
 };
 pub use dates::{jump_to_date, jump_to_recent, load_newer};
@@ -54,8 +54,8 @@ pub use people::{
 #[cfg(test)]
 pub(crate) use people::{StatusQueue, confirm, prepare, restart, same_kind, send_now, send_now_with};
 pub use plugins::{
-    Offer, OfferAnswer, Piece, Slash, drop_offer, load_plugins, run_action, set_plugins, slash, slash_escapes,
-    take_outgoing, with_offer,
+    Offer, OfferAnswer, Piece, Slash, drop_offer, is_command, load_plugins, run_action, set_plugins, slash,
+    slash_escapes, take_outgoing, with_offer,
 };
 pub use session::{bootstrap, install_update, login, sign_out, subscribe};
 pub(crate) use sidebar::FolderEdits;
@@ -65,7 +65,7 @@ pub use sidebar::{
 };
 pub use snapshot::add_channel;
 pub(crate) use snapshot::document_visible;
-pub use thread_check::check_thread;
+pub use thread_check::{check_thread, settle_thread};
 pub use thread_faces::{FoundFaces, Reply, faces, line_shown, reply_index, want_faces};
 pub use thread_pages::{End, ThreadPages, reply_total};
 // Only the demo (`app::show_demo`) loads the followed threads from outside.
@@ -116,6 +116,9 @@ pub fn in_own_words(why: &str) -> String {
     }
     if why.starts_with(mostik_ipc::cmd::NO_ANSWER) {
         return crate::i18n::tr().no_answer.to_owned();
+    }
+    if why.starts_with(mostik_ipc::cmd::NETWORK) || why == mostik_ipc::cmd::DOWNLOAD_STALLED {
+        return crate::i18n::tr().network_failed.to_owned();
     }
     if why.starts_with(mostik_ipc::cmd::NOT_RETURNED) {
         return crate::i18n::tr().not_returned.to_owned();
@@ -217,6 +220,8 @@ mod tests {
         assert_eq!(in_own_words(cmd::CONNECTION_CLOSED), tr.offline);
         assert_eq!(in_own_words("no response to push within 20 s"), tr.no_answer);
         assert_eq!(in_own_words("Telemost did not return the history"), tr.not_returned);
+        assert_eq!(in_own_words("network: error decoding response body"), tr.network_failed);
+        assert_eq!(in_own_words(cmd::DOWNLOAD_STALLED), tr.network_failed);
         assert_eq!(in_own_words(cmd::REQUEST_REJECTED), tr.request_rejected);
         assert_eq!(
             in_own_words("Telemost rejected the request: no rights"),
@@ -238,6 +243,7 @@ mod tests {
             oldest,
             peer_seen: 0,
             replies: None,
+            deleted: vec![],
         }
     }
 
@@ -246,7 +252,7 @@ mod tests {
         let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
         s.messages = messages;
         for ch in &mut s.chats {
-            (ch.unread, ch.mentions, ch.personal_mentions) = (0, 0, Default::default());
+            (ch.unread, ch.other_mentions, ch.personal_mentions) = (0, Default::default(), Default::default());
         }
         s
     }
@@ -275,7 +281,7 @@ mod tests {
 
     fn counters(s: &Snapshot) -> (u32, u32) {
         let ch = s.chat(&ChatId("general".into())).unwrap();
-        (ch.unread, ch.mentions)
+        (ch.unread, ch.mentions())
     }
 
     #[test]
@@ -382,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_outside_the_loaded_page_count_only_changes_to_personal_mentions() {
+    fn edits_outside_the_loaded_page_count_only_known_mentions() {
         let id = ChatId("general".into());
         let mut s = snapshot(vec![message(900, "last")]);
         s.chats.retain(|ch| ch.id == id);
@@ -406,9 +412,16 @@ mod tests {
         edit(&mut s, "@Ivan Petrov again", true);
         assert_eq!(counters(&s), (2, 1));
         assert_eq!(s.chats[0].personal_mentions, [800].into());
+        // One counted counts once, whatever it becomes.
         edit(&mut s, "@all", false);
-        assert_eq!(counters(&s), (2, 0));
+        assert_eq!(counters(&s), (2, 1));
         assert!(s.chats[0].personal_mentions.is_empty());
+        edit(&mut s, "@all again", false);
+        assert_eq!(counters(&s), (2, 1));
+        edit(&mut s, "@all and @Ivan Petrov", true);
+        assert_eq!(counters(&s), (2, 1));
+        edit(&mut s, "removed", false);
+        assert_eq!(counters(&s), (2, 0));
     }
 
     #[test]
@@ -511,6 +524,7 @@ mod tests {
         let id = &first.chat_id;
         s.chats.retain(|ch| &ch.id == id);
         s.chats[0].set_notify_level(NotifyLevel::Mentions);
+        (s.chats[0].last_seq, s.chats[0].seen_seq) = (2, Some(2));
         let mut kept = KeptUnread::new();
         messages::mark_unread_in(&mut s, &mut kept, &first, 1);
         assert_eq!(s.chats[0].counted_mentions(), 2);
@@ -522,9 +536,14 @@ mod tests {
             ..message(300, "@Ivan Petrov")
         };
         assert!(add_new(&mut s, &new, false, None));
+        let mut before = (s.clone(), kept.clone());
         assert!(messages::unread_refused(&mut s, &mut kept, id, 2, &[]));
         assert_eq!(counters(&s), (3, 3));
         assert_eq!(s.chats[0].counted_mentions(), 3);
+        // The `@all` edited out meanwhile does not come back.
+        before.0.messages[1].text = "never mind".into();
+        assert!(messages::unread_refused(&mut before.0, &mut before.1, id, 2, &[]));
+        assert_eq!(counters(&before.0), (3, 2));
     }
 
     /// In an open chat or thread scrolled up, what comes is unread until the user is at its end.
@@ -536,7 +555,7 @@ mod tests {
         let sample = s.messages.iter().find(|m| m.author != s.me).cloned().unwrap();
         s.messages.clear();
         let ch = s.chats.iter_mut().find(|ch| ch.id == general).unwrap();
-        (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq, ch.seen_ts) = (0, 0, 5, Some(5), 500);
+        (ch.unread, ch.last_seq, ch.seen_seq, ch.seen_ts) = (0, 5, Some(5), 500);
         let parent = Message {
             chat_id: general.clone(),
             ts: 500,
@@ -605,7 +624,7 @@ mod tests {
         let sample = s.messages.iter().find(|m| m.author != s.me).cloned().unwrap();
         s.messages.clear();
         let ch = s.chats.iter_mut().find(|ch| ch.id == general).unwrap();
-        (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq, ch.seen_ts) = (2, 0, 7, Some(5), 500);
+        (ch.unread, ch.last_seq, ch.seen_seq, ch.seen_ts) = (2, 7, Some(5), 500);
         let parent = Message {
             chat_id: general.clone(),
             ts: 500,
@@ -719,6 +738,19 @@ mod tests {
         snapshot::remove(c, &general, 1000, None);
         assert_eq!(counts(), (1, 0));
         assert_eq!(snapshot::deleted_of(&general), [8]);
+        // One a page's record told of before its push leaves the count once.
+        c.snap.update(|s| {
+            assert!(snapshot::note_deleted_records(s, &general, &[(9, 1100)]));
+            snapshot::recount_chat(s, &general, &[8, 9]);
+            s.messages.push(numbered(1150, 10, "new"));
+            if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == general) {
+                (ch.unread, ch.last_seq) = (1, 10);
+            }
+        });
+        snapshot::remove(c, &general, 1100, None);
+        assert_eq!(counts(), (1, 0));
+        snapshot::remove(c, &general, 1150, None);
+        assert_eq!(counts(), (0, 0));
         // A reply: its thread is checked afresh, and it is no deleted feed message.
         let thread = (general.clone(), 700);
         thread_check::set_found(thread.clone(), 1200, 1);
@@ -729,8 +761,8 @@ mod tests {
         c.snap.update(|s| s.messages.push(reply));
         snapshot::remove(c, &general, 1200, Some(700));
         assert!(!thread_check::is_found(&thread));
-        assert_eq!(snapshot::deleted_of(&general), [8]);
-        assert_eq!(counts(), (1, 0));
+        assert_eq!(snapshot::deleted_of(&general), [8, 9, 10]);
+        assert_eq!(counts(), (0, 0));
     }
 
     /// A read marker that came before its message: the message is not unread when it comes.
@@ -763,7 +795,8 @@ mod tests {
         let gone = numbered(2500, 25, "@all gone");
         let mut s = snapshot(vec![numbered(2400, 24, "a"), numbered(2600, 26, "b")]);
         if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == general) {
-            (ch.unread, ch.mentions, ch.last_seq, ch.seen_seq) = (16, 1, 26, Some(10));
+            (ch.unread, ch.last_seq, ch.seen_seq) = (16, 26, Some(10));
+            ch.other_mentions = [2500].into();
         }
         snapshot::deleted_unseen(&mut s, &gone);
         assert_eq!(counters(&s), (15, 0));
@@ -777,6 +810,32 @@ mod tests {
         };
         snapshot::deleted_unseen(&mut s, &mine);
         assert_eq!(counters(&s), (15, 0));
+    }
+
+    /// Unread messages deleted while Mostik was offline: the records of a page tell them, and the chat with
+    /// nothing else to read is unread no more.
+    #[test]
+    fn records_of_deleted_messages_leave_the_count() {
+        let general = ChatId("general".into());
+        let mut s = snapshot(vec![Message {
+            seq_no: 7,
+            ..message(700, "read")
+        }]);
+        if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == general) {
+            (ch.unread, ch.last_seq, ch.seen_seq) = (2, 9, Some(7));
+        }
+        let recount = |s: &mut Snapshot| snapshot::recount_chat(s, &general, &snapshot::deleted_of(&general));
+        recount(&mut s);
+        assert_eq!(counters(&s), (2, 0));
+        // One read long ago is no news.
+        assert!(!snapshot::note_deleted_records(&mut s, &general, &[(3, 300)]));
+        assert!(snapshot::note_deleted_records(&mut s, &general, &[(3, 300), (9, 900)]));
+        recount(&mut s);
+        assert_eq!(counters(&s), (1, 0));
+        assert!(snapshot::note_deleted_records(&mut s, &general, &[(8, 800), (9, 900)]));
+        recount(&mut s);
+        assert_eq!(counters(&s), (0, 0));
+        assert!(!snapshot::note_deleted_records(&mut s, &general, &[(8, 800), (9, 900)]));
     }
 
     #[test]

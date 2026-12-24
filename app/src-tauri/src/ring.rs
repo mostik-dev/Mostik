@@ -110,10 +110,10 @@ impl Inner {
         self.answering.as_deref() == Some(id)
     }
 
-    /// The user joins call `url` of chat `chat_id`: the ringing of that very call, if it rings.
-    fn answer(&mut self, chat_id: &str, url: &str) -> Option<&Ring> {
+    /// The user joins call `url` of chat `chat_id`, if known: the ringing of that very call, if it rings.
+    fn answer(&mut self, chat_id: Option<&str>, url: &str) -> Option<&Ring> {
         let ring = self.current.as_ref()?;
-        if ring.chat_id != chat_id || ring.url != url {
+        if chat_id.is_some_and(|id| ring.chat_id != id) || ring.url != url {
             return None;
         }
         self.answering = Some(ring.id.clone());
@@ -235,7 +235,8 @@ fn end_if(app: &AppHandle, matches: impl Fn(&Ring) -> bool) -> Option<Ring> {
 
 /// The user joins call `url` of chat `chat_id` (from the dialog or "Join" in the chat): if that very
 /// call rings, its ringtone stops here, and [`answered`] tells what came of it. Returns the ringing.
-pub fn answer(app: &AppHandle, chat_id: &str, url: &str) -> Option<Ring> {
+/// By a link in a message (`chat_id` is `None`) the chat is not known.
+pub fn answer(app: &AppHandle, chat_id: Option<&str>, url: &str) -> Option<Ring> {
     app.state::<RingState>().0.lock().ok()?.answer(chat_id, url).cloned()
 }
 
@@ -399,10 +400,15 @@ mod tests {
             ..Inner::default()
         };
         let url = ring("r1").url;
-        assert!(inner.answer("a_b", "https://telemost.360.yandex.ru/j/2").is_none());
-        assert!(inner.answer("a_c", &url).is_none());
+        assert!(
+            inner
+                .answer(Some("a_b"), "https://telemost.360.yandex.ru/j/2")
+                .is_none()
+        );
+        assert!(inner.answer(Some("a_c"), &url).is_none());
+        assert!(inner.answer(None, "https://telemost.360.yandex.ru/j/2").is_none());
         assert!(!inner.answers("r1"));
-        let accepted = inner.answer("a_b", &url).unwrap();
+        let accepted = inner.answer(Some("a_b"), &url).unwrap();
         assert_eq!(accepted.id, "r1");
         assert_eq!(accepted.meeting_id, "1");
         // However long its window takes to open, the dialog stays.
@@ -413,7 +419,8 @@ mod tests {
         assert!(inner.rings("r1") && !inner.answers("r1"));
         assert!(inner.over.is_empty());
         // Another call rings in its place before the first has opened: that one is not answered.
-        inner.answer("a_b", &url);
+        // By a link in a message, the chat not known.
+        inner.answer(None, &url);
         inner.finish(true);
         inner.current = Some(ring("r2"));
         assert!(!inner.answers("r2"));

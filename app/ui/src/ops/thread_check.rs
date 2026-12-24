@@ -1,8 +1,8 @@
 //! Threads whose replies may all be gone. Telemost's count of a thread's replies is the number of
 //! its last reply (`ThreadState.LastSeqNo`), deleted replies included: a thread whose only reply
 //! was deleted still says "1 reply" in the feed. A small thread shown in the open chat, its replies
-//! not loaded, has them asked for, one thread at a time, and its count set to the replies there;
-//! with none left, "1 reply" goes. What a thread turned out to have is kept until a new reply, a
+//! not loaded over this connection, has them asked for while its line is in view, one thread at a time, and its
+//! count set to the replies there; with none left, "1 reply" goes. What a thread turned out to have is kept until a new reply, a
 //! deleted one or a reconnection: the parent coming back with Telemost's count (older pages) gets
 //! it at once.
 
@@ -33,16 +33,16 @@ thread_local! {
     static FOUND: RefCell<HashMap<Thread, (Timestamp, u32)>> = RefCell::new(HashMap::new());
 }
 
-/// Message `parent` of chat `chat` shows thread `t` in the feed: a count known to be too high is
-/// set right; a small one not known yet is asked for, after those asked for before.
-pub fn check_thread(c: Ctx, chat: ChatId, parent: Timestamp, t: &ThreadSummary) {
+/// Message `parent` of chat `chat` is in the feed with thread `t`: a count known to be too high is set
+/// right. Returns whether it is one to ask about ([`check_thread`]): small and not known yet.
+pub fn settle_thread(c: Ctx, chat: &ChatId, parent: Timestamp, t: &ThreadSummary) -> bool {
     if !c.live || t.reply_count == 0 || t.reply_count > SMALL {
-        return;
+        return false;
     }
-    let thread = (chat, parent);
+    let thread = (chat.clone(), parent);
     // Not a parent shown outside the feed (the pinned messages): the count found would go nowhere.
     if feed_thread(c, &thread).is_none() {
-        return;
+        return false;
     }
     if let Some((last, live)) = FOUND.with_borrow(|f| f.get(&thread).copied())
         && last == t.last_reply_ts
@@ -50,16 +50,21 @@ pub fn check_thread(c: Ctx, chat: ChatId, parent: Timestamp, t: &ThreadSummary) 
         if live < t.reply_count {
             set_count(c, &thread, Some(t.reply_count), None, live);
         }
-        return;
+        return false;
     }
-    // Replies loaded (the thread has been open) give the count already.
-    let loaded = c.snap.with_untracked(|s| {
-        s.messages
-            .iter()
-            .filter(|m| m.chat_id == thread.0 && m.thread_parent == Some(parent))
-            .count() as u32
-    });
-    if loaded >= t.reply_count || !c.online.get_untracked() || !GOING.with_borrow_mut(|g| g.insert(thread.clone())) {
+    true
+}
+
+/// The line of thread `thread`, with summary `t`, is in view: a small one not known yet is asked for, after
+/// those asked for before.
+pub fn check_thread(c: Ctx, thread: Thread, t: &ThreadSummary) {
+    // Replies known over this connection (the thread has been open) give the count already; one loaded
+    // before may have been deleted since.
+    if !settle_thread(c, &thread.0, thread.1, t)
+        || super::thread_faces::confirmed(c, &thread) >= t.reply_count
+        || !c.online.get_untracked()
+        || !GOING.with_borrow_mut(|g| g.insert(thread.clone()))
+    {
         return;
     }
     QUEUE.with_borrow_mut(|q| q.push_back(thread));
@@ -70,8 +75,8 @@ pub fn check_thread(c: Ctx, chat: ChatId, parent: Timestamp, t: &ThreadSummary) 
 
 async fn run(c: Ctx) {
     while let Some(thread) = QUEUE.with_borrow_mut(VecDeque::pop_front) {
-        // A chat left meanwhile: asked again when it shows.
-        if c.current.with_untracked(|cur| cur != &thread.0) {
+        // Out of view meanwhile, or the connection lost: asked again when it shows, or as it comes back.
+        if !super::thread_faces::in_view(c, &thread) || !c.online.get_untracked() {
             GOING.with_borrow_mut(|g| g.remove(&thread));
             continue;
         }
@@ -87,8 +92,18 @@ async fn run(c: Ctx) {
                 .and_then(|t| t.parent.thread.as_ref().map(|s| s.reply_count))
         });
         let faces = super::thread_faces::Asked::new(&thread, feed.0, feed.1);
+        let connection = super::chats::connection_mark();
         let page = bridge::history(&thread.0.0, Page::Latest, Some(thread.1), Some(LIMIT), false).await;
         GOING.with_borrow_mut(|g| g.remove(&thread));
+        // Asked over a connection gone: over the new one again, as its line in view is.
+        if connection != super::chats::connection_mark() {
+            if c.online.get_untracked() && GOING.with_borrow_mut(|g| g.insert(thread.clone())) {
+                QUEUE.with_borrow_mut(|q| q.push_back(thread));
+            } else {
+                super::thread_faces::reconsider(c, &thread);
+            }
+            continue;
+        }
         // A failure is asked again when the message shows again; the faces under it waited for it.
         let Ok(page) = page else {
             super::thread_faces::reconsider(c, &thread);
@@ -192,5 +207,56 @@ fn set_count(c: Ctx, (chat, parent): &Thread, feed: Option<u32>, followed: Optio
             }
             (changed, ())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::{chats, thread_faces};
+
+    /// A small thread in view is asked about once over each connection, also with its reply loaded before the
+    /// connection was lost: it may have been deleted since. Not offline, nor with its replies come over this
+    /// connection.
+    #[test]
+    fn a_small_thread_in_view_is_asked_about_over_each_connection() {
+        let owner = Owner::new();
+        owner.set();
+        std::mem::forget(owner);
+        let c = crate::app::new_ctx(true, 1280.0, 0.0);
+        // Nothing goes out in a test: only what is asked for is looked at.
+        RUNNING.set(true);
+        let asked = |t: &ThreadSummary, thread: &Thread| {
+            check_thread(c, thread.clone(), t);
+            GOING.with_borrow_mut(HashSet::clear);
+            QUEUE.with_borrow_mut(std::mem::take) == [thread.clone()]
+        };
+        let mut s = mostik_core::mock::demo(0);
+        let mut parent = s.messages[0].clone();
+        let summary = ThreadSummary {
+            reply_count: 1,
+            last_reply_ts: 40,
+            participants: vec![],
+        };
+        (parent.ts, parent.thread_parent, parent.thread) = (10, None, Some(summary.clone()));
+        let reply = Message {
+            ts: 40,
+            thread_parent: Some(10),
+            thread: None,
+            ..parent.clone()
+        };
+        let thread = (parent.chat_id.clone(), 10);
+        s.messages = vec![parent, reply.clone()];
+        c.snap.set(s);
+        c.online.set(false);
+        assert!(!asked(&summary, &thread));
+        c.online.set(true);
+        assert!(asked(&summary, &thread));
+        set_found(thread.clone(), 40, 1);
+        assert!(!asked(&summary, &thread));
+        chats::forget_fresh(c);
+        assert!(asked(&summary, &thread));
+        thread_faces::came(c, &thread, &reply.author, 40, None);
+        assert!(!asked(&summary, &thread));
     }
 }

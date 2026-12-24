@@ -253,8 +253,10 @@ pub struct Chat {
     pub description: Option<String>,
     pub member_count: u32,
     pub unread: u32,
-    /// Unread feed messages mentioning the user, including `@all`.
-    pub mentions: u32,
+    /// Unread feed messages that mention the user without Telemost listing them: `@all`, a name typed by
+    /// hand. By their time, so that each leaves once (see [`Chat::mentions`]).
+    #[serde(default)]
+    pub other_mentions: BTreeSet<Timestamp>,
     /// Unread personal mentions from Telemost (MentionTsMcs), including messages outside the loaded feed.
     #[serde(default)]
     pub personal_mentions: BTreeSet<Timestamp>,
@@ -1091,8 +1093,10 @@ impl Snapshot {
         let seen = ch.seen_seq?;
         let gone: std::collections::HashSet<u64> = deleted.iter().copied().filter(|n| *n > seen).collect();
         let mut numbers = std::collections::HashSet::new();
-        let (mut unread, mut mentions) = (0u32, 0u32);
+        let mut unread = 0u32;
         let mut unloaded = ch.personal_mentions.clone();
+        let mut unloaded_others = ch.other_mentions.clone();
+        let mut other_mentions = BTreeSet::new();
         let mut personal_mentions = BTreeSet::new();
         for m in self
             .messages
@@ -1100,6 +1104,7 @@ impl Snapshot {
             .filter(|m| &m.chat_id == chat && m.thread_parent.is_none())
         {
             let listed = unloaded.remove(&m.ts);
+            unloaded_others.remove(&m.ts);
             if m.seq_no <= seen {
                 continue;
             }
@@ -1111,7 +1116,7 @@ impl Snapshot {
             if listed || m.personal_mention {
                 personal_mentions.insert(m.ts);
             } else if self.mentions_me(&m.text) {
-                mentions = mentions.saturating_add(1);
+                other_mentions.insert(m.ts);
             }
         }
         let last = numbers.iter().copied().fold(ch.last_seq, u64::max);
@@ -1122,14 +1127,14 @@ impl Snapshot {
         let unread = if exact {
             unread
         } else {
-            // Only a gap in the unread feed can still contain a listed mention.
+            // Only a gap in the unread feed can still contain a mention known from before.
             personal_mentions.extend(unloaded);
+            other_mentions.extend(unloaded_others);
             u32::try_from(span - gone_here).unwrap_or(u32::MAX).max(unread)
         };
-        mentions = mentions.saturating_add(personal_mentions.len() as u32);
         Some(UnreadCount {
             unread,
-            mentions,
+            other_mentions,
             personal_mentions,
             exact,
         })
@@ -1137,7 +1142,9 @@ impl Snapshot {
 
     /// The user read `chat` up to message number `seq` (a read marker of their own, maybe from
     /// another device): the position only moves forward, and messages after it stay unread,
-    /// counted as [`Snapshot::count_unread`] tells, never more than before. A marker that did not
+    /// counted as [`Snapshot::count_unread`] tells, never more than before. The marker of where the
+    /// position is already takes out of the counts what is read by it: the user's own message
+    /// moves the position before its marker comes ([`crate::apply::add_message`]). A marker that did not
     /// say how far (`seq` 0) or that reaches the latest message reads the whole chat. `deleted`
     /// are the numbers of its messages deleted this session. Returns whether anything changed.
     pub fn read_chat_to(&mut self, chat: &ChatId, seq: u64, ts: Timestamp, deleted: &[u64]) -> bool {
@@ -1158,7 +1165,7 @@ impl Snapshot {
                 ch.seen_seq = ch.seen_seq.max(Some(seq));
                 ch.seen_ts = ch.seen_ts.max(ts);
             }
-        } else if before.seen_seq.is_none_or(|s| seq > s) {
+        } else if before.seen_seq.is_none_or(|s| seq >= s) {
             let through = self
                 .messages
                 .iter()
@@ -1170,14 +1177,19 @@ impl Snapshot {
                 ch.seen_ts = ch.seen_ts.max(through);
                 ch.uncounted.retain(|n| *n > seq);
                 ch.personal_mentions.retain(|at| *at > through);
+                ch.other_mentions.retain(|at| *at > through);
             }
             if let Some(n) = self.count_unread(chat, deleted)
                 && let Some(ch) = self.chats.iter_mut().find(|ch| &ch.id == chat)
             {
-                let remaining = |old: u32, new| if n.exact { new } else { old.min(new) };
-                ch.unread = remaining(ch.unread, n.unread);
-                ch.mentions = remaining(ch.mentions, n.mentions).max(n.personal_mentions.len() as u32);
+                let moved = before.seen_seq != Some(seq);
+                ch.unread = if n.exact && moved {
+                    n.unread
+                } else {
+                    ch.unread.min(n.unread)
+                };
                 ch.personal_mentions = n.personal_mentions;
+                ch.other_mentions = n.other_mentions;
             }
         }
         self.chat(chat) != Some(&before)
@@ -1195,8 +1207,8 @@ impl Snapshot {
             .unwrap_or(0);
         if let Some(ch) = self.chats.iter_mut().find(|ch| &ch.id == chat) {
             ch.unread = 0;
-            ch.mentions = 0;
             ch.personal_mentions.clear();
+            ch.other_mentions.clear();
             ch.seen_seq = Some(ch.seen_seq.unwrap_or(0).max(ch.last_seq).max(loaded));
             ch.seen_ts = ch.seen_ts.max(ch.last_ts);
             ch.uncounted.clear();
@@ -1321,6 +1333,20 @@ impl ThreadSummary {
         }
     }
 
+    /// Takes what the summary of a page, `page`, knows more of a thread whose last replies came by pushes,
+    /// maybe the only ones counted here: the larger count, and one more for a page from before the last reply;
+    /// the people not here, last.
+    pub fn join_page(&mut self, page: ThreadSummary) {
+        let missed = u32::from(page.last_reply_ts < self.last_reply_ts && self.reply_count > 0);
+        self.reply_count = self.reply_count.max(page.reply_count.saturating_add(missed));
+        self.last_reply_ts = self.last_reply_ts.max(page.last_reply_ts);
+        for u in page.participants {
+            if !self.participants.contains(&u) {
+                self.participants.push(u);
+            }
+        }
+    }
+
     /// `author` replied at `ts`: first among the participants when it is the thread's latest reply
     /// (a push that comes late does not put its author before those who replied since), else
     /// among them where they were, or last.
@@ -1411,7 +1437,8 @@ pub fn past_seen(seen: Option<u64>, seq: u64) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadCount {
     pub unread: u32,
-    pub mentions: u32,
+    /// [`Chat::other_mentions`].
+    pub other_mentions: BTreeSet<Timestamp>,
     pub personal_mentions: BTreeSet<Timestamp>,
     /// Every number above the read position is a loaded message or a deleted one: the count is
     /// exact. Otherwise `unread` is Telemost's count (the numbers above the position) less the
@@ -1430,7 +1457,7 @@ impl Chat {
             description: None,
             member_count: 0,
             unread: 0,
-            mentions: 0,
+            other_mentions: Default::default(),
             personal_mentions: Default::default(),
             muted: false,
             mute_mentions: false,
@@ -1499,12 +1526,21 @@ impl Chat {
         }
     }
 
+    /// How many unread feed messages mention the user, `@all` included.
+    pub fn mentions(&self) -> u32 {
+        self.personal_mentions.union(&self.other_mentions).count() as u32
+    }
+
+    /// Whether the message sent at `ts` is one of the unread mentions known.
+    pub fn mentioned_at(&self, ts: Timestamp) -> bool {
+        self.personal_mentions.contains(&ts) || self.other_mentions.contains(&ts)
+    }
+
     /// Mentions that count in the sidebar, Activity and the app badge: also `@all` in a chat that
     /// notifies of mentions only, as in Slack.
     pub fn counted_mentions(&self) -> u32 {
         match self.notify_level() {
-            // Never less than the personal ones known.
-            NotifyLevel::All | NotifyLevel::Mentions => self.mentions.max(self.personal_mentions.len() as u32),
+            NotifyLevel::All | NotifyLevel::Mentions => self.mentions(),
             NotifyLevel::Nothing => 0,
         }
     }
@@ -1517,7 +1553,7 @@ impl Chat {
     /// Every unread message of an unmuted direct chat is for the user, mentioned or not.
     pub fn urgent_unread(&self) -> u32 {
         if !self.muted && matches!(self.kind, ChatKind::Direct { .. }) {
-            self.unread.max(self.mentions)
+            self.unread.max(self.mentions())
         } else {
             self.counted_mentions()
         }
@@ -1537,7 +1573,7 @@ impl Chat {
     /// Unread messages but no number: the grey dot of a muted chat, in place of the count it does
     /// not get, as Slack marks such a channel. A mention is an unread message too.
     pub fn unread_muted(&self) -> bool {
-        self.unread.max(self.mentions) > 0 && self.unread_count().is_none()
+        self.unread.max(self.mentions()) > 0 && self.unread_count().is_none()
     }
 
     pub fn notify_level(&self) -> NotifyLevel {
@@ -1821,7 +1857,7 @@ mod tests {
     fn counted(kind: ChatKind, unread: u32, mentions: u32, level: NotifyLevel) -> Chat {
         let mut ch = Chat {
             unread,
-            mentions,
+            other_mentions: (1..=mentions.into()).collect(),
             ..crate::testing::chat("c", kind)
         };
         ch.set_notify_level(level);
@@ -2186,7 +2222,7 @@ mod tests {
         assert!(!s.among_unread(&chat, Some(100), 600, 1, Some(1), &[]));
         // Read to the end: the position goes to the latest known number.
         s.read_chat(&chat);
-        assert_eq!((s.chats[0].unread, s.chats[0].mentions, seen(&s)), (0, 0, Some(5)));
+        assert_eq!((s.chats[0].unread, s.chats[0].mentions(), seen(&s)), (0, 0, Some(5)));
         assert!(!s.among_unread(&chat, None, 400, 1, seen(&s), &[]));
     }
 
@@ -2212,10 +2248,11 @@ mod tests {
     #[test]
     fn unread_counted_from_the_loaded_feed() {
         let chat = ChatId("c".into());
+        // The only mention there is, the `@all` at 400, or none.
         let count = |unread, mentions, exact| {
             Some(UnreadCount {
                 unread,
-                mentions,
+                other_mentions: (0..mentions).map(|_| 400).collect(),
                 personal_mentions: Default::default(),
                 exact,
             })
@@ -2281,7 +2318,7 @@ mod tests {
         let full = s.count_unread(&id, &[]).unwrap();
         assert!(full.exact);
         assert_eq!(full.personal_mentions, [300, 400].into());
-        assert_eq!((full.unread, full.mentions), (3, 2));
+        assert_eq!((full.unread, full.other_mentions.len()), (3, 0));
     }
 
     #[test]
@@ -2304,7 +2341,7 @@ mod tests {
         ];
         s.chats[0].uncounted = vec![7];
         let n = s.count_unread(&id, &[8]).unwrap();
-        assert_eq!((n.unread, n.mentions, n.personal_mentions.len()), (3, 3, 2));
+        assert_eq!((n.unread, n.other_mentions.len(), n.personal_mentions.len()), (3, 1, 2));
         assert!(s.read_chat_to(&id, 3, 0, &[8]));
         assert_eq!(s.unread_badge(), (UnreadBadge::Mention, 2));
         assert!(s.read_chat_to(&id, 4, 0, &[8]));
@@ -2322,9 +2359,9 @@ mod tests {
     #[test]
     fn a_read_marker_reads_up_to_its_message() {
         let chat = ChatId("c".into());
-        let state = |s: &Snapshot| (s.chats[0].unread, s.chats[0].mentions, s.chats[0].seen_seq);
+        let state = |s: &Snapshot| (s.chats[0].unread, s.chats[0].mentions(), s.chats[0].seen_seq);
         let mut s = counted_chat(12, 9, 3);
-        s.chats[0].mentions = 1;
+        s.chats[0].other_mentions = [1000].into();
         s.messages = vec![
             numbered(900, 9, "anna", "read"),
             numbered(1000, 10, "anna", "@all one"),
@@ -2492,7 +2529,7 @@ mod tests {
     fn chat(kind: ChatKind, unread: u32, mentions: u32, level: NotifyLevel) -> Chat {
         let mut ch = Chat {
             unread,
-            mentions,
+            other_mentions: (1..=mentions.into()).collect(),
             ..Chat::new(ChatId("c".into()), kind)
         };
         ch.set_notify_level(level);

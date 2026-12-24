@@ -153,6 +153,10 @@ pub async fn history(
         newest: times.iter().copied().max(),
         peer_seen,
         replies,
+        deleted: match thread {
+            None => convert::deleted_records(&body),
+            Some(_) => vec![],
+        },
     })
 }
 
@@ -502,6 +506,17 @@ pub async fn edit_message(
         wire::edit_text(&target, ts, &request_id(), &text)
     };
     push(&live, msg).await.map(|_| ())
+}
+
+/// The message pinned in chat `target` now, or none; `None` when Telemost does not tell. The latest record of
+/// its history comes with it.
+pub(super) async fn pinned_now(live: &Live, target: &str) -> Result<Option<Option<Timestamp>>, String> {
+    let page = live
+        .xiva
+        .call("history", &HistoryRequest::page(target, 1, None), HISTORY_TIMEOUT_S)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(convert::pinned_in(&page, target).filter(|_| !has_errors(&page)))
 }
 
 /// The `Plain` of message `ts` in chat `target` as Telemost keeps it, like the web client's

@@ -85,9 +85,7 @@ impl Mentionable<'_> {
             (None, Some(c)) => Some(Inline::ChannelMention((*c).to_owned())),
             (None, None) => None,
         };
-        let all = after
-            .get(..MENTION_ALL.len())
-            .is_some_and(|all| all.eq_ignore_ascii_case(MENTION_ALL) && ends_word(MENTION_ALL.len()));
+        let all = all_at(after);
         let len = match &best {
             Some(Inline::Mention(n) | Inline::ChannelMention(n)) => n.len(),
             _ => 0,
@@ -130,6 +128,13 @@ pub(crate) fn guid_at(after: &str) -> Option<&str> {
     (is_guid(id) && ends_word(&after[GUID_LEN..])).then_some(id)
 }
 
+/// Whether `after` (the text right after `@`) starts with the mention of everyone.
+fn all_at(after: &str) -> bool {
+    after
+        .get(..MENTION_ALL.len())
+        .is_some_and(|all| all.eq_ignore_ascii_case(MENTION_ALL) && ends_word(&after[MENTION_ALL.len()..]))
+}
+
 /// Owned names behind a [`Mentionable`], for keeping them in state.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MentionNames {
@@ -153,39 +158,77 @@ impl MentionNames {
     }
 }
 
+/// The first code block of `text`, as [`parse_blocks`] finds them: what is before its ```` ``` ````,
+/// what is in it and what is after it.
+fn fenced(text: &str) -> Option<(&str, &str, &str)> {
+    let start = text.find("```")?;
+    let after = &text[start + 3..];
+    let end = after.find("```")?;
+    Some((&text[..start], &after[..end], &after[end + 3..]))
+}
+
 /// Copies `text`, letting `f` replace what follows an `@` at the start of a word: `f` gets the
-/// text after the `@` and returns the replacement and how many bytes it replaces. Code spans and
-/// code blocks are copied as they are.
+/// text after the `@` and returns the replacement and how many bytes it replaces. What is a mention
+/// is told as for the message shown ([`parse_blocks`], [`parse_inline`]): code and addresses are
+/// copied as they are.
 fn map_mentions(text: &str, mut f: impl FnMut(&str) -> Option<(String, usize)>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(ch) = rest.chars().next() {
-        let code = if let Some(after) = rest.strip_prefix("```") {
-            after.find("```").map(|end| 3 + end + 3)
-        } else if let Some(after) = rest.strip_prefix('`') {
-            after.find('`').map(|end| 1 + end + 1)
-        } else {
-            None
-        };
-        if let Some(len) = code {
-            out.push_str(&rest[..len]);
-            rest = &rest[len..];
+    while let Some((before, code, after)) = fenced(rest) {
+        map_inline_mentions(before, &mut f, &mut out);
+        out.push_str("```");
+        out.push_str(code);
+        out.push_str("```");
+        rest = after;
+    }
+    map_inline_mentions(rest, &mut f, &mut out);
+    out
+}
+
+/// [`map_mentions`] for text with no code blocks, the mentions inside other markup too.
+fn map_inline_mentions(text: &str, f: &mut dyn FnMut(&str) -> Option<(String, usize)>, out: &mut String) {
+    let mut scan = Scan::new(text, false);
+    // The character before, in the text not marked up: a mention may follow markup or a mention.
+    let mut before: Option<char> = None;
+    let mut i = 0;
+    while let Some(ch) = text[i..].chars().next() {
+        let word_start = before.is_none_or(|c| !c.is_alphanumeric());
+        if let Some(found) = scan.inline_at(i, word_start) {
+            let (start, end) = (i + found.open, i + found.open + found.inner);
+            let whole = i + found.len();
+            let (inner, close) = (&text[start..end], &text[end..whole]);
+            let nested = match found.kind {
+                Mark::Bold | Mark::Italic | Mark::Strike | Mark::Underline => true,
+                Mark::Link => closing_address(close) != Some(inner),
+                _ => false,
+            };
+            if nested {
+                out.push_str(&text[i..start]);
+                map_inline_mentions(inner, f, out);
+                out.push_str(close);
+            } else {
+                out.push_str(&text[i..whole]);
+            }
+            (i, before) = (whole, None);
             continue;
         }
-        let word_start = out.chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        if ch == '@'
-            && word_start
-            && let Some((with, len)) = f(&rest[1..])
-        {
-            out.push('@');
-            out.push_str(&with);
-            rest = &rest[1 + len..];
-            continue;
+        if ch == '@' && word_start {
+            let after = &text[i + 1..];
+            // One `f` leaves as it is ends as one all the same: another may follow at once.
+            let kept = || match guid_at(after) {
+                Some(id) => Some(id.len()),
+                None => all_at(after).then_some(MENTION_ALL.len()),
+            };
+            if let Some((with, len)) = f(after).or_else(|| kept().map(|len| (after[..len].to_owned(), len))) {
+                out.push('@');
+                out.push_str(&with);
+                (i, before) = (i + 1 + len, None);
+                continue;
+            }
         }
         out.push(ch);
-        rest = &rest[ch.len_utf8()..];
+        (i, before) = (i + ch.len_utf8(), Some(ch));
     }
-    out
 }
 
 /// Where `text` mentions someone of `who` or everyone, with the `@`. Code is not told apart.
@@ -254,16 +297,14 @@ pub enum Block {
 pub fn parse_blocks(text: &str) -> Vec<Block> {
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(start) = rest.find("```") {
-        let after = &rest[start + 3..];
-        let Some(end) = after.find("```") else { break };
-        let before = rest[..start].trim_end_matches(['\n', ' ']);
+    while let Some((before, code, after)) = fenced(rest) {
+        let before = before.trim_end_matches(['\n', ' ']);
         if !before.is_empty() {
             out.push(Block::Text(before.to_owned()));
         }
-        let code = after[..end].strip_prefix('\n').unwrap_or(&after[..end]);
+        let code = code.strip_prefix('\n').unwrap_or(code);
         out.push(Block::Code(code.strip_suffix('\n').unwrap_or(code).to_owned()));
-        rest = after[end + 3..].trim_start_matches(['\n', ' ']);
+        rest = after.trim_start_matches(['\n', ' ']);
     }
     if !rest.is_empty() {
         out.push(Block::Text(rest.to_owned()));
@@ -878,7 +919,7 @@ pub fn edit_spans(text: &str) -> Vec<EditSpan<'_>> {
 }
 
 /// Text without markup, for previews in search, notifications and dialogs; `who` names the
-/// people mentioned as `@<guid>`.
+/// people mentioned as `@<guid>`. Code stays as it is written, without the marks around it.
 pub fn plain(text: &str, who: &Mentionable) -> String {
     // Names are left as they are written: only ids need replacing.
     let who = Mentionable {
@@ -886,7 +927,16 @@ pub fn plain(text: &str, who: &Mentionable) -> String {
         channels: &[],
         ..*who
     };
-    plain_inline(&text.replace("```", ""), &who)
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, code, after)) = fenced(rest) {
+        out.push_str(&plain_inline(before, &who));
+        out.push_str(code);
+        rest = after;
+    }
+    // One with no end is text.
+    out.push_str(&plain_inline(&rest.replace("```", ""), &who));
+    out
 }
 
 fn plain_inline(text: &str, who: &Mentionable) -> String {
@@ -920,10 +970,12 @@ pub struct Me<'a> {
 /// a chat they are in does not. A mention inside bold, italic, strike, underline or a link caption
 /// counts; code does not.
 pub fn mentions_me(text: &str, who: &Mentionable, me: Me) -> bool {
-    parse_blocks(text).iter().any(|b| match b {
-        Block::Text(t) => inline_mentions(t, who, me),
-        Block::Code(_) => false,
-    })
+    // Most messages have none: every loaded one is asked about, and over again.
+    text.contains('@')
+        && parse_blocks(text).iter().any(|b| match b {
+            Block::Text(t) => inline_mentions(t, who, me),
+            Block::Code(_) => false,
+        })
 }
 
 fn inline_mentions(text: &str, who: &Mentionable, me: Me) -> bool {
@@ -1713,6 +1765,73 @@ mod tests {
         assert_eq!(edit, format!("hi @Anna Smirnova and @{IVAN} `@{ANNA}` @Anna Smirnova"));
         assert_eq!(named[0], ("Anna Smirnova".to_owned(), ANNA.to_owned()));
         assert_eq!(names_to_ids(&edit, &named), text);
+    }
+
+    /// What is code in the message shown is code on the way out too: a lone backtick before a block does
+    /// not turn it inside out, and an address keeps its `@`.
+    #[test]
+    fn a_name_in_code_or_an_address_is_no_mention() {
+        let known = vec![("Anna".to_owned(), ANNA.to_owned())];
+        let same = |text: &str| assert_eq!(names_to_ids(text, &known), text);
+        same("a lone ` before ```\n@Anna\n```");
+        same("``@Anna``");
+        same("**`@Anna`**");
+        same("https://example.com/@Anna");
+        assert_eq!(
+            names_to_ids("a lone ` before\n```\n@Anna\n```\n@Anna", &known),
+            format!("a lone ` before\n```\n@Anna\n```\n@{ANNA}")
+        );
+        assert_eq!(names_to_ids("**@Anna**@Anna", &known), format!("**@{ANNA}**@{ANNA}"));
+        assert_eq!(
+            names_to_ids("**a ` b** @Anna `", &known),
+            format!("**a ` b** @{ANNA} `")
+        );
+        assert_eq!(
+            names_to_ids("[@Anna](https://example.com/@Anna)", &known),
+            format!("[@{ANNA}](https://example.com/@Anna)")
+        );
+        assert!(mentioned_ids(&format!("a lone ` before ```\n@{ANNA}\n```")).is_empty());
+    }
+
+    /// The mentions of a row with nothing between them are all told and turned, as they are shown.
+    #[test]
+    fn mentions_in_a_row_all_count() {
+        let known = vec![("Anna".to_owned(), ANNA.to_owned())];
+        let other = ANNA.replace(|c: char| c.is_ascii_digit(), "7");
+        assert_ne!(other, ANNA);
+        let row = format!("@{ANNA}@{other}");
+        assert_eq!(mentioned_ids(&row), [ANNA, other.as_str()]);
+        assert_eq!(
+            names_to_ids(&format!("@{other}@Anna"), &known),
+            format!("@{other}@{ANNA}")
+        );
+        assert_eq!(names_to_ids("@all@Anna", &known), format!("@all@{ANNA}"));
+        assert_eq!(mentioned_ids(&format!("@all@{ANNA}")), [ANNA]);
+        let ids = [(ANNA, "Anna")];
+        let who = Mentionable { ids: &ids, ..NONE };
+        assert_eq!(
+            ids_to_names(&format!("@{other}@{ANNA}"), &who).0,
+            format!("@{other}@Anna")
+        );
+    }
+
+    /// Code in a preview is what was written.
+    #[test]
+    fn plain_keeps_code_as_written() {
+        assert_eq!(
+            plain(
+                "see **this**:\n```\ndef __init__(self, **kw): **kw\n```\n__done__",
+                &NONE
+            ),
+            "see this:\n\ndef __init__(self, **kw): **kw\n\ndone"
+        );
+        assert_eq!(plain("`__init__` and ``` alone", &NONE), "__init__ and  alone");
+        let ids = [(ANNA, "Anna Smirnova")];
+        let who = Mentionable { ids: &ids, ..NONE };
+        assert_eq!(
+            plain(&format!("```@{ANNA}``` @{ANNA}"), &who),
+            format!("@{ANNA} @Anna Smirnova")
+        );
     }
 
     #[test]

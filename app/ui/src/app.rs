@@ -39,6 +39,7 @@ mod topbar;
 mod typing;
 mod unread;
 mod video;
+mod video_bar;
 mod viewer;
 mod views;
 mod voice;
@@ -224,6 +225,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         deleted: RwSignal::new(Default::default()),
         older_changed: RwSignal::new(None),
         line_awaited: Trigger::new(),
+        history_moved: Trigger::new(),
         hidden: RwSignal::new(hidden::load()),
         kept: RwSignal::new(hidden::load_kept()),
         folders: folder_list,
@@ -429,12 +431,24 @@ pub fn App() -> impl IntoView {
                 .ok()
                 .flatten()
                 .filter(|list| list.client_height() > 0)
-                .and_then(|list| list.query_selector(&format!(".msg[data-ts=\"{ts}\"]")).ok().flatten());
+                .and_then(|list| {
+                    let row = list.query_selector(&format!(".msg[data-ts=\"{ts}\"]")).ok().flatten()?;
+                    Some((list, row))
+                });
             match shown {
-                Some(el) => {
+                Some((list, el)) => {
+                    // One taller than the view shows from its start, below the day pill: its middle would
+                    // say neither whose it is nor what it begins with.
+                    let tall = el.client_height() > list.client_height();
                     let opts = web_sys::ScrollIntoViewOptions::new();
-                    opts.set_block(web_sys::ScrollLogicalPosition::Center);
+                    opts.set_block(match tall {
+                        true => web_sys::ScrollLogicalPosition::Start,
+                        false => web_sys::ScrollLogicalPosition::Center,
+                    });
                     el.scroll_into_view_with_scroll_into_view_options(&opts);
+                    if tall {
+                        list.set_scroll_top(list.scroll_top() - 48);
+                    }
                     // The list takes its new place from the scroll event, which comes before that.
                     request_animation_frame(move || {
                         if ops::last_jump().0 == jump {
@@ -531,6 +545,8 @@ pub fn App() -> impl IntoView {
             e.prevent_default();
             close_menus(c);
             c.me_menu.set(false);
+            // The image viewer lies over the dialogs: they would not be seen under it.
+            c.lightbox.set(None);
             c.prefs.set(true);
             return;
         }
@@ -864,6 +880,8 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
 fn Workspace() -> impl IntoView {
     let c = ctx();
     let pane_open = move || c.thread.get().is_some() || c.profile.get().is_some();
+    // Here, not with the field of the chat: a thread takes files where the chat has no field.
+    crate::compose::attach_dropped(c);
     view! {
         <div class=move || {
             if c.dragging.get().is_some() {

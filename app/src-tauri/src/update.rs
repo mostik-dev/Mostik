@@ -402,12 +402,15 @@ pub async fn install_update(app: AppHandle) -> Result<Out<cmd::InstallUpdate>, S
         Ok(()) => {
             // The new process runs while this one is still exiting: it must not hand over to it.
             crate::instance::release();
-            // Of this Mostik: a package started from an AppImage's terminal has the variable too.
+            // A package started from an AppImage's terminal has the variable too, and `restart` would start
+            // that AppImage: the program itself is started then.
             #[cfg(target_os = "linux")]
-            if updates() == Updates::Here
-                && let Some(appimage) = std::env::var_os("APPIMAGE")
-            {
-                match relaunch_appimage(&appimage) {
+            if let Some(appimage) = std::env::var_os("APPIMAGE") {
+                let program = match updates() {
+                    Updates::Here => appimage,
+                    _ => tauri::utils::platform::current_exe().map_or(appimage, Into::into),
+                };
+                match relaunch_appimage(&program) {
                     Ok(()) => {
                         app.exit(0);
                         return Ok(());

@@ -123,6 +123,13 @@ fn offset_of(el: &HtmlElement, node: &Node, offset: u32) -> Option<u32> {
     Some(utf16_len(&out))
 }
 
+/// The text offsets of `range`, if it is in the field.
+pub fn offsets(el: &HtmlElement, range: &web_sys::Range) -> Option<(u32, u32)> {
+    let start = offset_of(el, &range.start_container().ok()?, range.start_offset().ok()?)?;
+    let end = offset_of(el, &range.end_container().ok()?, range.end_offset().ok()?)?;
+    Some((start, end))
+}
+
 /// The selection as text offsets; `None` when it is not in the field.
 pub fn selection(el: &HtmlElement) -> (Option<u32>, Option<u32>) {
     let Some(range) = web_sys::window()
@@ -406,6 +413,11 @@ fn position(el: &HtmlElement, at: u32) -> Option<(Node, u32)> {
         acc += len;
     }
     None
+}
+
+/// The text offset the caret has before the first thing shown: past the hidden marker a text may begin with.
+pub fn first_offset(el: &HtmlElement) -> u32 {
+    position(el, 0).and_then(|(n, o)| offset_of(el, &n, o)).unwrap_or(0)
 }
 
 /// Selects text offsets `start..end` of a field filled by [`render`]; equal offsets put the caret.

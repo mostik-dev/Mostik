@@ -260,12 +260,19 @@ impl Registry {
 
     /// The video of `token`, when given to `owner` in a session that has not ended.
     fn get(&self, token: &str, owner: &Owner, current: impl Fn(u64) -> bool) -> Option<Video> {
-        let videos = self.videos.lock().ok()?;
-        videos
+        let mut videos = self.videos.lock().ok()?;
+        let video = videos
             .tokens
             .get(token)
             .filter(|v| &v.owner == owner && current(v.session))
-            .cloned()
+            .cloned()?;
+        // In use: the ones not asked for the longest go first.
+        if let Some(at) = videos.order.iter().position(|t| t == token)
+            && let Some(token) = videos.order.remove(at)
+        {
+            videos.order.push_back(token);
+        }
+        Some(video)
     }
 
     /// No address works any longer, and the transfers going on stop.
@@ -2301,6 +2308,10 @@ mod tests {
         }
         assert!(registry.get("t", &a, |_| true).is_none());
         assert!(registry.get("n0", &a, |_| true).is_some());
+        // Asked for just now, it stays, and the one after it goes.
+        assert!(registry.remember("next".into(), video("a", 1, 2), registry.ticket(), |_| true));
+        assert!(registry.get("n0", &a, |_| true).is_some());
+        assert!(registry.get("n1", &a, |_| true).is_none());
     }
 
     #[test]

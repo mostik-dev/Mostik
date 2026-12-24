@@ -217,11 +217,14 @@ fn in_text_field() -> bool {
 /// shortcut: the one it types, as text editors take it (on Dvorak the C is where QWERTY has I, on
 /// QWERTZ the Z is where it has Y), and in a non-Latin layout the one of its place, so shortcuts
 /// work there too (in Russian the K key gives "л"). None for a key that types something else (`;`
-/// where QWERTY has Z on Dvorak) or has no letter.
+/// where QWERTY has Z on Dvorak) or has no letter. The German ß is a letter of its own: it is where QWERTY
+/// has `-`, which that layout types with another key.
 pub fn letter(key: &str, code: &str) -> Option<char> {
     let mut chars = key.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_lowercase()),
+        // Not the ß a Mac types with Option+S.
+        (Some('ß' | 'ẞ'), None) if place_letter(code).is_none() => Some('ß'),
         (Some(c), None) if !c.is_alphabetic() => None,
         _ => place_letter(code),
     }
@@ -364,13 +367,17 @@ impl Shortcut {
     /// Whether a key that types `key` in its place `code` is these keys by its place: a key with no
     /// letter set in one layout that types another sign in the layout now on, as `/` set in
     /// English is `.` in Russian, and Shift+2 (`@`) is `"` (#81). Never a key that types a Latin
-    /// letter: that one goes by the letter, so a shortcut does not take copy or paste away (#75).
+    /// letter: that one goes by the letter, so a shortcut does not take copy or paste away (#75). But ß
+    /// does: keys set with it before it was a letter of its own are saved by its place, and those set with it
+    /// now work in the layouts where that key types `-`.
     fn matches_place_parts(&self, key: &str, code: &str, held: [bool; 4], alt_graph: bool) -> bool {
         !alt_graph
             && held == [self.ctrl, self.alt, self.shift, self.meta]
-            && code == self.code
-            && !self.code.starts_with("Key")
-            && letter(key, code).is_none()
+            && match letter(key, code) {
+                None if self.code == "Keyß" => code == "Minus",
+                None | Some('ß') => code == self.code && !self.code.starts_with("Key"),
+                Some(_) => false,
+            }
     }
 
     fn from_parts(code: String, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Option<Self> {
@@ -563,7 +570,7 @@ fn check_on(
     let edit_key = matches!(new.code.as_str(), "KeyA" | "KeyC" | "KeyV" | "KeyX" | "KeyZ" | "KeyY");
     let mac_menu = mac && new.meta && matches!(new.code.as_str(), "KeyQ" | "KeyW" | "KeyH" | "KeyM");
     let fixed_key = matches!(new.code.as_str(), "Enter" | "NumpadEnter" | "Escape" | "Tab");
-    let alt_gr_letter = new.ctrl && new.alt && place_letter(&new.code).is_some();
+    let alt_gr_letter = new.ctrl && new.alt && new.code.starts_with("Key");
     let close_window = new.alt && new.code == "F4";
     if (command && !new.alt && edit_key) || mac_menu || fixed_key || alt_gr_letter || close_window {
         return Err(Refusal::System);
@@ -957,6 +964,22 @@ mod tests {
         assert!(keys("Alt+NumpadDivide").matches_parts("/", "NumpadDivide", [false, true, false, false], false));
         assert_eq!(shortcut_code("б", "Comma"), "Comma");
         assert_eq!(shortcut_code("F5", "F5"), "F5");
+        // German: ß is where QWERTY has `-`, and `-` where it has `/`: two keys, not one.
+        assert_eq!(shortcut_code("ß", "Minus"), "Keyß");
+        assert_eq!(shortcut_code("-", "Slash"), "Minus");
+        let eszett = keys("Ctrl+Keyß");
+        assert_eq!(eszett.written(false, true), "Ctrl+ß");
+        assert_eq!(check_on(&eszett, Action::Search, &BTreeMap::new(), false, true), Ok(()));
+        assert!(eszett.matches_parts("ß", "Minus", [true, false, false, false], false));
+        assert!(!eszett.matches_parts("-", "Slash", [true, false, false, false], false));
+        // Another layout of the same keyboard, and Caps Lock.
+        assert!(eszett.matches_place_parts("-", "Minus", [true, false, false, false], false));
+        assert!(!eszett.matches_place_parts("/", "Slash", [true, false, false, false], false));
+        assert_eq!(shortcut_code("ẞ", "Minus"), "Keyß");
+        // Option+S of a Mac.
+        assert_eq!(shortcut_code("ß", "KeyS"), "KeyS");
+        // Set with ß before, it is saved as `-`, and works by the place.
+        assert!(keys("Alt+Minus").matches_place_parts("ß", "Minus", [false, true, false, false], false));
         // Saved and pressed the same way, they match again.
         let ctrl = [true, false, false, false];
         for (key, code) in [("w", "Comma"), (",", "KeyW"), ("c", "KeyI"), ("ш", "KeyI")] {

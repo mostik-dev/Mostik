@@ -539,8 +539,10 @@ fn SidebarSection(section: Section) -> impl IntoView {
         id if folders::is_folder(id) => Some(SectionAdd::Channel(Some(id.to_owned()))),
         _ => None,
     };
+    // Looked at as a whole: the section is not built again with every letter of the search.
+    let shown = Memo::new(move |_| (always && !searching(c)) || !empty.get());
     move || {
-        ((always && !searching(c)) || !empty.get()).then(|| {
+        shown.get().then(|| {
         let section_id = section_id.clone();
         view! {
             <div class="sb-section" class:drop-into=move || drop_into.get() data-section=section_id.clone()>
@@ -867,7 +869,7 @@ fn keep_found(c: Ctx, id: &ChatId) {
 fn keeps_found(ch: &Chat, filter: SidebarFilter, hide_muted: bool, now: Timestamp, has_draft: bool) -> bool {
     let read = Chat {
         unread: 0,
-        mentions: 0,
+        other_mentions: Default::default(),
         personal_mentions: Default::default(),
         ..ch.clone()
     };
@@ -1206,15 +1208,15 @@ mod tests {
     fn muted_chats_need_a_mention_to_pass_unread_filters() {
         let mut ch = Chat {
             unread: 4,
-            mentions: 2,
+            other_mentions: [1, 2].into(),
             ..Chat::new(ChatId("c".into()), ChatKind::Broadcast)
         };
         for filter in [SidebarFilter::Unreads, SidebarFilter::Mentions] {
             let shown = |ch: &Chat| shown_in_sidebar(ch, filter, true, 0, false, false);
             ch.set_notify_level(NotifyLevel::Mentions);
-            ch.mentions = 0;
+            ch.other_mentions.clear();
             assert!(!shown(&ch));
-            ch.mentions = 2;
+            ch.other_mentions = [1, 2].into();
             assert!(shown(&ch));
             ch.set_notify_level(NotifyLevel::Nothing);
             assert!(!shown(&ch));
@@ -1280,7 +1282,14 @@ mod tests {
         assert!(keeps(&old(), SidebarFilter::Active, false));
         assert!(keeps(&muted(), SidebarFilter::All, true));
         // A mention or unread messages show it now, but opening it reads them.
-        assert!(keeps(&Chat { mentions: 1, ..muted() }, SidebarFilter::All, true));
+        assert!(keeps(
+            &Chat {
+                other_mentions: [1].into(),
+                ..muted()
+            },
+            SidebarFilter::All,
+            true
+        ));
         assert!(keeps(&Chat { unread: 3, ..old() }, SidebarFilter::Active, false));
         assert!(!keeps(&old(), SidebarFilter::All, false));
         let fresh = Chat { last_ts: now, ..old() };

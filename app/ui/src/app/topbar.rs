@@ -20,8 +20,11 @@ use super::org::org_name;
 use super::scoped_window_listener;
 use super::state::ctx;
 
+/// How many messages the results show at most.
+const MESSAGES_SHOWN: usize = 10;
+
 /// Search result row.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Hit {
     Chat(ChatId, String, Mark),
     Person(User),
@@ -117,6 +120,8 @@ pub(super) fn TopBar() -> impl IntoView {
             c.me_menu.set(false);
             if let Some(el) = input.get_untracked() {
                 let _ = el.focus();
+                // The query of a search before is there to go on with; typing begins a new one.
+                el.select();
                 open.set(true);
             }
         } else if e.key() == "Escape" && history_open.get_untracked() {
@@ -432,13 +437,8 @@ fn search_answer(
         Err(e) => (vec![], Some(e)),
     };
     if !users.is_empty() || !people.is_empty() {
-        snap.update(|s| {
-            for u in users.into_iter().chain(people.iter().cloned()) {
-                if s.user(&u.id).is_none() {
-                    s.users.push(u);
-                }
-            }
-        });
+        let found = users.into_iter().chain(people.iter().cloned()).collect();
+        snap.try_maybe_update(|s| (s.learn_users(found), ()));
     }
     let failure = error
         .map(|e| (tr().err_search_messages, e))
@@ -619,11 +619,14 @@ fn SearchResults(
                 }
             }
             out.extend(people.into_iter().take(6).map(Hit::Person));
+            // The latest that match, and no more: reading the text of every message takes long.
+            let mut latest: Vec<&Message> = s.messages.iter().filter(|m| passes(m) && !gone(s, m)).collect();
+            latest.sort_unstable_by_key(|m| std::cmp::Reverse(m.ts));
             let mut messages: Vec<Message> = s.mention_names().with(|who| {
-                s.messages
-                    .iter()
-                    .filter(|m| passes(m) && !gone(s, m))
+                latest
+                    .into_iter()
                     .filter(|m| mostik_core::markup::plain(&m.text, who).to_lowercase().contains(&q))
+                    .take(MESSAGES_SHOWN)
                     .cloned()
                     .collect()
             });
@@ -633,7 +636,7 @@ fn SearchResults(
                 }
             }
             messages.sort_by_key(|m| std::cmp::Reverse(m.ts));
-            out.extend(messages.into_iter().take(10).map(|m| {
+            out.extend(messages.into_iter().take(MESSAGES_SHOWN).map(|m| {
                 let chat = s.chat(&m.chat_id).map(|ch| display_title(s, ch)).unwrap_or_default();
                 Hit::Message(Box::new(m), chat)
             }));
@@ -645,7 +648,10 @@ fn SearchResults(
         } else if selected.get_untracked() >= list.len() {
             selected.set(0);
         }
-        hits.set(list);
+        // The rows are built anew only for other results, not for every push: their faces would blink.
+        if hits.with_untracked(|shown| *shown != list) {
+            hits.set(list);
+        }
     });
     let me = c.snap.with_untracked(|s| s.me.clone());
     // The filters above the results: important ones, one's own, from a person picked in the list.
@@ -683,7 +689,6 @@ fn SearchResults(
             return view! { <>{chips.clone()}</> }.into_any();
         }
         let list = hits.get();
-        let sel = selected.get();
         let mut last_kind = "";
         let rows = list
             .into_iter()
@@ -695,7 +700,6 @@ fn SearchResults(
                     view! { <div class="sr-title">{t}</div> }
                 });
                 last_kind = kind;
-                let cls = if i == sel { "sr-item selected" } else { "sr-item" };
                 let picked = hit.clone();
                 let body = match hit {
                     Hit::Chat(_, title, kind) => view! {
@@ -710,15 +714,18 @@ fn SearchResults(
                         }.into_any()
                     }
                     Hit::Message(m, chat) => {
-                        let author = c.snap.with_untracked(|s| s.user(&m.author).map(|u| u.display_name.clone())).unwrap_or_default();
-                        let text: String = c.snap.with(|s| super::message::message_preview(s, &m)).chars().take(120).collect();
+                        // The names in them may come later.
+                        let who = m.author.clone();
+                        let author = move || c.snap.with(|s| s.user(&who).map(|u| u.display_name.clone())).unwrap_or_default();
+                        let at = m.ts;
+                        let text = move || c.snap.with(|s| super::message::message_preview(s, &m)).chars().take(120).collect::<String>();
                         view! {
-                            <span class="sr-msg-head"><span class="sr-chat">{chat}</span><span class="sr-sub">{author}" · "{time::relative(m.ts)}</span></span>
+                            <span class="sr-msg-head"><span class="sr-chat">{chat}</span><span class="sr-sub">{author}" · "{time::relative(at)}</span></span>
                             <span class="sr-text">{text}</span>
                         }.into_any()
                     }
                 };
-                let msg_cls = if kind == "msg" { format!("{cls} msg") } else { cls.to_owned() };
+                let cls = if kind == "msg" { "sr-item msg" } else { "sr-item" };
                 // A person's messages: the search goes on with them as the sender, without the name.
                 let from = match &picked {
                     Hit::Person(u) => Some(u.id.clone()),
@@ -726,7 +733,7 @@ fn SearchResults(
                 };
                 let key = picked.key();
                 let row = view! {
-                    <button class=msg_cls data-hit=key
+                    <button class=cls class:selected=move || selected.get() == i data-hit=key
                         on:mousemove=move |e: ev::MouseEvent| {
                             let at = (e.screen_x(), e.screen_y());
                             let moved = pointer.get_value().is_some_and(|was| was != at);

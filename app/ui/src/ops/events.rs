@@ -48,9 +48,11 @@ pub(super) fn forget_held() {
 /// The first snapshot is in, over connection `connection`: what came while it was on its way applies to it, in order. What it has
 /// already changes nothing again: a message is known by its time, the counts by its number. Not the
 /// messages of chats not there by then, from the snapshot or added since: it leaves out some on
-/// purpose (the service chats). Nor what came over another connection, lost meanwhile.
+/// purpose (the service chats). Nor what came over a connection before it, lost meanwhile. What came over a
+/// newer one, made while this snapshot was late, applies too, as if the chats had been open: the snapshot of
+/// that one comes as after any reconnection.
 pub(super) fn replay_held(c: Ctx, connection: u64) {
-    let held = HELD.take().into_iter().filter(|p| p.connection == connection);
+    let held = HELD.take().into_iter().filter(|p| p.connection >= connection);
     for Pushed { event: ev, .. } in held {
         let hidden = matches!(&ev, LiveEvent::Upsert { message, .. }
             if c.snap.with_untracked(|s| s.chat(&message.chat_id).is_none()));
@@ -107,8 +109,8 @@ pub(super) fn own_seen(
 pub(super) fn receive(c: Ctx, pushed: Pushed) {
     match c.phase.get_untracked() {
         Phase::Ready => handle_event(c, pushed.event),
-        Phase::Loading(_) => hold(pushed),
-        Phase::Login { .. } => {}
+        // On the login screen the backend may still be connecting again (`session::connected_again`).
+        Phase::Loading(_) | Phase::Login { .. } => hold(pushed),
     }
 }
 
@@ -177,7 +179,7 @@ fn handle_event(c: Ctx, ev: LiveEvent) {
                 let changed = list
                     .iter_mut()
                     .find(|t| t.parent.chat_id == chat_id && t.parent.ts == parent)
-                    .is_some_and(|t| t.read_to(seq_no, ts));
+                    .is_some_and(|t| t.read_to(seq_no, ts) | super::threads::leave_deleted(t));
                 (changed, ())
             });
         }
@@ -388,6 +390,22 @@ mod tests {
         assert_eq!(counts(), Some((2, 10)));
     }
 
+    /// A newer connection is there before the first snapshot: what came over it is not lost, its own snapshot
+    /// may be from before that. What came over one lost before is.
+    #[test]
+    fn what_came_over_a_newer_connection_is_not_lost() {
+        let c = test_ctx();
+        let general = ChatId("general".into());
+        for (connection, ts) in [(1, 800), (2, 900), (3, 1000)] {
+            let event = upsert("general", ts, ts / 100);
+            receive(c, Pushed { connection, event });
+        }
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        s.messages.retain(|m| m.chat_id != general);
+        snapshot_in(c, s);
+        assert_eq!(times(c, &general), [900, 1000]);
+    }
+
     /// A message marked important (or not) long after it came is no new one, as an edit: not
     /// loaded, it is kept without being counted, as a reply it adds none to its thread; loaded,
     /// it changes in place. Only an edit shows as one.
@@ -424,7 +442,7 @@ mod tests {
                 let parent = s.messages.iter().find(|m| m.chat_id == general && m.ts == 900).unwrap();
                 (
                     ch.unread,
-                    ch.mentions,
+                    ch.mentions(),
                     parent.thread.as_ref().map_or(0, |t| t.reply_count),
                 )
             })

@@ -14,11 +14,10 @@ pub struct Removal {
 }
 
 /// One unread message `ts` of chat `ch` less, and its mention with it.
-pub fn remove_unread(ch: &mut Chat, ts: Timestamp, mention: bool) {
+pub fn remove_unread(ch: &mut Chat, ts: Timestamp) {
     ch.unread = ch.unread.saturating_sub(1);
-    if ch.personal_mentions.remove(&ts) || mention {
-        ch.mentions = ch.mentions.saturating_sub(1);
-    }
+    ch.personal_mentions.remove(&ts);
+    ch.other_mentions.remove(&ts);
 }
 
 /// Removes deleted message `ts` of chat `chat`, a reply in thread `thread_parent` if the deletion
@@ -41,15 +40,14 @@ pub fn remove_message(
     if let Some(m) = s.messages.iter().find(|m| &m.chat_id == chat && m.ts == ts) {
         match m.thread_parent {
             None => {
-                let mention = m.personal_mention || s.mentions_me(&m.text);
                 let (unread, seen, uncounted) = s
                     .chat(chat)
                     .map_or((0, None, vec![]), |ch| (ch.unread, ch.seen_seq, ch.uncounted.clone()));
                 let counted = s.among_unread(chat, None, ts, unread, seen, &uncounted);
                 let seq = m.seq_no;
                 if let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == chat) {
-                    if counted || ch.personal_mentions.contains(&ts) {
-                        remove_unread(ch, ts, mention);
+                    if counted || ch.mentioned_at(ts) {
+                        remove_unread(ch, ts);
                     }
                     ch.uncounted.retain(|n| *n != seq);
                 }
@@ -60,12 +58,12 @@ pub fn remove_message(
             }
         }
     }
-    // The server can list a personal mention older than the loaded page.
+    // A mention can be known without its message loaded: the server lists the personal ones.
     else if thread_parent.is_none()
         && let Some(ch) = s.chats.iter_mut().find(|ch| &ch.id == chat)
-        && ch.personal_mentions.contains(&ts)
+        && ch.mentioned_at(ts)
     {
-        remove_unread(ch, ts, true);
+        remove_unread(ch, ts);
     }
     let removed = s
         .messages
@@ -141,7 +139,6 @@ mod tests {
     fn unread_chat() -> Snapshot {
         let ch = Chat {
             unread: 3,
-            mentions: 2,
             seen_seq: Some(5),
             personal_mentions: [50, 110].into(),
             uncounted: vec![8],
@@ -166,7 +163,26 @@ mod tests {
 
     fn counts(s: &Snapshot) -> (u32, u32, usize, Vec<u64>) {
         let ch = s.chat(&general()).unwrap();
-        (ch.unread, ch.mentions, ch.personal_mentions.len(), ch.uncounted.clone())
+        (
+            ch.unread,
+            ch.mentions(),
+            ch.personal_mentions.len(),
+            ch.uncounted.clone(),
+        )
+    }
+
+    /// An `@all` in a chat just added, whose read position is not known, leaves the counts with its message.
+    #[test]
+    fn a_deleted_mention_leaves_a_chat_without_a_read_position() {
+        let mut s = snapshot("me", vec![chat("general", ChatKind::Group { public: true })]);
+        let all = Message {
+            text: "@all".into(),
+            ..numbered(100, 1, "anna")
+        };
+        assert!(crate::apply::add_new(&mut s, &all, false, None));
+        assert_eq!(counts(&s), (1, 1, 0, vec![]));
+        remove_message(&mut s, &general(), 100, None, no_thread);
+        assert_eq!(counts(&s), (0, 0, 0, vec![]));
     }
 
     /// Deleting an unread message lowers the chat's count, a mention its mentions too; a read one,

@@ -4,15 +4,44 @@ use std::collections::HashMap;
 
 use crate::model::*;
 
+/// A reply deleted this session: its thread, its number and its time.
+pub type DeletedReply = ((ChatId, Timestamp), u64, Timestamp);
+
+/// Threads `fresh` from Telemost, whose unread counts go by the reply numbers and take in the replies
+/// `deleted` since: no more are unread than numbers past the read position without those, and the mentions
+/// of those go. A count that is lower already (no thread has more unread replies than replies) stays.
+pub fn leave_deleted(fresh: &mut [FollowedThread], deleted: &[DeletedReply]) {
+    for t in fresh {
+        let seen = t.seen_seq.unwrap_or(0);
+        let mut gone = 0;
+        for (thread, seq, ts) in deleted {
+            if (&thread.0, thread.1) == (&t.parent.chat_id, t.parent.ts) && *seq > seen && *seq <= t.last_seq {
+                gone += 1;
+                t.personal_mentions.remove(ts);
+            }
+        }
+        if gone > 0 {
+            let left = t.last_seq.saturating_sub(seen).saturating_sub(gone);
+            t.unread = t.unread.min(u32::try_from(left).unwrap_or(u32::MAX));
+            if t.unread == 0 {
+                t.personal_mentions.clear();
+            }
+        }
+    }
+}
+
 /// Takes a freshly fetched thread list `out` into `list`. A thread that got replies since the fetch
 /// went out keeps its newer state here; one only known here (just replied in) stays. `uncounted`
 /// are the replies seen here and not counted unread, by thread: Telemost's count takes them in for
-/// a thread no newer here. Returns whether the list changed.
+/// a thread no newer here. `deleted` are the replies deleted this session ([`leave_deleted`]).
+/// Returns whether the list changed.
 pub fn merge_thread_list(
     list: &mut Vec<FollowedThread>,
     mut out: Vec<FollowedThread>,
     uncounted: &mut HashMap<(ChatId, Timestamp), Vec<u64>>,
+    deleted: &[DeletedReply],
 ) -> bool {
+    leave_deleted(&mut out, deleted);
     let same =
         |a: &FollowedThread, b: &FollowedThread| a.parent.chat_id == b.parent.chat_id && a.parent.ts == b.parent.ts;
     for t in &mut out {
@@ -177,14 +206,41 @@ mod tests {
         let mut list = vec![newer.clone(), local.clone()];
         let key = (ChatId("c".into()), 10);
         let mut uncounted: HashMap<_, _> = [(key.clone(), vec![3])].into();
-        assert!(!merge_thread_list(&mut list, vec![fresh.clone()], &mut uncounted));
+        assert!(!merge_thread_list(&mut list, vec![fresh.clone()], &mut uncounted, &[]));
         assert_eq!(list, [newer.clone(), local.clone()]);
         // Newer here: what was not counted here stays so.
         assert!(uncounted.contains_key(&key));
         let newest = FollowedThread { last_ts: 50, ..fresh };
-        assert!(merge_thread_list(&mut list, vec![newest.clone()], &mut uncounted));
+        assert!(merge_thread_list(&mut list, vec![newest.clone()], &mut uncounted, &[]));
         assert_eq!(list, [newest, local]);
         assert!(uncounted.is_empty());
+    }
+
+    /// Telemost counts an unread reply deleted since: the list loaded again does not bring it back, and
+    /// leaves the others unread, one the connection skipped too.
+    #[test]
+    fn a_deleted_reply_does_not_come_back_with_the_list() {
+        let key = (ChatId("c".into()), 10);
+        let count = |unread: u32, last: u64, seen: u64, deleted: &[u64]| {
+            let mut list = [FollowedThread {
+                unread,
+                last_seq: last,
+                seen_seq: Some(seen),
+                personal_mentions: [300].into(),
+                ..thread(10)
+            }];
+            let deleted: Vec<DeletedReply> = deleted.iter().map(|n| (key.clone(), *n, *n * 100)).collect();
+            leave_deleted(&mut list, &deleted);
+            (list[0].unread, list[0].personal_mentions.len())
+        };
+        assert_eq!(count(1, 3, 2, &[3]), (0, 0));
+        assert_eq!(count(2, 3, 1, &[3]), (1, 0));
+        assert_eq!(count(2, 3, 1, &[2]), (1, 1));
+        // Read before it was deleted, or not in this list yet.
+        assert_eq!(count(1, 3, 2, &[1, 2, 4]), (1, 1));
+        // Never read: the count is that of the replies left already.
+        assert_eq!(count(2, 3, 0, &[2]), (2, 1));
+        assert_eq!(count(1, 3, 0, &[1, 2]), (1, 1));
     }
 
     /// Someone else's reply is unread in a thread not open, read in one open; a reply the fetched

@@ -177,20 +177,26 @@ jobs:
 
       # The AppImage bundles the tray library found here: Ayatana, the one current distributions ship.
       # ALSA plays the notification sounds; the AppImage uses the system's libasound.
-      # WebKitGTK plays the videos of the feed through GStreamer: the plugins are for the next step.
+      # WebKitGTK plays the videos of the feed through GStreamer: the plugins and the source of FFmpeg
+      # are for the next steps.
       - name: Install system libraries
         if: runner.os == 'Linux'
         run: |
+          release=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          for pocket in "$release" "$release-updates" "$release-security"; do
+            echo "deb-src http://archive.ubuntu.com/ubuntu $pocket universe"
+          done | sudo tee /etc/apt/sources.list.d/ffmpeg-source.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-            gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-gl gstreamer1.0-alsa
+            gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-gl gstreamer1.0-alsa \
+            gstreamer1.0-tools dpkg-dev nasm zlib1g-dev
 
       # The AppImage carries GStreamer, and AppRun points it to the AppImage's plugins alone: without
       # them it plays nothing. The bundler takes the plugins of GSTREAMER_PLUGINS_DIR, these, with
-      # their libraries: some 65 MB, most of it FFmpeg's for gst-libav. Only gst-libav decodes HEVC
-      # of 10 bits, the HDR video of iPhones, and the old formats of AVI, FLV, 3GP and WMV.
+      # their libraries. Only gst-libav decodes HEVC of 10 bits, the HDR video of iPhones, and the old
+      # formats of AVI, FLV, 3GP and WMV.
       - name: Choose GStreamer plugins
         if: runner.os == 'Linux'
         run: |
@@ -219,6 +225,25 @@ jobs:
             ln -s "$system/libgst$name.so" "$chosen/"
           done
           echo "GSTREAMER_PLUGINS_DIR=$chosen" >> "$GITHUB_ENV"
+
+      # Ubuntu's FFmpeg brings encoders, filters and all their libraries, 50 MB of the AppImage. This is
+      # the same source with all of FFmpeg's own decoders and nothing else: gst-libav takes no more.
+      - name: Build FFmpeg with decoders only
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$RUNNER_TEMP/ffmpeg-source"
+          cd "$RUNNER_TEMP/ffmpeg-source"
+          apt-get source ffmpeg
+          cd ffmpeg-*/
+          libraries=$RUNNER_TEMP/ffmpeg
+          # yadif is the one filter gst-libav asks for; zlib is for screen recordings in AVI.
+          ./configure --prefix="$libraries" --libdir="$libraries" --shlibdir="$libraries" \
+            --enable-shared --disable-static --disable-programs --disable-doc --disable-debug \
+            --disable-avdevice --disable-swscale --disable-network --disable-autodetect --enable-zlib \
+            --disable-everything --enable-decoders --enable-parsers --enable-filter=yadif
+          make -j"$(nproc)"
+          make install
+          echo "FFMPEG_LIBRARIES=$libraries" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
         with:
@@ -287,6 +312,8 @@ jobs:
             echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: a release without signed bundles breaks auto-update"
             exit 1
           fi
+          # The bundler takes the libraries the loader finds: this FFmpeg before the system's.
+          if [ -n "${FFMPEG_LIBRARIES:-}" ]; then export LD_LIBRARY_PATH=$FFMPEG_LIBRARIES; fi
           cargo tauri build --ci ${{ matrix.build-args }} ${REPO_CONFIG:-} \
             --config '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true,"linux":{"appimage":{"bundleMediaFramework":true}}}}'
 
@@ -297,8 +324,7 @@ jobs:
         run: |
           appimage=$(realpath target/release/bundle/appimage/*.AppImage)
           cd "$RUNNER_TEMP"
-          "$appimage" --appimage-extract 'usr/lib/gstreamer-1.0/*' > /dev/null
-          "$appimage" --appimage-extract apprun-hooks/linuxdeploy-plugin-gstreamer.sh > /dev/null
+          "$appimage" --appimage-extract > /dev/null
           if ! diff <(ls "$GSTREAMER_PLUGINS_DIR") <(ls squashfs-root/usr/lib/gstreamer-1.0); then
             echo "::error::The AppImage does not carry the chosen GStreamer plugins (< chosen, > in the AppImage)"
             exit 1
@@ -307,6 +333,24 @@ jobs:
             echo "::error::The AppImage has no hook that gives its GStreamer the plugin scanner it carries"
             exit 1
           fi
+          lib=$PWD/squashfs-root/usr/lib
+          if compgen -G "$lib/libx265.so*" > /dev/null; then
+            echo "::error::The AppImage carries the FFmpeg of Ubuntu with its encoders, not the one built here"
+            exit 1
+          fi
+          # The FFmpeg installed here would hide that the AppImage has none.
+          if LD_LIBRARY_PATH=$lib ldd "$lib/gstreamer-1.0/libgstlibav.so" | grep -E 'lib(av|sw)[a-z]+\.so' | grep -vF "$lib/"; then
+            echo "::error::The AppImage does not carry these libraries of FFmpeg"
+            exit 1
+          fi
+          # A gst-libav that does not load with this FFmpeg would only leave its decoders out.
+          for decoder in avdec_h264 avdec_h265 avdec_aac avdec_mpeg4 avdec_wmv2 avdec_flv avdec_h263; do
+            if ! LD_LIBRARY_PATH=$lib GST_PLUGIN_SYSTEM_PATH_1_0=$lib/gstreamer-1.0 GST_PLUGIN_PATH_1_0= \
+              GST_REGISTRY=$RUNNER_TEMP/gstreamer-registry gst-inspect-1.0 --exists "$decoder"; then
+              echo "::error::GStreamer of the AppImage has no $decoder"
+              exit 1
+            fi
+          done
 
       # Their dependencies are named by hand in tauri.conf.json: each distribution must have them all.
       - name: Check that the deb and the rpm install
@@ -487,6 +531,12 @@ jobs:
             echo "::notice::REPO_GPG_KEY or PACKAGES_TOKEN is not set: the apt and rpm repositories are not updated"
             exit 0
           fi
+          # A job run again after a newer release would take the repositories back to its version.
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [ "$latest" != "v$VERSION" ]; then
+            echo "::notice::the latest release is $latest: the repositories are not taken back to v$VERSION"
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm-common
           mkdir packages
@@ -511,11 +561,14 @@ jobs:
             gh release create repodata --prerelease --latest=false --title "Index of the repositories" \
               --notes "Files for apt, dnf and zypper, rewritten by each version. How to install Mostik: [README]($link#readme)."
           fi
-          # What lists the others goes last. The files of the index before stay until then.
+          # What lists the others goes last, each with its signature, in one go: a system that updates between
+          # them sees a signature that does not fit and tries again later. Tried again when it breaks off,
+          # not to stay so. The files of the index before stay until then.
+          upload() { for _ in 1 2 3; do gh release upload repodata --clobber "$@" && return; sleep 10; done; return 1; }
           before=$(gh release view repodata --json assets --jq '.assets[].name')
           cd index
-          gh release upload repodata --clobber ./*.xml.* mostik.*
-          gh release upload repodata --clobber repomd.xml Packages InRelease
+          upload ./*-*.xml.* mostik.*
+          upload repomd.xml repomd.xml.asc Packages InRelease
           while read -r name; do
             if [ -n "$name" ] && [ ! -e "$name" ]; then gh release delete-asset repodata "$name" --yes; fi
           done <<< "$before"

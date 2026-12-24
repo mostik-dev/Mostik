@@ -404,11 +404,12 @@ fn MessageField(thread: bool) -> impl IntoView {
             return;
         }
         let edited = field.edit(|el| {
-            let value = ops::with_offer(&crate::editor::value(el), &o.text);
+            let value = ops::with_offer(&crate::editor::value(el), &o.text, |name| ops::is_command(c, name));
             place_caret(el, &value, utf16_len(&value));
             value
         });
-        let text = edited.unwrap_or_else(|| ops::with_offer(&draft.get_untracked(), &o.text));
+        let text =
+            edited.unwrap_or_else(|| ops::with_offer(&draft.get_untracked(), &o.text, |name| ops::is_command(c, name)));
         remember(&text);
         set_draft.set(text);
         ops::drop_offer(c, &o);
@@ -540,6 +541,7 @@ fn MessageField(thread: bool) -> impl IntoView {
             return;
         };
         let mut person = None;
+        let everyone = matches!(pick, Suggestion::All);
         let picked = field.edit(|el| match pick {
             Suggestion::Emoji { glyph, code } => {
                 crate::emoji::remember(crate::emoji::Source::Text, glyph);
@@ -577,13 +579,13 @@ fn MessageField(thread: bool) -> impl IntoView {
             if let (Some((name, user)), Some(key)) = (person, field_key.get_untracked()) {
                 drafts::pick(c, &key, name, user);
             }
+            if let (true, Some(key)) = (everyone, field_key.get_untracked()) {
+                drafts::pick_everyone(c, &key);
+            }
             set_draft.set(text);
         }
         suggestions.set(vec![]);
     };
-    if !thread {
-        crate::compose::attach_dropped(c);
-    }
     let on_key = move |ev: web_sys::KeyboardEvent| {
         // While the field is being scheduled, Enter neither sends nor changes it: a line break
         // would keep the field from emptying once Telemost has taken the message.
@@ -637,10 +639,13 @@ fn MessageField(thread: bool) -> impl IntoView {
             {
                 let chat = c.current.get_untracked();
                 let tp = parent();
-                // Of a thread, among the replies it shows.
+                // Of a thread, among the replies it shows; of the feed, among the messages it shows.
                 let thread_key = tp.map(|tp| (chat.clone(), tp));
                 let pages = thread_key.and_then(|key| c.thread_pages.with_untracked(|all| all.get(&key).cloned()));
-                let shown = |m: &Message| pages.as_ref().is_none_or(|p| p.shows(m.ts));
+                let shown = |m: &Message| match tp {
+                    Some(_) => pages.as_ref().is_none_or(|p| p.shows(m.ts)),
+                    None => ops::in_history(&chat, m.ts),
+                };
                 let last = c.snap.with_untracked(|s| {
                     // Not where Telemost does not let the user edit.
                     if !s.chat(&chat).is_none_or(|ch| ch.can(Right::EditMessage)) {

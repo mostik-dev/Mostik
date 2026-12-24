@@ -110,8 +110,10 @@ pub fn merge_page(
                 if known.seq_no == 0 {
                     known.seq_no = m.seq_no;
                 }
-                if known.thread.is_none() {
-                    known.thread = m.thread.take();
+                match (known.thread.as_mut(), m.thread.take()) {
+                    (Some(known), Some(page)) => known.join_page(page),
+                    (None, page) => known.thread = page,
+                    (Some(_), None) => {}
                 }
                 known.keep_reads(&m);
                 known
@@ -322,6 +324,36 @@ mod tests {
             &[],
         );
         assert_eq!(out[0].thread, Some(thread(5, 70, &["vera"])));
+    }
+
+    /// A parent that came by a push meanwhile, an edit without its thread, then got a reply: the count of that
+    /// reply alone does not stand for the page's, and a page from before it lacks it.
+    #[test]
+    fn a_reply_to_a_parent_just_pushed_keeps_the_count_of_the_page() {
+        let with = |t: ThreadSummary| Message {
+            thread: Some(t),
+            ..m(10, "parent")
+        };
+        let merged = |page: ThreadSummary, known: ThreadSummary| {
+            let none = HashMap::new();
+            merge_page(
+                vec![with(page)],
+                None,
+                vec![with(known)],
+                &none,
+                &Default::default(),
+                &[],
+            )[0]
+            .thread
+            .clone()
+        };
+        let pushed = || thread(1, 70, &["vera"]);
+        assert_eq!(merged(thread(5, 60, &[]), pushed()), Some(thread(6, 70, &["vera"])));
+        assert_eq!(
+            merged(thread(6, 80, &["anna"]), pushed()),
+            Some(thread(6, 80, &["vera", "anna"]))
+        );
+        assert_eq!(merged(thread(5, 60, &[]), thread(6, 70, &[])), Some(thread(6, 70, &[])));
     }
 
     /// The page replaces what was there, but what came or changed while it was on its way stays,

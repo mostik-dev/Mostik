@@ -208,8 +208,9 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
         .try_update(|all| all.remove(&(chat.clone(), thread)))
         .flatten()
         .unwrap_or_default();
-    let text_first = files.is_empty() || draft.reply.is_some();
-    let retry = draft.retry.filter(|_| files.is_empty());
+    // A text that may have come already goes by itself under its own id, not anew with the files.
+    let text_first = files.is_empty() || draft.reply.is_some() || draft.retry.is_some();
+    let retry = draft.retry;
     let drafts::TextRetry {
         send: TextSend { id, part },
         parts,

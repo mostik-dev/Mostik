@@ -531,6 +531,12 @@ jobs:
             echo "::notice::REPO_GPG_KEY or PACKAGES_TOKEN is not set: the apt and rpm repositories are not updated"
             exit 0
           fi
+          # A job run again after a newer release would take the repositories back to its version.
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [ "$latest" != "v$VERSION" ]; then
+            echo "::notice::the latest release is $latest: the repositories are not taken back to v$VERSION"
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm-common
           mkdir packages
@@ -555,11 +561,14 @@ jobs:
             gh release create repodata --prerelease --latest=false --title "Index of the repositories" \
               --notes "Files for apt, dnf and zypper, rewritten by each version. How to install Mostik: [README]($link#readme)."
           fi
-          # What lists the others goes last. The files of the index before stay until then.
+          # What lists the others goes last, each with its signature, in one go: a system that updates between
+          # them sees a signature that does not fit and tries again later. Tried again when it breaks off,
+          # not to stay so. The files of the index before stay until then.
+          upload() { for _ in 1 2 3; do gh release upload repodata --clobber "$@" && return; sleep 10; done; return 1; }
           before=$(gh release view repodata --json assets --jq '.assets[].name')
           cd index
-          gh release upload repodata --clobber ./*.xml.* mostik.*
-          gh release upload repodata --clobber repomd.xml Packages InRelease
+          upload ./*-*.xml.* mostik.*
+          upload repomd.xml repomd.xml.asc Packages InRelease
           while read -r name; do
             if [ -n "$name" ] && [ ! -e "$name" ]; then gh release delete-asset repodata "$name" --yes; fi
           done <<< "$before"

@@ -143,7 +143,8 @@ fn overtaken(c: Ctx, boot: &Result<bridge::Boot, String>) -> bool {
 }
 
 fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: bool) {
-    if overtaken(c, &boot) {
+    // The page is going: what it leaves for the next one is not of this answer.
+    if LEAVING.get() || overtaken(c, &boot) {
         return;
     }
     let boot = match boot {
@@ -215,10 +216,8 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
         }
         Ok(bridge::Boot::NeedLogin { reason }) => {
             sign_out_problem(false);
-            c.phase.set(Phase::Login {
-                reason: reason.map(session_note),
-                retry: None,
-            })
+            // The backend may have opened the chats before this answer came.
+            session_ended(c, reason);
         }
         Err(e) => {
             let store_unavailable = e == mostik_ipc::cmd::SESSION_STORE_UNAVAILABLE;
@@ -449,11 +448,11 @@ pub fn sign_out(c: Ctx) {
     });
 }
 
-/// Telemost no longer accepts the session, for `reason`: the login screen says so. With chats in memory the
-/// page loads again first, as after a sign-out: what it takes for loaded (histories, threads, an open
-/// dialog) is not up to date for the next session, of the same account too. Its keys of `localStorage`
-/// stay, for that account to sign in again.
-fn session_ended(c: Ctx, reason: String) {
+/// Telemost no longer accepts the session, for `reason` if it is known: the login screen says so. With chats
+/// in memory the page loads again first, as after a sign-out: what it takes for loaded (histories, threads,
+/// an open dialog) is not up to date for the next session, of the same account too. Its keys of
+/// `localStorage` stay, for that account to sign in again.
+fn session_ended(c: Ctx, reason: Option<String>) {
     // A sign-out of the user's own is on its way: it says what became of the session.
     if LEAVING.get() {
         return;
@@ -462,7 +461,7 @@ fn session_ended(c: Ctx, reason: String) {
         let reason = reason.clone();
         move || {
             c.phase.set(Phase::Login {
-                reason: Some(session_note(reason)),
+                reason: reason.map(session_note),
                 retry: None,
             });
         }
@@ -471,22 +470,25 @@ fn session_ended(c: Ctx, reason: String) {
         return login();
     }
     LEAVING.set(true);
-    storage::set(SIGN_OUT_NOTE, &reason);
+    if let Some(reason) = &reason {
+        storage::set(SIGN_OUT_NOTE, reason);
+    }
     c.phase.set(Phase::Loading(tr().connecting));
     // The fields close first: what is written in them is saved as drafts, an edit for this once.
-    set_timeout(
-        move || {
-            c.drafts.with_untracked(crate::app::drafts::save_edits);
-            c.outbox
-                .with_untracked(|o| crate::app::drafts::save_outbox(&super::Outgoing::texts_to_keep(o)));
-            if window().location().reload().is_err() {
-                LEAVING.set(false);
-                sign_out_problem(false);
-                login();
-            }
-        },
-        std::time::Duration::ZERO,
-    );
+    let load_again = move || {
+        c.drafts.with_untracked(crate::app::drafts::save_edits);
+        c.outbox
+            .with_untracked(|o| crate::app::drafts::save_outbox(&super::Outgoing::texts_to_keep(o)));
+        if window().location().reload().is_err() {
+            LEAVING.set(false);
+            sign_out_problem(false);
+            login();
+        }
+    };
+    // Native tests have no page to load again.
+    if cfg!(target_arch = "wasm32") {
+        set_timeout(load_again, std::time::Duration::ZERO);
+    }
 }
 
 /// Whether a session that ends leaves chats in memory. While the user signs in in the Yandex ID window the
@@ -634,7 +636,7 @@ pub fn subscribe(c: Ctx) {
             c.join_link.set(None);
             c.notice.set(None);
             super::scheduled::forget_account(c);
-            session_ended(c, reason);
+            session_ended(c, Some(reason));
         })
         .await;
         bridge::listen(bridge::SNAPSHOT_EVENT, move |boot: bridge::Boot| {
@@ -1128,7 +1130,7 @@ mod tests {
     #[test]
     fn a_session_expired_says_so_on_the_login_screen() {
         let c = page();
-        session_ended(c, "Session expired".into());
+        session_ended(c, Some("Session expired".into()));
         let told = |c: Ctx| matches!(c.phase.get_untracked(), Phase::Login { reason: Some(r), retry: None } if r == "Session expired");
         assert!(told(c));
         signed_in(c, ANNA);
@@ -1142,6 +1144,48 @@ mod tests {
         bootstrap(c, true);
         assert!(told(c));
         assert!(sign_out_problem(true).is_none());
+    }
+
+    /// The answer to "Try again" that the session is refused comes after the backend has opened the chats by
+    /// itself: they do not stay in memory under the login screen for the next sign-in (#144).
+    #[test]
+    fn a_session_refused_late_leaves_no_chats_in_memory() {
+        storage::forget_account();
+        let c = page();
+        signed_in(c, ANNA);
+        c.phase.set(Phase::Ready);
+        let refused = bridge::Boot::NeedLogin {
+            reason: Some("Session expired".into()),
+        };
+        apply_boot_result(c, Ok(refused), false);
+        assert!(LEAVING.replace(false));
+        assert!(matches!(c.phase.get_untracked(), Phase::Loading(_)));
+        assert_eq!(sign_out_problem(false).as_deref(), Some("Session expired"));
+    }
+
+    /// An answer to a start or a retry that comes while the user signs out, or the page is about to load again,
+    /// neither opens the chats nor touches the note for the login screen.
+    #[test]
+    fn an_answer_that_comes_as_the_page_leaves_changes_nothing() {
+        storage::forget_account();
+        let c = page();
+        begin_sign_out(c);
+        let need_login = |reason: Option<&str>| bridge::Boot::NeedLogin {
+            reason: reason.map(Into::into),
+        };
+        for boot in [
+            Ok(ready(CONNECTED.get() + 1)),
+            Ok(need_login(None)),
+            Ok(need_login(Some("Session expired"))),
+            Err("connection to Telemost closed".into()),
+        ] {
+            apply_boot_result(c, boot, false);
+            assert!(c.phase.get_untracked() == Phase::Loading(tr().signing_out));
+            assert!(c.snap.with_untracked(|s| s.me.0 != ANNA));
+            let note = sign_out_problem(true);
+            assert_eq!(note.as_deref(), Some(mostik_ipc::cmd::SESSION_DELETE_FAILED));
+        }
+        LEAVING.set(false);
     }
 
     fn ready(connection: u64) -> bridge::Boot {

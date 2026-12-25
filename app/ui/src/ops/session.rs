@@ -676,6 +676,8 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
     // one on screen.
     let open = c.profile.get_untracked();
     c.profiles.update(|p| p.retain(|id, _| Some(id) == open.as_ref()));
+    // A pause that ended while the computer slept: the fresh snapshot no longer tells of it.
+    super::people::pause_over(c, super::now_mcs());
     let deleted = c.deleted.get_untracked();
     // Chats the user is no longer in: nothing kept of them (their place, a search found in them).
     let gone: Vec<ChatId> = c.snap.with_untracked(|s| {

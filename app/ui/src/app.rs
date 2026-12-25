@@ -290,15 +290,11 @@ pub fn App() -> impl IntoView {
     // Clear the displayed pause when it ends. The backend checks the deadline independently
     // when delivering notifications, including while the window is hidden.
     Effect::new(move |_| {
-        let now = (c.now.get() * 1000.0) as Timestamp;
-        if c.snap.with_untracked(|s| s.paused.is_some_and(|p| !p.active_at(now))) {
-            c.snap.update(|s| {
-                ops::end_pause(s, now);
-                // A poll asked before does not bring the pause back.
-                ops::status_ended(s.me.clone());
-            });
-        }
+        c.now.track();
+        ops::check_own_status(c);
     });
+    // The clock stands while the window is hidden; colleagues still see the own status.
+    set_interval(move || ops::check_own_status(c), ops::OWN_STATUS_EVERY);
     // Colleagues' presence: polled, and changes come as pushes meanwhile. Leaving is not pushed: a
     // person whose last `Heartbeat` is too old turns gray locally.
     set_interval(

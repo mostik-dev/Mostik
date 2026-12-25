@@ -118,7 +118,7 @@ fn next_status_rev() -> u64 {
 
 /// Records that the status shown of `user` changed here now, as when a pause ends: a poll asked
 /// before does not bring the old one back.
-pub fn status_ended(user: UserId) {
+fn status_ended(user: UserId) {
     let rev = next_status_rev();
     STATUS_AT.with_borrow_mut(|told| told.insert(user, rev));
 }
@@ -132,6 +132,11 @@ fn drop_stale_statuses(told: &mut std::collections::HashMap<UserId, u64>, list: 
             _ => _ = told.insert(p.user.clone(), rev),
         }
     }
+}
+
+/// What `list` tells of the status of `me`: `None` if they are not in it, or their status is not known.
+fn own_told<'a>(list: &'a [PresenceInfo], me: &UserId) -> Option<&'a PresenceInfo> {
+    list.iter().find(|p| p.user == *me && !p.status_unknown)
 }
 
 /// Records what a poll found, unless a push has brought a newer heartbeat. Its time is the one the
@@ -341,6 +346,12 @@ pub fn apply_presence(c: Ctx, list: Vec<PresenceInfo>) {
 /// has just set, see [`update_presence_as`].
 fn apply_told(c: Ctx, mut list: Vec<PresenceInfo>, rev: u64, here: bool) {
     STATUS_AT.with_borrow_mut(|told| drop_stale_statuses(told, &mut list, rev));
+    // Telemost's clock may end the pause a little before ours: the status goes from it, not from here. Not by
+    // an answer older than what is shown, left out above.
+    let me = c.snap.with_untracked(|s| s.me.clone());
+    if !here && own_told(&list, &me).is_some_and(|p| p.availability != Availability::DoNotDisturb) {
+        pause_over(c, now_mcs() + ECHO_SLACK);
+    }
     let now = js_sys::Date::now();
     LAST_HEARTBEAT.with_borrow_mut(|m| {
         note_polled(m, &list, now);
@@ -387,6 +398,9 @@ fn update_presence_as(s: &mut Snapshot, list: Vec<PresenceInfo>, fresh: impl Fn(
                 p.availability == Availability::DoNotDisturb,
                 p.status_at,
             );
+            if !here {
+                forget_superseded(p.status.as_ref(), p.status_at);
+            }
         }
         let presence = match p.heartbeat_ago_ms {
             Some(_) if u.id != s.me => {
@@ -492,7 +506,7 @@ pub fn refresh_presence(c: Ctx) {
             if batch.is_empty() {
                 return;
             }
-            if !ask_presence(c, &batch).await {
+            if !ask_presence(c, &batch).await.more {
                 return POLLS.with_borrow_mut(|p| p.stopped(number));
             }
         }
@@ -506,9 +520,18 @@ fn refused(ids: &[UserId], list: &[PresenceInfo]) -> Vec<UserId> {
     ids.iter().filter(|id| !heard(id)).cloned().collect()
 }
 
+/// What came of a request for presence.
+#[derive(Default)]
+struct Asked {
+    /// It answered, and more may go.
+    more: bool,
+    /// It told the own status.
+    own: bool,
+}
+
 /// Asks about `ids`, as many as one request takes; returns whether it answered. Those of a request that
 /// failed, and those Telemost refused to tell about, are left to be asked about again.
-async fn ask_presence(c: Ctx, ids: &[UserId]) -> bool {
+async fn ask_presence(c: Ctx, ids: &[UserId]) -> Asked {
     let rev = next_status_rev();
     // Of the poll asked about then: a poll begun meanwhile has its own count of who was asked.
     let number = POLLS.with_borrow(|p| p.number);
@@ -522,13 +545,14 @@ async fn ask_presence(c: Ctx, ids: &[UserId]) -> bool {
     match bridge::presence(ids.iter().map(|id| id.0.clone()).collect()).await {
         Ok(list) => {
             failed(&refused(ids, &list));
+            let own = c.snap.with_untracked(|s| own_told(&list, &s.me).is_some());
             apply_told(c, list, rev, false);
-            true
+            Asked { more: true, own }
         }
         Err(e) => {
             leptos::logging::warn!("presence: {e}");
             failed(ids);
-            false
+            Asked::default()
         }
     }
 }
@@ -573,7 +597,7 @@ fn ask_now(c: Ctx, (asking, new): (u64, Vec<UserId>), still: impl Fn(&UserId) ->
             if batch.is_empty() {
                 return;
             }
-            if !ask_presence(c, &batch).await {
+            if !ask_presence(c, &batch).await.more {
                 return POLLS.with_borrow_mut(|p| p.drop_pending(asking, rest));
             }
         }
@@ -645,6 +669,8 @@ pub enum StatusChange {
     /// [`Self::Custom`] with a deadline the user chose, with a suggestion, "Recent" or the list: it
     /// has that one, also during a pause.
     Chosen(Option<CustomStatus>, Option<Timestamp>),
+    /// The status a pause that has ended took off with it, with its own deadline ([`Again`]).
+    Again(Box<SentStatus>),
 }
 
 impl StatusChange {
@@ -701,6 +727,19 @@ impl StatusChange {
                     .unwrap_or_default();
                 (availability, status, until)
             }
+            Self::Again(r) => {
+                let status = Some(r.status());
+                match pause {
+                    Some(p) => (Availability::DoNotDisturb, status, p.until),
+                    None => {
+                        let availability = me
+                            .map(|u| u.availability)
+                            .filter(|&a| a != Availability::DoNotDisturb)
+                            .unwrap_or_default();
+                        (availability, status, r.until)
+                    }
+                }
+            }
         }
     }
 }
@@ -753,7 +792,7 @@ fn forget_outdated_sent(st: Option<&CustomStatus>, paused: bool, told_at: Option
 
 /// The pause has ended by itself at `now`. The own status gets its own deadline, the recorded one
 /// after a restart during the pause, and goes if that has come, as resuming would have it.
-pub fn end_pause(s: &mut Snapshot, now: Timestamp) {
+fn end_pause(s: &mut Snapshot, now: Timestamp) {
     let sent = sent_status();
     s.paused = None;
     let me = s.me.clone();
@@ -764,6 +803,159 @@ pub fn end_pause(s: &mut Snapshot, now: Timestamp) {
         // Told during the pause: Telemost had no deadline of the status to tell.
         u.status = reconcile(u.status.as_ref(), sent.as_ref(), true, now);
     }
+}
+
+/// A status that outlives the pause that has ended, until Telemost has it again. Telemost has one timer
+/// for the availability, the status and the pause: the pause's end takes the status off for everyone.
+#[derive(Clone, Debug, PartialEq)]
+struct Again {
+    status: SentStatus,
+    /// When the pause ended: Telemost may tell of no status since then.
+    over: Timestamp,
+}
+
+impl Again {
+    /// Whether Telemost has been told another status since: `st` (none if `None`), told at `told_at`. None
+    /// told at the pause's end, or with no time, is what the end itself leaves.
+    fn superseded(&self, st: Option<&CustomStatus>, told_at: Option<Timestamp>) -> bool {
+        let later = told_at
+            .zip(self.status.set_at)
+            .is_some_and(|(told, set)| told > set + SET_SLACK);
+        match st {
+            Some(st) => later || st.in_meeting || (&st.emoji, &st.text) != (&self.status.emoji, &self.status.sent),
+            None => later && told_at.is_some_and(|t| t.abs_diff(self.over) > SET_SLACK),
+        }
+    }
+}
+
+/// Telemost told the own status `st` at `told_at`: one waiting to be sent again gives way to another.
+fn forget_superseded(st: Option<&CustomStatus>, told_at: Option<Timestamp>) {
+    AGAIN.with_borrow_mut(|again| _ = again.take_if(|a| a.superseded(st, told_at)));
+}
+
+/// Ends the pause of `s` if it is over at `now` ([`end_pause`]). Returns the status to be sent again: one
+/// whose own deadline is known and has not come. One of an unknown deadline, set elsewhere, could stay for
+/// good.
+fn take_over_pause(s: &mut Snapshot, now: Timestamp) -> Option<Again> {
+    let over = s.paused.filter(|p| !p.active_at(now))?.until?;
+    let sent = sent_status();
+    let told = s.user(&s.me).and_then(|u| u.status.clone());
+    end_pause(s, now);
+    let told = told.filter(|st| !st.in_meeting)?;
+    let kept = s.user(&s.me)?.status.as_ref()?;
+    let status = match sent.filter(|r| r.agrees(&told, true)) {
+        Some(r) => r,
+        None => SentStatus {
+            emoji: kept.emoji.clone(),
+            text: kept.text.clone(),
+            sent: kept.text.clone(),
+            until: Some(told.until?),
+            set_at: Some(over),
+            told: true,
+        },
+    };
+    Some(Again { status, over })
+}
+
+/// Ends the pause here if it is over at `now`, and returns whether it is; a status that outlives it waits
+/// to be sent again.
+pub(super) fn pause_over(c: Ctx, now: Timestamp) -> bool {
+    let over = |s: &Snapshot| s.paused.is_some_and(|p| !p.active_at(now));
+    if !c.snap.with_untracked(over) {
+        return false;
+    }
+    let again = c.snap.try_update(|s| {
+        // A poll asked before does not bring the pause back.
+        status_ended(s.me.clone());
+        take_over_pause(s, now)
+    });
+    if c.live
+        && let Some(again) = again.flatten()
+    {
+        AGAIN.set(Some(again));
+    }
+    true
+}
+
+/// Telemost told the pause of notifications, `None` once they are on again.
+pub(super) fn apply_pause(c: Ctx, pause: Option<Pause>) {
+    if pause.is_none() {
+        // Over by itself, if it is about its time: the status goes on.
+        pause_over(c, now_mcs() + ECHO_SLACK);
+    }
+    if c.snap.with_untracked(|s| s.paused != pause) {
+        c.snap.update(|s| s.paused = pause);
+    }
+}
+
+/// What Telemost, with its one timer, is still to be told at `now`: during a pause, that the own status
+/// is over, as its own deadline has come; after one, the status `again`.
+fn owed(s: &Snapshot, again: Option<&Again>, sent: Option<&SentStatus>, now: Timestamp) -> Option<StatusChange> {
+    if s.paused.is_some_and(|p| p.active_at(now)) {
+        let st = s.user(&s.me)?.status.as_ref().filter(|st| !st.in_meeting)?;
+        let over = own_until(st, sent, true).is_some_and(|t| t <= now);
+        return over.then_some(StatusChange::Custom(None, None));
+    }
+    let r = &again?.status;
+    r.until
+        .is_none_or(|t| t > now)
+        .then(|| StatusChange::Again(Box::new(r.clone())))
+}
+
+/// How soon what is owed ([`owed`]) is tried again; twice as long each time, up to [`OWED_AT_MOST`].
+const OWED_RETRY: Timestamp = 60_000_000;
+const OWED_AT_MOST: Timestamp = 32 * OWED_RETRY;
+
+/// How often [`check_own_status`] looks while the window is hidden and its clock stands.
+pub const OWN_STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Ends the pause once it is over, and tells Telemost what its one timer leaves wrong ([`owed`]): a
+/// status that outlives the pause is sent again with the time left, one that ends inside the pause is
+/// taken off.
+pub fn check_own_status(c: Ctx) {
+    let now = now_mcs();
+    pause_over(c, now);
+    let owes = move || {
+        AGAIN.with_borrow(|again| {
+            c.snap
+                .with_untracked(|s| owed(s, again.as_ref(), sent_status().as_ref(), now_mcs()))
+        })
+    };
+    if owes().is_none() {
+        AGAIN.set(None);
+        return OWED_TRY.set((0, 0));
+    }
+    // Connected, and no change of the user's is on its way.
+    let ready = move || {
+        c.live
+            && c.online.get_untracked()
+            && c.phase.get_untracked() == Phase::Ready
+            && !STATUS_QUEUE.with_borrow(|q| q.busy)
+    };
+    let (next, wait) = OWED_TRY.get();
+    if !ready() || now < next {
+        return;
+    }
+    let wait = (wait * 2).clamp(OWED_RETRY, OWED_AT_MOST);
+    OWED_TRY.set((now + wait, wait));
+    let me = c.snap.with_untracked(|s| s.me.clone());
+    spawn_local(async move {
+        // Another device may have changed it while Mostik was offline or the computer slept: only this very
+        // request tells. Without its answer, or with all else changed meanwhile, next time, if still owed.
+        let asked = ask_presence(c, std::slice::from_ref(&me)).await;
+        if asked.more
+            && asked.own
+            && ready()
+            && c.snap.with_untracked(|s| s.me == me)
+            && let Some(change) = owes()
+        {
+            set_status_then(c, change, now_mcs(), |result| {
+                if let Err(e) = result {
+                    leptos::logging::warn!("own status: {e}");
+                }
+            });
+        }
+    });
 }
 
 /// The status the dialog set last, as Telemost has it: the text the user wrote, the text sent with
@@ -795,6 +987,16 @@ const ECHO_SLACK: Timestamp = 5_000_000;
 const COUNTED_UP: Timestamp = 1_000_000;
 
 impl SentStatus {
+    /// The status as it is sent, with its own deadline.
+    fn status(&self) -> CustomStatus {
+        CustomStatus {
+            until: self.until,
+            emoji: self.emoji.clone(),
+            text: self.sent.clone(),
+            in_meeting: false,
+        }
+    }
+
     /// Whether `st` is this status: the same emoji and text sent, and a deadline that agrees. During
     /// a pause (`paused`) Telemost tells none; otherwise one set elsewhere with the same text and
     /// another deadline is another status.
@@ -812,6 +1014,10 @@ impl SentStatus {
 thread_local! {
     /// The last record of the session: `None` before any, `Some(None)` after a status taken off.
     static SENT: std::cell::RefCell<Option<Option<SentStatus>>> = const { std::cell::RefCell::new(None) };
+    /// The status to be sent again after a pause.
+    static AGAIN: std::cell::RefCell<Option<Again>> = const { std::cell::RefCell::new(None) };
+    /// When what is owed ([`owed`]) may be tried next (µs), and how long that wait is.
+    static OWED_TRY: std::cell::Cell<(Timestamp, Timestamp)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// What the dialog set last ([`SentStatus`]).
@@ -823,6 +1029,7 @@ pub fn sent_status() -> Option<SentStatus> {
 /// The record goes with the account: at a sign-out or when the page leaves it.
 pub fn forget_sent() {
     SENT.set(Some(None));
+    AGAIN.set(None);
 }
 
 /// What the dialog opens the own status with ([`opened`]).
@@ -928,7 +1135,13 @@ fn outgoing(
     // Only the dialog's status gets the end. A pause, away or active send the text as it is: the
     // status's own deadline has not changed, and the pause's end is not the status's.
     let custom = matches!(change, StatusChange::Custom(..) | StatusChange::Chosen(..));
+    // One sent again has its own record: Telemost's word of the pause's end may have dropped the one kept.
+    let again = match &change {
+        StatusChange::Again(r) => Some(SentStatus::clone(r)),
+        _ => None,
+    };
     let (availability, mut status, until) = change.resolve(s, now, sent);
+    let sent = again.as_ref().or(sent);
     let written = status.as_ref().map(|st| st.text.clone()).unwrap_or_default();
     if custom && let Some(st) = &mut status {
         let words = st.until.map(&words);
@@ -1011,7 +1224,7 @@ pub(crate) fn same_kind(earlier: &StatusChange, later: &StatusChange) -> bool {
     let kind = |change: &StatusChange| match change {
         StatusChange::Availability(Availability::DoNotDisturb, _) => Some(true),
         StatusChange::Availability(..) => Some(false),
-        StatusChange::Custom(..) | StatusChange::Chosen(..) => None,
+        StatusChange::Custom(..) | StatusChange::Chosen(..) | StatusChange::Again(..) => None,
     };
     kind(earlier).is_some() && kind(earlier) == kind(later)
 }
@@ -1129,6 +1342,7 @@ fn send_reckoned(c: Ctx, change: StatusChange, now: Timestamp, done: Done) {
         if let Some(record) = record {
             keep_sent(record);
         }
+        AGAIN.set(None);
         apply_told(
             c,
             vec![PresenceInfo {
@@ -1709,6 +1923,123 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What is owed at `now`, as [`check_own_status`] reckons it.
+    fn owed_now(s: &Snapshot, again: Option<&Again>, now: Timestamp) -> Option<StatusChange> {
+        owed(s, again, sent_status().as_ref(), now)
+    }
+
+    /// "Отпуск" for days, a pause for an hour: Telemost takes both off at the pause's end, so the status goes
+    /// again then with the rest of its time and the user's text, also when Telemost has told of no status
+    /// first. With and without a restart during the pause.
+    #[test]
+    fn a_status_that_outlives_the_pause_is_sent_again() {
+        for restarted in [false, true] {
+            for until in [Some(at(100, 0)), None] {
+                let mut s = fresh();
+                let (_, set, _) = send_now(&mut s, StatusChange::Custom(Some(lunch("Отпуск")), until), at(15, 0));
+                let pause = StatusChange::Availability(Availability::DoNotDisturb, Some(3600));
+                send_now(&mut s, pause, at(15, 0));
+                if restarted {
+                    restart(&mut s);
+                }
+                assert!(take_over_pause(&mut s, at(15, 59)).is_none());
+                assert!(owed_now(&s, None, at(15, 59)).is_none());
+                let again = take_over_pause(&mut s, at(16, 0)).unwrap();
+                assert_eq!(s.paused, None);
+                // Telemost's word that there is no status now.
+                assert!(!again.superseded(None, None));
+                assert!(!again.superseded(None, Some(at(16, 0) + 1_000_000)));
+                told(&mut s, Availability::Default, None);
+                assert_eq!(sent_status(), None);
+                let change = owed_now(&s, Some(&again), at(16, 1)).unwrap();
+                let wire = send_now(&mut s, change, at(16, 1));
+                assert_eq!(wire, (Availability::Default, set, until), "restarted {restarted}");
+                let record = sent_status().unwrap();
+                assert_eq!((record.text.as_str(), record.until), ("Отпуск", until));
+                assert_eq!((record.told, record.set_at), (false, Some(at(16, 1))));
+                // Its own deadline has come before it went: nothing to send.
+                assert_eq!(owed_now(&s, Some(&again), at(100, 0)).is_none(), until.is_some());
+            }
+        }
+    }
+
+    /// A status until 15:30, a pause until 16:00: at 15:30 the pause goes on without the status, its end
+    /// the same. Nothing is owed before, nor once Telemost has it, nor at the pause's end.
+    #[test]
+    fn a_status_that_ends_inside_a_pause_is_taken_off() {
+        for restarted in [false, true] {
+            let mut s = fresh();
+            let status = StatusChange::Custom(Some(lunch("Обед")), Some(at(15, 30)));
+            send_now(&mut s, status, at(15, 0));
+            let pause = StatusChange::Availability(Availability::DoNotDisturb, Some(3600));
+            send_now(&mut s, pause, at(15, 0));
+            if restarted {
+                restart(&mut s);
+            }
+            assert!(owed_now(&s, None, at(15, 29)).is_none());
+            let change = owed_now(&s, None, at(15, 30)).unwrap();
+            let wire = send_now(&mut s, change, at(15, 30));
+            assert_eq!(wire, (Availability::DoNotDisturb, None, Some(at(16, 0))));
+            assert!(owed_now(&s, None, at(15, 31)).is_none());
+            assert!(take_over_pause(&mut s, at(16, 0)).is_none());
+        }
+    }
+
+    /// A pause and a status set elsewhere, first heard of during the pause: the status's own deadline is
+    /// not known, and it is not sent again to stay for good. One whose deadline was known before is.
+    #[test]
+    fn a_status_of_an_unknown_deadline_is_not_sent_again() {
+        for known in [false, true] {
+            let mut s = fresh();
+            if known {
+                me(&mut s).status = Some(CustomStatus {
+                    until: Some(at(18, 0)),
+                    ..lunch("Кофе")
+                });
+            }
+            told(&mut s, Availability::DoNotDisturb, Some(lunch("Кофе")));
+            s.paused = Some(Pause { until: Some(at(16, 0)) });
+            assert!(owed_now(&s, None, at(15, 59)).is_none());
+            let again = take_over_pause(&mut s, at(16, 0));
+            let sent = again.map(|a| (a.status.sent.clone(), a.status.until, a.status.told));
+            assert_eq!(sent, known.then(|| ("Кофе".into(), Some(at(18, 0)), true)));
+        }
+    }
+
+    /// While the status waits to be sent again (offline, the computer asleep), one set or taken off elsewhere
+    /// takes its place, as does "In a meeting"; the same status told as it was does not.
+    #[test]
+    fn a_status_set_elsewhere_after_the_pause_is_not_overwritten() {
+        let mut s = fresh();
+        send_now(
+            &mut s,
+            StatusChange::Custom(Some(lunch("Отпуск")), Some(at(100, 0))),
+            at(15, 0),
+        );
+        let pause = StatusChange::Availability(Availability::DoNotDisturb, Some(3600));
+        let (_, status, _) = send_now(&mut s, pause, at(15, 0));
+        let status = status.unwrap();
+        let again = take_over_pause(&mut s, at(16, 0)).unwrap();
+        let waits = |st: Option<&CustomStatus>, told_at| {
+            AGAIN.set(Some(again.clone()));
+            forget_superseded(st, told_at);
+            AGAIN.take().is_some()
+        };
+        assert!(waits(Some(&status), Some(at(15, 0))));
+        assert!(waits(None, None));
+        assert!(!waits(None, Some(at(17, 0))));
+        assert!(!waits(Some(&status), Some(at(17, 0))));
+        assert!(!waits(Some(&lunch("Кофе")), None));
+        let meeting = CustomStatus {
+            in_meeting: true,
+            ..status
+        };
+        assert!(!waits(Some(&meeting), None));
+        // A pause turned on anew meanwhile: the status waits for nothing.
+        s.paused = Some(Pause { until: None });
+        assert!(owed_now(&s, Some(&again), at(16, 1)).is_none());
     }
 
     /// Turning a pause on records the status it keeps with its own deadline. A record of a status
@@ -2387,6 +2718,35 @@ mod tests {
         let rev = next_status_rev();
         STATUS_AT.with_borrow_mut(|told| drop_stale_statuses(told, &mut next, rev));
         assert!(!next[0].status_unknown);
+    }
+
+    /// A poll is asked, a colleague's newer status is pushed, then the poll answers that our pause is over:
+    /// the end is taken from it, the colleague's older status is not. An own status older than the one shown
+    /// ends nothing, and one that did not come, or was refused, is not told.
+    #[test]
+    fn an_answer_that_ends_the_pause_brings_no_older_status_of_a_colleague() {
+        let (me, anna) = (UserId("me".into()), UserId("anna".into()));
+        let info = |user: &UserId, status_unknown| PresenceInfo {
+            user: user.clone(),
+            heartbeat_ago_ms: Some(1_000),
+            heartbeat_at_ms: None,
+            availability: Availability::Default,
+            status: None,
+            status_unknown,
+            heartbeat_unknown: false,
+            status_at: None,
+        };
+        let mut at = std::collections::HashMap::from([(me.clone(), 1), (anna.clone(), 3)]);
+        let mut poll = [info(&anna, false), info(&me, false)];
+        drop_stale_statuses(&mut at, &mut poll, 2);
+        assert!(own_told(&poll, &me).is_some());
+        assert!(own_told(&poll, &anna).is_none());
+        assert_eq!(at[&anna], 3);
+        let mut late = [info(&me, false)];
+        drop_stale_statuses(&mut at, &mut late, 1);
+        assert!(own_told(&late, &me).is_none());
+        assert!(own_told(&[info(&me, true)], &me).is_none());
+        assert!(own_told(&[info(&anna, false)], &me).is_none());
     }
 
     /// The own status is not known till Telemost tells it, "none" included, nor in a session begun anew:

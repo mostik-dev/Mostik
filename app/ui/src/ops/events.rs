@@ -10,7 +10,7 @@ use crate::bridge::LiveEvent;
 use super::call_activity::{observe_meeting, observe_notes};
 use super::chats::{drop_chat, forget_fresh, peer_seen};
 use super::messages::set_pinned;
-use super::people::{apply_presence, heartbeat};
+use super::people::{apply_pause, apply_presence, heartbeat};
 use super::sidebar::apply_starred;
 use super::snapshot::{remove, upsert_pushed};
 use super::threads::{leave_thread, merge_threads, rejoin_thread};
@@ -282,11 +282,7 @@ fn handle_event(c: Ctx, ev: LiveEvent) {
             }
         }
         LiveEvent::Meeting(m) => observe_meeting(c, m),
-        LiveEvent::Paused { pause } => {
-            if c.snap.with_untracked(|s| s.paused != pause) {
-                c.snap.update(|s| s.paused = pause);
-            }
-        }
+        LiveEvent::Paused { pause } => apply_pause(c, pause),
         LiveEvent::Mutings { chats } => c.snap.update(|s| {
             c.threads.update(|threads| apply_mutings(s, threads, chats));
         }),

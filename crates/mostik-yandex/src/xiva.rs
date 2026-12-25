@@ -119,6 +119,17 @@ pub(crate) fn encode_push(meta: Meta, body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A response to request `seq` as the server sends it, for tests.
+#[cfg(test)]
+pub(crate) fn encode_reply(seq: u64, method: &str, meta: Meta, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![FRAME_RPC];
+    let header = Mp::Array(vec![Mp::from(0u64), Mp::from(seq), Mp::from(method)]);
+    let _ = rmpv::encode::write_value(&mut out, &header);
+    write_meta(&mut out, meta);
+    out.extend_from_slice(body);
+    out
+}
+
 /// The `seq` of a response frame, read from its header alone: a response whose body does not
 /// decode can still be matched to its request.
 pub fn rpc_seq(bytes: &[u8]) -> Option<u64> {

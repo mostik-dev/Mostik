@@ -20,3 +20,5 @@ unicode-normalization.workspace = true
 [dev-dependencies]
 # Pins the wire format of the live events in the tests of `event`.
 serde_json.workspace = true
+# Property tests of the parsers (`fuzz`). Only `std`: no forked processes, no timeouts.
+proptest.workspace = true

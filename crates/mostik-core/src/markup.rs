@@ -532,12 +532,12 @@ pub fn pasted_link(text: &str) -> Option<String> {
 }
 
 /// `[caption](address)` for an address from [`link_address`]; `None` when `caption` cannot be a
-/// link caption (empty, several lines, a `[`).
+/// link caption (empty, several lines, a `[`, a `](` that would end it early).
 pub fn link_markup(caption: &str, address: &str) -> Option<String> {
     let markup = format!("[{caption}]({address})");
     Scan::new(&markup, false)
         .link_at(0)
-        .is_some_and(|found| found.len() == markup.len())
+        .is_some_and(|found| found.inner == caption.len() && found.len() == markup.len())
         .then_some(markup)
 }
 
@@ -571,7 +571,7 @@ impl Found {
 
 /// What [`Next`] looks for.
 #[derive(Clone, Copy)]
-enum Pattern {
+pub(crate) enum Pattern {
     Str(&'static str),
     Char(fn(char) -> bool),
 }
@@ -580,19 +580,19 @@ enum Pattern {
 /// place that is not past it, the text is not searched again. Asked from places that only go
 /// forward, as a scan does, it reads the text about once, where a `find` at every place read the
 /// whole rest of it each time: seconds on a long run of unclosed markers.
-struct Next {
+pub(crate) struct Next {
     pattern: Pattern,
     /// Searched from the first place on, the pattern first comes at the second.
     memo: Option<(usize, Option<usize>)>,
 }
 
 impl Next {
-    const fn new(pattern: Pattern) -> Self {
+    pub(crate) const fn new(pattern: Pattern) -> Self {
         Self { pattern, memo: None }
     }
 
     /// The first place of the pattern in `text` at byte `start` or after it.
-    fn at(&mut self, text: &str, start: usize) -> Option<usize> {
+    pub(crate) fn at(&mut self, text: &str, start: usize) -> Option<usize> {
         if let Some((from, found)) = self.memo
             && from <= start
             && found.is_none_or(|f| start <= f)
@@ -1202,6 +1202,8 @@ mod tests {
         assert_eq!(link_markup("a [b]", "https://e.org"), None);
         assert_eq!(link_markup("two\nlines", "https://e.org"), None);
         assert_eq!(link_markup("", "https://e.org"), None);
+        // Read back, it would be a link to another address.
+        assert_eq!(link_markup("a](https://evil.example", "https://e.org"), None);
         assert_eq!(
             pasted_link(" https://e.org/(x)\n").as_deref(),
             Some("https://e.org/%28x%29")

@@ -1782,7 +1782,7 @@ pub fn apply_buckets(snapshot: &mut Snapshot, buckets: &Value) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     #[test]
     fn direct_chat_peer_is_named_by_partner_info() {
@@ -3521,7 +3521,7 @@ mod tests {
     }
 
     /// A `StateSync` push the way the JSON one carries it: `Data` in base64.
-    fn sync_push(data: Value) -> Value {
+    pub(crate) fn sync_push(data: Value) -> Value {
         const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let bytes = data.to_string().into_bytes();
         let mut text = String::new();

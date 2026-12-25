@@ -31,3 +31,8 @@ rustls-platform-verifier = "0.7"
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 hyper-util = { version = "0.1", features = ["client-proxy", "client-proxy-system"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[dev-dependencies]
+# Hostile texts for the property tests (`fuzz`).
+mostik-core = { workspace = true, features = ["mock"] }
+proptest.workspace = true

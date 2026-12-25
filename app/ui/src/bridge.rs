@@ -295,8 +295,10 @@ pub fn file_url(file_id: &str, size: Option<&str>) -> String {
 }
 
 fn attachment_url(route: &str, id: &str, size: Option<&str>) -> String {
-    let id = String::from(js_sys::encode_uri_component(id));
-    let windows = web_sys::window()
+    let id = mostik_core::links::encode(id);
+    let windows = cfg!(target_arch = "wasm32")
+        .then(web_sys::window)
+        .flatten()
         .and_then(|w| w.navigator().user_agent().ok())
         .is_some_and(|ua| ua.contains("Windows"));
     let base = if windows {

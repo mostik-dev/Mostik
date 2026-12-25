@@ -33,3 +33,5 @@ mostik-core = { workspace = true, features = ["mock"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Serialize Leptos views in native tests without changing the shipped UI features.
 tachys = { version = "0.2", features = ["ssr"] }
+# Property tests of what the views make of hostile text.
+proptest.workspace = true

@@ -125,7 +125,8 @@
 .plugin-offer-from { display: flex; flex: 1 1 100%; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .plugin-offer-from > span { min-width: 0; }
 .plugin-offer-size { flex: 1; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
-.plugin-offer-text { max-height: 120px; margin-top: 2px; overflow-y: auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The padding on the right leaves room for the overlay scrollbar. */
+.plugin-offer-text { max-height: 120px; margin-top: 2px; padding-right: 10px; overflow-y: auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pinned-label { color: var(--accent-orange); }
 .pins-list { padding: 12px 0; }
 .pin-card { margin: 0 20px 12px; padding-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }

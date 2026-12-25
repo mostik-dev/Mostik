@@ -143,7 +143,7 @@ pub(super) fn MessageRow(
                 return view! { <span class="msg-hover-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span> }.into_any();
             }
             match author.get() {
-                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=36/></button> }.into_any(),
+                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=36 status=true/></button> }.into_any(),
                 None => view! { <span class="avatar unknown"></span> }.into_any(),
             }
         }
@@ -419,14 +419,7 @@ fn ThreadLine(chat: ChatId, parent: Timestamp, thread: Memo<Option<ThreadSummary
     let node = NodeRef::<html::Button>::new();
     // Not for a copy outside the loaded history: what is asked for goes to the feed's message.
     if !detached {
-        let shown = RwSignal::new(false);
-        let watched = StoredValue::new_local(None::<(web_sys::Element, u32)>);
-        node.on_load(move |el| {
-            let el: web_sys::Element = el.into();
-            if let Some(n) = super::sight::watch(&el, shown) {
-                watched.set_value(Some((el, n)));
-            }
-        });
+        let shown = super::sight::follow(node);
         // Whether the line is counted among those in view (`ops::line_shown`).
         let counted = StoredValue::new(false);
         let key = (chat.clone(), parent);
@@ -448,9 +441,6 @@ fn ThreadLine(chat: ChatId, parent: Timestamp, thread: Memo<Option<ThreadSummary
         });
         let key = (chat.clone(), parent);
         on_cleanup(move || {
-            if let Some((el, n)) = watched.try_update_value(Option::take).flatten() {
-                super::sight::unwatch(&el, n);
-            }
             if counted.try_get_value() == Some(true) {
                 ops::line_shown(&key, false);
             }

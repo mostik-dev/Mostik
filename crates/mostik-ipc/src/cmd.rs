@@ -685,6 +685,15 @@ pub const FOLDERS_STALE: &str = "folder save conflict";
 /// How many people one [`Presence`] request asks about at most: the rest are left out.
 pub const PRESENCE_MAX: usize = 150;
 
+/// What Telemost told of the people asked about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceAnswer {
+    pub people: Vec<PresenceInfo>,
+    /// Telemost refused some of the requests as too many: the rest were not sent, and the next are to wait.
+    pub too_many: bool,
+}
+
 /// Presence of these people.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1258,7 +1267,7 @@ commands! {
     SaveChatFolders = "save_chat_folders", FoldersArgs => FolderSave;
 
     // Presence.
-    Presence = "presence", GuidsArgs => Vec<PresenceInfo>;
+    Presence = "presence", GuidsArgs => PresenceAnswer;
     SetStatus = "set_status", StatusArgs => ();
 
     // Calls.

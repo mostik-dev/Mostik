@@ -551,7 +551,7 @@ pub async fn cancel_upload(upload: &str, path: Option<&str>) -> Result<(), Strin
     call::<cmd::CancelUpload>(args).await
 }
 
-pub async fn presence(guids: Vec<String>) -> Result<Vec<mostik_core::PresenceInfo>, String> {
+pub async fn presence(guids: Vec<String>) -> Result<cmd::PresenceAnswer, String> {
     let args = cmd::GuidsArgs {
         guids: guids.into_iter().map(UserId).collect(),
     };

@@ -295,8 +295,8 @@ pub fn App() -> impl IntoView {
     });
     // The clock stands while the window is hidden; colleagues still see the own status.
     set_interval(move || ops::check_own_status(c), ops::OWN_STATUS_EVERY);
-    // Colleagues' presence: polled, and changes come as pushes meanwhile. Leaving is not pushed: a
-    // person whose last `Heartbeat` is too old turns gray locally.
+    // Colleagues' presence: those in view are polled, and changes come as pushes meanwhile. Leaving is
+    // not pushed: a person whose last `Heartbeat` is too old turns gray locally.
     set_interval(
         move || {
             if c.phase.get_untracked() == Phase::Ready {
@@ -306,7 +306,13 @@ pub fn App() -> impl IntoView {
         ops::PRESENCE_EVERY,
     );
     set_interval(move || ops::expire_presence(c), Duration::from_secs(60));
-    ops::watch_new_people(c);
+    ops::watch_people_shown(c);
+    // Back from the tray: those shown whose turn passed meanwhile are asked about at once.
+    timers::on_visibility(move |shown| {
+        if shown {
+            ops::ask_shown(c);
+        }
+    });
     ops::watch_new(c);
     set_interval(
         move || ops::call_activity::check_calls(c),

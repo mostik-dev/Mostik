@@ -302,8 +302,21 @@ pub(super) fn Photo(src: String, class: &'static str, #[prop(optional)] radius: 
     }
 }
 
+/// A person's photo. With `presence` it has their dot, with `status` their status stands by it: either
+/// way Telemost is asked about the person while the avatar is in view.
 #[component]
-pub(crate) fn Avatar(user: User, #[prop(default = 36)] size: u32, #[prop(optional)] presence: bool) -> impl IntoView {
+pub(crate) fn Avatar(
+    user: User,
+    #[prop(default = 36)] size: u32,
+    #[prop(optional)] presence: bool,
+    #[prop(optional)] status: bool,
+) -> impl IntoView {
+    let node = NodeRef::<html::Span>::new();
+    if (presence || status)
+        && let Some(c) = use_context::<super::Ctx>()
+    {
+        crate::ops::watch_person(c, user.id.clone(), super::sight::follow(node));
+    }
     let radius = if size >= 32 { 8 } else { 4 };
     // The dot follows the person's presence by itself: the avatar is not built again for it.
     let dot = presence.then(|| {
@@ -320,7 +333,7 @@ pub(crate) fn Avatar(user: User, #[prop(default = 36)] size: u32, #[prop(optiona
         .clone()
         .map(|id| view! { <Photo src=avatar_url(&id, size) class="avatar-img" radius=radius/> });
     view! {
-        <span class="avatar" title=user.display_name.clone()
+        <span class="avatar" node_ref=node title=user.display_name.clone()
             style:width=format!("{size}px") style:height=format!("{size}px") style:background=avatar_color(&user.id.0)
             style:font-size=format!("{}px", size * 2 / 5) style:border-radius=format!("{radius}px")>
             {initials(&user.display_name, size)}

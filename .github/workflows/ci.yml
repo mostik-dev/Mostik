@@ -360,8 +360,13 @@ jobs:
       # The signing key gives the bundles .sig files for the updater.
       # bundleMediaFramework puts GStreamer's plugins into the AppImage. It is set here, not in
       # tauri.conf.json: a local `cargo tauri build` would take every plugin of its system.
+      # On Windows the code is built with Control Flow Guard: an indirect call lands only where a function
+      # starts. The `cc` crate passes it on to the C of the dependencies (aws-lc). Set for this one target, it
+      # reaches no other, the wasm least of all; RUSTFLAGS would, and would take the place of all rustflags
+      # of a .cargo/config.toml, while this one adds to those of its target.
       - name: Build bundles
         env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C control-flow-guard
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -373,6 +378,19 @@ jobs:
           if [ -n "${FFMPEG_LIBRARIES:-}" ]; then export LD_LIBRARY_PATH=$FFMPEG_LIBRARIES; fi
           cargo tauri build --ci ${{ matrix.build-args }} ${REPO_CONFIG:-} \
             --config '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true,"linux":{"appimage":{"bundleMediaFramework":true}}}}'
+
+      # The flag is easily lost (RUSTFLAGS set somewhere, another target), and nothing else would tell.
+      # GUARD_CF is 0x4000 in DllCharacteristics, 94 bytes into the PE header, whose offset is at 60.
+      - name: Check Control Flow Guard of the app
+        if: runner.os == 'Windows'
+        run: |
+          exe=target/release/mostik.exe
+          pe=$(od -An -tu4 -j60 -N4 "$exe")
+          flags=$(od -An -tu2 -j$((pe + 94)) -N2 "$exe")
+          if [ $((flags & 0x4000)) -eq 0 ]; then
+            echo "::error::$exe is built without Control Flow Guard (-C control-flow-guard)"
+            exit 1
+          fi
 
       # Without its plugins the AppImage still builds and starts, and plays no video at all, as 0.11.0
       # did: it must carry the chosen ones and no others.

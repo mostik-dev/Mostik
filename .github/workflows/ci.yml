@@ -46,6 +46,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   TAURI_CLI_VERSION: 2.12.4
+  CARGO_DENY_VERSION: 0.22.3
 
 jobs:
   version:
@@ -118,7 +119,10 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     steps:
+      # Two commits: the check for vulnerabilities asks whether a pull request changes Cargo.lock.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
 
       - name: Install system libraries
         run: |
@@ -135,10 +139,14 @@ jobs:
 
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
-          tool: wasm-bindgen@${{ needs.version.outputs.wasm-bindgen }}
+          tool: wasm-bindgen@${{ needs.version.outputs.wasm-bindgen }},cargo-deny@${{ env.CARGO_DENY_VERSION }}
 
       - name: Check formatting
         run: cargo fmt --all --check
+
+      # These follow from Cargo.lock and deny.toml alone: what fails here came with the change.
+      - name: Check the licenses and sources of the dependencies
+        run: cargo deny --locked check bans licenses sources
 
       # The desktop shell embeds app/ui/dist at compile time, so the UI goes first.
       - name: Build UI (wasm)
@@ -172,6 +180,20 @@ jobs:
         run: >-
           cargo test --locked --release -p mostik-yandex --
           --exact endpoints::tests::stand_environment diag::tests::traffic_log_environment
+
+      # A new advisory comes by itself, with no change here. It fails where it holds nothing back, on dev, and
+      # in a pull request to it that changes the dependencies. Elsewhere it only warns: a release does not
+      # wait for a crate it may not even be about, and the author of another change has nothing to mend.
+      # The way out is an update, or a line with the reason in deny.toml. Last, after what the tests say.
+      - name: Check the dependencies for known vulnerabilities
+        run: |
+          cargo deny --locked check advisories && exit 0
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            [ "$GITHUB_BASE_REF" = main ] || git diff --quiet HEAD^1 HEAD -- Cargo.lock || exit 1
+          elif [ "$GITHUB_REF" != refs/heads/main ]; then
+            exit 1
+          fi
+          echo "::warning::cargo-deny has something on the dependencies (see the log of this step): update them, or give the reason in deny.toml"
 
   bundle:
     name: Bundle (${{ matrix.platform }})

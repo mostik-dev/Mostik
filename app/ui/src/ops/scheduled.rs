@@ -567,7 +567,7 @@ fn field_text(c: Ctx, chat: &ChatId, draft: &Draft) -> Result<String, String> {
         return Err(tr().schedule_no_files.to_owned());
     }
     // A send of this text went without an answer: it may be in the chat already.
-    if draft.retry.is_some() {
+    if draft.same_retry().is_some() {
         return Err(tr().schedule_unconfirmed.to_owned());
     }
     let typed = draft.text.trim();
@@ -793,11 +793,12 @@ fn attempt_told(
                 // Under the id of the attempt: sent early from another device with no echo here, it is
                 // the same message to Telemost.
                 let now = drafts::get(c, &key);
-                let retry = now.retry.clone().or_else(|| {
+                let retry = now.same_retry().cloned().or_else(|| {
                     let send = draft.schedule_retry.clone()?;
                     Some(drafts::TextRetry {
                         send,
                         parts: Default::default(),
+                        before: None,
                     })
                 });
                 drafts::put(c, &key, Draft { retry, ..now });
@@ -1518,6 +1519,7 @@ mod tests {
             retry: Some(drafts::TextRetry {
                 send: attempt.clone(),
                 parts: Default::default(),
+                before: None,
             }),
             ..plain.clone()
         };

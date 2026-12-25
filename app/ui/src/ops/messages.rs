@@ -209,17 +209,19 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
         .flatten()
         .unwrap_or_default();
     // A text that may have come already goes by itself under its own id, not anew with the files.
-    let text_first = files.is_empty() || draft.reply.is_some() || draft.retry.is_some();
-    let retry = draft.retry;
+    let text_first = files.is_empty() || draft.reply.is_some() || draft.same_retry().is_some();
+    let retry = draft.retry.filter(|r| r.before.is_none());
     let drafts::TextRetry {
         send: TextSend { id, part },
         parts,
+        ..
     } = retry.unwrap_or_else(|| drafts::TextRetry {
         send: TextSend {
             id: format!("up-{:x}", super::random_u64()),
             part: 0,
         },
         parts: VecDeque::new(),
+        before: None,
     });
     let out = Outgoing {
         id,
@@ -353,7 +355,10 @@ fn start_send(c: Ctx, mut out: Outgoing) {
                 match result {
                     Ok(message) => {
                         acknowledge(c, &key, &payload);
-                        upsert(c, message, None);
+                        // Telemost had it from an attempt before, maybe with other switches: it is as it came.
+                        if as_it_is(c, &message).is_none() {
+                            upsert(c, message, None);
+                        }
                     }
                     Err(why) => fail_text(c, &key, &out, why),
                 }
@@ -458,6 +463,11 @@ fn confirm_restored(all: &mut drafts::Drafts, key: &DraftKey, payload: &str, dis
     let Some(retry) = draft.retry.as_mut().filter(|r| r.send.payload(0) == payload) else {
         return;
     };
+    // Changed since, what the field has is a message of its own.
+    if retry.before.is_some() {
+        draft.retry = None;
+        return;
+    }
     retry.parts.pop_front();
     if retry.parts.is_empty() {
         all.remove(key);
@@ -577,6 +587,7 @@ impl Outgoing {
             retry: self.text_send().map(|send| drafts::TextRetry {
                 send,
                 parts: self.parts,
+                before: None,
             }),
             options: self.options,
             reply: self.reply,
@@ -2090,6 +2101,20 @@ mod tests {
         assert_eq!(edited[&key].text, "new");
         confirm_restored(&mut drafts, &key, &send.payload(1), str::to_owned);
         assert!(drafts.is_empty());
+    }
+
+    /// The failed text has come after all, but the user has changed it since: theirs stays, as a message of its
+    /// own.
+    #[test]
+    fn a_late_echo_leaves_a_text_changed_since() {
+        let c = crate::ops::test_ctx();
+        let out = outgoing();
+        let (key, payload) = (out.key(), out.text_send().unwrap().payload(0));
+        drafts::put(c, &key, out.into_draft("same".into()));
+        drafts::set_text(c, &key, "same, but longer", None);
+        acknowledge(c, &key, &payload);
+        let left = drafts::get(c, &key);
+        assert_eq!((left.text.as_str(), left.retry), ("same, but longer", None));
     }
 
     #[test]

@@ -47,6 +47,7 @@ env:
   CARGO_INCREMENTAL: 0
   TAURI_CLI_VERSION: 2.12.4
   CARGO_DENY_VERSION: 0.22.3
+  CARGO_CYCLONEDX_VERSION: 0.5.10
 
 jobs:
   version:
@@ -474,12 +475,72 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # What the release is made of, for those who look a known vulnerability up in it: the crates of the app on
+  # each system, and of its page, which is the same in all bundles. In CycloneDX, which such tools read.
+  # cargo-cyclonedx also names optional crates that nothing turns on (ring, quinn): only those of the
+  # tree cargo builds stay.
+  # When this job fails the release goes out without them, and running it again adds them.
+  sbom:
+    name: SBOM
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
+        with:
+          toolchain: ${{ needs.version.outputs.rust }}
+
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-cyclonedx@${{ env.CARGO_CYCLONEDX_VERSION }}
+
+      - name: Write the SBOM of each system and of the page
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # The version of the release, as the bundle job sets it.
+          sed -i "/^\[workspace\.package\]/,/^\[/s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+          mkdir dist
+          # The feature is the one `tauri build` turns on.
+          sbom() {
+            local platform=$1 crate=$2 binary=$3 target=$4 features=$5
+            cargo cyclonedx --manifest-path "$crate/Cargo.toml" --target "$target" --features "$features" \
+              --describe binaries --no-build-deps --format json --spec-version 1.5
+            cargo tree --manifest-path "$crate/Cargo.toml" --target "$target" --features "$features" \
+              --edges normal --prefix none --format '{p}' > built.txt
+            # A line of the tree is "<name> v<version>" and what else cargo has to say.
+            jq --rawfile tree built.txt '
+              [$tree | splits("\n") | split(" ") | "\(.[0]) \(.[1])"] as $built
+              | [.metadata.component, (.components[] | select(IN("\(.name) v\(.version)"; $built[]))) | ."bom-ref"] as $refs
+              | .components |= map(select(IN(."bom-ref"; $refs[])))
+              | .dependencies |= map(select(IN(.ref; $refs[])) | if .dependsOn then .dependsOn |= map(select(IN(.; $refs[]))) else . end)
+            ' "$crate/${binary}_bin.cdx.json" > "dist/Mostik_$platform.cdx.json"
+            if jq -e '.components[] | select(.name == "ring")' "dist/Mostik_$platform.cdx.json" > /dev/null; then
+              echo "::error::The SBOM for $platform names ring, which deny.toml keeps out of the app"
+              exit 1
+            fi
+          }
+          sbom linux app/src-tauri mostik x86_64-unknown-linux-gnu tauri/custom-protocol
+          sbom windows app/src-tauri mostik x86_64-pc-windows-msvc tauri/custom-protocol
+          sbom macos app/src-tauri mostik aarch64-apple-darwin tauri/custom-protocol
+          sbom ui app/ui mostik-ui wasm32-unknown-unknown ""
+          ls -l dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mostik-${{ needs.version.outputs.version }}-sbom
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
   # Runs even when a bundle job failed: GitHub sometimes finds no macOS runner for hours, and Linux
   # and Windows should not wait for it. Re-running the failed bundle job later runs this job again,
   # which adds the missing bundle to the same release and rewrites latest.json.
   release:
     name: Release
-    needs: [version, bundle]
+    needs: [version, bundle, sbom]
     if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.bundle.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -547,7 +608,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           shopt -s nullglob
-          files=(dist/*.AppImage dist/*.deb dist/*.rpm dist/*.exe dist/*.dmg dist/*.app.tar.gz)
+          files=(dist/*.AppImage dist/*.deb dist/*.rpm dist/*.exe dist/*.dmg dist/*.app.tar.gz dist/*.cdx.json)
           if ! gh release view "v$VERSION" > /dev/null 2>&1; then
             gh release create "v$VERSION" "${files[@]}" latest.json \
               --target "$GITHUB_SHA" --title "Mostik v$VERSION" --generate-notes

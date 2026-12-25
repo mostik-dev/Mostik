@@ -126,14 +126,16 @@ fn fit(ctx: &CanvasRenderingContext2d, name: Element) -> Option<(Element, Option
 /// on webviews whose canvas has no letter-spacing support.
 fn fit_spaced(text: &str, width: f64, font: &str, spacing: &str) -> Option<String> {
     let probe = document().create_element("span").ok()?.dyn_into::<HtmlElement>().ok()?;
-    probe
-        .set_attribute(
-            "style",
-            "position:fixed;inset:0 auto auto 0;visibility:hidden;white-space:nowrap",
-        )
-        .ok()?;
-    probe.style().set_property("font", font).ok()?;
-    probe.style().set_property("letter-spacing", spacing).ok()?;
+    for (name, value) in [
+        ("position", "fixed"),
+        ("inset", "0 auto auto 0"),
+        ("visibility", "hidden"),
+        ("white-space", "nowrap"),
+        ("font", font),
+        ("letter-spacing", spacing),
+    ] {
+        probe.style().set_property(name, value).ok()?;
+    }
     document().body()?.append_child(&probe).ok()?;
     let result = ellipsize(text, width, |part| {
         probe.set_text_content(Some(part));

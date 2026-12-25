@@ -234,7 +234,7 @@ pub(super) fn DownloadCards() -> impl IntoView {
     });
     on_cleanup(unwatch);
     view! {
-        <div class="downloads" node_ref=root style=move || format!("--dl-lift:{:.0}px", lift.get())>
+        <div class="downloads" node_ref=root style=("--dl-lift", move || format!("{:.0}px", lift.get()))>
             <For each=keys key=|k| k.0 let:k>
                 <Card number=k.0 id=k.1 name=k.2/>
             </For>
@@ -292,12 +292,12 @@ fn Card(number: u64, id: String, name: String) -> impl IntoView {
         Some(State::Downloading(got)) => {
             let size = card.with(|d| d.as_ref().map_or(0, |d| d.size));
             let (class, width) = match share(got, size) {
-                Some(k) => ("dl-fill", format!("width:{:.1}%", k * 100.0)),
-                None => ("dl-fill moving", String::new()),
+                Some(k) => ("dl-fill", Some(format!("{:.1}%", k * 100.0))),
+                None => ("dl-fill moving", None),
             };
             view! {
                 <div class="dl-bar" role="progressbar" aria-label=tr().downloading>
-                    <div class=class style=width></div>
+                    <div class=class style:width=width></div>
                 </div>
             }
             .into_any()

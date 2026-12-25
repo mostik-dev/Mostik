@@ -530,7 +530,8 @@ pub(super) fn apply_settings(st: &Settings) {
             }
         });
     } else if let Some(root) = document().document_element() {
-        let _ = root.set_attribute("style", &format!("zoom: {}%", zoom));
+        let style = wasm_bindgen::JsCast::unchecked_ref::<web_sys::HtmlElement>(&root).style();
+        let _ = style.set_property("zoom", &format!("{zoom}%"));
     }
 }
 

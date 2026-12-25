@@ -519,11 +519,8 @@ pub(super) fn VideoBar(
                 <input class="video-range video-seek" type="range" min="0" max="1" step="any" aria-label=tr().video_seek
                     aria-valuetext=move || clock(place.get())
                     disabled=move || total.get().is_none()
-                    style=move || format!(
-                        "--at:{:.4};--loaded:{:.4}",
-                        share(place.get(), total.get()),
-                        share(loaded.get().max(place.get()), total.get()),
-                    )
+                    style=("--at", move || format!("{:.4}", share(place.get(), total.get())))
+                    style=("--loaded", move || format!("{:.4}", share(loaded.get().max(place.get()), total.get())))
                     prop:value=move || share(place.get(), total.get()).to_string()
                     on:mousedown=note_focus on:input=drag on:change=move |_| dropped()/>
                 <span class="video-time wide-only">{move || total.get().map_or_else(|| "–:––".to_owned(), clock)}</span>
@@ -533,7 +530,7 @@ pub(super) fn VideoBar(
                     </button>
                     <span class="video-pop">
                         <input class="video-range" type="range" min="0" max="1" step="any" aria-label=tr().video_volume
-                            style=move || format!("--at:{0:.4};--loaded:{0:.4}", loudness.get())
+                            style=("--at", move || format!("{:.4}", loudness.get())) style=("--loaded", move || format!("{:.4}", loudness.get()))
                             prop:value=move || loudness.get().to_string()
                             on:mousedown=note_focus
                             on:input=move |e| {

@@ -35,7 +35,7 @@ pub(super) fn Sidebar() -> impl IntoView {
     let (list, body) = (NodeRef::<html::Div>::new(), NodeRef::<html::Div>::new());
     let moved = Trigger::new();
     view! {
-        <aside class="sidebar" style=move || format!("width:{:.0}px", c.sidebar_w.get())>
+        <aside class="sidebar" style:width=move || format!("{:.0}px", c.sidebar_w.get())>
             <div class="sb-header">
                 <button class="ws-name" class:active=move || c.ctx_menu.with(|m| m.as_ref().is_some_and(|m| matches!(m.target, CtxTarget::Workspace)))
                     on:mousedown=|e| e.stop_propagation()

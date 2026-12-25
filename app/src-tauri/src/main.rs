@@ -850,6 +850,104 @@ mod tests {
         }
     }
 
+    /// The page may not style itself from its markup: a tag that got into it could then cover or
+    /// restyle the window. WebAssembly is all it is allowed over its own files.
+    #[test]
+    fn the_page_policy_allows_no_inline_code_or_styles() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).expect("config");
+        let policy = config["app"]["security"]["csp"].as_str().expect("policy");
+        let sources = |name: &str| -> Vec<&str> {
+            policy
+                .split(';')
+                .map(|directive| directive.split_whitespace())
+                .find_map(|mut words| (words.next() == Some(name)).then(|| words.collect()))
+                .unwrap_or_default()
+        };
+        assert_eq!(sources("style-src"), ["'self'"]);
+        assert_eq!(sources("script-src"), ["'self'", "'wasm-unsafe-eval'"]);
+        assert!(!policy.contains("'unsafe-inline'"), "{policy}");
+        // These would go over `style-src` and `script-src`.
+        for name in ["style-src-attr", "style-src-elem", "script-src-attr", "script-src-elem"] {
+            assert!(!policy.contains(name), "{policy}");
+        }
+    }
+
+    /// Where `src` sets a style through the attribute, which the policy of the page blocks without an
+    /// error: `style="…"`, `style=format!(…)`, `.style("…")`. `style:width=…`, `style=("--x", …)` and
+    /// `.style(("--x", …))` set a property.
+    fn style_attributes(src: &str) -> Vec<&str> {
+        // `("name", …`: a property with its value, not a style in brackets.
+        let named = |value: &str| {
+            value
+                .trim_start()
+                .strip_prefix("(\"")
+                .and_then(|name| name.split_once('"'))
+                .is_some_and(|(_, after)| after.trim_start().starts_with(','))
+        };
+        let markup = src.match_indices("style").filter(|&(at, name)| {
+            let (before, after) = (&src[..at], src[at + name.len()..].trim_start());
+            let whole = !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+            let variable = before.trim_end().ends_with("let") || before.trim_end().ends_with("mut");
+            let property = after.strip_prefix('=').is_some_and(named);
+            let assigned = after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>");
+            whole && ((assigned && !variable && !property) || before.ends_with('<'))
+        });
+        let calls = ["set_attribute(", "attr("].into_iter().flat_map(|call| {
+            src.match_indices(call)
+                .filter(|(at, call)| src[at + call.len()..].trim_start().starts_with("\"style\""))
+        });
+        // `el.style()` reads the styles of an element, to set properties of them.
+        let builders = src.match_indices(".style(").filter(|(at, call)| {
+            let value = &src[at + call.len()..];
+            !value.trim_start().starts_with(')') && !named(value)
+        });
+        markup
+            .chain(calls)
+            .chain(builders)
+            .map(|(at, _)| src[at..].lines().next().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn the_views_set_styles_by_property() {
+        for blocked in [
+            "<p style=\"top:0\">",
+            "<p style=format!(\"top:{y}px\")>",
+            "<p attr:style=x>",
+            "<p\n    style = x>",
+            "<p style=(name, value)>",
+            "<p style=(\"top: 0\")>",
+            "p().style(\"top: 0\")",
+            "p().style(format!(\"top: {y}px\"))",
+            "p().style((\"top: 0\"))",
+            "<style>",
+            "root.set_attribute(\"style\", x)",
+            "root.set_attribute(\n    \"style\",\n    x)",
+        ] {
+            assert_eq!(style_attributes(blocked).len(), 1, "{blocked}");
+        }
+        for allowed in [
+            "<p style:top=x>",
+            "<p style=(\"--at\", x)>",
+            "p().style((\"--at\", x))",
+            "let style = el.style();",
+            "font-style=x",
+        ] {
+            assert!(style_attributes(allowed).is_empty(), "{allowed}");
+        }
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
+        let mut files = vec![ui.join("index.html")];
+        rust_files(&ui.join("src"), &mut files);
+        assert!(files.len() > 50, "the sources of the UI");
+        for file in files {
+            let src = std::fs::read_to_string(&file).expect("source file");
+            // The tests of a file come last and are not in the page.
+            let views = src.split("#[cfg(test)]\nmod tests {").next().unwrap_or_default();
+            let found = style_attributes(views);
+            assert!(found.is_empty(), "{}: {found:?}", file.display());
+        }
+    }
+
     /// Splits `params` at the commas outside `<…>` and `(…)`.
     fn split_params(params: &str) -> Vec<&str> {
         let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());

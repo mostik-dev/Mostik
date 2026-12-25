@@ -78,9 +78,12 @@ pub(super) fn plugin_icon(icon: Option<&(String, bool)>, size: u32) -> AnyView {
     });
     match drawn {
         Some((src, true)) => {
-            let style =
-                format!("width:{size}px;height:{size}px;-webkit-mask-image:url(\"{src}\");mask-image:url(\"{src}\")");
-            view! { <span class="plugin-icon plain" style=style aria-hidden="true"></span> }.into_any()
+            let (side, mask) = (format!("{size}px"), format!("url(\"{src}\")"));
+            view! {
+                <span class="plugin-icon plain" style:width=side.clone() style:height=side
+                    style:mask-image=mask.clone() style=("-webkit-mask-image", mask) aria-hidden="true"></span>
+            }
+            .into_any()
         }
         Some((src, false)) => view! {
             <img class="plugin-icon" src=src.clone() width=size height=size alt="" draggable="false"/>

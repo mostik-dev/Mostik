@@ -896,7 +896,7 @@ fn Workspace() -> impl IntoView {
             <div class="body">
                 <Rail/>
                 <div class=move || if c.pane_full.get() { "card pane-full" } else { "card" }
-                    style=move || c.pane_w.get().map(|w| format!("--pane-w:{w:.0}px")).unwrap_or_default()>
+                    style=("--pane-w", move || c.pane_w.get().map(|w| format!("{w:.0}px")))>
                     <Sidebar/>
                     <div class="resizer" title=tr().drag_to_resize
                         on:mousedown=move |e| { e.prevent_default(); c.dragging.set(Some(Drag::Sidebar)); }></div>

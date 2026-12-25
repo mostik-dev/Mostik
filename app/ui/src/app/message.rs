@@ -852,7 +852,7 @@ fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoVie
                     };
                     view! {
                         // The press keeps the focus and caret where they are: the viewer gives them back.
-                        <button class="image" style=format!("width:{w:.0}px;height:{h:.0}px") title=a.name.clone()
+                        <button class="image" style:width=format!("{w:.0}px") style:height=format!("{h:.0}px") title=a.name.clone()
                             on:mousedown=|e: ev::MouseEvent| e.prevent_default() on:click=move |_| open(n)>
                             <img node_ref=img src=src alt=a.name.clone() loading="lazy" on:load=check_preview/>
                         </button>

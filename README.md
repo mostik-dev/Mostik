@@ -65,6 +65,16 @@ sudo zypper install mostik
 **Файлом:** [deb](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.deb) или [rpm](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_x86_64.rpm), репозиторий они подключат сами;
 [AppImage](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage) для остальных систем, а если glibc старше 2.39, [AppImage legacy](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage).
 
+**Проверить скачанный файл:** `SHA256SUMS` в каждом релизе содержит контрольные суммы всех его файлов, `SHA256SUMS.asc`
+подписывает этот список ключом репозиториев. Команды для папки с файлом (на macOS `shasum -a 256` вместо `sha256sum`,
+на Windows сумму показывает `Get-FileHash`):
+
+```bash
+curl -fL --remote-name-all https://github.com/mostik-dev/Mostik/releases/latest/download/SHA256SUMS{,.asc}
+curl -fL https://github.com/mostik-dev/packages/releases/download/repodata/mostik.asc | gpg --import
+gpg --verify SHA256SUMS.asc && sha256sum --check --ignore-missing SHA256SUMS
+```
+
 Созвоны открываются в отдельном окне, если установлен Chromium, Chrome или другой браузер на его основе.
 
 ## Обновления

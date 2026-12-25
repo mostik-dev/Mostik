@@ -9,6 +9,9 @@
 # packages are copied to a release there, and the index is the files of its release "repodata", which
 # each version rewrites (packaging/repo).
 #
+# A release also lists the SHA-256 of its files in SHA256SUMS. REPO_GPG_KEY signs that list too
+# (SHA256SUMS.asc); without the secret it goes unsigned.
+#
 # macOS bundles are signed ad hoc (signingIdentity "-" in tauri.conf.json), without an Apple
 # Developer ID: Gatekeeper asks the user to allow the first launch.
 # The hardened runtime, on by default, gives the app the camera and the microphone for calls only
@@ -554,6 +557,33 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # A re-run finds the release already published: it uploads only the files the release lacks, and those
+      # people may be downloading stay untouched, though this run may have built other ones. before/files has
+      # the sum and the name of each file that is there whole; one whose upload broke off is not.
+      - name: See what the release already has
+        id: before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir before
+          touch before/files before/SHA256SUMS
+          echo '{}' > before/latest.json
+          if ! gh release view "v$VERSION" --json assets,isDraft > before/release.json; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          jq -r '.assets[] | select(.state == "uploaded" and .digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+            before/release.json > before/files
+          cat before/files
+          for name in SHA256SUMS latest.json; do
+            if grep -q "  $name$" before/files; then
+              gh release download "v$VERSION" --pattern "$name" --dir before --clobber
+            fi
+          done
+
       # The updater manifest: installed copies fetch it from the latest release and verify the
       # downloaded bundle against its signature. A platform whose bundle is missing is left out:
       # its copies keep their version until the bundle is added. Linux and Windows are required.
@@ -572,6 +602,13 @@ jobs:
           # The workflow log: stdout of platform() is the manifest.
           exec 3>&1
           platform() {
+            # The signature is of the very bundle: one that is in the release already keeps its entry.
+            local entry
+            entry=$(jq --arg key "$1" '.platforms[$key] // empty' before/latest.json)
+            if [ -n "$entry" ] && grep -q "  $(jq -r '.url | split("/") | last' <<< "$entry")$" before/files; then
+              jq -n --arg key "$1" --argjson entry "$entry" '{($key): $entry}'
+              return
+            fi
             # nullglob drops a pattern that matches nothing, but keeps a plain name of a missing file.
             local files=(dist/$2)
             if [ ! -e "${files[0]:-}" ]; then
@@ -583,6 +620,10 @@ jobs:
               return
             fi
             local file=${files[0]#dist/}
+            if grep -q "  $file$" before/files && ! grep -qxF "$(cd dist && sha256sum "$file")" before/files; then
+              echo "::error::$file is in the release without an entry in latest.json, and this run built another one" >&3
+              exit 1
+            fi
             jq -n --arg key "$1" --arg url "https://github.com/$GH_REPO/releases/download/v$VERSION/$file" \
               --arg sig "$(cat "dist/$file.sig")" '{($key): {signature: $sig, url: $url}}'
           }
@@ -599,28 +640,74 @@ jobs:
             '{version: $version, pub_date: $date, platforms: add}' platforms.json > latest.json
           cat latest.json
 
-      # A re-run finds the release already published: it uploads only the bundles the release
-      # lacks and replaces latest.json, so files people may be downloading stay untouched.
+      # A file that is in the release already gets into the new sums, and under their signature, only when the
+      # old sums vouch for it, or when this run built the same one (its upload broke off before the sums).
+      # Any other was replaced or added by hand, or by a stranger.
+      - name: Choose the files and write SHA256SUMS
+        run: |
+          shopt -s nullglob
+          mkdir upload
+          (cd dist && sha256sum -- *) > built
+          touch sums
+          while read -r sum name; do
+            case $name in latest.json | SHA256SUMS | SHA256SUMS.asc) continue ;; esac
+            if ! grep -qxF "$sum  $name" before/SHA256SUMS built; then
+              echo "::error::$name in the release is neither the one its SHA256SUMS lists nor the one of this run"
+              exit 1
+            fi
+            echo "$sum  $name" >> sums
+          done < before/files
+          for file in dist/*.{AppImage,deb,rpm,exe,dmg,app.tar.gz,cdx.json}; do
+            grep -q "  ${file#dist/}$" before/files || cp "$file" upload/
+          done
+          cp latest.json upload/
+          (cd upload && sha256sum -- *) >> sums
+          LC_ALL=C sort -k 2 sums > upload/SHA256SUMS
+          cat upload/SHA256SUMS
+
+      # With the key of the package repositories, which people can already get. Only this step has it.
+      - name: Sign SHA256SUMS
+        env:
+          REPO_GPG_KEY: ${{ secrets.REPO_GPG_KEY }}
+        run: |
+          if [ -z "$REPO_GPG_KEY" ]; then
+            echo "::notice::REPO_GPG_KEY is not set: SHA256SUMS goes without a signature"
+            exit 0
+          fi
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --import <<< "$REPO_GPG_KEY"
+          gpg --batch --armor --detach-sign --digest-algo SHA512 --output upload/SHA256SUMS.asc upload/SHA256SUMS
+          gpgconf --kill all
+          rm -rf "$GNUPGHOME"
+
       - name: Publish v${{ needs.version.outputs.version }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
+          PUBLISHED: ${{ steps.before.outputs.published }}
         run: |
-          shopt -s nullglob
-          files=(dist/*.AppImage dist/*.deb dist/*.rpm dist/*.exe dist/*.dmg dist/*.app.tar.gz dist/*.cdx.json)
-          if ! gh release view "v$VERSION" > /dev/null 2>&1; then
-            gh release create "v$VERSION" "${files[@]}" latest.json \
+          ls -l upload
+          if [ "$PUBLISHED" = false ]; then
+            gh release create "v$VERSION" upload/* \
               --target "$GITHUB_SHA" --title "Mostik v$VERSION" --generate-notes
             exit 0
           fi
-          present=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
-          missing=()
-          for file in "${files[@]}"; do
-            grep -qxF "${file#dist/}" <<< "$present" || missing+=("$file")
-          done
-          echo "Adding to v$VERSION: ${missing[*]:-nothing}"
-          gh release upload "v$VERSION" "${missing[@]}" latest.json --clobber
+          # What lists the others goes last: --clobber deletes a file before it uploads the new one, and a run
+          # that breaks off among the bundles must leave the release its latest.json and sums.
+          mkdir lists
+          mv upload/latest.json upload/SHA256SUMS* lists/
+          if [ -n "$(ls upload)" ]; then gh release upload "v$VERSION" upload/* --clobber; fi
+          # The old signature does not fit the new sums, and there may be no key for a new one.
+          if jq -e '.assets[] | select(.name == "SHA256SUMS.asc")' before/release.json > /dev/null; then
+            gh release delete-asset "v$VERSION" SHA256SUMS.asc --yes
+          fi
+          gh release upload "v$VERSION" lists/* --clobber
+          # gh publishes a release after its files: a run that broke off among them left a draft.
+          if [ "$(jq .isDraft before/release.json)" = true ]; then
+            gh release edit "v$VERSION" --draft=false
+          fi
 
   # The apt and rpm repositories in mostik-dev/packages (packaging/repo/index.sh), after the release
   # whose packages they get.

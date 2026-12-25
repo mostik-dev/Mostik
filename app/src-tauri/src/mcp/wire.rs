@@ -17,10 +17,12 @@ pub const MAX_HELLO: usize = 4 * 1024;
 pub const MAX_REQUEST: usize = 512 * 1024;
 pub const MAX_ANSWER: usize = 8 * 1024 * 1024;
 
-/// The app's identifier, and where the running Mostik is: shared with runners of agents.
+#[cfg(any(unix, test))]
+use mostik_plugin_api::runner::places::IDENTIFIER;
+/// Where the running Mostik is: shared with runners of agents.
+pub use mostik_plugin_api::runner::places::data_dir;
 #[cfg(unix)]
 pub use mostik_plugin_api::runner::places::socket_paths;
-pub use mostik_plugin_api::runner::places::{IDENTIFIER, data_dir};
 
 /// From the bridge.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

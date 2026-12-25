@@ -409,6 +409,22 @@ jobs:
             fi
           done
 
+      # The AppImage keeps the WebKitGTK it was built with, holes and all, until the next release: which one
+      # goes into the release, and .github/workflows/webkitgtk.yml compares it with Ubuntu's every week.
+      - name: Record the WebKitGTK of the AppImage
+        if: runner.os == 'Linux'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [ ! -e "$RUNNER_TEMP/squashfs-root/usr/lib/libwebkit2gtk-4.1.so.0" ]; then
+            echo "::error::The AppImage has no libwebkit2gtk-4.1.so.0: what does it show its page with?"
+            exit 1
+          fi
+          mkdir -p dist
+          # The Ubuntu release and the version of its package.
+          (. /etc/os-release && echo "$VERSION_CODENAME $(dpkg-query -W -f '${Version}' libwebkit2gtk-4.1-0)") \
+            | tee "dist/Mostik_${PLATFORM}_webkitgtk.txt"
+
       # Their dependencies are named by hand in tauri.conf.json: each distribution must have them all.
       - name: Check that the deb and the rpm install
         if: matrix.platform == 'linux-legacy'
@@ -657,7 +673,7 @@ jobs:
             fi
             echo "$sum  $name" >> sums
           done < before/files
-          for file in dist/*.{AppImage,deb,rpm,exe,dmg,app.tar.gz,cdx.json}; do
+          for file in dist/*.{AppImage,deb,rpm,exe,dmg,app.tar.gz,cdx.json} dist/*_webkitgtk.txt; do
             grep -q "  ${file#dist/}$" before/files || cp "$file" upload/
           done
           cp latest.json upload/

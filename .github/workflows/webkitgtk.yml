@@ -1,0 +1,59 @@
+# The AppImages carry the WebKitGTK of the Ubuntu they were built on, and it stays as it was then: a hole
+# closed in Ubuntu stays open in them until the next release. Once a week this compares the version recorded
+# in the latest release (Mostik_<platform>_webkitgtk.txt, written by ci.yml) with the one Ubuntu has now, and
+# fails when a rebuild is due. The deb and the rpm use the system's WebKitGTK and need none of this.
+#
+# GitHub runs a schedule from the default branch only.
+name: WebKitGTK
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+# It reads a public release and Ubuntu's package lists, and needs no token.
+permissions: {}
+
+jobs:
+  compare:
+    name: WebKitGTK of the AppImages
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Compare with Ubuntu
+        env:
+          RELEASES: https://github.com/${{ github.repository }}/releases
+        run: |
+          version=$(curl -fsSL --retry 5 --retry-all-errors -o /dev/null -w '%{url_effective}' "$RELEASES/latest")
+          version=${version##*/v}
+          if dpkg --compare-versions "$version" le 0.12.1; then
+            echo "::notice::Mostik $version is from before the records: nothing to compare"
+            exit 0
+          fi
+          due=false
+          # The AppImage and the Ubuntu it is built on, as in the matrix of ci.yml.
+          compare() {
+            local record=Mostik_$1_webkitgtk.txt ubuntu carried current
+            if ! curl -fsSL --retry 5 --retry-all-errors -o "$record" "$RELEASES/download/v$version/$record"; then
+              echo "::error::Mostik $version has no $record, or it cannot be read"
+              exit 1
+            fi
+            read -r ubuntu carried < "$record"
+            if [ "$ubuntu" != "$2" ] || [ -z "$carried" ]; then
+              echo "::error::$record of Mostik $version is not about Ubuntu $2: $(cat "$record")"
+              exit 1
+            fi
+            current=$(docker run --rm "ubuntu:$ubuntu" sh -c \
+              'apt-get update -qq && apt-cache show --no-all-versions libwebkit2gtk-4.1-0' | sed -n 's/^Version: //p')
+            if [ -z "$current" ]; then
+              echo "::error::Ubuntu $ubuntu does not say which WebKitGTK it has"
+              exit 1
+            fi
+            echo "$1: $carried, Ubuntu $ubuntu: $current"
+            if dpkg --compare-versions "$carried" lt "$current"; then
+              echo "::error::The $1 AppImage of Mostik $version carries WebKitGTK $carried, Ubuntu $ubuntu has $current: a rebuild is due, run the CI workflow on main to release one"
+              due=true
+            fi
+          }
+          compare linux noble
+          compare linux-legacy jammy
+          [ "$due" = false ]

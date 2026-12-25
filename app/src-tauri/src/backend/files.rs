@@ -1028,6 +1028,7 @@ pub async fn open_url(
         // The meeting rings for the user: joining it by its link answers it, and the ringtone
         // does not play while the window opens.
         let ring = crate::ring::answer(&app, None, &url);
+        super::calls::note_joined(&state, session, &url);
         let opened = call::open(&app, &url, info, (live.web.jar(), super::call_owner(&live)), session).await;
         if opened.is_ok() {
             crate::ring::accept(&app, &url);

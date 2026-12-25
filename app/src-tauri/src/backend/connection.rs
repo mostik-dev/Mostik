@@ -283,6 +283,11 @@ pub async fn login(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<
 /// the UI shows it on the login screen.
 #[tauri::command]
 pub async fn logout(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Out<cmd::Logout>, String> {
+    // The plugins' grants first, before anything is waited for.
+    super::plugins::end_session(&state);
+    // A call with a person ends for them while there is a session to end it in; Telemost not answering holds
+    // the sign-out only for a moment (#146).
+    call::shutdown_session(&app).await;
     // From here on nothing of the old session is saved again or reconnected.
     let generation = session_job(&app, |session| Ok(session.renew())).await.map_err(|e| {
         eprintln!("{e}");

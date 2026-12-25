@@ -16,8 +16,8 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 pub use mostik_core::markup::is_meeting_url;
@@ -27,7 +27,7 @@ use mostik_yandex::session::CookieJar;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 use mostik_yandex::session::StoredCookie;
 use tauri::{AppHandle, Emitter, Manager, Url};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::backend::calls::Personal;
 
@@ -100,7 +100,7 @@ pub enum Owner {
 impl Owner {
     /// Whether a call of this owner is of `now`'s too. A connection is held by its call, so no other
     /// one takes its place in memory and passes for it.
-    fn is(&self, now: &Owner) -> bool {
+    pub(crate) fn is(&self, now: &Owner) -> bool {
         match (self, now) {
             (Owner::Account(a), Owner::Account(b)) => a == b,
             (Owner::Connection(a), Owner::Connection(b)) => std::sync::Weak::ptr_eq(a, b),
@@ -603,6 +603,59 @@ where
     opened
 }
 
+/// The link of the call a person was rung for, and what ends it.
+pub type Rung = (String, Option<Personal>);
+
+/// Rings a person by `ring`. The request goes on if the call is called off meanwhile (a sign-out, a quit):
+/// rung for a call that does not open, they stop ringing (#146). Both wait for that as for a call being ended.
+pub async fn ring_out<F>(app: &AppHandle, ring: F) -> Result<Rung, String>
+where
+    F: Future<Output = Result<Rung, String>> + Send + 'static,
+{
+    struct Ending(AppHandle);
+    impl Drop for Ending {
+        fn drop(&mut self) {
+            self.0.state::<CallState>().ending.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    app.state::<CallState>().ending.fetch_add(1, Ordering::SeqCst);
+    let ending = Ending(app.clone());
+    to_the_end(ring, move |(_, personal)| left(&ending.0, personal)).await
+}
+
+/// The answer of `work`, which goes on also when nobody waits for it any more: what it brings then goes to
+/// `unclaimed`.
+async fn to_the_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T, String>> + Send + 'static,
+    unclaimed: impl Fn(T) + Send + Sync + 'static,
+) -> Result<T, String> {
+    struct Waiting<T, U: Fn(T)> {
+        answer: oneshot::Receiver<Result<T, String>>,
+        unclaimed: Arc<U>,
+    }
+    impl<T, U: Fn(T)> Drop for Waiting<T, U> {
+        fn drop(&mut self) {
+            self.answer.close();
+            // Answered, but not taken.
+            if let Ok(Ok(got)) = self.answer.try_recv() {
+                (self.unclaimed)(got);
+            }
+        }
+    }
+    let (tell, answer) = oneshot::channel();
+    let unclaimed = Arc::new(unclaimed);
+    let mut waiting = Waiting {
+        answer,
+        unclaimed: unclaimed.clone(),
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Err(Ok(got)) = tell.send(work.await) {
+            unclaimed(got);
+        }
+    });
+    (&mut waiting.answer).await.unwrap_or_else(|_| Err(SIGNED_OUT.into()))
+}
+
 /// Whether the open call is the one asked for: of the same chat and, where a call going on there is
 /// joined, the same meeting. A person may ring in a direct chat whose other call is open.
 fn is_asked_for(open: &Current, info: &CallInfo, joined: Option<&str>) -> bool {
@@ -778,7 +831,8 @@ pub fn shutdown(app: &AppHandle) {
     shutdown_call(app);
 }
 
-/// Ends the call at sign-out, as [`shutdown`] does. The session must have ended already.
+/// Ends the call at sign-out, as [`shutdown`] does: first while the session goes on, so that a call with a
+/// person ends for them too, and again once it has ended, for a call opened in between.
 pub async fn shutdown_session(app: &AppHandle) {
     let state = app.state::<CallState>();
     if let Some(window) = cancel_startup(&state) {
@@ -818,12 +872,13 @@ pub fn in_call(app: &AppHandle) -> bool {
 fn shutdown_call(app: &AppHandle) {
     let active = app.state::<CallState>().active.lock().ok().and_then(|mut a| a.take());
     if let Some(active) = active {
+        // Not after the window: it may take seconds to close.
+        left(app, active.personal);
         imp::shutdown(app, &active.handle);
         let _ = app.emit(CALL_EVENT, None::<CallInfo>);
-        left(app, active.personal);
     }
     imp::cleanup(app);
-    // Signed out, it gives up at once.
+    // Once the session has ended, it gives up at once.
     tauri::async_runtime::block_on(all_ended(app));
 }
 
@@ -3749,6 +3804,38 @@ mod tests {
         assert!(starting.may_open(1, |_| still_wanted(&state, &cancel)));
         state.exiting.store(true, Ordering::SeqCst);
         assert!(!starting.may_open(1, |_| still_wanted(&state, &cancel)));
+    }
+
+    /// A person rung for a call that is called off, before the answer or as it comes, stops ringing; one whose
+    /// call opens rings on (#146).
+    #[tokio::test]
+    async fn a_ringing_nobody_waits_for_is_ended() {
+        let (ended, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let ring = |answer: oneshot::Receiver<u32>| {
+            let ended = ended.clone();
+            to_the_end(async move { answer.await.map_err(|e| e.to_string()) }, move |call| {
+                _ = ended.send(call)
+            })
+        };
+        let (answer, asked) = oneshot::channel();
+        answer.send(1).unwrap();
+        assert_eq!(ring(asked).await, Ok(1));
+
+        let (answer, asked) = oneshot::channel();
+        let mut waiting = Box::pin(ring(asked));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        drop(waiting);
+        answer.send(2).unwrap();
+        assert_eq!(told.recv().await, Some(2));
+
+        let (answer, asked) = oneshot::channel();
+        let mut waiting = Box::pin(ring(asked));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        answer.send(3).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(waiting);
+        assert_eq!(told.recv().await, Some(3));
+        assert!(told.try_recv().is_err());
     }
 
     #[test]

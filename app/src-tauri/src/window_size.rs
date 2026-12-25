@@ -115,7 +115,7 @@ pub fn write<R: Runtime>(app: &AppHandle<R>) {
     };
     let written = path
         .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
+        .map_or(Ok(()), crate::folders::make)
         .and_then(|()| std::fs::write(&path, serde_json::to_vec(&size).unwrap_or_default()));
     if let Err(e) = written {
         eprintln!("could not save the window size: {e}");

@@ -395,7 +395,7 @@ pub(crate) fn write_probe(app: &AppHandle, name: &str, probe: &Value) {
         return;
     }
     if let Ok(dir) = app.path().app_data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::folders::make(&dir);
         let _ = std::fs::write(dir.join(name), serde_json::to_string_pretty(probe).unwrap_or_default());
     }
 }

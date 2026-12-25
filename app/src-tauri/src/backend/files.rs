@@ -333,7 +333,7 @@ impl SavedFiles {
         if let Ok(dir) = app.path().app_data_dir()
             && let Ok(json) = serde_json::to_vec(self)
         {
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::folders::make(&dir);
             let part = dir.join(format!("{SAVED_FILES}.{}.part", std::process::id()));
             if std::fs::write(&part, json).is_err() || std::fs::rename(&part, dir.join(SAVED_FILES)).is_err() {
                 let _ = std::fs::remove_file(&part);

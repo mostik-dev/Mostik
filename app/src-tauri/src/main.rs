@@ -11,6 +11,7 @@ mod call;
 mod cdp;
 mod clipboard;
 mod downloads;
+mod folders;
 mod instance;
 mod login;
 mod mcp;
@@ -327,6 +328,9 @@ fn main() {
     }
     #[cfg(debug_assertions)]
     warn_stale_ui();
+    // Before anything writes there: the dictionaries below are the first.
+    #[cfg(unix)]
+    folders::close_to_others();
     // Before Tauri starts any thread: it sets an environment variable for enchant.
     #[cfg(target_os = "linux")]
     spelling::install();

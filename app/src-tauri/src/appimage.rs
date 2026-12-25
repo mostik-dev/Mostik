@@ -47,14 +47,18 @@ pub fn own_media_registry() {
     let _ = OWN_REGISTRY.set(ours);
 }
 
-/// The registry's file in Mostik's cache folder, where Tauri keeps it: `$XDG_CACHE_HOME` or
-/// `~/.cache`. GStreamer makes the folders it lacks.
+/// The registry's file in Mostik's cache folder. GStreamer makes the folders it lacks.
 fn registry_path(cache_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    Some(cache_dir(cache_home, home)?.join("gstreamer-1.0/registry.bin"))
+}
+
+/// Mostik's cache folder, where Tauri keeps it: in `$XDG_CACHE_HOME` or `~/.cache`.
+pub fn cache_dir(cache_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let cache = cache_home
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .or_else(|| home.map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(cache.join(IDENTIFIER).join("gstreamer-1.0/registry.bin"))
+    Some(cache.join(IDENTIFIER))
 }
 
 /// Prepares `command` to run outside the AppImage: the environment from [`clean_env`] and a

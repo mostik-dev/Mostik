@@ -318,7 +318,7 @@ fn write_files(dir: &Path) -> io::Result<()> {
 /// two Mostiks writing at once leave a broken file.
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::folders::make(parent)?;
     }
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     let part = path.with_file_name(format!("{file}.{}.part", std::process::id()));

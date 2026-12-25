@@ -317,6 +317,12 @@ fn warn_stale_ui() {
     }
 }
 
+/// The app as `tauri.conf.json` and the capabilities make it, with its interface: for `main`, and for
+/// the tests of what its windows may do.
+fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 fn main() {
     // Started again as the voice message decoder (see `voice::decode_apart`): no app, no window.
     if let Some(code) = voice::child_main() {
@@ -345,7 +351,7 @@ fn main() {
     appimage::own_media_registry();
     #[cfg(target_os = "macos")]
     webview::allow_spell_checking();
-    let context = tauri::generate_context!();
+    let context = context();
     #[cfg(debug_assertions)]
     let context = {
         use tauri::utils::config::CspDirectiveSources;
@@ -713,6 +719,95 @@ mod tests {
             capability["permissions"],
             serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten", "app-commands"])
         );
+    }
+
+    /// What Tauri answers to a call of `cmd` from a page at `url` in `window`: whether it lets it through.
+    fn lets_through(window: &tauri::WebviewWindow<tauri::test::MockRuntime>, url: &str, cmd: &str) -> bool {
+        let answer = tauri::test::get_ipc_response(
+            window,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: url.parse().expect("page address"),
+                body: serde_json::json!({ "event": "e", "eventId": 0, "handler": 0, "target": { "kind": "Any" } })
+                    .into(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+        );
+        match answer {
+            Ok(_) => true,
+            Err(e) => {
+                let e = e.to_string();
+                assert!(e.contains("not allowed"), "{cmd} from {url} in {}: {e}", window.label());
+                false
+            }
+        }
+    }
+
+    /// Only the page of the main window itself may call Mostik: not a page of Yandex or any other site
+    /// in the sign-in window, a call or what a call opens, nor in the main window, and not a page of
+    /// Mostik's own in another window. Asked of Tauri's own check, with the capabilities of the app: a
+    /// command it lets through comes to the handler here.
+    #[test]
+    fn only_the_page_of_the_main_window_calls_mostik() {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(|invoke| {
+                invoke.resolver.resolve(());
+                true
+            })
+            .build(super::context())
+            .expect("the app without its windows");
+        let window = |label: &str| {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .expect("window")
+        };
+        let own = if cfg!(windows) {
+            "http://tauri.localhost/"
+        } else {
+            "tauri://localhost/"
+        };
+        let events = ["listen", "unlisten", "emit", "emit_to"].map(|c| format!("plugin:event|{c}"));
+        let commands: Vec<&str> = cmd::ALL
+            .iter()
+            .map(|c| c.name)
+            .chain(events.iter().map(String::as_str))
+            .collect();
+
+        let main = window("main");
+        for cmd in &commands {
+            // A release page only listens (a debug build adds to that as it starts, see `main`).
+            let expected = !cmd.starts_with("plugin:event|emit");
+            assert_eq!(lets_through(&main, own, cmd), expected, "{cmd} from the main window");
+        }
+
+        let remote = [
+            "https://passport.yandex.ru/auth",
+            "https://telemost.360.yandex.ru/j/1",
+            "https://tauri.localhost.example.org/",
+            "about:blank",
+        ];
+        let others = ["login-1", "call-1", &crate::call::popup_label(1, 0)].map(window);
+        for cmd in &commands {
+            for url in remote {
+                for window in others.iter().chain([&main]) {
+                    assert!(
+                        !lets_through(window, url, cmd),
+                        "{cmd} from {url} in {}",
+                        window.label()
+                    );
+                }
+            }
+            for window in &others {
+                assert!(
+                    !lets_through(window, own, cmd),
+                    "{cmd} from {own} in {}",
+                    window.label()
+                );
+            }
+        }
     }
 
     /// Tauri knows a command by the name of its function, which the compiler cannot match with

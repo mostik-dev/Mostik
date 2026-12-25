@@ -360,7 +360,7 @@ fn is_load_error(domain: &str, code: isize) -> bool {
 /// The label of window `n` that the pages of call `generation` have opened (a sign-in, the account
 /// settings).
 #[cfg(any(target_os = "macos", test))]
-fn popup_label(generation: u64, n: u64) -> String {
+pub(crate) fn popup_label(generation: u64, n: u64) -> String {
     format!("call-{generation}-{n}")
 }
 

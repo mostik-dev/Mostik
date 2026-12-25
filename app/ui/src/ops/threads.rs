@@ -5,6 +5,7 @@ use leptos::task::spawn_local;
 use mostik_core::*;
 
 use crate::app::Ctx;
+use crate::app::drafts::DraftKey;
 #[cfg(doc)]
 use crate::bridge::LiveEvent;
 use crate::bridge::{self, HistoryPage, Page};
@@ -1010,6 +1011,7 @@ impl Asked {
 /// which replies it has.
 fn take_page(c: Ctx, thread: &Thread, asked: &Asked, page: HistoryPage) {
     let (id, parent) = thread;
+    super::messages::confirm_found(c, &DraftKey::Thread(id.clone(), *parent), &page.sent);
     let new = covered(asked.page, &page);
     // None when the thread is gone meanwhile with its parent or its chat.
     let Some(whole) = c
@@ -1682,6 +1684,7 @@ pub fn open_followed_thread(c: Ctx, parent: Message) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::drafts;
 
     fn thread(ts: Timestamp) -> FollowedThread {
         FollowedThread {
@@ -1944,6 +1947,7 @@ mod tests {
                 peer_seen: 0,
                 replies: None,
                 deleted: vec![],
+                sent: vec![],
             };
             take_latest(c, of.clone(), &asked, page, Some(last_reply(c, of)));
         };
@@ -1994,6 +1998,7 @@ mod tests {
             peer_seen: 0,
             replies: None,
             deleted: vec![],
+            sent: vec![],
         }
     }
 
@@ -2032,6 +2037,22 @@ mod tests {
         read_shown_end(c);
         assert_eq!(unread_of(c), (0, Some(100)));
         assert!(HELD.with_borrow(Option::is_none));
+    }
+
+    /// A text that did not seem to go is in a page of its thread the user has scrolled to.
+    #[test]
+    fn an_older_page_of_a_thread_confirms_what_waited_in_its_field() {
+        let (c, key) = open_unread(0);
+        let field = DraftKey::Thread(key.0.clone(), key.1);
+        let sent = drafts::put_failed(c, &field);
+        older_in(c, &key, 5100, replies_page(5..=50, true));
+        assert!(!drafts::get(c, &field).is_empty());
+        let page = HistoryPage {
+            sent: vec![sent],
+            ..replies_page(1..=4, false)
+        };
+        older_in(c, &key, 500, page);
+        assert!(drafts::get(c, &field).is_empty());
     }
 
     /// The followed-thread list may come after the page: the thread is held by what the page has, and a reply

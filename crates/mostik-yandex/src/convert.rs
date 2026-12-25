@@ -827,6 +827,18 @@ pub fn deleted_records(v: &Value) -> Vec<(u64, Timestamp)> {
     records.into_iter().flatten().filter_map(deleted).collect()
 }
 
+/// The `PayloadId`s of the messages of `me` among the records of a `history` page.
+pub fn own_payloads(v: &Value, me: &UserId) -> Vec<String> {
+    let records = v.pointer("/Chats/0/Messages").and_then(Value::as_array);
+    let own = |item: &Value| {
+        let sm = item.get("ServerMessage").unwrap_or(item);
+        let from = s(sm, &["ServerMessageInfo", "From", "Guid"])?;
+        let payload = s(sm, &["ClientMessage", "Plain", "PayloadId"])?;
+        (from == me.0).then(|| payload.to_owned())
+    };
+    records.into_iter().flatten().filter_map(own).collect()
+}
+
 /// Parses the response of the `history` WS method.
 pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
     let mut users: BTreeMap<String, User> = BTreeMap::new();
@@ -3306,6 +3318,23 @@ pub(crate) mod tests {
             };
             assert_eq!(payload_id.as_deref(), expected);
         }
+    }
+
+    /// What was sent from here is known in a history page by its `PayloadId`, the user's own messages only.
+    #[test]
+    fn a_history_page_tells_the_payloads_of_own_messages() {
+        let record = |from: &str, payload: &str| {
+            json!({"ServerMessage": {
+                "ClientMessage": {"Plain": {"ChatId": "c", "PayloadId": payload, "Text": {"MessageText": "hi"}}},
+                "ServerMessageInfo": {"From": {"Guid": from}, "Timestamp": 7}}})
+        };
+        let mut unnamed = record("me", "gone");
+        unnamed["ServerMessage"]["ClientMessage"]["Plain"]["PayloadId"] = Value::Null;
+        let page = json!({"Chats": [{"ChatId": "c",
+            "Messages": [record("me", "p1"), record("other", "p2"), unnamed, record("me", "p3")]}]});
+        let me = UserId("me".into());
+        assert_eq!(own_payloads(&page, &me), ["p1", "p3"]);
+        assert!(own_payloads(&json!({"Chats": []}), &me).is_empty());
     }
 
     /// A pinned message names it; one unpinned comes as an empty diff, as other changes do, and what is pinned

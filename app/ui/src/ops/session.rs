@@ -199,6 +199,7 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
             load_threads(c);
             super::plugins::load_plugins(c);
             super::scheduled::refresh(c);
+            super::messages::check_unconfirmed(c);
             match open {
                 Some(crate::opened::Open { chat, thread }) => {
                     crate::opened::set_restoring(thread.is_some());
@@ -478,7 +479,7 @@ fn session_ended(c: Ctx, reason: Option<String>) {
     let load_again = move || {
         c.drafts.with_untracked(crate::app::drafts::save_edits);
         c.outbox
-            .with_untracked(|o| crate::app::drafts::save_outbox(&super::Outgoing::texts_to_keep(o)));
+            .with_untracked(|o| crate::app::drafts::save_outbox(&super::Outgoing::saved_texts(o)));
         if window().location().reload().is_err() {
             LEAVING.set(false);
             sign_out_problem(false);
@@ -698,6 +699,7 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
     refresh_presence(c);
     load_threads(c);
     super::scheduled::refresh(c);
+    super::messages::check_unconfirmed(c);
     let current = c.current.get_untracked();
     if !current.0.is_empty() {
         if let Some(parent) = c.thread.get_untracked() {

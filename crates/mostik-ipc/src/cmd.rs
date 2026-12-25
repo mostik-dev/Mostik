@@ -133,6 +133,13 @@ impl TextSend {
     }
 }
 
+/// The PayloadId of the gallery of sending `upload`, whose caption is the first part of its text. The parts
+/// that go by themselves have those of a [`TextSend`] with its id.
+pub fn gallery_payload(upload: &str) -> String {
+    let id = format!("{upload}-gallery");
+    TextSend { id, part: 0 }.payload(0)
+}
+
 /// How a new message goes, as the buttons by the official client's field set it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

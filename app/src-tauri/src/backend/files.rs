@@ -1432,6 +1432,15 @@ enum Part {
 }
 
 fn payload_id(state: &AppState, upload: Option<&String>, part: Part) -> String {
+    // The page knows these two as well: after a restart it looks for them in the history (#145).
+    match (upload, &part) {
+        (Some(upload), Part::Gallery) => return cmd::gallery_payload(upload),
+        (Some(upload), Part::Text(i)) => {
+            let id = upload.clone();
+            return cmd::TextSend { id, part: 0 }.payload(*i);
+        }
+        _ => {}
+    }
     let mut id = None;
     mark_sent(state, upload, |s| {
         id = Some(s.payloads.entry(part).or_insert_with(request_id).clone());

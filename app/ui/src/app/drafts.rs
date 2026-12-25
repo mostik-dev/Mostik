@@ -272,6 +272,25 @@ pub fn put(c: Ctx, key: &DraftKey, draft: Draft) {
     });
 }
 
+/// Puts a failed text into field `key`; its payload id.
+#[cfg(test)]
+pub(crate) fn put_failed(c: Ctx, key: &DraftKey) -> String {
+    let (id, part) = ("s1".to_owned(), 0);
+    let send = TextSend { id, part };
+    let payload = send.payload(0);
+    let draft = Draft {
+        text: "hello".into(),
+        retry: Some(TextRetry {
+            send,
+            parts: ["hello".to_owned()].into(),
+            before: None,
+        }),
+        ..Draft::default()
+    };
+    put(c, key, draft);
+    payload
+}
+
 /// Drops the draft of field `key`.
 pub fn drop_draft(c: Ctx, key: &DraftKey) {
     if c.drafts.with_untracked(|d| d.contains_key(key)) {

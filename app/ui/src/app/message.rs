@@ -1263,6 +1263,7 @@ fn OutgoingRow(id: String) -> impl IntoView {
 }
 
 fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + use<> {
+    let is_text = out.is_text();
     let failed = out.failed;
     let status = match &failed {
         Some(_) => view! { <span class="out-status failed">{tr().not_sent}</span> }.into_any(),
@@ -1323,7 +1324,17 @@ fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + u
         .collect_view();
     let attempts = out.attempts;
     let actions = failed.map(|why| {
-        let (retry, remove) = (id.clone(), id.clone());
+        let (retry, edit, remove) = (id.clone(), id.clone(), id.clone());
+        // A text by itself goes back into its field, once that is empty.
+        let edit = is_text.then(|| {
+            let (editable, in_thread) = (edit.clone(), out.thread.is_some());
+            view! {
+                <button class="btn small" disabled=move || !ops::can_edit_failed(c, &editable) on:click=move |_| {
+                    ops::edit_failed(c, &edit);
+                    request_animation_frame(move || super::composer::focus_composer(in_thread));
+                }>{tr().edit_text}</button>
+            }
+        });
         let why = match attempts {
             0 | 1 => failure_reason(&why),
             n => format!("{} ({})", failure_reason(&why), tr().attempt(n)),
@@ -1332,6 +1343,7 @@ fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + u
             <div class="out-failed">
                 <span class="out-why">{why}</span>
                 <button class="btn small" on:click=move |_| ops::retry_upload(c, &retry)>{tr().retry}</button>
+                {edit}
                 <button class="btn small" on:click=move |_| ops::drop_upload(c, &remove)>{tr().remove}</button>
             </div>
         }

@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
 
+use crate::app::drafts::DraftKey;
 use crate::app::{ChatTab, Ctx, ListPlace};
 use crate::bridge::{self, Page};
 use crate::i18n::tr;
@@ -237,6 +238,7 @@ fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryP
             e.insert(id.clone());
         });
     }
+    super::messages::confirm_found(c, &DraftKey::Chat(id.clone()), &page.sent);
     // By what is there before the page too: it may reach back past messages never shown.
     settle_held(c, id);
     add_page(c, page.users, page.messages);
@@ -710,6 +712,7 @@ fn apply_latest(
                 RECOUNT.with_borrow_mut(|r| r.remove(id));
             }
             super::call_activity::observe_latest(c, id, &page.messages);
+            super::messages::confirm_found(c, &DraftKey::Chat(id.clone()), &page.sent);
             let full = !page.more;
             FRESH.with_borrow_mut(|f| f.insert(id.clone()));
             RENEWED.with_borrow_mut(|r| r.insert(id.clone()));
@@ -1681,6 +1684,7 @@ pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::drafts;
 
     /// The parent of a thread open from "Threads" is from before the history loaded: the feed does not
     /// show it over today's messages as if nothing came between, and a jump to it loads its place, while
@@ -2027,6 +2031,7 @@ mod tests {
             peer_seen: 0,
             replies: None,
             deleted: vec![],
+            sent: vec![],
         }
     }
 
@@ -2435,6 +2440,26 @@ mod tests {
         page.messages.iter_mut().for_each(|m| m.chat_id = other.clone());
         latest(c, &other, page);
         assert!(held(c, &id) && !held(c, &other));
+    }
+
+    /// A text that did not seem to go is in a page the user has scrolled to, or in the latest one.
+    #[test]
+    fn a_page_of_the_feed_confirms_what_waited_in_its_field() {
+        let (c, id) = open_unread(1);
+        let field = DraftKey::Chat(id.clone());
+        let waits = || !drafts::get(c, &field).is_empty();
+        let sent = drafts::put_failed(c, &field);
+        latest(c, &id, page_of(11..=11, 110, true));
+        assert!(waits());
+        let with_it = |page| bridge::HistoryPage {
+            sent: vec![sent.clone()],
+            ..page
+        };
+        add_older_page(c, &id, 110, with_it(page_of(1..=10, 10, false)));
+        assert!(!waits());
+        drafts::put_failed(c, &field);
+        latest(c, &id, with_it(page_of(11..=11, 110, true)));
+        assert!(!waits());
     }
 
     /// With the whole history in and nothing unread in it, what Telemost counts was deleted: the chat is

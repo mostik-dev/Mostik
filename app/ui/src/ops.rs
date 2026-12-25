@@ -36,10 +36,10 @@ pub use chats::{
 pub use dates::{jump_to_date, jump_to_recent, load_newer};
 pub use links::{JoinOffer, join_offered, joining_link, message_link, open_release, open_url};
 pub use messages::{
-    Aside, EditBase, KeptUnread, Outgoing, Picks, ReplyTarget, attach_files, attach_picked, cancel_file, delete,
-    detach_file, drop_upload, edit, edit_saving, forget_outgoing, forward, has_attachments, mark_unread, on_their_way,
-    picked_error, pin_message, remove_failed_file, retry_upload, send, sent_aside, start_reply, toggle_important,
-    toggle_reaction, typing, upload_progress,
+    Aside, EditBase, KeptUnread, Outgoing, Picks, ReplyTarget, attach_files, attach_picked, can_edit_failed,
+    cancel_file, delete, detach_file, drop_upload, edit, edit_failed, edit_saving, forget_outgoing, forward,
+    has_attachments, mark_unread, on_their_way, picked_error, pin_message, remove_failed_file, retry_upload, send,
+    sent_aside, start_reply, toggle_important, toggle_reaction, typing, upload_progress,
 };
 pub use nav::{
     Found, Search, Spot, close_details, close_profile, close_thread, feed_spot, keep_feed_spot, keep_members,
@@ -100,6 +100,9 @@ pub fn failed(c: Ctx, what: &str, e: impl std::fmt::Display) {
 /// Stored in place of a missing acknowledgement, translated when displayed.
 const DELIVERY_UNKNOWN: &str = "delivery unconfirmed";
 
+/// Why a text kept between runs did not go with its files: those are not kept.
+const FILES_NOT_KEPT: &str = "files not kept";
+
 /// A failure the backend names with a known phrase (see `mostik_ipc::cmd`), in the words of the
 /// interface; any other as it came.
 pub fn in_own_words(why: &str) -> String {
@@ -108,6 +111,9 @@ pub fn in_own_words(why: &str) -> String {
     }
     if why == DELIVERY_UNKNOWN {
         return crate::i18n::tr().delivery_unknown.to_owned();
+    }
+    if why == FILES_NOT_KEPT {
+        return crate::i18n::tr().files_not_kept.to_owned();
     }
     if let Some((prefix, reply)) = why.rsplit_once("bad server response: ")
         && let Some(method) = reply.strip_suffix(": answer too large")
@@ -244,6 +250,7 @@ mod tests {
             peer_seen: 0,
             replies: None,
             deleted: vec![],
+            sent: vec![],
         }
     }
 

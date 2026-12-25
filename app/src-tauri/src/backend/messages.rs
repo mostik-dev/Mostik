@@ -157,6 +157,7 @@ pub async fn history(
             None => convert::deleted_records(&body),
             Some(_) => vec![],
         },
+        sent: convert::own_payloads(&body, &live.me),
     })
 }
 

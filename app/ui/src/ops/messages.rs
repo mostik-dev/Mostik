@@ -149,7 +149,7 @@ pub fn named_text(c: Ctx, text: &str) -> (String, Picks) {
     (text, named.into_iter().map(|(name, id)| (name, UserId(id))).collect())
 }
 
-/// One pending or failed send. Only text sends are saved across restarts.
+/// One pending or failed send. Only its text is saved across restarts ([`Outgoing::saved_texts`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outgoing {
     /// Stable across retries. Identifies text parts, upload progress and cancellations.
@@ -180,6 +180,9 @@ pub struct Outgoing {
     /// session last, and is never kept across restarts.
     #[serde(skip)]
     invite: Option<super::calls::InviteTag>,
+    /// The page before this one was sending it with files: it may have come as the caption of the images.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    captioned: bool,
 }
 
 /// A file of an [`Outgoing`] message.
@@ -245,6 +248,7 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
         options: draft.options,
         picked: draft.picked,
         invite: None,
+        captioned: false,
     };
     start_send(c, out);
 }
@@ -275,6 +279,7 @@ fn invitation(id: String, ts: Timestamp, chat: ChatId, text: String, tag: super:
         options: bridge::SendOptions::default(),
         picked: Picks::new(),
         invite: Some(tag),
+        captioned: false,
     }
 }
 
@@ -501,6 +506,94 @@ fn report_unsent(c: Ctx, chat: &ChatId, reason: Option<&str>) {
     super::report(c, c.snap.with_untracked(|s| failure_toast(s, chat, reason)));
 }
 
+/// How much earlier than a send by this clock its message may be by Telemost's (µs).
+const CLOCKS_APART: Timestamp = 5 * 60 * 1_000_000;
+/// Pages [`check_unconfirmed`] goes through from there, before the latest one.
+const PAGES_ON: usize = 5;
+
+/// Looks in the history for the texts that are not known to have come, after a start or a reconnection: their
+/// echo may have come with nobody to hear it (#145). One found is confirmed, as by its echo.
+pub(super) fn check_unconfirmed(c: Ctx) {
+    if !c.live {
+        return;
+    }
+    let places = unconfirmed(c);
+    if places.is_empty() {
+        return;
+    }
+    spawn_local(async move {
+        for (key, sent_at) in places {
+            let (chat, thread) = match &key {
+                DraftKey::Chat(chat) => (chat, None),
+                DraftKey::Thread(chat, parent) => (chat, Some(*parent)),
+                DraftKey::Edit(..) => continue,
+            };
+            // From the first send on.
+            let since = sent_at.map(|ts| bridge::Page::After(ts.saturating_sub(CLOCKS_APART)));
+            let mut next = Some(since.unwrap_or(bridge::Page::Latest));
+            let mut asked = 0;
+            while let Some(request) = next {
+                asked += 1;
+                let page = match bridge::history(&chat.0, request, thread, None, true).await {
+                    Ok(page) => page,
+                    Err(e) => {
+                        leptos::logging::warn!("check_unconfirmed: {e}");
+                        break;
+                    }
+                };
+                confirm_found(c, &key, &page.sent);
+                next = look_on(request, &page, asked).filter(|_| unconfirmed(c).contains_key(&key));
+            }
+        }
+    });
+}
+
+/// Where [`check_unconfirmed`] looks after `page`, the `asked`th one: on from it, then in the latest one, as a
+/// retry may be later still.
+fn look_on(request: bridge::Page, page: &bridge::HistoryPage, asked: usize) -> Option<bridge::Page> {
+    let bridge::Page::After(after) = request else {
+        return None;
+    };
+    let on = super::dates::further(page, after, false).filter(|_| asked < PAGES_ON);
+    page.more.then(|| on.map_or(bridge::Page::Latest, bridge::Page::After))
+}
+
+/// The fields with a text not known to have come: failed in the queue, with when the first of them was sent, or
+/// back in the field, which does not say when.
+fn unconfirmed(c: Ctx) -> HashMap<DraftKey, Option<Timestamp>> {
+    let mut places = HashMap::new();
+    c.drafts.with_untracked(|all| {
+        let waiting = all.iter().filter(|(_, d)| d.retry.is_some());
+        places.extend(waiting.map(|(key, _)| (key.clone(), None)));
+    });
+    c.outbox.with_untracked(|rows| {
+        for m in rows.iter().filter(|m| m.failed.is_some() && m.text_part.is_some()) {
+            let at = places.entry(m.key()).or_insert(None);
+            *at = Some(at.map_or(m.ts, |ts: Timestamp| ts.min(m.ts)));
+        }
+    });
+    places
+}
+
+/// The user's messages with the payload ids `sent` are in the history of field `key`, as a page of it says: what
+/// waited there for them is confirmed, part by part.
+pub(super) fn confirm_found(c: Ctx, key: &DraftKey, sent: &[String]) {
+    loop {
+        let row = c.outbox.with_untracked(|rows| {
+            let failed = rows.iter().filter(|m| m.failed.is_some() && m.key() == *key);
+            failed.filter_map(|m| m.found_in(sent)).next()
+        });
+        let found = row.or_else(|| {
+            let payload = c
+                .drafts
+                .with_untracked(|all| Some(all.get(key)?.retry.as_ref()?.send.payload(0)))?;
+            sent.contains(&payload).then_some(payload)
+        });
+        let Some(payload) = found else { return };
+        acknowledge(c, key, &payload);
+    }
+}
+
 /// Send just the files that have not been cancelled.
 async fn upload(c: Ctx, id: String) {
     let Some(out) = c.outbox.with_untracked(|o| o.iter().find(|m| m.id == id).cloned()) else {
@@ -598,27 +691,39 @@ impl Outgoing {
         }
     }
 
-    pub fn saved_texts(outbox: &[Self]) -> Vec<Self> {
-        outbox
-            .iter()
-            .filter(|m| m.text_part.is_some() && m.files.is_empty() && m.invite.is_none())
-            .cloned()
-            .collect()
-    }
-
-    /// The texts of `outbox` for the page about to load again, as a session has expired: those going with
+    /// The texts of `outbox` for the next page, after a restart or a session that expired: those going with
     /// files too, without them. The page knows nothing of the files after, and does not send them.
-    pub fn texts_to_keep(outbox: &[Self]) -> Vec<Self> {
+    pub fn saved_texts(outbox: &[Self]) -> Vec<Self> {
         outbox
             .iter()
             .filter(|m| m.invite.is_none() && !m.text.trim().is_empty())
             .cloned()
-            .map(|mut m| {
-                m.files.clear();
-                m.text_part.get_or_insert(0);
-                m
-            })
+            .map(Self::without_files)
             .collect()
+    }
+
+    fn without_files(mut self) -> Self {
+        if self.files.iter().any(|f| !f.cancelled) {
+            self.failed = Some(super::FILES_NOT_KEPT.into());
+        }
+        self.files.clear();
+        if self.text_part.is_none() {
+            self.text_part = Some(0);
+            self.captioned = !self.options.follows && split::utf16_len(&self.text) <= split::MESSAGE_LIMIT;
+            // The rest of a text cut by the backend: under its id the parts that went have the first numbers.
+            if !self.captioned {
+                self.id.push_str("-rest");
+            }
+        }
+        self
+    }
+
+    /// The payload id of the next part of this text, if a history page with the user's payload ids `sent`
+    /// shows that it has come.
+    fn found_in(&self, sent: &[String]) -> Option<String> {
+        let own = self.text_send()?.payload(0);
+        let caption = || self.captioned && sent.contains(&mostik_ipc::cmd::gallery_payload(&self.id));
+        (sent.contains(&own) || caption()).then_some(own)
     }
 
     /// The app may have closed before delivery was confirmed. Never resend automatically.
@@ -629,7 +734,17 @@ impl Outgoing {
     }
 
     fn can_restore(&self, draft: &drafts::Draft, has_files: bool) -> bool {
-        self.attempts == 1 && self.files.is_empty() && draft.is_empty() && !has_files
+        self.attempts == 1 && self.fits_field(draft, has_files)
+    }
+
+    /// Whether it is a text by itself.
+    pub fn is_text(&self) -> bool {
+        self.text_part.is_some() && self.files.is_empty()
+    }
+
+    /// Whether it can go back into its field: a text by itself, and nothing there now.
+    fn fits_field(&self, draft: &drafts::Draft, has_files: bool) -> bool {
+        self.is_text() && draft.is_empty() && !has_files
     }
 
     fn keep_remaining(&mut self, text: String, sent_paths: &[String]) {
@@ -696,6 +811,31 @@ pub fn retry_upload(c: Ctx, id: &str) {
             f.sent = 0;
         }
         start_send(c, out);
+    }
+}
+
+/// Whether the text of row `id` that was not sent can go back into its field ([`edit_failed`]).
+pub fn can_edit_failed(c: Ctx, id: &str) -> bool {
+    c.outbox.with(|o| {
+        o.iter().find(|m| m.id == id && m.failed.is_some()).is_some_and(|m| {
+            let files = c
+                .pending_files
+                .with(|all| all.contains_key(&(m.chat.clone(), m.thread)));
+            c.drafts
+                .with(|all| m.fits_field(all.get(&m.key()).unwrap_or(&drafts::Draft::default()), files))
+        })
+    })
+}
+
+/// "Edit text" on a text that was not sent: it goes back into its field, if that is empty, to be changed or to
+/// have files attached. As it is, it keeps its ids.
+pub fn edit_failed(c: Ctx, id: &str) {
+    if untrack(|| !can_edit_failed(c, id)) {
+        return;
+    }
+    if let Some(out) = c.outbox.try_update(|o| take_failed(o, id)).flatten() {
+        let (key, text) = (out.key(), escaped_text(c, &out.text));
+        drafts::put(c, &key, out.into_draft(text));
     }
 }
 
@@ -1699,6 +1839,7 @@ mod tests {
             options: bridge::SendOptions::default(),
             picked: Picks::new(),
             invite: None,
+            captioned: false,
         }
     }
 
@@ -2117,6 +2258,140 @@ mod tests {
         assert_eq!((left.text.as_str(), left.retry), ("same, but longer", None));
     }
 
+    /// What Mostik does not know to have come is looked for in the history: found, it is confirmed part by part;
+    /// what is not there stays (#145).
+    #[test]
+    fn a_text_found_in_the_history_is_no_longer_unsent() {
+        let c = crate::ops::test_ctx();
+        let failed = |id: &str, ts| Outgoing {
+            id: id.into(),
+            ts,
+            failed: Some(super::super::DELIVERY_UNKNOWN.into()),
+            ..outgoing()
+        };
+        let long = Outgoing {
+            parts: ["first".into(), "second".into(), "third".into()].into(),
+            ..failed("long", 30)
+        };
+        let payload = |id: &str, part| TextSend { id: id.into(), part }.payload(0);
+        let going = Outgoing {
+            failed: None,
+            ..failed("going", 10)
+        };
+        let rows = vec![failed("came", 40), long, failed("lost", 50), going.clone()];
+        let key = going.key();
+        c.outbox.set(rows);
+        let elsewhere = DraftKey::Chat(ChatId("d".into()));
+        drafts::put(c, &elsewhere, failed("back", 60).into_draft("same".into()));
+        // Asked for from the first one failed on; when the one in the field went is not known.
+        assert_eq!(
+            unconfirmed(c),
+            [(key.clone(), Some(30)), (elsewhere.clone(), None)].into()
+        );
+        // The latest first, as a page may have them.
+        let page = [
+            payload("back", 0),
+            payload("long", 1),
+            payload("long", 0),
+            payload("came", 0),
+        ];
+        confirm_found(c, &key, &page);
+        let left: Vec<_> = c
+            .outbox
+            .with_untracked(|o| o.iter().map(|m| (m.id.clone(), m.text.clone())).collect());
+        let row = |id: &str, text: &str| (id.to_owned(), text.to_owned());
+        assert_eq!(left, [row("long", "third"), row("lost", "same"), row("going", "same")]);
+        assert!(!drafts::get(c, &elsewhere).is_empty());
+        confirm_found(c, &elsewhere, &page);
+        assert!(drafts::get(c, &elsewhere).is_empty());
+    }
+
+    /// The history is looked through from the send on, a few pages at most, and then its latest page; not past its
+    /// end, nor over again.
+    #[test]
+    fn an_unsent_text_is_looked_for_between_its_send_and_the_latest_page() {
+        use bridge::Page::{After, Latest};
+        let page = |more, newest| bridge::HistoryPage {
+            messages: vec![],
+            users: vec![],
+            more,
+            oldest: None,
+            newest,
+            peer_seen: 0,
+            replies: None,
+            deleted: vec![],
+            sent: vec![],
+        };
+        let mut asked = vec![After(10)];
+        while let Some(next) = look_on(
+            asked[asked.len() - 1],
+            &page(true, Some(10 * (asked.len() as Timestamp + 1))),
+            asked.len(),
+        ) {
+            asked.push(next);
+        }
+        assert_eq!(asked, [After(10), After(20), After(30), After(40), After(50), Latest]);
+        assert_eq!(look_on(After(10), &page(false, Some(20)), 1), None);
+        assert_eq!(look_on(After(10), &page(true, Some(10)), 1), Some(Latest));
+    }
+
+    /// A failed row goes back into its field by "Edit text", with its ids: only into an empty one.
+    #[test]
+    fn a_failed_text_goes_back_into_an_empty_field() {
+        let c = crate::ops::test_ctx();
+        let failed = Outgoing {
+            failed: Some(super::super::FILES_NOT_KEPT.into()),
+            attempts: 2,
+            ..outgoing()
+        };
+        let (key, send) = (failed.key(), failed.text_send());
+        c.outbox.set(vec![failed]);
+        drafts::set_text(c, &key, "other", None);
+        edit_failed(c, "one");
+        assert_eq!(drafts::get(c, &key).text, "other");
+        assert_eq!(c.outbox.with_untracked(Vec::len), 1);
+        drafts::set_text(c, &key, "", None);
+        edit_failed(c, "one");
+        let draft = drafts::get(c, &key);
+        assert_eq!(draft.text, "same");
+        assert_eq!(draft.same_retry().map(|r| r.send.clone()), send);
+        assert!(c.outbox.with_untracked(Vec::is_empty));
+    }
+
+    /// A text kept without its files may have come with them, as the caption of the images or by itself. The
+    /// rest of one that went in part has ids of its own: under the old ones it would pass for what went.
+    #[test]
+    fn a_text_kept_without_its_files_is_known_by_what_the_backend_sent() {
+        let upload = Outgoing {
+            text_part: None,
+            parts: VecDeque::new(),
+            files: vec![video()],
+            ..outgoing()
+        };
+        let kept = |m: &Outgoing| Outgoing::saved_texts(std::slice::from_ref(m)).remove(0);
+        let text = TextSend {
+            id: "one".into(),
+            part: 0,
+        };
+        let own = Some(text.payload(0));
+        let row = kept(&upload);
+        assert_eq!(row.found_in(&[mostik_ipc::cmd::gallery_payload("one")]), own);
+        assert_eq!(row.found_in(&[text.payload(0)]), own);
+        assert_eq!(row.found_in(&[text.payload(1)]), None);
+        let mut rest = upload.clone();
+        rest.options.follows = true;
+        let long = Outgoing {
+            text: "a".repeat(split::MESSAGE_LIMIT + 1),
+            ..upload
+        };
+        for m in [rest, long] {
+            let row = kept(&m);
+            let sent = [mostik_ipc::cmd::gallery_payload("one"), text.payload(0)];
+            assert_eq!(row.found_in(&sent), None);
+            assert_ne!(row.text_send().unwrap().payload(0), text.payload(0));
+        }
+    }
+
     #[test]
     fn forgotten_chats_and_threads_leave_no_saved_text_or_quoted_copy() {
         let mut thread = outgoing();
@@ -2210,21 +2485,35 @@ mod tests {
         });
         let mut caption = failed.clone();
         caption.text_part = None;
-        // A page that loads again by itself keeps the texts that were to go with files too.
+        // The texts that were to go with files are kept too (#145).
         let mut captioned = with_files.clone();
         captioned.text_part = None;
         let mut no_text = with_files.clone();
         no_text.text.clear();
-        let kept = Outgoing::texts_to_keep(&[failed.clone(), with_files.clone(), captioned, no_text]);
-        assert_eq!(kept, [failed.clone(), failed.clone(), failed.clone()]);
-        let saved = Outgoing::saved_texts(&[failed.clone(), pending, with_files, caption]);
+        let saved = Outgoing::saved_texts(&[failed.clone(), pending, with_files, caption, captioned, no_text]);
         let mut loaded: Vec<Outgoing> = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         for message in &mut loaded {
             message.recover();
         }
-        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.len(), 5);
         assert_eq!(loaded[0], failed);
         assert_eq!(loaded[1].failed.as_deref(), Some(super::super::DELIVERY_UNKNOWN));
+        // Its files are not kept, and it says so; what the backend was sending with them may be a caption.
+        let without_files = Outgoing {
+            failed: Some(super::super::FILES_NOT_KEPT.into()),
+            ..failed.clone()
+        };
+        assert_eq!(loaded[2], without_files);
+        let caption = Outgoing {
+            captioned: true,
+            ..failed.clone()
+        };
+        assert_eq!(loaded[3], caption);
+        let captioned = Outgoing {
+            captioned: true,
+            ..without_files
+        };
+        assert_eq!(loaded[4], captioned);
         assert_eq!(take_failed(&mut loaded, "two").unwrap().text_send().unwrap().id, "two");
     }
 

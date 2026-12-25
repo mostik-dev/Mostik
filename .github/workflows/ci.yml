@@ -1,4 +1,4 @@
-# dev and pull requests: build and tests on Linux.
+# dev and pull requests: build and tests on Linux, and a search for secrets in the history.
 # main: the same, then bundles in parallel (two AppImages, a deb and an rpm for Linux, NSIS setup for
 # Windows, an Apple Silicon .app and DMG for macOS), each after the tests on its platform, and a
 # GitHub release tagged vX.Y.Z with the bundles attached.
@@ -84,6 +84,34 @@ jobs:
             echo "version=$version"
             echo "release=$RELEASE"
           } | tee -a "$GITHUB_OUTPUT"
+
+  # A key pushed by mistake is public at once: this finds it in any commit of any branch, to be revoked. No
+  # job waits for it, so that a false alarm does not hold a release back; that one goes to .gitleaks.toml.
+  # The binary itself, not gitleaks-action: the action wants a licence for the repositories of organizations.
+  secrets:
+    name: Secrets
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # The checksum is the one of gitleaks_<version>_checksums.txt in the same release: both change together.
+      # The log is public too: --redact keeps the secret itself out of it.
+      - name: Look for secrets in the whole history
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive=$RUNNER_TEMP/gitleaks.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          # What gitleaks asks git for by itself, and the changes of merge commits, which git log leaves out:
+          # a secret can come in while a conflict is resolved.
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose \
+            --log-opts="--full-history --all --diff-filter=tuxdb --diff-merges=first-parent"
 
   test:
     name: Test

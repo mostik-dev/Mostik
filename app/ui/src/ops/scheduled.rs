@@ -60,6 +60,11 @@ pub struct Scheduled {
     pub editor: u64,
     /// How many the user has in all chats, as Telemost last said.
     pub total: Option<u32>,
+    /// The chats that have told how many they have since [`Self::total`] last changed or Mostik connected:
+    /// a look for the missing ones does not ask them again.
+    looked: HashSet<ChatId>,
+    /// A look through the other chats is under way: one at a time.
+    looking: bool,
     /// Which account's data this is: answers asked for under an earlier one are dropped.
     pub session: u64,
     rev: u64,
@@ -197,7 +202,11 @@ impl Scheduled {
             return false;
         }
         self.enabled = Some(true);
-        self.total = hint.total.or(self.total);
+        if hint.total.is_some() && hint.total != self.total {
+            self.total = hint.total;
+            self.looked.clear();
+        }
+        self.looked.insert(chat.clone());
         if self.listed_since(chat, asked) {
             self.hints.insert(chat.clone(), hint);
             self.counted(chat);
@@ -294,6 +303,26 @@ impl Scheduled {
     fn found(&self) -> u32 {
         self.hints.values().map(|h| h.count).sum()
     }
+
+    /// The chats of `others`, with their last times, a look asks: the latest first, [`LOOK_AT_MOST`] of
+    /// them, less those that have told.
+    fn to_look(&self, mut others: Vec<(Timestamp, ChatId)>) -> Vec<ChatId> {
+        others.sort_by(|a, b| b.cmp(a));
+        let latest = others.into_iter().map(|(_, id)| id).take(LOOK_AT_MOST);
+        latest.filter(|id| !self.looked.contains(id)).collect()
+    }
+
+    /// Whether a look may start: none is under way.
+    fn start_look(&mut self) -> bool {
+        !std::mem::replace(&mut self.looking, true)
+    }
+
+    /// Whether the look goes on: `more` chats are left, "Scheduled" is open and Telemost counts more than
+    /// the chats asked about have. If not, it is over.
+    fn look_on(&mut self, more: bool) -> bool {
+        self.looking = more && self.listing && self.total.is_some_and(|total| self.found() < total);
+        self.looking
+    }
 }
 
 /// "Send later" is offered: in the app, once the connection has told it is on. A view follows it.
@@ -325,6 +354,7 @@ fn apply<T>(c: Ctx, session: u64, change: impl FnOnce(&mut Scheduled) -> T) -> O
 pub fn refresh(c: Ctx) {
     let Some(session) = c.scheduled.try_update(|s| {
         s.take_known();
+        s.looked.clear();
         s.session
     }) else {
         return;
@@ -412,7 +442,8 @@ pub fn load_list(c: Ctx, chat: ChatId) {
 }
 
 /// "Scheduled" opens: the lists of every chat known to have some and of the open one, then, while
-/// Telemost counts more than those have, the other chats, the latest first, a few at a time.
+/// Telemost counts more than those have, the other chats, the latest first, a few at a time. Those that
+/// have told are not asked again at each opening ([`Scheduled::looked`]).
 pub fn open_list(c: Ctx) {
     c.scheduled.update(|s| s.listing = true);
     if !on(c) {
@@ -432,30 +463,23 @@ pub fn open_list(c: Ctx) {
         if let Some(chat) = chats.first() {
             fetch_hint(c, session, chat.clone()).await;
         }
-        let mut others: Vec<(Timestamp, ChatId)> = c.snap.with_untracked(|s| {
+        if apply(c, session, Scheduled::start_look) != Some(true) {
+            return;
+        }
+        let others: Vec<(Timestamp, ChatId)> = c.snap.with_untracked(|s| {
             s.chats
                 .iter()
                 .filter(|ch| !chats.contains(&ch.id) && ch.can_post(false))
                 .map(|ch| (ch.last_ts, ch.id.clone()))
                 .collect()
         });
-        others.sort_by(|a, b| b.cmp(a));
-        let mut others = others.into_iter().map(|(_, id)| id).take(LOOK_AT_MOST);
+        let mut others = apply(c, session, |s| s.to_look(others)).unwrap_or_default().into_iter();
         loop {
-            let wanted = c
-                .scheduled
-                .try_with_untracked(|s| {
-                    s.session == session && s.listing && s.total.is_some_and(|total| s.found() < total)
-                })
-                .unwrap_or(false);
-            if !wanted {
-                break;
-            }
             let batch: Vec<ChatId> = others.by_ref().take(4).collect();
-            let [a, b, d, e] = std::array::from_fn(|i| batch.get(i).cloned());
-            if a.is_none() {
+            if apply(c, session, |s| s.look_on(!batch.is_empty())) != Some(true) {
                 break;
             }
+            let [a, b, d, e] = std::array::from_fn(|i| batch.get(i).cloned());
             let hint = |chat: Option<ChatId>| async move {
                 if let Some(chat) = chat {
                     fetch_hint(c, session, chat).await;
@@ -1137,6 +1161,68 @@ mod tests {
         s.apply_list(&chat("b"), later, vec![]);
         assert_eq!(kept(), [chat("a")]);
         assert_eq!(s.hints[&chat("b")].count, 0);
+    }
+
+    /// Telemost counts 5, the chats have 3 and a look finds no more, "c" refusing to tell: the next look asks
+    /// only "c". All are asked again once the total changes, either way, and after a reconnection.
+    #[test]
+    fn a_look_asks_only_the_chats_that_have_not_told() {
+        let c = crate::app::new_ctx(false, 1280.0, 0.0);
+        let mut s = Scheduled::default();
+        let tell = |s: &mut Scheduled, id: &str, count, total| {
+            let asked = s.ask();
+            let hint = ScheduledHint {
+                total: Some(total),
+                ..hint(count)
+            };
+            s.apply_hint(&chat(id), asked, hint);
+        };
+        let others = || vec![(1, chat("c")), (3, chat("a")), (2, chat("b"))];
+        assert_eq!(s.to_look(others()), [chat("a"), chat("b"), chat("c")]);
+        tell(&mut s, "a", 3, 5);
+        tell(&mut s, "b", 0, 5);
+        assert_eq!(s.to_look(others()), [chat("c")]);
+        for total in [6, 4] {
+            tell(&mut s, "a", 3, total);
+            assert_eq!(s.to_look(others()), [chat("b"), chat("c")]);
+            tell(&mut s, "b", 0, total);
+        }
+        // Past the first chats none is asked, also with all of them told.
+        let many: Vec<_> = (0..LOOK_AT_MOST as u64 + 5)
+            .map(|i| (i, chat(&format!("m{i}"))))
+            .collect();
+        s.looked.extend(s.to_look(many.clone()));
+        assert!(s.to_look(many).is_empty());
+        c.scheduled.set(s);
+        refresh(c);
+        assert_eq!(c.scheduled.with_untracked(|s| s.to_look(others()).len()), 3);
+    }
+
+    /// "Scheduled" closed and opened at once: the look under way goes on, and no other starts. One that has
+    /// ended, with the page closed, nothing missing or no chats left, lets the next start.
+    #[test]
+    fn one_look_goes_at_a_time() {
+        let mut s = Scheduled {
+            listing: true,
+            total: Some(2),
+            ..Scheduled::default()
+        };
+        assert!(s.start_look());
+        assert!(s.look_on(true));
+        s.listing = false;
+        s.listing = true;
+        assert!(!s.start_look());
+        assert!(s.look_on(true));
+        s.listing = false;
+        assert!(!s.look_on(true));
+        s.listing = true;
+        assert!(s.start_look());
+        assert!(!s.look_on(false));
+        assert!(s.start_look());
+        let asked = s.ask();
+        s.apply_hint(&chat("a"), asked, hint(2));
+        assert!(!s.look_on(true));
+        assert!(!s.looking);
     }
 
     /// A list asked for before a deletion here, or before a later list, does not bring back what

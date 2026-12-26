@@ -7,6 +7,8 @@ pub mod clock;
 pub mod convert;
 pub mod diag;
 pub mod endpoints;
+#[cfg(test)]
+mod fuzz;
 pub mod identity;
 pub mod media;
 pub mod net;

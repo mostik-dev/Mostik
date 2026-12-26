@@ -3,7 +3,7 @@
 //! (a blank line, a line, a sentence, a word) and keeps mentions, links and inline code whole; code
 //! cut in two is closed in one part and opened again in the next.
 
-use crate::markup::Mentionable;
+use crate::markup::{Mentionable, Next, Pattern};
 
 /// Length as a web page counts it: UTF-16 code units.
 pub fn utf16_len(s: &str) -> usize {
@@ -55,8 +55,27 @@ fn fences(text: &str) -> Vec<Fence> {
     out
 }
 
-/// Byte ranges of the text, `start..end`.
+/// Byte ranges of the text, `start..end`, in the order of their starts.
 type Ranges = Vec<(usize, usize)>;
+
+/// `ranges` with each end the farthest so far, for [`inside`]: a link or an address that goes over a
+/// code block overlaps what is found in it after the block.
+fn reaching(ranges: &Ranges) -> Ranges {
+    let mut far = 0;
+    ranges
+        .iter()
+        .map(|&(start, end)| {
+            far = far.max(end);
+            (start, far)
+        })
+        .collect()
+}
+
+/// Whether byte `at` is inside one of `ranges`, not at its edge. Their ends must not go back.
+fn inside(ranges: &Ranges, at: usize) -> bool {
+    let before = ranges.partition_point(|&(start, _)| start < at);
+    before > 0 && at < ranges[before - 1].1
+}
 
 /// What a cut must not go through, outside code blocks: mentions of people and chats (as `who`
 /// knows them, or `@<guid>`), `[caption](address)` links, bare addresses, and `` `code` ``, which
@@ -64,6 +83,7 @@ type Ranges = Vec<(usize, usize)>;
 fn kept_whole(text: &str, fences: &[Fence], who: &Mentionable) -> (Ranges, Ranges) {
     let (mut out, mut code) = (Vec::new(), Vec::new());
     let mut fence = fences.iter().peekable();
+    let mut links = Links::new(text);
     let mut i = 0;
     let mut prev = '\0';
     while i < text.len() {
@@ -85,7 +105,7 @@ fn kept_whole(text: &str, fences: &[Fence], who: &Mentionable) -> (Ranges, Range
             }
             len
         } else if rest.starts_with('[') {
-            link_len(rest)
+            links.len_at(i)
         } else if ["http://", "https://"].iter().any(|p| rest.starts_with(p)) {
             Some(rest.find(char::is_whitespace).unwrap_or(rest.len()))
         } else {
@@ -106,12 +126,31 @@ fn kept_whole(text: &str, fences: &[Fence], who: &Mentionable) -> (Ranges, Range
     (out, code)
 }
 
-/// Length of `[caption](address)` at the start of `s`, on one line.
-fn link_len(s: &str) -> Option<usize> {
-    let line = &s[..s.find('\n').unwrap_or(s.len())];
-    let mid = line.find("](")?;
-    let close = line[mid + 2..].find(')')?;
-    Some(mid + 2 + close + 1)
+/// The `[caption](address)` links of a text, each on one line, asked for from its start to its end.
+struct Links<'a> {
+    text: &'a str,
+    line: Next,
+    mid: Next,
+    close: Next,
+}
+
+impl<'a> Links<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            line: Next::new(Pattern::Str("\n")),
+            mid: Next::new(Pattern::Str("](")),
+            close: Next::new(Pattern::Str(")")),
+        }
+    }
+
+    /// Length of the link whose `[` is at byte `i`.
+    fn len_at(&mut self, i: usize) -> Option<usize> {
+        let line_end = self.line.at(self.text, i).unwrap_or(self.text.len());
+        let mid = self.mid.at(self.text, i).filter(|&mid| mid < line_end)?;
+        let close = self.close.at(self.text, mid + 2).filter(|&close| close < line_end)?;
+        Some(close + 1 - i)
+    }
 }
 
 /// The longest a text of one message may be, in UTF-16 code units, as the web client counts it
@@ -183,14 +222,12 @@ pub fn split_long(text: &str, limit: usize, who: &Mentionable) -> Vec<String> {
     let fences = fences(text);
     let (kept, code) = kept_whole(text, &fences, who);
     // Whether a part may end at `at`: not in a kept range, a fence's opening line or its closing fence.
-    let can_end = |at: usize| {
-        let inside = |(a, b): (usize, usize)| a < at && at < b;
-        !kept.iter().copied().any(inside)
-            && !fences
-                .iter()
-                .flat_map(|f| [(f.open, f.body), (f.close, f.end)])
-                .any(inside)
-    };
+    let marks: Ranges = fences
+        .iter()
+        .flat_map(|f| [(f.open, f.body), (f.close, f.end)])
+        .collect();
+    let reach = reaching(&kept);
+    let can_end = |at: usize| !inside(&reach, at) && !inside(&marks, at);
     let mut parts = Vec::new();
     let mut pos = 0;
     // The opening line of a code block the last part ended inside of.
@@ -242,8 +279,8 @@ pub fn split_long(text: &str, limit: usize, who: &Mentionable) -> Vec<String> {
             // A hard cut: before what must stay whole, if that leaves something.
             let back = kept
                 .iter()
+                .chain(&marks)
                 .copied()
-                .chain(fences.iter().flat_map(|f| [(f.open, f.body), (f.close, f.end)]))
                 .find(|&(a, b)| a < end && end < b && a > pos)
                 .map_or(end, |(a, _)| a);
             cut = whole_char_cut(text, pos, back);
@@ -298,6 +335,25 @@ mod tests {
 
     fn split(text: &str, limit: usize) -> Vec<String> {
         split_long(text, limit, &Mentionable::default())
+    }
+
+    /// Each `[` read the rest of its line and each space all the code blocks: texts of this length
+    /// took minutes.
+    #[test]
+    fn a_long_line_of_brackets_or_code_blocks_is_cut_at_once() {
+        let start = std::time::Instant::now();
+        for text in [
+            "[".repeat(400_000),
+            "\u{1b}[31m\t".repeat(60_000),
+            "``` ".repeat(100_000),
+        ] {
+            assert!(!split(&text, MESSAGE_LIMIT).is_empty());
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     const GUID: &str = "aaaa0001-0000-4000-8000-000000000001";
@@ -456,6 +512,22 @@ mod tests {
             assert!(all.contains(link), "{limit}: {parts:?}");
             assert!(all.contains("`a b c`"), "{limit}: {parts:?}");
         }
+    }
+
+    /// What is found after a code block inside a link ends before the link does: the rest of the link
+    /// is kept whole too.
+    #[test]
+    fn a_link_over_a_code_block_is_not_cut_after_it() {
+        let link = "[a ```x``` `b` c d](https://e.org)";
+        let text = format!("{}{link}{}", "word ".repeat(7), " z".repeat(20));
+        assert_eq!(
+            split(&text, 57),
+            [
+                "word word word word word word word".to_owned(),
+                format!("{link}{}", " z".repeat(9)),
+                "z z z z z z z z z z z".to_owned(),
+            ]
+        );
     }
 
     #[test]

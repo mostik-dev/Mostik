@@ -90,6 +90,8 @@ pub fn listening(c: Ctx) {
 pub fn set_plugins(c: Ctx, state: bridge::PluginsState) {
     if !older(c, &state) {
         c.offers.update(|list| keep_current(list, &state));
+        c.plugin_drafts
+            .update_untracked(|d| d.keep_plugins(|id| state.plugins.iter().any(|p| p.id == id)));
         c.plugins.set(state);
         if !c.live || LISTENING.get() {
             c.plugins_known.set(true);

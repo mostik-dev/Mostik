@@ -1,0 +1,6 @@
+# Blank issues stay allowed: "Report a bug" of installed copies falls back to one when its form is gone.
+blank_issues_enabled: true
+contact_links:
+  - name: Уязвимость / Security vulnerability
+    url: https://github.com/mostik-dev/Mostik/security/advisories/new
+    about: Сообщите закрыто, не в публичном issue. Report it privately, not in a public issue.

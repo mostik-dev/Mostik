@@ -8,7 +8,7 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use mostik_core::*;
 
-use crate::app::{Ctx, DetailsTab, Pane};
+use crate::app::{Ctx, DetailsTab, Pane, ViewMode};
 use crate::bridge;
 
 /// How many chats [`Memory`] keeps: the one visited longest ago goes first.
@@ -240,17 +240,41 @@ fn left(mut panes: Vec<Pane>) -> Vec<Pane> {
     panes
 }
 
-/// Closes the last of `panes` that is `which`: what is under it shows again.
-fn close_last(panes: &mut Vec<Pane>, which: impl Fn(&Pane) -> bool) {
-    if let Some(at) = panes.iter().rposition(which) {
-        panes.remove(at);
-    }
+/// Closes the last of `panes` that is `which`: what is under it shows again. Where it was.
+fn close_last(panes: &mut Vec<Pane>, which: impl Fn(&Pane) -> bool) -> Option<usize> {
+    let at = panes.iter().rposition(which)?;
+    panes.remove(at);
+    Some(at)
 }
 
-/// Opens `pane` over what lies over the current chat: where the thread under it is is kept first.
+/// Opens `pane` over what lies over the current chat, and over a page of the Home view shown: where the
+/// thread under it is is kept first.
 fn open(c: Ctx, pane: Pane) {
     measure();
     c.panes.update(|p| open_over(p, pane));
+    let below = c.panes.with_untracked(Vec::len).saturating_sub(1);
+    c.panes_under.update(|n| *n = below.min(*n));
+}
+
+/// Closes the last pane that is `which`: what is under it shows again, a page of the Home view too.
+fn close(c: Ctx, which: impl Fn(&Pane) -> bool) {
+    let at = c.panes.try_update(|p| close_last(p, which)).flatten();
+    if at.is_some_and(|at| at < c.panes_under.get_untracked()) {
+        c.panes_under.update(|n| *n -= 1);
+    }
+}
+
+/// Shows `page` of the Home view, as the user chose it: over a thread or profile left open, where there is
+/// no room beside it. That stays with its chat and shows again there, as when the user goes to another chat.
+pub fn show_page(c: Ctx, page: ViewMode) {
+    page_over_panes(c);
+    c.view.set(page);
+}
+
+/// The page of the Home view shown goes over what lies over the chat (see [`show_page`]).
+pub fn page_over_panes(c: Ctx) {
+    measure();
+    c.panes_under.set(c.panes.with_untracked(Vec::len));
 }
 
 /// Opens a person's profile over the thread or the details, which come back when it closes.
@@ -269,12 +293,12 @@ pub fn open_details(c: Ctx, tab: DetailsTab) {
 
 /// "×" of the profile, or Esc: back to what is under it, read once it shows (see `chats::Front`).
 pub fn close_profile(c: Ctx) {
-    c.panes.update(|p| close_last(p, |p| matches!(p, Pane::Profile(_))));
+    close(c, |p| matches!(p, Pane::Profile(_)));
 }
 
 /// Closes the details dialog: back to what is under it.
 pub fn close_details(c: Ctx) {
-    c.panes.update(|p| close_last(p, |p| matches!(p, Pane::Details(_))));
+    close(c, |p| matches!(p, Pane::Details(_)));
 }
 
 /// The thread of message `parent` of the current chat, opened by the user: in place of what the
@@ -295,7 +319,7 @@ pub(super) fn drop_thread(c: Ctx) {
     if c.thread.with_untracked(Option::is_none) {
         return;
     }
-    c.panes.update(|p| p.retain(|p| !matches!(p, Pane::Thread(_))));
+    close(c, |p| matches!(p, Pane::Thread(_)));
 }
 
 /// Nothing over the current chat: the chat itself is wanted, which in a narrow window a pane covers.
@@ -309,8 +333,11 @@ pub(super) fn details_on_top(c: Ctx) -> bool {
     c.panes.with_untracked(|p| matches!(p.last(), Some(Pane::Details(_))))
 }
 
-/// The thread in front of the user: not one a profile or the details are over.
+/// The thread in front of the user: not one a profile, the details or a page of the Home view are over.
 pub fn visible_thread(c: Ctx) -> Option<Timestamp> {
+    if c.pane_under.get_untracked() {
+        return None;
+    }
     c.panes.with_untracked(|p| in_front(p))
 }
 
@@ -504,6 +531,56 @@ mod tests {
         assert!(!feed_at_end(&a));
         keep_short_of_end(&a, false);
         assert!(feed_at_end(&a));
+    }
+
+    /// In a narrow window a page of the Home view goes over the thread left open in the chat, which is not
+    /// read meanwhile; what is opened from the page goes over it, and the thread comes back with the chat.
+    #[test]
+    fn a_page_chosen_goes_over_the_thread_where_there_is_no_room() {
+        let c = crate::ops::test_ctx();
+        let layout = || {
+            (
+                c.pane_full.get_untracked(),
+                c.pane_under.get_untracked(),
+                visible_thread(c),
+            )
+        };
+        // No lists to measure, nor a browser's timer to wait for.
+        MOVING.set(true);
+        c.win_w.set(1040.0);
+        show_thread(c, 5);
+        assert_eq!(layout(), (true, false, Some(5)));
+        for page in [ViewMode::Drafts, ViewMode::Threads, ViewMode::PluginChat] {
+            show_page(c, page);
+            assert_eq!(layout(), (false, true, None));
+        }
+        // Beside it where there is room.
+        c.win_w.set(1600.0);
+        assert_eq!(layout(), (false, false, Some(5)));
+        c.win_w.set(1040.0);
+        // A profile opened from the page, and closed: the page again.
+        open_profile(c, UserId("a".into()));
+        assert_eq!(layout(), (true, false, None));
+        close_profile(c);
+        assert_eq!(layout(), (false, true, None));
+        // Back in the chat, its thread shows as it was left.
+        c.view.set(ViewMode::Home);
+        assert_eq!(layout(), (true, false, Some(5)));
+        // One opened from "Threads" goes over that page, till it is chosen again or the thread closes.
+        show_page(c, ViewMode::Threads);
+        show_thread(c, 5);
+        assert_eq!(layout(), (true, false, Some(5)));
+        show_page(c, ViewMode::Threads);
+        assert_eq!(layout(), (false, true, None));
+        show_thread(c, 7);
+        close_thread(c);
+        assert_eq!(layout(), (false, false, None));
+        // The thread under a profile goes (its message is deleted): the profile stays over the page.
+        show_thread(c, 7);
+        show_page(c, ViewMode::Drafts);
+        open_profile(c, UserId("a".into()));
+        drop_thread(c);
+        assert_eq!(layout(), (true, false, None));
     }
 
     /// Each pane opened goes over the one before, and closing it shows that one again.

@@ -199,7 +199,7 @@ pub(super) fn ThreadPane() -> impl IntoView {
         if settling.try_get_value() != Some(false) || el.client_height() == 0 {
             return;
         }
-        let short = el.scroll_height() <= el.client_height();
+        let short = short(&el);
         if short || (el.scroll_top() < NEAR_TOP && stick.try_get_value() == Some(false)) {
             ops::load_replies(c, ops::End::Older);
         }
@@ -296,8 +296,10 @@ pub(super) fn ThreadPane() -> impl IntoView {
         (thread, newest)
     });
     // After every change of the replies, of the loading and of the connection, once laid out (after
-    // `restore`): a page may leave the pane short or near its end still.
+    // `restore`): a page may leave the pane short or near its end still. So may a place gone to among
+    // the replies loaded, and the scroll there is not the user's: no event of it loads them.
     Effect::new(move |_| {
+        c.thread_place.track();
         replies.track();
         pages.track();
         c.online.track();
@@ -430,6 +432,17 @@ pub(super) fn below(pane: &web_sys::Element) -> i32 {
     pane.scroll_height() - pane.scroll_top() - pane.client_height()
 }
 
+/// Whether the content of `pane` does not fill its view, so that nothing scrolls.
+pub(super) fn short(pane: &web_sys::Element) -> bool {
+    fits(pane.scroll_height(), pane.client_height())
+}
+
+/// The same by the heights of the content and of the view. With the page scaled (a desktop at 120%, a zoom)
+/// each is rounded by itself, and an empty pane may say it is a pixel higher than its view.
+fn fits(content: i32, view: i32) -> bool {
+    content <= view + 1
+}
+
 /// The message of `pane` that stays in place as the pane changes, and how far below the top of the
 /// view it starts ([`anchor`]).
 fn top_reply(pane: &web_sys::Element, parent: Timestamp) -> Option<(Timestamp, f64)> {
@@ -458,7 +471,7 @@ fn put(pane: &web_sys::Element, ts: Timestamp, offset: f64) {
 
 /// Calls `run` as the scrolled `pane` or its content `body` changes its size (a new reply, a picture
 /// that has loaded, the field under the pane growing).
-pub(super) fn on_resize(
+pub(crate) fn on_resize(
     pane: NodeRef<leptos::html::Div>,
     body: NodeRef<leptos::html::Div>,
     run: impl Fn() + Copy + Send + Sync + 'static,
@@ -1040,6 +1053,13 @@ pub(super) fn DraftsView() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A desktop at 120%: an empty chat is 450 px high in a view of 449 px, and its older messages load.
+    #[test]
+    fn a_pixel_of_rounding_does_not_fill_a_pane() {
+        assert!(fits(300, 449) && fits(449, 449) && fits(450, 449));
+        assert!(!fits(451, 449));
+    }
 
     #[test]
     fn dm_rows_use_the_latest_top_level_message_and_fall_back_to_chat_time() {

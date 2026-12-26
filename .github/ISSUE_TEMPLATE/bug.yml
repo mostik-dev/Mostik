@@ -7,7 +7,9 @@ labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: Отчёт будет публичным. Не добавляйте переписку, имена коллег и другие личные данные.
+      value: |
+        Отчёт будет публичным. Не добавляйте переписку, имена коллег и другие личные данные.
+        Об уязвимости [сообщите закрыто](https://github.com/mostik-dev/Mostik/security/advisories/new), не здесь.
   - type: textarea
     id: what
     attributes:

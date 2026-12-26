@@ -102,7 +102,7 @@ pub fn restart_allowed<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
     if last.is_some_and(|at| at <= now && now - at < RESTART_PAUSE) {
         return false;
     }
-    std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&file, now.to_string()).is_ok()
+    crate::folders::make(&dir).is_ok() && std::fs::write(&file, now.to_string()).is_ok()
 }
 
 /// Sets up the menu and developer tools of a window. Called for every created window.

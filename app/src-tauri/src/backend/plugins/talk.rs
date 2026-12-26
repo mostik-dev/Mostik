@@ -839,6 +839,8 @@ fn end(app: &AppHandle, id: u64, how: End) {
     if written.is_ok() && state_now == AnswerState::Done && shown.draft.is_none() {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
+            // Without the marks the chat draws it with, as of a message of Telemost.
+            let text = mostik_core::markup::plain(&text, &Default::default());
             let said = format!("{}: {text}", shown.title);
             let place = (shown.plugin.as_str(), shown.install, shown.generation);
             super::chat::notify(&app, place, &shown.name, &[said]).await;

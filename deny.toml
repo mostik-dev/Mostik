@@ -1,0 +1,57 @@
+# What the dependencies may be: `cargo deny check` (https://github.com/EmbarkStudios/cargo-deny), run by
+# the Test job of .github/workflows/ci.yml, which says there what fails it and what only warns.
+
+# The platforms Mostik is built for, and the wasm of its page: what only others need is not looked at.
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "wasm32-unknown-unknown",
+]
+all-features = true
+
+[advisories]
+# A crate with no maintainer is not a hole. Reported for the crates Mostik itself asks for, which can be
+# replaced here; those behind Tauri (GTK 3, zbus) and Leptos (paste) change only with a new version of them.
+unmaintained = "workspace"
+unsound = "all"
+# Taken back by its author, often over a build failure: a reason to update, not to stop.
+yanked = "warn"
+ignore = [
+    # `VariantStrIter` of glib may read through a null pointer. Fixed in 0.20, and GTK 3, which Tauri uses on
+    # Linux, stays at 0.18. Neither Mostik nor any crate of its tree walks a variant with it: only
+    # `Variant::array_iter_str` makes one, and nothing calls that.
+    { id = "RUSTSEC-2024-0429", reason = "nothing in the tree calls Variant::array_iter_str" },
+]
+
+[licenses]
+# Mostik is MIT and comes as a binary: these ask for no more than a notice. MPL-2.0 asks for the source of its
+# own files when they are changed; they are taken from crates.io as they are.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+# Two versions of a crate come from Tauri and its GTK, and are not Mostik's to unite.
+multiple-versions = "allow"
+deny = [
+    { crate = "ring", reason = "next to reqwest's aws-lc-rs rustls has two providers and panics: see tauri-plugin-updater in app/src-tauri/Cargo.toml" },
+]
+
+# Only crates.io: no crate from a git repository or another registry.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

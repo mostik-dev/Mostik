@@ -65,6 +65,16 @@ sudo zypper install mostik
 **Файлом:** [deb](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.deb) или [rpm](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_x86_64.rpm), репозиторий они подключат сами;
 [AppImage](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage) для остальных систем, а если glibc старше 2.39, [AppImage legacy](https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage).
 
+**Проверить скачанный файл:** `SHA256SUMS` в каждом релизе содержит контрольные суммы всех его файлов, `SHA256SUMS.asc`
+подписывает этот список ключом репозиториев. Команды для папки с файлом (на macOS `shasum -a 256` вместо `sha256sum`,
+на Windows сумму показывает `Get-FileHash`):
+
+```bash
+curl -fL --remote-name-all https://github.com/mostik-dev/Mostik/releases/latest/download/SHA256SUMS{,.asc}
+curl -fL https://github.com/mostik-dev/packages/releases/download/repodata/mostik.asc | gpg --import
+gpg --verify SHA256SUMS.asc && sha256sum --check --ignore-missing SHA256SUMS
+```
+
 Созвоны открываются в отдельном окне, если установлен Chromium, Chrome или другой браузер на его основе.
 
 ## Обновления
@@ -97,7 +107,7 @@ sudo zypper install mostik
 sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev   # Debian/Ubuntu
 sudo pacman -S --needed base-devel webkit2gtk-4.1 libayatana-appindicator librsvg alsa-lib rustup   # Arch Linux
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install wasm-bindgen-cli --version "$(cargo pkgid wasm-bindgen | cut -d@ -f2)" --locked   # в папке репозитория
 cargo install tauri-cli --version 2.12.4 --locked
 ```
 
@@ -133,6 +143,7 @@ cookie) пишется в отладочной сборке, а в релизн�
 меню профиля (аватарка внизу левой панели): Мостик откроет на GitHub новый issue, в который уже вписаны
 версия Мостика и система, останется описать ошибку и шаги, после которых она появляется. Если пишете сами, приложите
 версию («О программе» в верхней панели) и систему.
+Об уязвимости сообщайте закрыто: [как это сделать](SECURITY.md).
 
 ## Лицензия
 

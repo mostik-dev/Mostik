@@ -4,10 +4,13 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use mostik_core::{CallNote, ChatId, ChatKind, Meeting, Message, Timestamp, UserId};
 use mostik_ipc::cmd::{self, Args, Out, StartCallArgs};
+use mostik_yandex::web::WebError;
 use mostik_yandex::{convert, wire};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
@@ -35,18 +38,28 @@ struct Known {
 pub(crate) struct Personal {
     /// The session and the account it is of: no other one ends it.
     session: u64,
-    me: UserId,
+    owner: call::Owner,
     /// The server's meeting ID, sent back unchanged when the user hangs up.
     meeting_id: String,
-    /// Telemost has told of more than two people in this very call. The meeting may be used again for
-    /// the next one, which has its own.
-    crowded: Arc<AtomicBool>,
+    fate: Arc<Fate>,
+}
+
+/// What has become of a call with a person, of this very one: the meeting may be used again for the next
+/// one, which has its own.
+#[derive(Default)]
+struct Fate {
+    /// Telemost has told of more than two people in it.
+    crowded: AtomicBool,
+    /// The user has left it.
+    left: AtomicBool,
+    /// Since then it has ended, or the meeting is of another call.
+    over: AtomicBool,
 }
 
 impl Personal {
     /// Whether leaving the call ends it.
     fn ends(&self) -> bool {
-        !self.crowded.load(Ordering::SeqCst)
+        !self.fate.crowded.load(Ordering::SeqCst) && !self.fate.over.load(Ordering::SeqCst)
     }
 }
 
@@ -56,7 +69,18 @@ struct OpenPersonal {
     number: String,
     /// Late updates at or before this version may belong to a previous use of the link.
     version_at_open: Option<u64>,
-    crowded: Weak<AtomicBool>,
+    fate: Weak<Fate>,
+}
+
+impl OpenPersonal {
+    /// The call has ended or given way to another one: if the user has left it, there is nothing to end.
+    fn pass(&self) {
+        if let Some(fate) = self.fate.upgrade()
+            && fate.left.load(Ordering::SeqCst)
+        {
+            fate.over.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// The calls Telemost told of in the chats of one account. Only these are joined from a chat: a
@@ -96,6 +120,11 @@ impl KnownCalls {
             };
             // The ringing repeats, and a late repeat is no news.
             let live = live && !matches!(call, CallNote::Ringing { .. });
+            if live && matches!(call, CallNote::Ended { .. }) {
+                let number = convert::meeting_id(call.url());
+                let same = |open: &&OpenPersonal| open.chat_id == m.chat_id.0 && open.number == number;
+                self.personal.iter().filter(same).for_each(OpenPersonal::pass);
+            }
             let key = (m.chat_id.0.clone(), call.url().to_owned());
             let known = self.calls.entry(key).or_default();
             if live || (!known.live && m.ts > known.ts) {
@@ -124,24 +153,37 @@ impl KnownCalls {
             known.live = true;
             known.crowded = !meeting.ended && (known.crowded || crowd);
         }
-        if crowd {
+        if crowd || meeting.ended {
             let number = convert::meeting_id(&meeting.url);
             for call in &self.personal {
-                if call.chat_id == meeting.chat_id.0
-                    && call.number == number
-                    && (!stale || meeting.version > call.version_at_open)
-                    && let Some(crowded) = call.crowded.upgrade()
+                if call.chat_id != meeting.chat_id.0
+                    || call.number != number
+                    || (stale && meeting.version <= call.version_at_open)
                 {
-                    crowded.store(true, Ordering::SeqCst);
+                    continue;
+                }
+                if crowd && let Some(fate) = call.fate.upgrade() {
+                    fate.crowded.store(true, Ordering::SeqCst);
+                }
+                if meeting.ended {
+                    call.pass();
                 }
             }
         }
         !stale
     }
 
-    /// Account `me` of session `session` starts or answers a call with a person here. Someone else may
-    /// be in it already.
-    fn personal(&mut self, session: u64, me: &UserId, chat_id: &str, meeting_id: &str) -> Personal {
+    /// The user calls or joins again in chat `chat_id`, or in the meeting at `url`: a call they have left there
+    /// is not ended any more, or the new one would end with it.
+    fn take_up(&self, chat_id: Option<&str>, url: Option<&str>) {
+        let number = url.map(convert::meeting_id);
+        let same = |open: &&OpenPersonal| chat_id == Some(&open.chat_id) || number.as_ref() == Some(&open.number);
+        self.personal.iter().filter(same).for_each(OpenPersonal::pass);
+    }
+
+    /// The account `owner` of session `session` starts or answers a call with a person here. Someone else
+    /// may be in it already.
+    fn personal(&mut self, session: u64, owner: call::Owner, chat_id: &str, meeting_id: &str) -> Personal {
         let number = convert::meeting_id(meeting_id);
         let mut crowded = false;
         let mut version_at_open = None;
@@ -151,19 +193,22 @@ impl KnownCalls {
                 version_at_open = version_at_open.max(known.version);
             }
         }
-        let crowded = Arc::new(AtomicBool::new(crowded));
-        self.personal.retain(|call| call.crowded.strong_count() > 0);
+        let fate = Arc::new(Fate {
+            crowded: AtomicBool::new(crowded),
+            ..Fate::default()
+        });
+        self.personal.retain(|call| call.fate.strong_count() > 0);
         self.personal.push(OpenPersonal {
             chat_id: chat_id.to_owned(),
             number,
             version_at_open,
-            crowded: Arc::downgrade(&crowded),
+            fate: Arc::downgrade(&fate),
         });
         Personal {
             session,
-            me: me.clone(),
+            owner,
             meeting_id: meeting_id.to_owned(),
-            crowded,
+            fate,
         }
     }
 
@@ -209,6 +254,11 @@ pub(super) fn note_calls<'a>(
 /// Records a `meeting_updated` event of account `me`. Returns whether it should go on to the UI.
 pub(super) fn note_meeting(state: &AppState, session: u64, me: &UserId, meeting: &Meeting) -> bool {
     with_calls(state, session, |known| known.note_meeting(me, meeting)).unwrap_or(false)
+}
+
+/// The user joins the meeting at `url` by its link: see [`KnownCalls::take_up`].
+pub(super) fn note_joined(state: &AppState, session: u64, url: &str) {
+    with_calls(state, session, |known| known.take_up(None, Some(url)));
 }
 
 /// The connection of session `session` closed: see [`KnownCalls::miss`].
@@ -316,12 +366,9 @@ pub(crate) async fn open_call(
         if url.is_none() && !starts_meetings(&chat_id) {
             return Err(cmd::CALL_IN_CHANNEL.into());
         }
+        with_calls(&state, session, |known| known.take_up(Some(&chat_id), url.as_deref()));
         let jar = live.web.jar().clone();
-        let personal = |meeting_id: &str| {
-            with_calls(&state, session, |known| {
-                known.personal(session, &live.me, &chat_id, meeting_id)
-            })
-        };
+        let personal = |meeting_id: &str| personal(&state, session, &live, &chat_id, meeting_id);
         if let Some(url) = url {
             // A call that rings is there, unless the caller hung up while this one waited its turn.
             let ringing = ring.as_ref().filter(|ring| crate::ring::rings(app, &ring.id));
@@ -359,20 +406,10 @@ pub(crate) async fn open_call(
                 rings: false,
             });
         };
-        // `create_meeting` in a direct chat opens a meeting the person never hears of.
-        let v = rpc(
-            &live,
-            "create_personal_meeting",
-            json!({ "call_type": "audio", "user_guid": peer, "supported_features": ["end_action"] }),
-        )
-        .await?;
-        let id = v
-            .pointer("/data/meeting_info/meeting_id")
-            .and_then(Value::as_str)
-            .ok_or("Telemost did not return the meeting link")?;
-        let url = convert::meeting_url(id);
+        let ring = ring_person(app.clone(), live.clone(), session, chat_id.clone(), peer);
+        let (url, personal) = call::ring_out(app, ring).await?;
         Ok(call::Prepared {
-            personal: personal(id),
+            personal,
             url,
             jar,
             owner: super::call_owner(&live),
@@ -384,6 +421,38 @@ pub(crate) async fn open_call(
         crate::ring::answered(app, &ring.id, opened.is_ok());
     }
     opened
+}
+
+/// A call with a person of chat `chat_id` that the user starts or answers here over `live`; `None` once
+/// session `session` has ended.
+fn personal(state: &AppState, session: u64, live: &Arc<Live>, chat_id: &str, meeting_id: &str) -> Option<Personal> {
+    let owner = super::call_owner(live);
+    with_calls(state, session, |known| {
+        known.personal(session, owner, chat_id, meeting_id)
+    })
+}
+
+/// Rings `peer`, the other side of direct chat `chat_id`: the link of the call, and what ends it.
+/// `create_meeting` in a direct chat opens a meeting the person never hears of.
+async fn ring_person(
+    app: AppHandle,
+    live: Arc<Live>,
+    session: u64,
+    chat_id: String,
+    peer: String,
+) -> Result<call::Rung, String> {
+    let v = rpc(
+        &live,
+        "create_personal_meeting",
+        json!({ "call_type": "audio", "user_guid": peer, "supported_features": ["end_action"] }),
+    )
+    .await?;
+    let id = v
+        .pointer("/data/meeting_info/meeting_id")
+        .and_then(Value::as_str)
+        .ok_or("Telemost did not return the meeting link")?;
+    let ends = personal(&app.state::<AppState>(), session, &live, &chat_id, id);
+    Ok((convert::meeting_url(id), ends))
 }
 
 /// The call window comes to the front (where the desktop lets an app raise its windows:
@@ -416,26 +485,106 @@ pub async fn copy_call_link(app: AppHandle, args: Args<cmd::CopyCallLink>) -> Re
     crate::clipboard::write_text(&app, &args.url).await
 }
 
+/// How long the end of a call is tried again while the network or Telemost does not let it through: a
+/// reconnection takes a few seconds.
+const ENDING_FOR: Duration = Duration::from_secs(12);
+/// How long one try waits for the answer.
+const ENDING_TRY: Duration = Duration::from_secs(5);
+/// The pause before the next one.
+const ENDING_PAUSE: Duration = Duration::from_secs(2);
+
 /// The user left call `call` with a person: it ends for the other side too, which otherwise goes on
 /// ringing or waits alone in the meeting. Supported by `end_action` in `create_personal_meeting`, as
 /// the web client does on hanging up. Once Telemost has told of someone else there, the call goes on
 /// without the user instead (#88).
+///
+/// The request needs no socket, so it goes while Mostik reconnects as well; one that does not get
+/// through is tried again for [`ENDING_FOR`], over the connection there is by then (#146).
 pub(crate) async fn end_for_both(app: &AppHandle, call: Personal) {
-    let state = app.state::<AppState>();
-    // The connection may be a newer one by now, of another account even.
-    let Some(live) = live(&state).await.ok().filter(|live| live.me == call.me) else {
-        return;
-    };
-    if !still_theirs(&state, call.session, &live).await {
-        return;
-    }
+    call.fate.left.store(true, Ordering::SeqCst);
     if !call.ends() {
         eprintln!("call: others have joined the call, it goes on without the user");
         return;
     }
-    let params = wire::end_personal_meeting(&call.meeting_id);
-    if let Err(e) = rpc(&live, "end_personal_meeting", params).await {
-        eprintln!("call: could not end the call with the person: {e}");
+    let state = app.state::<AppState>();
+    // The person may ring back meanwhile, in the same meeting.
+    let goes_on =
+        || state.session.is_current(call.session) && call.ends() && !crate::ring::rings_in(app, &call.meeting_id);
+    // The connection may be a newer one by now, of another account even.
+    let connection = || async {
+        let live = state.live.lock().await.clone();
+        live.filter(|live| call.owner.is(&super::call_owner(live)))
+    };
+    let end = |live: Arc<Live>| {
+        let params = wire::end_personal_meeting(&call.meeting_id);
+        let mut web = live.web.clone_light();
+        async move { ended(web.rpc_with_status("end_personal_meeting", params).await) }
+    };
+    try_to_end(goes_on, connection, end).await;
+}
+
+/// What a try to end a call came to.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// Telemost has answered: the call is ended, or it will not end it.
+    Done,
+    /// The request or its answer was lost, or a newer connection may do better.
+    Lost(String),
+}
+
+fn ended(answer: Result<(StatusCode, Value), WebError>) -> Ended {
+    let refused = match answer {
+        // An outage may come as a refusal of the usual form.
+        Ok((status, _)) if status.is_server_error() => return Ended::Lost(status.to_string()),
+        Ok((_, v)) => super::rpc_ok(&v).err(),
+        // A reconnection of the account brings new cookies, and the next try goes with them.
+        Err(e @ (WebError::Http(_) | WebError::Net(_) | WebError::Unavailable { .. } | WebError::Unauthorized)) => {
+            return Ended::Lost(e.to_string());
+        }
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(why) = refused {
+        eprintln!("call: could not end the call with the person: {why}");
+    }
+    Ended::Done
+}
+
+/// Tries to `end` a call until it is, for [`ENDING_FOR`] at most and only while it `goes_on` as the user's to
+/// end, over the `connection` there is at each try; without one of the account there is nothing to try. A try
+/// on its way is given up as well once the call does not go on.
+async fn try_to_end<L, C, F>(goes_on: impl Fn() -> bool, connection: impl Fn() -> C, end: impl Fn(L) -> F)
+where
+    C: Future<Output = Option<L>>,
+    F: Future<Output = Ended>,
+{
+    let one = async || {
+        // The wait for the connection may have taken long enough for the call to be another one.
+        match connection().await.filter(|_| goes_on()) {
+            Some(live) => end(live).await,
+            None => Ended::Done,
+        }
+    };
+    let tries = async {
+        loop {
+            let why = match tokio::time::timeout(ENDING_TRY, one()).await {
+                Ok(Ended::Done) => return,
+                Ok(Ended::Lost(why)) => why,
+                Err(_) => "no answer".to_owned(),
+            };
+            eprintln!("call: could not end the call with the person: {why}, trying again");
+            tokio::time::sleep(ENDING_PAUSE).await;
+        }
+    };
+    let given_up = async {
+        while goes_on() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = given_up => {}
+        () = tries => {}
+        () = tokio::time::sleep(ENDING_FOR) => eprintln!("call: the call with the person may go on for them"),
     }
 }
 
@@ -480,6 +629,10 @@ mod tests {
             personal_mention: false,
             reads: None,
         }
+    }
+
+    fn of(me: &UserId) -> call::Owner {
+        call::Owner::Account(me.clone())
     }
 
     fn link(id: u32) -> String {
@@ -597,7 +750,7 @@ mod tests {
         let url = link(7);
         let mut known = KnownCalls::default();
         assert!(known.note_meeting(&me, &meeting(chat, 7, 2, 10)));
-        let call = known.personal(1, &me, chat, &url);
+        let call = known.personal(1, of(&me), chat, &url);
         known.miss();
         for version in [Some(9), Some(10), None] {
             assert!(!known.note_meeting(
@@ -641,14 +794,14 @@ mod tests {
         let url = link(7);
         let mut known = KnownCalls::default();
         known.note_meeting(&me, &meeting(chat, 7, 2, 9));
-        let first = known.personal(1, &me, chat, &url);
+        let first = known.personal(1, of(&me), chat, &url);
         known.note_meeting(&me, &meeting(chat, 7, 2, 11));
-        let second = known.personal(1, &me, chat, &url);
+        let second = known.personal(1, of(&me), chat, &url);
 
         assert!(!known.note_meeting(&me, &meeting(chat, 7, 3, 10)));
         assert!(!first.ends());
         assert!(second.ends());
-        assert!(known.personal(1, &me, chat, &url).ends());
+        assert!(known.personal(1, of(&me), chat, &url).ends());
         assert!(known.knows(&me, chat, &url));
     }
 
@@ -674,7 +827,7 @@ mod tests {
         let mut known = KnownCalls::default();
         known.note_meeting(&me, &meeting("aa_bb", 7, 3, 1));
         let id = "https://telemost.yandex.ru/j/7/";
-        let call = known.personal(1, &me, "aa_bb", id);
+        let call = known.personal(1, of(&me), "aa_bb", id);
         assert_eq!(call.meeting_id, id);
         assert!(!call.ends(), "the update and the hang-up ID name the same room");
     }
@@ -695,7 +848,7 @@ mod tests {
             (&[1, 2, 3, 2, 1, 0], false),
         ] {
             let mut known = KnownCalls::default();
-            let call = known.personal(1, &me, "aa_bb", &link(7));
+            let call = known.personal(1, of(&me), "aa_bb", &link(7));
             for (version, &n) in (1..).zip(people) {
                 known.note_meeting(&me, &meeting("aa_bb", 7, n, version));
             }
@@ -705,7 +858,7 @@ mod tests {
         }
         // Of another chat or another meeting.
         let mut known = KnownCalls::default();
-        let call = known.personal(1, &me, "aa_bb", &link(7));
+        let call = known.personal(1, of(&me), "aa_bb", &link(7));
         known.note_meeting(&me, &meeting("aa_cc", 7, 3, 1));
         known.note_meeting(&me, &meeting("aa_bb", 8, 3, 1));
         assert!(call.ends());
@@ -719,14 +872,14 @@ mod tests {
         let mut known = KnownCalls::default();
         known.note_meeting(&me, &meeting("aa_bb", 7, 3, 1));
         known.note_meeting(&me, &meeting("aa_bb", 7, 2, 2));
-        let first = known.personal(1, &me, "aa_bb", &link(7));
+        let first = known.personal(1, of(&me), "aa_bb", &link(7));
         assert!(!first.ends(), "others were there before the user");
         let over = Meeting {
             ended: true,
             ..meeting("aa_bb", 7, 0, 3)
         };
         known.note_meeting(&me, &over);
-        let second = known.personal(1, &me, "aa_bb", &link(7));
+        let second = known.personal(1, of(&me), "aa_bb", &link(7));
         assert!(second.ends() && !first.ends());
         // The same where only the note of its end came.
         known.note_meeting(&me, &meeting("aa_bb", 7, 3, 4));
@@ -734,11 +887,128 @@ mod tests {
         let (url, reason, seconds) = (link(7), None, None);
         let ended = note("aa_bb", CallNote::Ended { url, reason, seconds });
         known.note(&me, [&ended], true);
-        assert!(known.personal(1, &me, "aa_bb", &link(7)).ends());
+        assert!(known.personal(1, of(&me), "aa_bb", &link(7)).ends());
         // Calls that are gone are not kept.
         drop((first, second));
-        let _last = known.personal(1, &me, "aa_bb", &link(7));
+        let _last = known.personal(1, of(&me), "aa_bb", &link(7));
         assert_eq!(known.personal.len(), 1);
+    }
+
+    /// A call the user has left is ended for the person only while it is that very call: not once Telemost says
+    /// it has ended, nor once the user is back in its chat or meeting. One still open is not touched by that.
+    #[test]
+    fn a_call_left_is_ended_only_while_it_is_the_same() {
+        let me = UserId("aa".into());
+        let left = |known: &mut KnownCalls| {
+            let call = known.personal(1, of(&me), "aa_bb", &link(7));
+            call.fate.left.store(true, Ordering::SeqCst);
+            call
+        };
+        let over = |chat: &str, id| {
+            let (url, reason, seconds) = (link(id), None, None);
+            note(chat, CallNote::Ended { url, reason, seconds })
+        };
+        let gone = |version| Meeting {
+            ended: true,
+            ..meeting("aa_bb", 7, 0, version)
+        };
+        let mut known = KnownCalls::default();
+        known.note_meeting(&me, &meeting("aa_bb", 7, 2, 5));
+        let (first, open) = (
+            left(&mut known),
+            known.personal(1, of(&me), "aa_bb", "https://telemost.yandex.ru/j/7/"),
+        );
+        // Of another call, or of before this one.
+        known.note(&me, [&over("aa_bb", 8), &over("aa_cc", 7)], true);
+        known.note(&me, [&over("aa_bb", 7)], false);
+        known.note_meeting(&me, &gone(4));
+        known.take_up(Some("aa_cc"), Some(&link(8)));
+        assert!(first.ends());
+        known.note(&me, [&over("aa_bb", 7)], true);
+        assert!(!first.ends() && open.ends());
+
+        let second = left(&mut known);
+        known.note_meeting(&me, &gone(6));
+        assert!(!second.ends() && open.ends());
+        for (chat, url) in [(Some("aa_bb"), None), (None, Some(link(7)))] {
+            let again = left(&mut known);
+            known.take_up(chat, url.as_deref());
+            assert!(!again.ends() && open.ends());
+        }
+    }
+
+    fn unavailable() -> WebError {
+        WebError::Unavailable {
+            method: "end_personal_meeting".into(),
+            status: 502,
+        }
+    }
+
+    /// Telemost's word, a refusal too, is the end of it; a request that did not get through, or met an outage,
+    /// is not.
+    #[test]
+    fn only_a_lost_request_is_tried_again() {
+        assert_eq!(ended(Ok((StatusCode::OK, json!({ "status": "ok" })))), Ended::Done);
+        let refusal = json!({ "status": "error", "data": { "code": "meeting_not_found" } });
+        for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+            assert_eq!(ended(Ok((status, refusal.clone()))), Ended::Done);
+        }
+        assert!(matches!(ended(Ok((StatusCode::BAD_GATEWAY, refusal))), Ended::Lost(_)));
+        // The cookies may be old ones: the connection there is by the next try may have new.
+        for lost in [unavailable(), WebError::Unauthorized] {
+            assert!(matches!(ended(Err(lost)), Ended::Lost(_)));
+        }
+    }
+
+    /// Hanging up with no network, as while Mostik reconnects, is tried again until it gets through, for a few
+    /// seconds; not after the user has signed out or called again, also with a request on its way (#146).
+    #[tokio::test(start_paused = true)]
+    async fn a_hang_up_that_did_not_get_through_is_tried_again() {
+        use std::cell::Cell;
+        let started = tokio::time::Instant::now();
+        let tries = Cell::new(0);
+        let lost_first = |lost: u32| {
+            let tries = &tries;
+            tries.set(0);
+            move |()| async move {
+                tries.set(tries.get() + 1);
+                match tries.get() {
+                    n if n > lost => Ended::Done,
+                    // No answer at all, then a refused connection.
+                    1 => std::future::pending().await,
+                    _ => ended(Err(unavailable())),
+                }
+            }
+        };
+        let there = || async { Some(()) };
+        try_to_end(|| true, there, lost_first(2)).await;
+        assert_eq!(tries.get(), 3);
+        assert!(started.elapsed() < ENDING_FOR);
+
+        let started = tokio::time::Instant::now();
+        try_to_end(|| true, there, lost_first(u32::MAX)).await;
+        assert_eq!(started.elapsed(), ENDING_FOR);
+
+        let started = tokio::time::Instant::now();
+        let same = || started.elapsed() < Duration::from_secs(1);
+        try_to_end(same, there, lost_first(u32::MAX)).await;
+        assert_eq!(tries.get(), 1);
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        try_to_end(|| false, there, lost_first(0)).await;
+        assert_eq!(tries.get(), 0);
+        try_to_end(|| true, || async { None }, lost_first(0)).await;
+        assert_eq!(tries.get(), 0);
+
+        // Another call by the time the connection is there, before that is looked at again.
+        let started = tokio::time::Instant::now();
+        let same = || started.elapsed() < Duration::from_millis(5);
+        let soon = || async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Some(())
+        };
+        try_to_end(same, soon, lost_first(0)).await;
+        assert_eq!(tries.get(), 0);
     }
 
     /// The person to ring is the other side of the user's own direct chat, never one of a chat

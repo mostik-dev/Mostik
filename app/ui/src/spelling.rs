@@ -9,9 +9,15 @@
 //!
 //! The answers are kept for the session, so a field asks only about words it has not seen. The
 //! word at the caret is left alone while it is being typed, as browsers do.
+//!
+//! WebKit finds the place of every range of a highlight again when the text around it changes, in
+//! time that grows with the text before it: with 1,600 misspelled words a key took seconds. So only
+//! the words in view, and a little around it, are in the highlight ([`show_in_view`]), and a range
+//! that still fits its word stays there.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range as Span;
 use std::rc::Rc;
 
 use leptos::task::spawn_local;
@@ -41,8 +47,17 @@ const KNOWN_MAX: usize = 100_000;
 /// not prose, and asking about it would push its own answers out of [`KNOWN`].
 const FIELD_MAX: usize = 20_000;
 
-/// The misspelled words underlined in a field, with their ranges.
-type Marks = Vec<(Range, String)>;
+/// How many misspelled words are underlined wherever they are, without measuring which are in view.
+const FEW: usize = 30;
+
+/// A field with misspelled words.
+struct Checked {
+    el: HtmlElement,
+    /// All of its misspelled words, in the order of the text, but the one being typed.
+    wrong: Vec<Found>,
+    /// Those underlined now, with their ranges.
+    shown: Vec<(Range, String)>,
+}
 
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(true) };
@@ -63,8 +78,8 @@ thread_local! {
     static KNOWN: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     /// Words asked about whose answer has not come yet.
     static ASKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-    /// The misspelled words underlined in each field.
-    static MARKED: RefCell<Vec<(HtmlElement, Marks)>> = const { RefCell::new(Vec::new()) };
+    /// The fields with misspelled words.
+    static MARKED: RefCell<Vec<Checked>> = const { RefCell::new(Vec::new()) };
     static HIGHLIGHT: RefCell<Option<JsValue>> = const { RefCell::new(None) };
     /// Gives who can be mentioned now ([`set_names`]).
     static NAMES: RefCell<Option<Names>> = const { RefCell::new(None) };
@@ -184,38 +199,161 @@ fn highlight() -> Option<JsValue> {
     })
 }
 
-/// Shows the ranges of every field still in the page, and forgets the fields that are gone.
-fn show() {
-    let Some(hl) = highlight() else { return };
-    call(&hl, "clear", &[]);
-    MARKED.with_borrow_mut(|marked| {
-        marked.retain(|(el, _)| el.is_connected());
-        for (_, ranges) in marked.iter() {
-            for (range, _) in ranges {
-                call(&hl, "add", &[range]);
-            }
+/// Takes the underlines `shown` out of the highlight.
+fn unmark(shown: &[(Range, String)]) {
+    if shown.is_empty() {
+        return;
+    }
+    if let Some(hl) = highlight() {
+        for (range, _) in shown {
+            call(&hl, "delete", &[range]);
         }
+    }
+}
+
+/// Drops the fields that do not `stay`, with their underlines, and those gone from the page.
+fn retain(marked: &mut Vec<Checked>, stay: impl Fn(&HtmlElement) -> bool) {
+    marked.retain(|f| {
+        let stays = f.el.is_connected() && stay(&f.el);
+        if !stays {
+            unmark(&f.shown);
+        }
+        stays
     });
 }
 
 /// Takes the underlines off field `el`.
 pub fn clear(el: &HtmlElement) {
-    let had = MARKED.with_borrow_mut(|marked| {
-        let before = marked.len();
-        marked.retain(|(f, _)| f != el);
-        marked.len() != before
+    MARKED.with_borrow_mut(|marked| retain(marked, |f| f != el));
+}
+
+/// Which of `n` things, one under another, reach into `top..=bottom`; `at` gives the top and the
+/// bottom of one, and is asked about a few only.
+fn between(n: usize, (top, bottom): (f64, f64), at: impl Fn(usize) -> (f64, f64)) -> Span<usize> {
+    let first = |from: usize, past: &dyn Fn(usize) -> bool| {
+        let (mut low, mut high) = (from, n);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if past(mid) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        low
+    };
+    let start = first(0, &|i| at(i).1 >= top);
+    start..first(start, &|i| at(i).0 > bottom)
+}
+
+/// For each of `wanted`, the index of the same place in `had`, if it is there. Both go in the order
+/// of the text.
+fn kept<T: PartialEq>(had: &[T], wanted: &[T]) -> Vec<Option<usize>> {
+    let mut next = 0;
+    wanted
+        .iter()
+        .map(|w| {
+            let i = next + had[next..].iter().position(|h| h == w)?;
+            next = i + 1;
+            Some(i)
+        })
+        .collect()
+}
+
+/// The misspelled words of `wrong` to underline: those in view in the field and half its height
+/// around, so that a scroll finds them underlined. None in a hidden field, where every word is measured as
+/// zero: the change of its size as it is shown again brings them back.
+fn in_view(el: &HtmlElement, wrong: &[Found]) -> Span<usize> {
+    let field = el.get_bounding_client_rect();
+    if field.height() <= 0.0 {
+        return 0..0;
+    }
+    if wrong.len() <= FEW {
+        return 0..wrong.len();
+    }
+    let around = field.height() / 2.0;
+    between(wrong.len(), (field.top() - around, field.bottom() + around), |i| {
+        let rect = wrong[i].range().map(|r| r.get_bounding_client_rect());
+        rect.map_or((0.0, 0.0), |r| (r.top(), r.bottom()))
+    })
+}
+
+/// Underlines the misspelled words of field `el` that are in view: after a check, a scroll or a
+/// change of the field's size. A range that is right already is left alone.
+pub fn show_in_view(el: &HtmlElement) {
+    // Its text is ahead of its words until the input method is done.
+    if composing(el) {
+        return;
+    }
+    MARKED.with_borrow_mut(|marked| {
+        let Some(field) = marked.iter_mut().find(|f| f.el == *el) else {
+            return;
+        };
+        let wanted = &field.wrong[in_view(el, &field.wrong)];
+        // A range follows the edits of its text, so a word that only moved still has its own; another word
+        // in its place does not.
+        let had: Vec<_> = field
+            .shown
+            .iter()
+            .map(|(r, word)| (Place::of(r), word.as_str()))
+            .collect();
+        let words = wanted.iter().map(|f| (Some(f.place.clone()), f.word.as_str()));
+        let kept = kept(&had, &words.collect::<Vec<_>>());
+        if kept.len() == had.len() && kept.iter().all(Option::is_some) {
+            return;
+        }
+        let Some(hl) = highlight() else { return };
+        let mut old: Vec<_> = std::mem::take(&mut field.shown).into_iter().map(Some).collect();
+        for (f, at) in wanted.iter().zip(kept) {
+            let range = match at.and_then(|i| old[i].take()) {
+                Some((range, _)) => range,
+                None => {
+                    let Some(range) = f.range() else { continue };
+                    call(&hl, "add", &[&range]);
+                    range
+                }
+            };
+            field.shown.push((range, f.word.clone()));
+        }
+        unmark(&old.into_iter().flatten().collect::<Vec<_>>());
     });
-    if had {
-        show();
+}
+
+/// Where a word of a field is: its text node and its UTF-16 offsets there.
+#[derive(Clone, PartialEq)]
+struct Place {
+    start: u32,
+    end: u32,
+    node: Node,
+}
+
+impl Place {
+    /// Where `range` is now, if it is in one node.
+    fn of(range: &Range) -> Option<Self> {
+        let node = range.start_container().ok()?;
+        (range.end_container().ok()? == node).then_some(())?;
+        Some(Self {
+            start: range.start_offset().ok()?,
+            end: range.end_offset().ok()?,
+            node,
+        })
     }
 }
 
-/// A word of a field: its text node, its UTF-16 offsets there and the word.
+/// A word of a field and its place.
 struct Found {
-    node: Node,
-    start: u32,
-    end: u32,
+    place: Place,
     word: String,
+}
+
+impl Found {
+    fn range(&self) -> Option<Range> {
+        let Place { start, end, node } = &self.place;
+        let range = node.owner_document()?.create_range().ok()?;
+        range.set_start(node, *start).ok()?;
+        range.set_end(node, *end).ok()?;
+        Some(range)
+    }
 }
 
 /// The words of the field's prose, in its text nodes.
@@ -234,13 +372,12 @@ fn words_of(node: &Node, who: &Mentionable, out: &mut Vec<Found>) {
                     let word = text[r.clone()].to_owned();
                     unit += word.encode_utf16().count() as u32;
                     byte = r.end;
-                    let end = unit;
-                    out.push(Found {
-                        node: n.clone(),
+                    let place = Place {
                         start,
-                        end,
-                        word,
-                    });
+                        end: unit,
+                        node: n.clone(),
+                    };
+                    out.push(Found { place, word });
                 }
             }
             Node::ELEMENT_NODE => {
@@ -254,23 +391,15 @@ fn words_of(node: &Node, who: &Mentionable, out: &mut Vec<Found>) {
     }
 }
 
-/// Whether the caret of the focused field `el` is in or at the end of `word`.
-fn at_caret(el: &HtmlElement, found: &Found) -> bool {
-    let window = web_sys::window();
-    let focused = window
-        .as_ref()
-        .and_then(|w| w.document())
-        .and_then(|d| d.active_element())
-        .is_some_and(|a| a == **el);
-    if !focused {
-        return false;
+/// The caret of field `el`, if it is focused and has nothing selected.
+fn caret(el: &HtmlElement) -> Option<(Node, u32)> {
+    let window = web_sys::window()?;
+    if window.document()?.active_element()? != **el {
+        return None;
     }
-    let Some(sel) = window.and_then(|w| w.get_selection().ok().flatten()) else {
-        return false;
-    };
+    let sel = window.get_selection().ok()??;
     sel.is_collapsed()
-        && sel.anchor_node().is_some_and(|n| n == found.node)
-        && (found.start..=found.end).contains(&sel.anchor_offset())
+        .then(|| Some((sel.anchor_node()?, sel.anchor_offset())))?
 }
 
 /// Checks the field again after a change of its text or of the caret: underlines the words known
@@ -339,8 +468,14 @@ pub fn refresh(el: &HtmlElement) {
             refresh_all();
         });
     }
-    let Some(doc) = el.owner_document() else { return };
-    let wrong: Marks = KNOWN.with_borrow(|known| {
+    let caret = caret(el);
+    // The word the caret is in or at the end of is being typed.
+    let typed = |p: &Place| {
+        caret
+            .as_ref()
+            .is_some_and(|(node, at)| (p.start..=p.end).contains(at) && p.node == *node)
+    };
+    let wrong: Vec<Found> = KNOWN.with_borrow(|known| {
         let words: Vec<_> = found
             .iter()
             .map(|f| (f.word.as_str(), known.get(&f.word).copied()))
@@ -349,22 +484,27 @@ pub fn refresh(el: &HtmlElement) {
         found
             .into_iter()
             .zip(wrong)
-            .filter(|(f, wrong)| *wrong && !at_caret(el, f))
-            .filter_map(|(f, _)| {
-                let range = doc.create_range().ok()?;
-                range.set_start(&f.node, f.start).ok()?;
-                range.set_end(&f.node, f.end).ok()?;
-                Some((range, f.word))
-            })
+            .filter(|(f, wrong)| *wrong && !typed(&f.place))
+            .map(|(f, _)| f)
             .collect()
     });
+    if wrong.is_empty() {
+        return clear(el);
+    }
     MARKED.with_borrow_mut(|marked| {
-        marked.retain(|(f, _)| f != el);
-        if !wrong.is_empty() {
-            marked.push((el.clone(), wrong));
+        // Those of the fields gone meanwhile.
+        retain(marked, |_| true);
+        if let Some(field) = marked.iter_mut().find(|f| f.el == *el) {
+            field.wrong = wrong;
+        } else {
+            marked.push(Checked {
+                el: el.clone(),
+                wrong,
+                shown: Vec::new(),
+            });
         }
     });
-    show();
+    show_in_view(el);
 }
 
 /// Checks every message field of the page again: after the preference changed or a word was
@@ -391,8 +531,9 @@ pub fn word_at(el: &HtmlElement, x: f64, y: f64) -> Option<(Range, String)> {
         .filter(|(range, word)| hits(range, x, y) && range.to_string() == word.as_str());
     held.or_else(|| {
         MARKED.with_borrow(|marked| {
-            let (_, ranges) = marked.iter().find(|(f, _)| f == el)?;
-            ranges
+            let field = marked.iter().find(|f| f.el == *el)?;
+            field
+                .shown
                 .iter()
                 .find(|(range, word)| hits(range, x, y) && range.to_string() == word.as_str())
                 .map(|(range, word)| (range.clone(), word.clone()))
@@ -461,7 +602,7 @@ pub async fn suggestions(word: String) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Unknown;
+    use super::{Unknown, between, kept};
 
     /// Words of a language without a dictionary are underlined only on Linux, which has that of the
     /// system's language (#149).
@@ -495,5 +636,38 @@ mod tests {
         assert_eq!(other(true).wrong(&english), [false, false, false, true]);
         assert_eq!(Unknown::Wrong.wrong(&greek), [true]);
         assert_eq!(other(false).wrong(&greek), [false]);
+    }
+
+    /// Only the words in view are underlined, found without measuring every word: WebKit takes time
+    /// for each range of a highlight at every key.
+    #[test]
+    fn only_words_in_view_are_found() {
+        // Two words a line, lines of 20.
+        let asked = std::cell::Cell::new(0);
+        let at = |i: usize| {
+            asked.set(asked.get() + 1);
+            let top = (i / 2 * 20) as f64;
+            (top, top + 20.0)
+        };
+        assert_eq!(between(2000, (1005.0, 1050.0), at), 100..106);
+        assert!(asked.get() <= 24, "{} words measured", asked.get());
+        // From above the first word to below the last one.
+        assert_eq!(between(4, (-100.0, 1000.0), at), 0..4);
+        assert_eq!(between(4, (100.0, 200.0), at), 4..4);
+        assert_eq!(between(4, (-100.0, -50.0), at), 0..0);
+        assert_eq!(between(0, (0.0, 50.0), at), 0..0);
+    }
+
+    /// The underlines that are right already stay: only the others are taken off and put on.
+    #[test]
+    fn underlines_that_fit_are_kept() {
+        assert_eq!(kept(&[1, 3, 5], &[1, 3, 5]), [Some(0), Some(1), Some(2)]);
+        // Scrolled on.
+        assert_eq!(kept(&[1, 3, 5], &[3, 5, 7]), [Some(1), Some(2), None]);
+        // One corrected, one new.
+        assert_eq!(kept(&[1, 3, 5], &[1, 4, 5]), [Some(0), None, Some(2)]);
+        assert_eq!(kept(&[1, 1], &[1, 1, 1]), [Some(0), Some(1), None]);
+        assert_eq!(kept(&[], &[2]), [None]);
+        assert_eq!(kept::<u32>(&[2], &[]), []);
     }
 }

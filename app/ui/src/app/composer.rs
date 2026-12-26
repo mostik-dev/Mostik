@@ -173,7 +173,7 @@ pub(super) fn InlineEditor(msg: Message) -> impl IntoView {
 
 /// Puts the focus, with the caret at the end, in the composer of the chat or of the open thread,
 /// unless the user has put it somewhere else while a save was going.
-fn focus_composer(thread: bool) {
+pub(super) fn focus_composer(thread: bool) {
     let elsewhere = document()
         .active_element()
         .is_some_and(|a| a.tag_name() != "BODY" && a.closest(".inline-edit").ok().flatten().is_none());

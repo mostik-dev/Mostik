@@ -35,7 +35,7 @@ use tokio::sync::Mutex;
 use super::chats::{chat_info_raw, put_notify_level};
 use super::files::pick;
 use super::messages::{Span, history_page};
-use super::{AppState, Live, Shared, live, push, rpc, rpc_ok, text};
+use super::{AppState, Live, Shared, live, live_again, push, rpc, rpc_ok, text};
 
 /// The custom emoji sets changed: the payload is the new list.
 pub const EMOJI_EVENT: &str = "mostik://emoji";
@@ -176,7 +176,7 @@ fn save(app: &AppHandle) {
     let Some(dir) = dir(app) else { return };
     let json = with_disk(app, |d| serde_json::to_vec(d).ok());
     if let Some(json) = json
-        && std::fs::create_dir_all(&dir).is_ok()
+        && crate::folders::make(&dir).is_ok()
     {
         let tmp = dir.join("sets.json.tmp");
         if std::fs::write(&tmp, json).is_ok() {
@@ -1013,7 +1013,7 @@ async fn fetch(app: &AppHandle, live: &Live, file_id: &str) -> Result<Vec<u8>, S
 fn cache_image(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    std::fs::create_dir_all(parent)?;
+    crate::folders::make(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?;
     tmp.persist_noclobber(path)?;
@@ -1432,6 +1432,8 @@ pub async fn add_custom_emoji(
     let info = wire::file_info(&file_id, &file_name, size);
     let item = wire::gallery_image(prepared.width.into(), prepared.height.into(), info);
     let msg = wire::gallery(&chat, &payload, vec![item], &ce::caption(&emoji.name));
+    // The connection may have closed while the image was going.
+    let live = live_again(&state, generation, &live).await?;
     push(&live, msg).await?;
     super::files::forget_selections(&state, [&emoji.path]);
     refresh(&app, &live, &chat, orgs).await?;

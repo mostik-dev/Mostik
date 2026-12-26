@@ -429,6 +429,7 @@ mod tests {
             peer_seen: 0,
             replies: None,
             deleted: vec![],
+            sent: vec![],
         }
     }
 

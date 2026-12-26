@@ -46,7 +46,13 @@ pub async fn presence(
     let mut out: BTreeMap<String, mostik_core::PresenceInfo> = BTreeMap::new();
     // The people whose statuses did not come: without one a person would be shown with none set.
     let mut unknown: BTreeSet<String> = BTreeSet::new();
+    // Once Telemost says there are too many requests, no more go: the page asks again after a while.
+    let mut too_many = false;
     for chunk in guids.chunks(50) {
+        if too_many {
+            unknown.extend(chunk.iter().cloned());
+            continue;
+        }
         let body = subscribe_body(&live, json!({ "ToGuids": chunk, "MessageBodyTypes": [26] })).await?;
         match live.xiva.call("subscribe", &body, 20).await {
             Ok(v) if answered(&v) => {
@@ -56,6 +62,7 @@ pub async fn presence(
             }
             // An error answer has no statuses: none of the people would be told as having none.
             Ok(v) => {
+                too_many = refused_as_too_many(&v);
                 eprintln!("presence: no statuses of {} people: {}", chunk.len(), refusal(&v));
                 unknown.extend(chunk.iter().cloned());
             }
@@ -68,6 +75,9 @@ pub async fn presence(
     // Their heartbeats are asked for all the same: they keep a person online.
     let mut heard = vec![];
     for chunk in guids.chunks(10) {
+        if too_many {
+            break;
+        }
         let jobs = chunk.iter().map(|g| {
             let live = live.clone();
             let g = g.clone();
@@ -77,12 +87,31 @@ pub async fn presence(
                     .ok()?;
                 let v = live.xiva.call("subscribe", &body, 20).await.ok()?;
                 // Of an error answer nothing is known, not that there has been no heartbeat.
-                answered(&v).then(|| (g, convert::heartbeat_ago_ms(&v), clock::now_ms()))
+                let told = answered(&v).then(|| (g, convert::heartbeat_ago_ms(&v), clock::now_ms()));
+                Some((told, refused_as_too_many(&v)))
             }
         });
-        heard.extend(futures_util::future::join_all(jobs).await.into_iter().flatten());
+        for (told, refused) in futures_util::future::join_all(jobs).await.into_iter().flatten() {
+            heard.extend(told);
+            too_many |= refused;
+        }
     }
-    Ok(with_heartbeats(out, &unknown, heard.into_iter()))
+    if too_many {
+        eprintln!(
+            "presence: too many requests, {} of {} people heard",
+            heard.len(),
+            guids.len()
+        );
+    }
+    Ok(cmd::PresenceAnswer {
+        people: with_heartbeats(out, &unknown, heard.into_iter()),
+        too_many,
+    })
+}
+
+/// Whether Telemost refused a request as one of too many: `Status` 8.
+fn refused_as_too_many(v: &Value) -> bool {
+    v.get("Status").and_then(Value::as_u64) == Some(8)
 }
 
 /// Whether a `subscribe` answer is one: Telemost's time is in it, and no error status, as with
@@ -289,5 +318,8 @@ mod tests {
         assert!(answered(&json!({"CurrentTime": 5, "LastMessages": []})));
         assert!(answered(&json!({"CurrentTime": 5, "RequestId": "r"})));
         assert!(answered(&json!({"CurrentTime": 5, "Status": 0})));
+        assert!(refused_as_too_many(&json!({"Status": 8, "MessageInfo": {}})));
+        assert!(!refused_as_too_many(&json!({"Status": 7, "CurrentTime": 5})));
+        assert!(!refused_as_too_many(&json!({"CurrentTime": 5})));
     }
 }

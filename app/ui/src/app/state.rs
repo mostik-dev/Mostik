@@ -28,6 +28,9 @@ pub struct Ctx {
     /// What lies over the current chat on the right, bottom first (see [`Pane`]). The ops change it
     /// (see `ops::nav`); `thread`, `profile` and `details` say what it shows.
     pub panes: RwSignal<Vec<Pane>>,
+    /// How many of [`Ctx::panes`], from the bottom, were there as the user chose the page of the Home view
+    /// shown (`ops::show_page`): the page goes over them where there is no room for both.
+    pub panes_under: RwSignal<usize>,
     /// The current chat's thread: in the right pane, or under a profile or the details over it.
     pub thread: Memo<Option<Timestamp>>,
     pub collapsed: RwSignal<HashSet<String>>,
@@ -135,6 +138,9 @@ pub struct Ctx {
     /// window too narrow for both): the chat's messages are out of sight. The layout shows it so,
     /// and the chat is not read meanwhile.
     pub pane_full: Memo<bool>,
+    /// The thread or profile pane is open and has no room beside the page of the Home view the user went
+    /// to after it: it does not show, nor is it read, until they are back in the chat.
+    pub pane_under: Memo<bool>,
     /// The "Browse channels" dialog.
     pub browsing: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
@@ -172,6 +178,8 @@ pub struct Ctx {
     pub chat_order: RwSignal<order::ChatOrder>,
     /// A sidebar chat being dragged to a new place.
     pub chat_drag: RwSignal<Option<ChatDrag>>,
+    /// A sidebar section being dragged to a new place.
+    pub section_drag: RwSignal<Option<SectionDrag>>,
     pub prefs: RwSignal<bool>,
     pub search: RwSignal<String>,
     /// Time in ms for visible clocks and countdowns.
@@ -228,6 +236,8 @@ pub struct Ctx {
     pub plugin_chat_news: RwSignal<u64>,
     /// The pieces of agents' answers come for the plugin chat that is open, for it to take.
     pub plugin_stream: RwSignal<Vec<crate::ops::Piece>>,
+    /// What is typed in the plugins' chats and has not gone, for this session.
+    pub plugin_drafts: RwSignal<super::plugin_drafts::PluginDrafts>,
     /// The backend has told the plugins (always so in the browser demo, which has none): until
     /// then a `/command` is not sent as text, it may be a plugin's.
     pub plugins_known: RwSignal<bool>,
@@ -326,6 +336,27 @@ pub struct DropAt {
     pub anchor: Option<(ChatId, bool)>,
 }
 
+/// A sidebar section held with the mouse button.
+#[derive(Clone, PartialEq)]
+pub struct SectionDrag {
+    pub section: String,
+    /// Where the button went down.
+    pub from: (f64, f64),
+    /// The pointer moved far enough: it is a drag, not a click.
+    pub active: bool,
+    /// Where the section would go.
+    pub target: Option<SectionDrop>,
+    /// Already dropped: the click that follows the button release must not fold the section.
+    pub dropped: bool,
+}
+
+/// Drop place of a dragged section: next to another section, after it with `after`.
+#[derive(Clone, PartialEq)]
+pub struct SectionDrop {
+    pub section: String,
+    pub after: bool,
+}
+
 /// Where "Create a channel" was started: from one's own section, the new channel goes into it.
 #[derive(Clone, Default, PartialEq)]
 pub struct NewChannel {
@@ -381,8 +412,12 @@ pub enum CtxTarget {
 }
 
 impl CtxMenu {
-    pub(super) fn is_message(&self, key: &(ChatId, Timestamp)) -> bool {
-        matches!(&self.target, CtxTarget::Message { msg, .. } if (&msg.chat_id, msg.ts) == (&key.0, key.1))
+    /// The message the menu is of: its chat and time.
+    pub(super) fn message(&self) -> Option<(ChatId, Timestamp)> {
+        match &self.target {
+            CtxTarget::Message { msg, .. } => Some((msg.chat_id.clone(), msg.ts)),
+            _ => None,
+        }
     }
 
     pub(super) fn is_chat(&self, id: &ChatId) -> bool {
@@ -481,21 +516,36 @@ pub(super) fn pane_width(win_w: f64, sidebar_w: f64, thread_w: f64) -> Option<f6
     }
 }
 
-/// The pane's width ([`pane_width`]) and whether it takes the whole column ([`Ctx::pane_full`]), from
-/// the thread and profile shown (see [`Pane`]) and the widths: derived, so they are current as soon
-/// as any of these changes, for the layout, for what is read and for a jump to a message alike.
+/// The right pane as it is laid out: see [`pane_layout`].
+#[derive(Clone, Copy)]
+pub(super) struct PaneLayout {
+    /// Its width beside the chat ([`pane_width`]).
+    pub width: Memo<Option<f64>>,
+    /// It takes the whole column ([`Ctx::pane_full`]).
+    pub full: Memo<bool>,
+    /// A page of the Home view takes the whole column instead ([`Ctx::pane_under`]).
+    pub under: Memo<bool>,
+}
+
+/// The layout of the right pane, from the panes open and those a page of the Home view was opened over
+/// ([`Ctx::panes_under`]), the view and the widths (the window's, the sidebar's, the pane's): derived, so
+/// it is current as soon as any of these changes, for the layout, for what is read and for a jump to a
+/// message alike.
 pub(super) fn pane_layout(
-    thread: Memo<Option<Timestamp>>,
-    profile: Memo<Option<UserId>>,
-    win_w: RwSignal<f64>,
-    sidebar_w: RwSignal<f64>,
-    thread_w: RwSignal<f64>,
-) -> (Memo<Option<f64>>, Memo<bool>) {
-    let pane_w = Memo::new(move |_| pane_width(win_w.get(), sidebar_w.get(), thread_w.get()));
-    let pane_full = Memo::new(move |_| {
-        (thread.with(Option::is_some) || profile.with(Option::is_some)) && pane_w.with(Option::is_none)
-    });
-    (pane_w, pane_full)
+    panes: RwSignal<Vec<Pane>>,
+    panes_under: RwSignal<usize>,
+    view: RwSignal<ViewMode>,
+    [win_w, sidebar_w, thread_w]: [RwSignal<f64>; 3],
+) -> PaneLayout {
+    let width = Memo::new(move |_| pane_width(win_w.get(), sidebar_w.get(), thread_w.get()));
+    let beside = |p: &Pane| !matches!(p, Pane::Details(_));
+    let open = Memo::new(move |_| panes.with(|p| p.iter().any(beside)));
+    // Opened from the page itself: over it.
+    let over_page = Memo::new(move |_| panes.with(|p| p.iter().skip(panes_under.get()).any(beside)));
+    let under =
+        Memo::new(move |_| open.get() && width.with(Option::is_none) && view.get().is_home_page() && !over_page.get());
+    let full = Memo::new(move |_| open.get() && width.with(Option::is_none) && !under.get());
+    PaneLayout { width, full, under }
 }
 
 pub(super) fn stored_width(key: &str, default: f64) -> f64 {
@@ -530,7 +580,8 @@ pub(super) fn apply_settings(st: &Settings) {
             }
         });
     } else if let Some(root) = document().document_element() {
-        let _ = root.set_attribute("style", &format!("zoom: {}%", zoom));
+        let style = wasm_bindgen::JsCast::unchecked_ref::<web_sys::HtmlElement>(&root).style();
+        let _ = style.set_property("zoom", &format!("{zoom}%"));
     }
 }
 
@@ -658,6 +709,7 @@ pub(super) fn empty_snapshot() -> Snapshot {
         chats: vec![],
         sections: vec![],
         messages: vec![],
+        deleted: vec![],
         folders: vec![],
         thread_mutings: Default::default(),
         paused: None,
@@ -695,10 +747,13 @@ mod tests {
     #[test]
     fn a_pane_over_the_whole_column_shows_at_once() {
         let panes = RwSignal::new(Vec::new());
-        let thread = Memo::new(move |_| panes.with(|p| Pane::thread(p)));
-        let profile = Memo::new(move |_| panes.with(|p| Pane::profile(p)));
         let (win_w, sidebar_w, thread_w) = (RwSignal::new(700.0), RwSignal::new(270.0), RwSignal::new(400.0));
-        let (pane_w, pane_full) = pane_layout(thread, profile, win_w, sidebar_w, thread_w);
+        let view = RwSignal::new(ViewMode::Home);
+        let PaneLayout {
+            width: pane_w,
+            full: pane_full,
+            ..
+        } = pane_layout(panes, RwSignal::new(0), view, [win_w, sidebar_w, thread_w]);
         assert_eq!(pane_w.get_untracked(), None);
         assert!(!pane_full.get_untracked());
         panes.set(vec![Pane::Thread(42)]);

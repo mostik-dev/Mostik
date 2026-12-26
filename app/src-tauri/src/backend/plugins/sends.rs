@@ -280,16 +280,26 @@ pub(super) fn prefix(record: &Record) -> &str {
     record.prefix.as_deref().unwrap_or(PREFIX)
 }
 
-/// Why `prefix` is not what may go before messages: it shows, whatever comes after, as it is.
-fn prefix_problem(prefix: &str) -> Option<String> {
+/// Why `prefix` is not what may go before messages, in Russian and in English: it shows, whatever comes
+/// after, as it is.
+fn prefix_problem(prefix: &str) -> Option<(String, String)> {
     if prefix.chars().count() > MAX_PREFIX {
-        return Some(format!("over {MAX_PREFIX} characters"));
+        return Some((
+            format!("Начало сообщения длиннее {MAX_PREFIX} знаков"),
+            format!("The prefix is over {MAX_PREFIX} characters"),
+        ));
     }
-    if let Some(problem) = mostik_plugin_api::text_problem(prefix, false) {
-        return Some(problem);
+    if mostik_plugin_api::text_problem(prefix, false).is_some() {
+        return Some((
+            "В начале сообщения не должно быть невидимых и необычных знаков и слов из букв разных алфавитов".into(),
+            "The prefix cannot have invisible or unusual characters, or words that mix alphabets".into(),
+        ));
     }
     if prefix.contains(|c| "*_~+`[]()<>@\\|/".contains(c)) || prefix.contains("  ") {
-        return Some("markup, links, mentions or two spaces in a row".into());
+        return Some((
+            "В начале сообщения не должно быть разметки, ссылок, скобок, @ и двух пробелов подряд".into(),
+            "The prefix cannot have markup, links, brackets, @ or two spaces in a row".into(),
+        ));
     }
     None
 }
@@ -767,7 +777,7 @@ fn said_not(app: &AppHandle, why: String) -> Result<String, String> {
     Err(t(app, format!("Не отправлено: {why}"), format!("Not sent: {why}")))
 }
 
-fn not_connected(app: &AppHandle) -> String {
+pub(super) fn not_connected(app: &AppHandle) -> String {
     t(
         app,
         "Мостик сейчас не подключён к Телемосту: повторите позже".into(),
@@ -1060,12 +1070,8 @@ pub async fn set_plugin_prefix(
     refuse_in_safe_mode(&app)?;
     ensure_loaded(&app).await;
     let prefix = prefix.trim().to_owned();
-    if let Some(problem) = prefix_problem(&prefix) {
-        return Err(t(
-            &app,
-            format!("Такое начало не подходит ({problem}): до {MAX_PREFIX} знаков, без разметки, ссылок и @"),
-            format!("This prefix is not allowed ({problem}): up to {MAX_PREFIX} characters, no markup, links or @"),
-        ));
+    if let Some((ru, en)) = prefix_problem(&prefix) {
+        return Err(t(&app, ru, en));
     }
     let generation = state.session.current();
     let one = super::one_at_a_time(&app, &state)?;

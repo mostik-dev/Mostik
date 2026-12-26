@@ -1183,7 +1183,7 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
     }
     let domain = match url.host() {
         Some(url::Host::Domain(d)) => d.to_owned(),
-        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => return Err("a link to an IP address".into()),
+        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => return Err(mostik_plugin_api::LINK_TO_IP.into()),
         None => return Err("a link without a host".into()),
     };
     // One trailing dot is the same host; an empty label is no host a browser reaches as named.
@@ -1222,7 +1222,7 @@ pub fn checked_link(raw: &str) -> Result<Link, String> {
     let suffix_of = |s: &str| domain == s || domain.ends_with(&format!(".{s}"));
     let tld = domain.rsplit('.').next().unwrap_or_default();
     if !domain.contains('.') || local.contains(&tld) || loopback_dns.iter().any(|s| suffix_of(s)) {
-        return Err("a link to this machine or its network".into());
+        return Err(mostik_plugin_api::LINK_TO_OWN_NETWORK.into());
     }
     let unicode_host = international_name(domain)?;
     let host = match url.port() {

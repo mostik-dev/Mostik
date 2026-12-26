@@ -197,8 +197,8 @@ fn section_top(scrolled: i32, cells_top: f64, title_height: f64) -> i32 {
     (f64::from(scrolled) + cells_top - title_height).round() as i32
 }
 
-/// Picker position: above the button, or below it if it does not fit; never leaves the window.
-fn place(anchor: (f64, f64)) -> String {
+/// Picker position, its `left` and `top`: above the button, or below it if it does not fit; never leaves the window.
+fn place(anchor: (f64, f64)) -> (String, String) {
     let w = web_sys::window();
     let iw = w
         .as_ref()
@@ -216,7 +216,7 @@ fn place(anchor: (f64, f64)) -> String {
     } else {
         (anchor.1 + 34.0).min(ih - H - 8.0).max(8.0)
     };
-    format!("left:{left:.0}px;top:{top:.0}px")
+    (format!("{left:.0}px"), format!("{top:.0}px"))
 }
 
 #[component]
@@ -398,9 +398,10 @@ pub fn EmojiPicker(
         .into_any()
     };
 
+    let (left, top) = place(anchor);
     view! {
         <div class="ep-backdrop" on:click=move |_| on_close.run(()) on:contextmenu=move |e| { e.prevent_default(); on_close.run(()); }></div>
-        <div class="emoji-picker" style=place(anchor) on:click=|e| e.stop_propagation()
+        <div class="emoji-picker" style:left=left style:top=top on:click=|e| e.stop_propagation()
             on:contextmenu=|e| { e.prevent_default(); e.stop_propagation(); }>
             <div class="ep-search">
                 <input node_ref=search class="text-input" placeholder=match source { Source::Text => tr().search_emoji, Source::Reactions => tr().search_reactions }

@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
 
+use crate::app::drafts::DraftKey;
 use crate::app::{Ctx, Detached, ListPlace};
 use crate::bridge::{self, Page};
 use crate::i18n::tr;
@@ -244,7 +245,7 @@ const NEAR_PAGES: usize = 10;
 /// For a place left (not `exact`), where to look on for its next message after `page`, asked for
 /// after `after`, has none: a page of deleted messages and records not shown is not the end of the
 /// history while the server has more. `None` when there is nothing further.
-fn further(page: &bridge::HistoryPage, after: Timestamp, exact: bool) -> Option<Timestamp> {
+pub(super) fn further(page: &bridge::HistoryPage, after: Timestamp, exact: bool) -> Option<Timestamp> {
     page.newest.filter(|&newest| !exact && page.more && newest > after)
 }
 
@@ -301,6 +302,7 @@ async fn page_after(
 /// reaches them, otherwise as a stretch of its own. Returns the newest record of the stretch,
 /// `None` when the page has joined the latest messages.
 fn open_at(c: Ctx, id: &ChatId, after: Timestamp, page: bridge::HistoryPage) -> Option<Timestamp> {
+    super::messages::confirm_found(c, &DraftKey::Chat(id.clone()), &page.sent);
     let (start, _) = latest_part(c, id);
     // The chat has records before the page: older pages go on from its oldest one.
     let earlier = page.oldest.is_some_and(|oldest| oldest <= after);
@@ -363,6 +365,16 @@ fn drop_before(c: Ctx, id: &ChatId, start: Option<Timestamp>) {
     let Some(start) = start else { return };
     let kept = kept_parent(c, id);
     c.snap.update(|s| s.messages.retain(|m| stays(m, id, start, kept)));
+}
+
+/// The same for a chat left with more loaded than it keeps, but for the user's own messages: "Sent" shows them
+/// from what is loaded, and the feed only what its history holds.
+pub(super) fn drop_left(c: Ctx, id: &ChatId, start: Timestamp) {
+    let kept = kept_parent(c, id);
+    c.snap.update(|s| {
+        let me = s.me.clone();
+        s.messages.retain(|m| m.author == me || stays(m, id, start, kept));
+    });
 }
 
 /// Whether message `m` stays when the feed of chat `id` loses what is older than `start`: a
@@ -515,6 +527,7 @@ pub fn load_newer(c: Ctx) {
         let (start, _) = latest_part(c, &id);
         let meets = !page.more || page.newest.zip(start).is_some_and(|(newest, start)| newest >= start);
         let newest = page.newest;
+        super::messages::confirm_found(c, &DraftKey::Chat(id.clone()), &page.sent);
         add_page(c, page.users, page.messages);
         count_deleted(c, &id, &page.deleted);
         if meets {
@@ -607,6 +620,7 @@ mod tests {
             peer_seen: 0,
             replies: None,
             deleted: vec![],
+            sent: vec![],
         };
         assert_eq!(further(&page(true, Some(50)), 10, false), Some(50));
         // The end of the history, a jump to that very message, or no progress.

@@ -317,13 +317,7 @@ pub(super) enum Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refused::Wait(left) => {
-                let s = left.as_secs().max(1);
-                write!(
-                    f,
-                    "Mostik's Telemost request limit reached: wait {s} s, or ask for less"
-                )
-            }
+            Refused::Wait(left) => f.write_str(&mostik_ipc::cmd::plugin_requests_over(left.as_secs().max(1))),
             Refused::Over => f.write_str("the call was cancelled, or its read access ended"),
         }
     }

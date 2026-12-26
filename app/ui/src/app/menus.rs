@@ -115,7 +115,7 @@ pub(super) fn ContextMenu(menu: CtxMenu) -> impl IntoView {
     };
     view! {
         <div class="popover menu ctx-menu" class:subs-left=subs_left class:header-menu=end class:day-menu=center node_ref=node
-            style=move || { let (x, y) = pos.get(); format!("left:{x}px;top:{y}px") }
+            style:left=move || format!("{}px", pos.get().0) style:top=move || format!("{}px", pos.get().1)
             on:contextmenu=|e| e.prevent_default()>
             {items}
         </div>

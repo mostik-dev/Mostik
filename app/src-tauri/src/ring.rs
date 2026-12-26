@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use mostik_core::User;
 use mostik_ipc as ipc;
 use mostik_ipc::cmd::{self, AnswerArgs, Args, Out};
+use mostik_yandex::convert;
 use mostik_yandex::wire::{self, EndRinging};
 use tauri::{AppHandle, Emitter, Manager, UserAttentionType};
 
@@ -243,6 +244,16 @@ pub fn answer(app: &AppHandle, chat_id: Option<&str>, url: &str) -> Option<Ring>
 /// Whether ringing `id` goes on.
 pub fn rings(app: &AppHandle, id: &str) -> bool {
     app.state::<RingState>().0.lock().is_ok_and(|inner| inner.rings(id))
+}
+
+/// Whether the user is being rung in meeting `meeting_id`.
+pub fn rings_in(app: &AppHandle, meeting_id: &str) -> bool {
+    let number = convert::meeting_id(meeting_id);
+    let state = app.state::<RingState>();
+    state.0.lock().is_ok_and(|inner| {
+        let current = inner.current.as_ref();
+        current.is_some_and(|r| convert::meeting_id(&r.meeting_id) == number)
+    })
 }
 
 /// The call of ringing `id` is `open`: it stops ringing on all the user's devices. One that did not

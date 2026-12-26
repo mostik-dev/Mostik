@@ -94,7 +94,7 @@ pub(super) fn OutgoingDialog(message: Outgoing) -> impl IntoView {
                             ops::take_outgoing(c, message);
                         }
                     }
-                    Err(e) => c.notice.set(Some(e)),
+                    Err(e) => c.notice.set(Some(ops::in_own_words(&e))),
                 }
                 busy.try_set(false);
             });

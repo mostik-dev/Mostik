@@ -1,6 +1,8 @@
 //! The chat pane: its header, the message list and pinned messages, and the feed with its call,
 //! note and day lines.
 
+use std::collections::HashMap;
+
 use leptos::context::Provider;
 use leptos::html;
 use leptos::prelude::*;
@@ -19,7 +21,7 @@ use super::menus::{open_menu_below_center, open_menu_below_end};
 use super::message::{MessageRow, Outbox};
 use super::state::{ChatTab, Ctx, CtxMenu, CtxTarget, DetailsTab, ListPlace, close_menus, ctx};
 use super::unread::{NewBar, NewLine, NewMessages};
-use super::views::{anchor, below};
+use super::views::{anchor, below, short};
 
 #[component]
 pub(super) fn ChannelHeader() -> impl IntoView {
@@ -482,9 +484,15 @@ pub(super) fn MessageList() -> impl IntoView {
         }
         now
     });
+    // The mark of the pinned message makes its row taller, and the list does not change with it.
+    let pinned = Memo::new(move |_| {
+        let id = c.current.get();
+        c.snap.with(|s| s.chat(&id).and_then(|ch| ch.pinned))
+    });
     Effect::new(move |_| {
         messages.track();
         outgoing.track();
+        pinned.track();
         // When the loading stops, an older page has come or the start of the chat shows above.
         c.loading_older.track();
         let id = c.current.get_untracked();
@@ -718,8 +726,10 @@ pub(super) fn MessageList() -> impl IntoView {
     // stopped for good. Checked after every change of the list and of the loading, once laid out
     // (after `restore`, which runs in an earlier frame callback), however the chat was opened.
     // A stretch of history goes on below the same way: newer pages load while it is short or sits
-    // at its bottom.
+    // at its bottom. A place gone to among the messages loaded may be near an end of them too, and
+    // the scroll there is not the user's.
     Effect::new(move |_| {
+        c.place.track();
         let id = c.current.get();
         messages.track();
         let older = !(c.loading_older.with(|l| l.contains(&id)) || c.exhausted.with(|e| e.contains(&id)));
@@ -736,7 +746,7 @@ pub(super) fn MessageList() -> impl IntoView {
             if c.current.get_untracked() != id || el.client_height() == 0 {
                 return;
             }
-            let short = el.scroll_height() <= el.client_height();
+            let short = short(&el);
             let at_top = el.scroll_top() < NEAR_TOP && stick.try_get_untracked() == Some(false);
             if older && (short || at_top) {
                 ops::load_older(c);
@@ -836,7 +846,7 @@ pub(super) fn MessageList() -> impl IntoView {
                 last_top.try_set_value(Some(list.scroll_top()));
                 restore();
                 if ops::history_loaded(&c.current.get_untracked()) {
-                    let short = list.scroll_height() <= list.client_height();
+                    let short = short(&list);
                     let at_top = list.scroll_top() < NEAR_TOP && stick.try_get_untracked() == Some(false);
                     if short || at_top {
                         ops::load_older(c);
@@ -885,7 +895,7 @@ pub(super) fn MessageList() -> impl IntoView {
             // Taken up to the top, or no longer filled, the list loads older messages, as when the
             // user scrolls there: its scroll event does not count as the user's.
             let id = c.current.get_untracked();
-            let short = list.scroll_height() <= list.client_height();
+            let short = short(&list);
             if ops::history_loaded(&id) && (short || (moved < 0 && list.scroll_top() < NEAR_TOP)) {
                 ops::load_older(c);
             }
@@ -908,6 +918,11 @@ pub(super) fn MessageList() -> impl IntoView {
         }
         let top = el.scroll_top();
         let last = last_top.get_value();
+        // Another chat has just come into the list, and `restore` has not put it in place yet: the browser
+        // has cut the scroll of a longer one to the end of this one. The user is not there.
+        if last.is_none() && restoring.get_value() {
+            return;
+        }
         last_top.set_value(Some(top));
         let up = last.is_some_and(|last| top < last);
         let down = last.is_some_and(|last| top > last);
@@ -1408,10 +1423,19 @@ fn intro_face(c: Ctx, user: User, name: String) -> impl IntoView {
     }
 }
 
-/// What the lines of a feed share: the names that mentions show.
+/// What the lines of a feed share.
+///
+/// A signal costs each of its subscribers that runs again a pass over all the others: with one for every line,
+/// a change costs the square of the messages loaded, and a chat with a long history hangs. So a line follows by
+/// itself nothing that changes for all of them at once (the snapshot, the layout, the menu open): the feed does,
+/// and tells each line what has changed in it ([`FeedLines`]).
 #[derive(Clone, Copy)]
 struct FeedCtx {
     names: Memo<mostik_core::markup::MentionNames>,
+    /// What the lines show of each author, asked for by the first line of theirs.
+    people: StoredValue<HashMap<UserId, ArcMemo<Option<User>>>>,
+    /// What the user may do in the chat, as far as known.
+    roles: StoredValue<HashMap<ChatId, ArcMemo<Option<MyRole>>>>,
 }
 
 /// Mention names for a message line: those of its feed; a line outside a feed (a pinned message,
@@ -1420,6 +1444,189 @@ pub(super) fn feed_names(c: Ctx) -> Memo<mostik_core::markup::MentionNames> {
     use_context::<FeedCtx>()
         .map(|f| f.names)
         .unwrap_or_else(|| Memo::new(move |_| c.snap.with(Snapshot::mention_names)))
+}
+
+/// The memo of `key` in `shared`, made by `new` for the first line that asks.
+fn shared_memo<K, T>(
+    shared: Option<StoredValue<HashMap<K, ArcMemo<T>>>>,
+    key: &K,
+    new: impl FnOnce() -> ArcMemo<T>,
+) -> Memo<T>
+where
+    K: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
+    T: Send + Sync + 'static,
+{
+    let known = shared.and_then(|all| all.with_value(|all| all.get(key).cloned()));
+    let memo = known.unwrap_or_else(|| {
+        let memo = new();
+        if let Some(all) = shared {
+            all.update_value(|all| {
+                all.insert(key.clone(), memo.clone());
+            });
+        }
+        memo
+    });
+    memo.into()
+}
+
+/// What a line shows of person `id` ([`super::avatar::face`]), one for all the lines of a feed.
+pub(super) fn feed_person(c: Ctx, id: &UserId) -> Memo<Option<User>> {
+    shared_memo(use_context::<FeedCtx>().map(|f| f.people), id, || {
+        let id = id.clone();
+        ArcMemo::new(move |_| c.snap.with(|s| s.user(&id).map(super::avatar::face)))
+    })
+}
+
+/// What the user may do in chat `id`, as far as known, one for all the lines of a feed.
+pub(super) fn feed_role(c: Ctx, id: &ChatId) -> Memo<Option<MyRole>> {
+    shared_memo(use_context::<FeedCtx>().map(|f| f.roles), id, || {
+        let id = id.clone();
+        ArcMemo::new(move |_| c.snap.with(|s| s.chat(&id).and_then(|ch| ch.role)))
+    })
+}
+
+/// A message: its chat and time.
+type MessageKey = (ChatId, Timestamp);
+
+/// What the user is at, and what is pinned, by message.
+#[derive(Clone, PartialEq, Default)]
+struct Touched {
+    editing: Option<MessageKey>,
+    picker: Option<MessageKey>,
+    menu: Option<MessageKey>,
+    highlight: Option<MessageKey>,
+    pinned: Option<MessageKey>,
+}
+
+/// Which of [`Touched`] a message is.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(super) struct Touch {
+    pub(super) editing: bool,
+    /// Its reaction picker is open.
+    pub(super) picker: bool,
+    pub(super) menu: bool,
+    pub(super) highlight: bool,
+    pub(super) pinned: bool,
+}
+
+impl Touched {
+    /// As a list of messages of `chat` follows it: the thread pane or not.
+    fn now(c: Ctx, chat: &ChatId, in_thread: bool) -> Self {
+        Touched {
+            // A thread's parent opens the editor where its edit was opened: in the chat or the pane.
+            editing: c.editing.with(|m| {
+                let m = m.as_ref()?;
+                let here = m.thread_parent.is_some() || c.editing_in_thread.get() == in_thread;
+                here.then(|| (m.chat_id.clone(), m.ts))
+            }),
+            picker: c.picker.get(),
+            menu: c.ctx_menu.with(|m| m.as_ref()?.message()),
+            highlight: c.highlight.get(),
+            pinned: c
+                .snap
+                .with(|s| s.chat(chat).and_then(|ch| ch.pinned))
+                .map(|ts| (chat.clone(), ts)),
+        }
+    }
+
+    fn of(&self, chat: &ChatId, ts: Timestamp) -> Touch {
+        let is = |key: &Option<MessageKey>| key.as_ref().is_some_and(|(c, t)| *t == ts && c == chat);
+        Touch {
+            editing: is(&self.editing),
+            picker: is(&self.picker),
+            menu: is(&self.menu),
+            highlight: is(&self.highlight),
+            pinned: is(&self.pinned),
+        }
+    }
+}
+
+/// What the user is at in message `ts` of `chat`, for a line outside a feed.
+pub(super) fn touch_of(c: Ctx, chat: ChatId, ts: Timestamp, in_thread: bool) -> Memo<Touch> {
+    Memo::new(move |_| Touched::now(c, &chat, in_thread).of(&chat, ts))
+}
+
+/// A line of a feed, as its row follows it.
+#[derive(Clone, Copy, PartialEq)]
+struct RowState {
+    line: RwSignal<feed::FeedLine>,
+    /// The line "New" goes before it.
+    new: RwSignal<bool>,
+    touch: RwSignal<Touch>,
+}
+
+type Days = Vec<feed::FeedDay<(u32, u32, u32)>>;
+
+/// The rows of a feed and what they are told of: see [`FeedCtx`].
+#[derive(Clone, Copy)]
+struct FeedLines {
+    days: Memo<Days>,
+    new_from: Memo<Option<Timestamp>>,
+    touched: Memo<Touched>,
+    rows: StoredValue<HashMap<MessageKey, RowState>>,
+}
+
+impl FeedLines {
+    fn new(days: Memo<Days>, new_from: Memo<Option<Timestamp>>, touched: Memo<Touched>) -> Self {
+        let lines = FeedLines {
+            days,
+            new_from,
+            touched,
+            rows: StoredValue::default(),
+        };
+        Effect::new(move |_| lines.tell());
+        lines
+    }
+
+    /// The row of message `key`, for as long as the owner lives; `None` if the feed has no such line.
+    fn row(self, key: MessageKey) -> Option<RowState> {
+        let line = self.days.with_untracked(|d| feed::find_line(d, key.1).cloned())?;
+        let row = RowState {
+            line: RwSignal::new(line),
+            new: RwSignal::new(self.new_from.get_untracked() == Some(key.1)),
+            touch: RwSignal::new(self.touched.with_untracked(|t| t.of(&key.0, key.1))),
+        };
+        self.rows.update_value(|rows| {
+            rows.insert(key.clone(), row);
+        });
+        on_cleanup(move || {
+            // The same message may have a newer row already.
+            self.rows.try_update_value(|rows| {
+                if rows.get(&key) == Some(&row) {
+                    rows.remove(&key);
+                }
+            });
+        });
+        Some(row)
+    }
+
+    /// Tells the rows what has changed in them. A line on its way out keeps its last message.
+    fn tell(self) {
+        fn put<T: PartialEq + Send + Sync + 'static>(signal: RwSignal<T>, now: T) {
+            if signal.try_with_untracked(|was| *was != now) == Some(true) {
+                signal.try_set(now);
+            }
+        }
+        // The layout is read first: an effect checks what it follows in the order of reading, and with the line
+        // "New", which follows the layout itself, checked before it, a change of the layout alone is missed.
+        self.days.with(|days| {
+            let new_from = self.new_from.get();
+            self.touched.with(|touched| {
+                self.rows.with_value(|rows| {
+                    for ((chat, ts), row) in rows {
+                        let line = feed::find_line(days, *ts).filter(|l| l.msg.chat_id == *chat);
+                        if let Some(line) = line
+                            && row.line.try_with_untracked(|was| was != line) == Some(true)
+                        {
+                            row.line.try_set(line.clone());
+                        }
+                        put(row.new, new_from == Some(*ts));
+                        put(row.touch, touched.of(chat, *ts));
+                    }
+                });
+            });
+        });
+    }
 }
 
 /// Calendar day of a feed: the chat, the day and the time of its first line.
@@ -1441,6 +1648,8 @@ pub(super) fn Feed(
     // shown in its place, the parent of the next thread) must not find it once it is disposed.
     let shared = FeedCtx {
         names: Memo::new(move |_| c.snap.with(Snapshot::mention_names)),
+        people: StoredValue::default(),
+        roles: StoredValue::default(),
     };
     let days = Memo::new(move |_| messages.with(|list| feed::layout(list, time::day_key)));
     // A message shown as part of another line (the end of a call) has the next one marked.
@@ -1459,11 +1668,18 @@ pub(super) fn Feed(
         });
         key.is_some_and(|key| ops::new_fading(c, &key))
     });
-    let line = move |(_, ts): (ChatId, Timestamp)| {
-        view! {
-            {move || (new_from.get() == Some(ts)).then(|| view! { <NewLine fading=fading/> })}
-            <FeedRow days=days ts=ts in_thread=in_thread/>
-        }
+    let lines = FeedLines::new(
+        days,
+        new_from,
+        Memo::new(move |_| Touched::now(c, &c.current.get(), in_thread)),
+    );
+    let line = move |key: MessageKey| {
+        lines.row(key).map(|row| {
+            view! {
+                {move || row.new.get().then(|| view! { <NewLine fading=fading/> })}
+                <FeedRow row=row in_thread=in_thread/>
+            }
+        })
     };
     let key_of = |l: &feed::FeedLine| (l.msg.chat_id.clone(), l.msg.ts);
     if in_thread {
@@ -1507,33 +1723,24 @@ pub(super) fn Feed(
     .into_any()
 }
 
-/// A line of a [`Feed`]: it finds its message in the layout after every change, and only the
-/// parts of it that changed are built again.
+/// A line of a [`Feed`]: only the parts of it that changed are built again.
 #[component]
-fn FeedRow(days: Memo<Vec<feed::FeedDay<(u32, u32, u32)>>>, ts: Timestamp, in_thread: bool) -> impl IntoView {
-    let Some(first) = days.with_untracked(|d| feed::find_line(d, ts).cloned()) else {
-        return ().into_any();
-    };
-    if first.msg.system.is_some() {
-        return view! { <SystemRow msg=first.msg/> }.into_any();
+fn FeedRow(row: RowState, in_thread: bool) -> impl IntoView {
+    let first = row.line.get_untracked().msg;
+    if first.system.is_some() {
+        return view! { <SystemRow msg=first/> }.into_any();
     }
     // A call line is small and changes when the call ends: it is simply built again.
-    if first.msg.call.is_some() {
-        let line = Memo::new(move |_| days.with(|d| feed::find_line(d, ts).cloned()));
+    if first.call.is_some() {
         return (move || {
-            line.get()
-                .map(|l| view! { <CallRow msg=l.msg end=l.call_end live=l.live_call/> })
+            let l = row.line.get();
+            view! { <CallRow msg=l.msg end=l.call_end live=l.live_call/> }
         })
         .into_any();
     }
-    // A line on its way out keeps its last message.
-    let msg = Memo::new(move |prev: Option<&Message>| {
-        days.with(|d| feed::find_line(d, ts).map(|l| l.msg.clone()))
-            .or_else(|| prev.cloned())
-            .unwrap_or_else(|| first.msg.clone())
-    });
-    let grouped = Memo::new(move |_| days.with(|d| feed::find_line(d, ts).is_some_and(|l| l.grouped)));
-    view! { <MessageRow msg=msg grouped=grouped in_thread=in_thread/> }.into_any()
+    let msg = Memo::new(move |_| row.line.with(|l| l.msg.clone()));
+    let grouped = Memo::new(move |_| row.line.with(|l| l.grouped));
+    view! { <MessageRow msg=msg grouped=grouped in_thread=in_thread touch=row.touch/> }.into_any()
 }
 
 /// What a call line says, and whether it is a missed call. `anchor` is the note the line stands
@@ -1764,6 +1971,93 @@ mod tests {
                 "{class:?} {stick} {above}"
             );
         }
+    }
+
+    /// A change of one message, the line "New" and an open menu tell the rows they are about and no other:
+    /// a feed whose every row runs again hangs with a long history.
+    #[test]
+    fn only_the_rows_a_change_is_about_are_told_of_it() {
+        Owner::new().with(|| {
+            let chat = ChatId("general".into());
+            let sample = mostik_core::mock::demo(0).messages.remove(0);
+            let list: Vec<_> = (1..=50)
+                .map(|n| Message {
+                    chat_id: chat.clone(),
+                    ts: n * 1_000_000,
+                    ..sample.clone()
+                })
+                .collect();
+            let messages = RwSignal::new(list);
+            let (new_from, touched) = (RwSignal::new(None), RwSignal::new(Touched::default()));
+            let lines = FeedLines {
+                days: Memo::new(move |_| messages.with(|list| feed::layout(list, |_| (2026, 12, 26)))),
+                new_from: Memo::new(move |_| new_from.get()),
+                touched: Memo::new(move |_| touched.get()),
+                rows: StoredValue::default(),
+            };
+            let runs = StoredValue::new(0);
+            let rows: Vec<_> = (1..=50)
+                .map(|n| lines.row((chat.clone(), n * 1_000_000)).expect("a line"))
+                .collect();
+            let seen: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let row = *row;
+                    Memo::new(move |_| {
+                        runs.update_value(|n| *n += 1);
+                        (row.line.with(|l| l.msg.text.clone()), row.new.get(), row.touch.get())
+                    })
+                })
+                .collect();
+            let told = || {
+                runs.set_value(0);
+                lines.tell();
+                seen.iter().for_each(|row| row.with(|_| ()));
+                runs.get_value()
+            };
+            assert_eq!(told(), 50);
+            assert_eq!(told(), 0);
+            messages.update(|list| list[6].text = "edited".into());
+            assert_eq!(told(), 1);
+            assert_eq!(seen[6].with(|(text, ..)| text.clone()), "edited");
+            new_from.set(Some(8_000_000));
+            assert_eq!(told(), 1);
+            new_from.set(Some(9_000_000));
+            assert_eq!(told(), 2);
+            assert!(seen[8].with(|(_, new, _)| *new) && !seen[7].with(|(_, new, _)| *new));
+            touched.update(|t| t.menu = Some((chat.clone(), 3_000_000)));
+            assert_eq!(told(), 1);
+            assert!(seen[2].with(|(.., touch)| touch.menu && !touch.picker));
+            // Another chat has a message of the same time: not this one.
+            touched.update(|t| t.menu = Some((ChatId("dev".into()), 3_000_000)));
+            assert_eq!(told(), 1);
+            // A line on its way out keeps its last message.
+            messages.update(|list| list.truncate(10));
+            assert_eq!(told(), 0);
+            assert_eq!(rows[20].line.with_untracked(|l| l.msg.ts), 21_000_000);
+        });
+    }
+
+    /// With the line "New" shown, a change of a message still reaches its row: an effect that asks for the
+    /// line first finds the layout, which the line follows, already up to date, and does not run.
+    #[test]
+    fn a_change_reaches_its_row_with_the_line_new_shown() {
+        Owner::new().with(|| {
+            let sample = mostik_core::mock::demo(0).messages.remove(0);
+            let messages = RwSignal::new(vec![sample.clone()]);
+            let days = Memo::new(move |_| messages.with(|list| feed::layout(list, |_| (2026, 12, 26))));
+            let lines = FeedLines {
+                days,
+                new_from: Memo::new(move |_| days.with(|d| Some(d.first()?.lines.first()?.msg.ts))),
+                touched: Memo::new(|_| Touched::default()),
+                rows: StoredValue::default(),
+            };
+            let row = lines.row((sample.chat_id.clone(), sample.ts)).expect("a line");
+            assert!(row.new.get_untracked());
+            let _told = ImmediateEffect::new_isomorphic(move || lines.tell());
+            messages.update(|list| list[0].text = "edited".into());
+            assert_eq!(row.line.with_untracked(|l| l.msg.text.clone()), "edited");
+        });
     }
 
     #[test]

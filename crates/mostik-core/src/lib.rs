@@ -9,6 +9,8 @@ pub mod apply;
 pub mod custom_emoji;
 pub mod event;
 pub mod feed;
+#[cfg(test)]
+mod fuzz;
 pub mod links;
 pub mod markup;
 #[cfg(any(test, feature = "mock"))]

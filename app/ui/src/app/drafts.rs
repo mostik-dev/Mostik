@@ -61,7 +61,7 @@ pub struct Draft {
     pub reply: Option<ReplyTarget>,
     #[serde(default, skip_serializing_if = "default_options")]
     pub options: SendOptions,
-    /// Reuse a failed text's payload ids until the user edits the message.
+    /// Reuse a failed text's payload ids while the draft has that very text ([`Draft::same_retry`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<TextRetry>,
     /// Whom its `@Name` mentions are of.
@@ -84,6 +84,16 @@ pub struct TextRetry {
     pub send: TextSend,
     #[serde(default)]
     pub parts: VecDeque<String>,
+    /// The user has typed since: what the draft was before, for the text typed back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Unedited>,
+}
+
+/// The text a [`TextRetry`] is of, and whether it goes on from a part that went.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unedited {
+    text: String,
+    follows: bool,
 }
 
 fn default_options(options: &SendOptions) -> bool {
@@ -96,6 +106,34 @@ impl Draft {
         self.schedule_retry = None;
         self.schedule_at = None;
         self.options.follows = false;
+    }
+
+    /// The user types `text`. Another text is another message, but the failed one typed back is itself again:
+    /// it may have come, and under a new id would come twice (#145). So it is with other spaces around it, which
+    /// do not go. A field cleared begins anew.
+    fn retype(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            self.edited();
+        }
+        let same = |was: &Unedited| was.text.trim() == text.trim();
+        self.schedule_retry = None;
+        self.schedule_at = None;
+        let before = self.retry.as_mut().map(|retry| {
+            retry.before.take().unwrap_or_else(|| Unedited {
+                text: std::mem::take(&mut self.text),
+                follows: self.options.follows,
+            })
+        });
+        self.options.follows = before.as_ref().is_some_and(|was| was.follows && same(was));
+        if let Some(retry) = &mut self.retry {
+            retry.before = before.filter(|was| !same(was));
+        }
+        text.clone_into(&mut self.text);
+    }
+
+    /// The failed send this draft still is, to go under the same ids.
+    pub fn same_retry(&self) -> Option<&TextRetry> {
+        self.retry.as_ref().filter(|r| r.before.is_none())
     }
 
     /// Nothing in it at all. Spaces are kept: the field shows what its draft has.
@@ -145,9 +183,8 @@ pub fn set_text(c: Ctx, key: &DraftKey, text: &str, caret: Option<u32>) {
     if !same {
         update(c, key, |d| {
             if d.text != text {
-                d.edited();
+                d.retype(text);
             }
-            d.text = text.to_owned();
             d.caret = caret;
         });
     }
@@ -182,10 +219,12 @@ pub fn set_reply(c: Ctx, key: &DraftKey, reply: Option<ReplyTarget>) {
     }
 }
 
-/// The switches belong to this field, including while its composer is unmounted.
+/// The switches belong to this field, including while its composer is unmounted. A failed text is the same
+/// message with other switches: it may have come, and keeps its ids (#145).
 pub fn change_options(c: Ctx, key: &DraftKey, change: impl FnOnce(&mut SendOptions)) {
     update(c, key, |d| {
-        d.edited();
+        d.schedule_retry = None;
+        d.schedule_at = None;
         change(&mut d.options);
     });
 }
@@ -231,6 +270,25 @@ pub fn put(c: Ctx, key: &DraftKey, draft: Draft) {
     c.drafts.update(|d| {
         d.insert(key.clone(), draft);
     });
+}
+
+/// Puts a failed text into field `key`; its payload id.
+#[cfg(test)]
+pub(crate) fn put_failed(c: Ctx, key: &DraftKey) -> String {
+    let (id, part) = ("s1".to_owned(), 0);
+    let send = TextSend { id, part };
+    let payload = send.payload(0);
+    let draft = Draft {
+        text: "hello".into(),
+        retry: Some(TextRetry {
+            send,
+            parts: ["hello".to_owned()].into(),
+            before: None,
+        }),
+        ..Draft::default()
+    };
+    put(c, key, draft);
+    payload
 }
 
 /// Drops the draft of field `key`.
@@ -518,6 +576,7 @@ mod tests {
                     part: 2,
                 },
                 parts: ["x".to_owned()].into(),
+                before: None,
             }),
             ..old
         };
@@ -526,6 +585,66 @@ mod tests {
         loaded.edited();
         assert!(loaded.retry.is_none() && !loaded.options.follows);
         assert!(loaded.options.silent && loaded.options.important);
+    }
+
+    /// A failed text back in the field may have come: with its switches changed, or typed back after a change, it
+    /// goes under the same ids still. Another text is another message (#145).
+    #[test]
+    fn a_failed_text_keeps_its_ids_until_it_is_another() {
+        let c = crate::ops::test_ctx();
+        let key = DraftKey::Chat(ChatId("c".into()));
+        let retry = TextRetry {
+            send: TextSend {
+                id: "s1".into(),
+                part: 1,
+            },
+            parts: ["hello".to_owned()].into(),
+            before: None,
+        };
+        let mut failed = Draft {
+            text: "hello".into(),
+            retry: Some(retry.clone()),
+            ..Draft::default()
+        };
+        failed.options.follows = true;
+        put(c, &key, failed.clone());
+        let same = || get(c, &key).same_retry().cloned();
+        change_options(c, &key, |o| (o.important, o.silent) = (true, true));
+        assert_eq!(same(), Some(retry.clone()));
+        assert!(get(c, &key).options.important && get(c, &key).options.follows);
+        for typed in ["hello!", "hello!!"] {
+            set_text(c, &key, typed, None);
+            assert_eq!(same(), None);
+            assert!(!get(c, &key).options.follows);
+        }
+        // Between runs too.
+        let kept = serde_json::to_string(&get(c, &key)).unwrap();
+        put(c, &key, serde_json::from_str(&kept).unwrap());
+        change_options(c, &key, |o| (o.important, o.silent) = (false, false));
+        set_text(c, &key, "hello", None);
+        assert_eq!(get(c, &key), failed);
+        // Sending trims these.
+        for typed in ["hello ", "\n hello \n", "hello, ", " hello"] {
+            set_text(c, &key, typed, None);
+            assert_eq!(same().is_some(), typed != "hello, ", "{typed:?}");
+            assert_eq!(get(c, &key).options.follows, same().is_some());
+        }
+        assert_eq!(same(), Some(retry.clone()));
+        // Cleared and typed anew, also with a switch that keeps the draft meanwhile.
+        change_options(c, &key, |o| o.silent = true);
+        set_text(c, &key, "", None);
+        set_text(c, &key, "hello", None);
+        assert_eq!((same(), get(c, &key).options.silent), (None, true));
+        put(c, &key, failed.clone());
+        set_reply(
+            c,
+            &key,
+            Some(ReplyTarget {
+                msg: mostik_core::mock::demo(1_794_300_000_000_000).messages.remove(0),
+                quote: None,
+            }),
+        );
+        assert_eq!(same(), None);
     }
 
     /// Two people of one name picked in two drafts stay apart, between runs too; the text emptied

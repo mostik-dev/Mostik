@@ -242,6 +242,7 @@ mod tests {
             chats: vec![chat],
             sections: vec![],
             messages,
+            deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
             paused: None,

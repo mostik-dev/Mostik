@@ -4,6 +4,7 @@ pub(crate) mod call_activity;
 mod calls;
 mod chats;
 mod dates;
+mod deleted_unread;
 mod events;
 mod links;
 mod messages;
@@ -36,20 +37,20 @@ pub use chats::{
 pub use dates::{jump_to_date, jump_to_recent, load_newer};
 pub use links::{JoinOffer, join_offered, joining_link, message_link, open_release, open_url};
 pub use messages::{
-    Aside, EditBase, KeptUnread, Outgoing, Picks, ReplyTarget, attach_files, attach_picked, cancel_file, delete,
-    detach_file, drop_upload, edit, edit_saving, forget_outgoing, forward, has_attachments, mark_unread, on_their_way,
-    picked_error, pin_message, remove_failed_file, retry_upload, send, sent_aside, start_reply, toggle_important,
-    toggle_reaction, typing, upload_progress,
+    Aside, EditBase, KeptUnread, Outgoing, Picks, ReplyTarget, attach_files, attach_picked, can_edit_failed,
+    cancel_file, delete, detach_file, drop_upload, edit, edit_failed, edit_saving, forget_outgoing, forward,
+    has_attachments, mark_unread, on_their_way, picked_error, pin_message, remove_failed_file, retry_upload, send,
+    sent_aside, start_reply, toggle_important, toggle_reaction, typing, upload_progress,
 };
 pub use nav::{
     Found, Search, Spot, close_details, close_profile, close_thread, feed_spot, keep_feed_spot, keep_members,
-    keep_search, keep_short_of_end, keep_thread_spot, members_view, on_leaving, open_details, take_search, thread_spot,
-    unmeasured, visible_thread,
+    keep_search, keep_short_of_end, keep_thread_spot, members_view, on_leaving, open_details, page_over_panes,
+    show_page, take_search, thread_spot, unmeasured, visible_thread,
 };
 pub use people::{
-    Opened, PRESENCE_EVERY, STATUS_MAX_CHARS, StatusChange, end_pause, expire_presence, message_user, open_profile,
-    opened, refresh_me, refresh_presence, sent_status, set_status, set_status_then, show_members, status_ended,
-    watch_new_people,
+    OWN_STATUS_EVERY, Opened, PRESENCE_EVERY, STATUS_MAX_CHARS, StatusChange, ask_shown, check_own_status,
+    expire_presence, message_user, open_profile, opened, refresh_me, refresh_presence, sent_status, set_status,
+    set_status_then, show_members, watch_people_shown, watch_person,
 };
 #[cfg(test)]
 pub(crate) use people::{StatusQueue, confirm, prepare, restart, same_kind, send_now, send_now_with};
@@ -100,6 +101,9 @@ pub fn failed(c: Ctx, what: &str, e: impl std::fmt::Display) {
 /// Stored in place of a missing acknowledgement, translated when displayed.
 const DELIVERY_UNKNOWN: &str = "delivery unconfirmed";
 
+/// Why a text kept between runs did not go with its files: those are not kept.
+const FILES_NOT_KEPT: &str = "files not kept";
+
 /// A failure the backend names with a known phrase (see `mostik_ipc::cmd`), in the words of the
 /// interface; any other as it came.
 pub fn in_own_words(why: &str) -> String {
@@ -109,10 +113,38 @@ pub fn in_own_words(why: &str) -> String {
     if why == DELIVERY_UNKNOWN {
         return crate::i18n::tr().delivery_unknown.to_owned();
     }
-    if let Some((prefix, reply)) = why.rsplit_once("bad server response: ")
-        && let Some(method) = reply.strip_suffix(": answer too large")
-    {
-        return format!("{prefix}{} ({method})", crate::i18n::tr().answer_too_large);
+    if why == FILES_NOT_KEPT {
+        return crate::i18n::tr().files_not_kept.to_owned();
+    }
+    if let Some((prefix, reply)) = why.rsplit_once(mostik_ipc::cmd::BAD_RESPONSE) {
+        if let Some(method) = reply.strip_suffix(": answer too large") {
+            return format!("{prefix}{} ({method})", crate::i18n::tr().answer_too_large);
+        }
+        // "file: HTTP 404 Not Found": the status says the most; without one, what was asked for.
+        let (method, said) = reply.split_once(": ").unwrap_or((reply, ""));
+        let status = said.strip_prefix("HTTP ").and_then(|s| s.get(..3));
+        let of = match status {
+            Some(status) => format!(" (HTTP {status})"),
+            None if method.contains(' ') => String::new(),
+            None => format!(" ({method})"),
+        };
+        return format!("{prefix}{}{of}", crate::i18n::tr().bad_answer);
+    }
+    if let Some(most) = why.strip_prefix(mostik_ipc::cmd::COMMAND_TOO_LONG) {
+        return crate::i18n::tr().command_too_long(most);
+    }
+    // After the plugin's name, or what Mostik was doing.
+    if let Some((before, seconds, after)) = mostik_ipc::cmd::split_requests_over(why) {
+        return format!("{before}{}{after}", crate::i18n::tr().plugin_requests_over(seconds));
+    }
+    if let Some((before, link)) = why.split_once("bad link: ") {
+        match link {
+            mostik_ipc::plugins::LINK_TO_IP => return format!("{before}{}", crate::i18n::tr().link_to_ip),
+            mostik_ipc::plugins::LINK_TO_OWN_NETWORK => {
+                return format!("{before}{}", crate::i18n::tr().link_to_own_network);
+            }
+            _ => {}
+        }
     }
     if why.starts_with(mostik_ipc::cmd::NO_ANSWER) {
         return crate::i18n::tr().no_answer.to_owned();
@@ -214,6 +246,62 @@ mod tests {
     }
 
     #[test]
+    fn a_strange_answer_is_told_by_its_status() {
+        let reason = crate::i18n::tr().bad_answer;
+        for (why, told) in [
+            (
+                "bad server response: file: HTTP 404 Not Found",
+                format!("{reason} (HTTP 404)"),
+            ),
+            (
+                "bad server response: get_users_data: HTTP 200 OK, not JSON",
+                format!("{reason} (HTTP 200)"),
+            ),
+            (
+                "bad server response: file: another range came",
+                format!("{reason} (file)"),
+            ),
+            (
+                "bad server response: redirect without a usable Location",
+                reason.to_owned(),
+            ),
+            (
+                "a: b.pdf: bad server response: add_files: no file 7",
+                format!("a: b.pdf: {reason} (add_files)"),
+            ),
+        ] {
+            assert_eq!(in_own_words(why), told);
+        }
+    }
+
+    #[test]
+    fn refusals_of_plugins_are_in_the_words_of_the_interface() {
+        use mostik_ipc::{cmd, plugins};
+        let tr = crate::i18n::tr();
+        assert_eq!(
+            in_own_words(&format!("{}2000", cmd::COMMAND_TOO_LONG)),
+            tr.command_too_long("2000")
+        );
+        assert_eq!(
+            in_own_words(&format!("plugin X: bad link: {}", plugins::LINK_TO_IP)),
+            format!("plugin X: {}", tr.link_to_ip)
+        );
+        assert_eq!(
+            in_own_words(&format!("bad link: {}", plugins::LINK_TO_OWN_NETWORK)),
+            tr.link_to_own_network
+        );
+        assert_eq!(
+            in_own_words(&format!("Not sent: {}.", cmd::plugin_requests_over(69))),
+            format!("Not sent: {}.", tr.plugin_requests_over(69))
+        );
+        // Any other as it came.
+        assert_eq!(
+            in_own_words("bad link: a link without a host"),
+            "bad link: a link without a host"
+        );
+    }
+
+    #[test]
     fn failures_of_telemost_are_in_the_words_of_the_interface() {
         use mostik_ipc::cmd;
         let tr = crate::i18n::tr();
@@ -231,6 +319,11 @@ mod tests {
             in_own_words("get_chats_info: Telemost is not responding (HTTP 500)"),
             tr.not_responding("500")
         );
+        // The socket refused while connecting, as the sign-in screen gets it.
+        assert_eq!(
+            in_own_words("WebSocket: Telemost is not responding (HTTP 503)"),
+            tr.not_responding("503")
+        );
         assert_eq!(in_own_words("something else"), "something else");
     }
 
@@ -244,6 +337,7 @@ mod tests {
             peer_seen: 0,
             replies: None,
             deleted: vec![],
+            sent: vec![],
         }
     }
 

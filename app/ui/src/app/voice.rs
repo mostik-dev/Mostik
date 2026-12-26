@@ -331,7 +331,7 @@ pub(super) fn VoiceCard(voice: Voice) -> impl IntoView {
                 <div class="voice-wave" on:click=seek>
                     {levels.into_iter().enumerate().map(|(i, level)| {
                         let height = f64::from(level.max(2)) / 16.0 * BAR_MAX;
-                        view! { <span class="voice-bar" class:played=move || i < played.get() style=format!("height:{height:.1}px")></span> }
+                        view! { <span class="voice-bar" class:played=move || i < played.get() style:height=format!("{height:.1}px")></span> }
                     }).collect_view()}
                 </div>
                 <span class="voice-time">{time}</span>

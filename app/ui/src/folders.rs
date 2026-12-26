@@ -152,6 +152,26 @@ pub fn move_chat(folders: &mut Folders, chat: &ChatId, to: Option<&str>, anchor:
     true
 }
 
+/// Moves folder `id` next to folder `anchor`: right after it with `after`, otherwise right before it.
+/// Returns whether both folders are there; moving a folder onto its own place changes nothing.
+pub fn move_folder(folders: &mut Folders, id: &str, anchor: &str, after: bool) -> bool {
+    if !folders.iter().any(|f| f.id == id) || !folders.iter().any(|f| f.id == anchor) {
+        return false;
+    }
+    if id == anchor {
+        return true;
+    }
+    let Some(at) = folders.iter().position(|f| f.id == id) else {
+        return false;
+    };
+    let folder = folders.remove(at);
+    let Some(at) = folders.iter().position(|f| f.id == anchor) else {
+        return false;
+    };
+    folders.insert(at + usize::from(after), folder);
+    true
+}
+
 /// Puts the folder's chats in the `shown` order; chats it has but does not show stay at the end.
 pub fn reorder(folders: &mut Folders, id: &str, shown: &[ChatId]) {
     if let Some(f) = folders.iter_mut().find(|f| f.id == id) {
@@ -280,6 +300,33 @@ mod tests {
         let mut folders = vec![folder("folder:1", &["a"])];
         assert!(!move_chat(&mut folders, &ChatId("a".into()), Some("folder:gone"), None));
         assert_eq!(folders[0].chats, ids(&["a"]));
+    }
+
+    #[test]
+    fn folders_move_up_and_down_among_themselves() {
+        let mut folders = vec![
+            folder("folder:1", &["a"]),
+            folder("folder:2", &["b"]),
+            folder("folder:3", &["c"]),
+            folder("folder:4", &["d"]),
+        ];
+        assert!(move_folder(&mut folders, "folder:4", "folder:2", false));
+        assert_eq!(
+            folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["folder:1", "folder:4", "folder:2", "folder:3"]
+        );
+        assert!(move_folder(&mut folders, "folder:1", "folder:3", true));
+        assert_eq!(
+            folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["folder:4", "folder:2", "folder:3", "folder:1"]
+        );
+        assert!(move_folder(&mut folders, "folder:2", "folder:2", true));
+        assert!(!move_folder(&mut folders, "folder:gone", "folder:2", true));
+        assert!(!move_folder(&mut folders, "folder:2", "folder:gone", true));
+        assert_eq!(
+            folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["folder:4", "folder:2", "folder:3", "folder:1"]
+        );
     }
 
     #[test]

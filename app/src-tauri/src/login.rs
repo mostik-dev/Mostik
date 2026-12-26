@@ -3,7 +3,7 @@
 //! The user types the login, password and captcha on the Yandex page themselves.
 //! When Yandex ID sends them back to `telemost.360.yandex.ru`, the session cookies are taken and the window closes.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mostik_yandex::endpoints::passport_login_url;
@@ -50,9 +50,127 @@ impl Trace {
     }
 }
 
-/// Scheme, host and path of a page: the query and the fragment may carry tokens.
+/// Scheme, host and path of a page: the query and the fragment may carry tokens. The path only of a page
+/// of the network: that of `data:` is the page itself.
 fn bare(url: &Url) -> String {
-    format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or(""), url.path())
+    let path = if is_encrypted(url) { url.path() } else { "" };
+    format!("{}{path}", scheme_and_host(url))
+}
+
+/// Whether `url` is https, or of the test stand of a debug build.
+fn is_encrypted(url: &Url) -> bool {
+    url.scheme() == "https" || mostik_yandex::endpoints::is_stand_url(url)
+}
+
+/// Whether the window may go to `url`: only https. A redirect asks again with its new address. On Linux
+/// and macOS the frames of a page ask here too, and nothing tells them from the page, so what they may
+/// hold besides https (`about:`, `blob:`, `data:`) passes; none of it comes over the network. On Windows
+/// only the page asks.
+fn may_open(url: &Url) -> bool {
+    is_encrypted(url) || cfg!(not(windows)) && matches!(url.scheme(), "about" | "blob" | "data")
+}
+
+/// Tells the user why window `label` stays as it was: a page that is not https was not opened. One
+/// message at a time: a page may try again and again.
+fn tell_refused(app: &AppHandle, label: &str, url: &Url, shown: &Arc<AtomicBool>) {
+    if shown.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let text = format!(
+        "{} {}\n\n{}",
+        crate::backend::text(app, "Мостик не открыл адрес", "Mostik did not open the address"),
+        scheme_and_host(url),
+        crate::backend::text(
+            app,
+            "В окне входа открываются только страницы с шифрованием (https): на других пароль могут \
+             перехватить. Если войти просит сама сеть (в гостинице, в кафе), войдите в неё в браузере, \
+             а потом в Мостик.",
+            "The sign-in window opens only encrypted pages (https): on others your password could be \
+             intercepted. If it is the network that asks you to sign in (in a hotel, in a café), do it in \
+             your browser, then sign in to Mostik.",
+        ),
+    );
+    let title = crate::backend::text(app, "Страница не открыта", "Page not opened");
+    let (app, label, shown) = (app.clone(), label.to_owned(), shown.clone());
+    // Not from inside the webview's question whether to go there.
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            // Not once the window is closed.
+            if let Some(window) = handle.get_webview_window(&label) {
+                show_message(&window, title, &text, shown);
+            }
+        });
+    });
+}
+
+/// A message of the sign-in window: it goes with it. Of GTK itself: the dialog plugin's has no parent on
+/// Linux.
+#[cfg(target_os = "linux")]
+fn show_message(window: &tauri::WebviewWindow, title: &str, text: &str, shown: Arc<AtomicBool>) {
+    use gtk::prelude::*;
+
+    let Ok(parent) = window.gtk_window() else { return };
+    let dialog = gtk::MessageDialog::new(
+        Some(&parent),
+        gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Warning,
+        gtk::ButtonsType::Ok,
+        title,
+    );
+    dialog.set_title(title);
+    dialog.set_secondary_text(Some(text));
+    dialog.connect_response(|dialog, _| dialog.close());
+    dialog.connect_destroy(move |_| shown.store(false, Ordering::SeqCst));
+    dialog.show_all();
+}
+
+/// A message of the sign-in window: it goes with it.
+#[cfg(not(target_os = "linux"))]
+fn show_message(window: &tauri::WebviewWindow, title: &str, text: &str, shown: Arc<AtomicBool>) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    window
+        .dialog()
+        .message(text)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .parent(window)
+        .show(move |_| shown.store(false, Ordering::SeqCst));
+}
+
+/// What is told of a refused address: the rest of it may carry tokens.
+fn scheme_and_host(url: &Url) -> String {
+    match url.host_str() {
+        Some(host) => format!("{}://{host}", url.scheme()),
+        None => format!("{}:", url.scheme()),
+    }
+}
+
+/// The most characters of a host the title shows.
+const TITLE_HOST: usize = 40;
+
+/// The title of the window while it shows page `url`: its host first, as the window has no address
+/// bar. A long host keeps its end, which tells whose it is. None for a page without a host.
+fn title_of(url: &Url, title: &str) -> String {
+    // By the origin: a `blob:` page is of the site that made it.
+    let origin = Url::parse(&url.origin().ascii_serialization());
+    let Some(host) = origin.as_ref().ok().and_then(Url::host_str) else {
+        return title.to_owned();
+    };
+    // Cut by bytes: the host of a parsed URL is ASCII, other letters are in punycode.
+    match host.len().checked_sub(TITLE_HOST) {
+        Some(cut @ 1..) => format!("…{} | {title}", &host[cut..]),
+        _ => format!("{host} | {title}"),
+    }
+}
+
+fn window_title(app: &AppHandle) -> &'static str {
+    crate::backend::text(
+        app,
+        "Вход через Яндекс ID | Мостик (неофициальный клиент)",
+        "Sign in with Yandex ID | Mostik (unofficial client)",
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -196,22 +314,38 @@ pub fn open(app: &AppHandle) -> Result<oneshot::Receiver<CookieJar>, String> {
     let on_close = tx.clone();
     let trace = Trace::new(app);
     let on_load = trace.clone();
+    let (asks, asking, refused) = (app.clone(), label.clone(), trace.clone());
+    let told = Arc::new(AtomicBool::new(false));
+    // No `on_new_window`: a page in a window of its own would come past `on_navigation` and the title, and
+    // without a handler wry opens none on any system. With one that refuses, wry 0.57 on macOS asks for the
+    // screen of the window first and panics when it is on none.
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         // A clean store every time: the session the app uses lives in the password store, and
         // cookies left by an earlier account (or by a sign-out on the Yandex page) would make
         // Yandex ID return the old account or no session at all instead of the login form.
         .incognito(true)
-        .title(crate::backend::text(
-            app,
-            "Вход через Яндекс ID | Мостик (неофициальный клиент)",
-            "Sign in with Yandex ID | Mostik (unofficial client)",
-        ))
+        .title(window_title(app))
         .inner_size(540.0, 760.0)
         // Nothing to sign in with is a file: a page would save it without asking.
         .on_download(|_, _| false)
+        .on_navigation(move |url| {
+            let open = may_open(url);
+            if !open {
+                eprintln!("login: refused {}", scheme_and_host(url));
+                refused.note(json!({ "refused": scheme_and_host(url) }));
+                tell_refused(&asks, &asking, url, &told);
+            }
+            open
+        })
         .on_page_load(move |win, payload| {
             let finished = payload.event() == PageLoadEvent::Finished;
             on_load.note(json!({ if finished { "finished" } else { "started" }: bare(payload.url()) }));
+            // "Started" is the page in place of the one before, on every system. "Finished" may on Linux
+            // and macOS name the page that is to come next; on Windows it names the one in place too, and
+            // it alone may come for a page gone back to.
+            if !finished || cfg!(windows) {
+                let _ = win.set_title(&title_of(payload.url(), window_title(win.app_handle())));
+            }
             if !finished || !is_return_url(payload.url()) {
                 return;
             }
@@ -314,6 +448,80 @@ mod tests {
         ] {
             assert_eq!(is_return_url(&Url::parse(scheme_host).unwrap()), expected);
         }
+    }
+
+    #[test]
+    fn the_window_opens_only_encrypted_pages() {
+        for (address, expected) in [
+            ("https://passport.yandex.ru/auth?retpath=x", true),
+            // A sign-in through the user's organization or a network's own page.
+            ("https://login.example.org/", true),
+            // What the frames of a page hold: on Windows they do not ask.
+            ("about:blank", !cfg!(windows)),
+            ("about:srcdoc", !cfg!(windows)),
+            ("blob:https://passport.yandex.ru/0a1b", !cfg!(windows)),
+            ("data:text/html,x", !cfg!(windows)),
+            ("http://passport.yandex.ru/auth", false),
+            ("http://192.168.1.1/portal", false),
+            ("http://127.0.0.1:8123/auth", false),
+            ("http://tauri.localhost/", false),
+            ("tauri://localhost/", false),
+            ("mostikfile://localhost/1", false),
+            ("file:///etc/passwd", false),
+            ("ftp://example.org/", false),
+            ("mailto:a@example.org", false),
+        ] {
+            assert_eq!(may_open(&Url::parse(address).unwrap()), expected, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_refused_address_is_told_without_what_may_be_secret() {
+        for (address, expected) in [
+            ("http://portal.example.org/a?token=1#b", "http://portal.example.org"),
+            ("http://user:pass@example.org:8080/", "http://example.org"),
+            ("mailto:a@example.org?subject=x", "mailto:"),
+        ] {
+            assert_eq!(scheme_and_host(&Url::parse(address).unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn the_trace_holds_no_query_and_no_page_itself() {
+        for (address, expected) in [
+            (
+                "https://passport.yandex.ru/auth?a=1#b",
+                "https://passport.yandex.ru/auth",
+            ),
+            ("http://portal.example.org/a?token=1", "http://portal.example.org"),
+            ("data:text/html,secret", "data:"),
+            ("blob:https://example.org/0a1b", "blob:"),
+            ("about:blank", "about:"),
+        ] {
+            assert_eq!(bare(&Url::parse(address).unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn the_title_begins_with_the_host_of_the_page() {
+        for (address, expected) in [
+            ("https://passport.yandex.ru/auth?a#b", "passport.yandex.ru | Sign in"),
+            ("https://passport.yandex.ru@example.org/", "example.org | Sign in"),
+            // Letters that look like Latin ones stay in punycode.
+            ("https://yаndex.ru/", "xn--yndex-4ve.ru | Sign in"),
+            ("blob:https://example.org/0a1b", "example.org | Sign in"),
+            ("about:blank", "Sign in"),
+            ("data:text/html,x", "Sign in"),
+        ] {
+            assert_eq!(
+                title_of(&Url::parse(address).unwrap(), "Sign in"),
+                expected,
+                "{address}"
+            );
+        }
+        let long = format!("https://passport.yandex.ru.{}.example.org/", "a".repeat(60));
+        let title = title_of(&Url::parse(&long).unwrap(), "Sign in");
+        assert_eq!(title, format!("…{}.example.org | Sign in", "a".repeat(28)));
     }
 }
 

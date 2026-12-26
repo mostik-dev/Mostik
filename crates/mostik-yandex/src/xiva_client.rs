@@ -64,6 +64,16 @@ pub enum XivaError {
     Withdrawn,
 }
 
+impl XivaError {
+    /// The HTTP status a server refused to open the socket with.
+    pub fn refused_with(&self) -> Option<u16> {
+        match self {
+            XivaError::Ws(tokio_tungstenite::tungstenite::Error::Http(answer)) => Some(answer.status().as_u16()),
+            _ => None,
+        }
+    }
+}
+
 /// Everything received over the socket except responses to our requests.
 #[derive(Debug, Clone)]
 pub enum Incoming {
@@ -567,6 +577,19 @@ mod tests {
                 .await;
         let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
         (XivaClient::start(client, on_event), server)
+    }
+
+    /// A server that opens no socket says why by its status.
+    #[tokio::test]
+    async fn a_refused_socket_tells_the_status() {
+        use tokio::io::AsyncWriteExt;
+        let (client, mut server) = tokio::io::duplex(1024);
+        let answer = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+        server.write_all(answer).await.unwrap();
+        let refused = tokio_tungstenite::client_async("ws://localhost/", client).await;
+        let e = XivaError::from(refused.expect_err("no socket"));
+        assert_eq!(e.refused_with(), Some(503), "{e}");
+        assert_eq!(XivaError::Closed.refused_with(), None);
     }
 
     fn push(version: u32, body: &[u8]) -> WsMessage {

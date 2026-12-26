@@ -11,6 +11,7 @@ mod call;
 mod cdp;
 mod clipboard;
 mod downloads;
+mod folders;
 mod instance;
 mod login;
 mod mcp;
@@ -316,6 +317,12 @@ fn warn_stale_ui() {
     }
 }
 
+/// The app as `tauri.conf.json` and the capabilities make it, with its interface: for `main`, and for
+/// the tests of what its windows may do.
+fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 fn main() {
     // Started again as the voice message decoder (see `voice::decode_apart`): no app, no window.
     if let Some(code) = voice::child_main() {
@@ -327,6 +334,9 @@ fn main() {
     }
     #[cfg(debug_assertions)]
     warn_stale_ui();
+    // Before anything writes there: the dictionaries below are the first.
+    #[cfg(unix)]
+    folders::close_to_others();
     // Before Tauri starts any thread: it sets an environment variable for enchant.
     #[cfg(target_os = "linux")]
     spelling::install();
@@ -341,7 +351,7 @@ fn main() {
     appimage::own_media_registry();
     #[cfg(target_os = "macos")]
     webview::allow_spell_checking();
-    let context = tauri::generate_context!();
+    let context = context();
     #[cfg(debug_assertions)]
     let context = {
         use tauri::utils::config::CspDirectiveSources;
@@ -711,6 +721,95 @@ mod tests {
         );
     }
 
+    /// What Tauri answers to a call of `cmd` from a page at `url` in `window`: whether it lets it through.
+    fn lets_through(window: &tauri::WebviewWindow<tauri::test::MockRuntime>, url: &str, cmd: &str) -> bool {
+        let answer = tauri::test::get_ipc_response(
+            window,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: url.parse().expect("page address"),
+                body: serde_json::json!({ "event": "e", "eventId": 0, "handler": 0, "target": { "kind": "Any" } })
+                    .into(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+        );
+        match answer {
+            Ok(_) => true,
+            Err(e) => {
+                let e = e.to_string();
+                assert!(e.contains("not allowed"), "{cmd} from {url} in {}: {e}", window.label());
+                false
+            }
+        }
+    }
+
+    /// Only the page of the main window itself may call Mostik: not a page of Yandex or any other site
+    /// in the sign-in window, a call or what a call opens, nor in the main window, and not a page of
+    /// Mostik's own in another window. Asked of Tauri's own check, with the capabilities of the app: a
+    /// command it lets through comes to the handler here.
+    #[test]
+    fn only_the_page_of_the_main_window_calls_mostik() {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(|invoke| {
+                invoke.resolver.resolve(());
+                true
+            })
+            .build(super::context())
+            .expect("the app without its windows");
+        let window = |label: &str| {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .expect("window")
+        };
+        let own = if cfg!(windows) {
+            "http://tauri.localhost/"
+        } else {
+            "tauri://localhost/"
+        };
+        let events = ["listen", "unlisten", "emit", "emit_to"].map(|c| format!("plugin:event|{c}"));
+        let commands: Vec<&str> = cmd::ALL
+            .iter()
+            .map(|c| c.name)
+            .chain(events.iter().map(String::as_str))
+            .collect();
+
+        let main = window("main");
+        for cmd in &commands {
+            // A release page only listens (a debug build adds to that as it starts, see `main`).
+            let expected = !cmd.starts_with("plugin:event|emit");
+            assert_eq!(lets_through(&main, own, cmd), expected, "{cmd} from the main window");
+        }
+
+        let remote = [
+            "https://passport.yandex.ru/auth",
+            "https://telemost.360.yandex.ru/j/1",
+            "https://tauri.localhost.example.org/",
+            "about:blank",
+        ];
+        let others = ["login-1", "call-1", &crate::call::popup_label(1, 0)].map(window);
+        for cmd in &commands {
+            for url in remote {
+                for window in others.iter().chain([&main]) {
+                    assert!(
+                        !lets_through(window, url, cmd),
+                        "{cmd} from {url} in {}",
+                        window.label()
+                    );
+                }
+            }
+            for window in &others {
+                assert!(
+                    !lets_through(window, own, cmd),
+                    "{cmd} from {own} in {}",
+                    window.label()
+                );
+            }
+        }
+    }
+
     /// Tauri knows a command by the name of its function, which the compiler cannot match with
     /// the `Command` types the UI calls: the handler must register exactly [`cmd::ALL`].
     #[test]
@@ -748,6 +847,104 @@ mod tests {
             } else if path.extension().is_some_and(|e| e == "rs") {
                 out.push(path);
             }
+        }
+    }
+
+    /// The page may not style itself from its markup: a tag that got into it could then cover or
+    /// restyle the window. WebAssembly is all it is allowed over its own files.
+    #[test]
+    fn the_page_policy_allows_no_inline_code_or_styles() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).expect("config");
+        let policy = config["app"]["security"]["csp"].as_str().expect("policy");
+        let sources = |name: &str| -> Vec<&str> {
+            policy
+                .split(';')
+                .map(|directive| directive.split_whitespace())
+                .find_map(|mut words| (words.next() == Some(name)).then(|| words.collect()))
+                .unwrap_or_default()
+        };
+        assert_eq!(sources("style-src"), ["'self'"]);
+        assert_eq!(sources("script-src"), ["'self'", "'wasm-unsafe-eval'"]);
+        assert!(!policy.contains("'unsafe-inline'"), "{policy}");
+        // These would go over `style-src` and `script-src`.
+        for name in ["style-src-attr", "style-src-elem", "script-src-attr", "script-src-elem"] {
+            assert!(!policy.contains(name), "{policy}");
+        }
+    }
+
+    /// Where `src` sets a style through the attribute, which the policy of the page blocks without an
+    /// error: `style="…"`, `style=format!(…)`, `.style("…")`. `style:width=…`, `style=("--x", …)` and
+    /// `.style(("--x", …))` set a property.
+    fn style_attributes(src: &str) -> Vec<&str> {
+        // `("name", …`: a property with its value, not a style in brackets.
+        let named = |value: &str| {
+            value
+                .trim_start()
+                .strip_prefix("(\"")
+                .and_then(|name| name.split_once('"'))
+                .is_some_and(|(_, after)| after.trim_start().starts_with(','))
+        };
+        let markup = src.match_indices("style").filter(|&(at, name)| {
+            let (before, after) = (&src[..at], src[at + name.len()..].trim_start());
+            let whole = !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+            let variable = before.trim_end().ends_with("let") || before.trim_end().ends_with("mut");
+            let property = after.strip_prefix('=').is_some_and(named);
+            let assigned = after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>");
+            whole && ((assigned && !variable && !property) || before.ends_with('<'))
+        });
+        let calls = ["set_attribute(", "attr("].into_iter().flat_map(|call| {
+            src.match_indices(call)
+                .filter(|(at, call)| src[at + call.len()..].trim_start().starts_with("\"style\""))
+        });
+        // `el.style()` reads the styles of an element, to set properties of them.
+        let builders = src.match_indices(".style(").filter(|(at, call)| {
+            let value = &src[at + call.len()..];
+            !value.trim_start().starts_with(')') && !named(value)
+        });
+        markup
+            .chain(calls)
+            .chain(builders)
+            .map(|(at, _)| src[at..].lines().next().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn the_views_set_styles_by_property() {
+        for blocked in [
+            "<p style=\"top:0\">",
+            "<p style=format!(\"top:{y}px\")>",
+            "<p attr:style=x>",
+            "<p\n    style = x>",
+            "<p style=(name, value)>",
+            "<p style=(\"top: 0\")>",
+            "p().style(\"top: 0\")",
+            "p().style(format!(\"top: {y}px\"))",
+            "p().style((\"top: 0\"))",
+            "<style>",
+            "root.set_attribute(\"style\", x)",
+            "root.set_attribute(\n    \"style\",\n    x)",
+        ] {
+            assert_eq!(style_attributes(blocked).len(), 1, "{blocked}");
+        }
+        for allowed in [
+            "<p style:top=x>",
+            "<p style=(\"--at\", x)>",
+            "p().style((\"--at\", x))",
+            "let style = el.style();",
+            "font-style=x",
+        ] {
+            assert!(style_attributes(allowed).is_empty(), "{allowed}");
+        }
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
+        let mut files = vec![ui.join("index.html")];
+        rust_files(&ui.join("src"), &mut files);
+        assert!(files.len() > 50, "the sources of the UI");
+        for file in files {
+            let src = std::fs::read_to_string(&file).expect("source file");
+            // The tests of a file come last and are not in the page.
+            let views = src.split("#[cfg(test)]\nmod tests {").next().unwrap_or_default();
+            let found = style_attributes(views);
+            assert!(found.is_empty(), "{}: {found:?}", file.display());
         }
     }
 

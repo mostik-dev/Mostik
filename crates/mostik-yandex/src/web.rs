@@ -3524,4 +3524,66 @@ mod tests {
         .await;
         assert!(part.is_ok());
     }
+
+    proptest::proptest! {
+        #![proptest_config(crate::fuzz::config())]
+
+        /// The page of the web client and the short answers are text of the server too.
+        #[test]
+        fn pages_and_short_answers_of_any_shape_are_read(
+            start in crate::fuzz::hostile(),
+            value in proptest::sample::select(vec!["1", "\"1\"", "true", "\"", "null", "{\"base\":{\"enableDelayedMessages\":true}}", ""]),
+            end in crate::fuzz::hostile(),
+        ) {
+            for key in ["puid", "loggedIn", "serviceId", "flags"] {
+                let page = format!("{start}{{\"puid\":\"1\",\"loggedIn\":true,\"{key}\":{value}{end}}}");
+                if let Ok(params) = parse_page_params(&page) {
+                    assert!(params.puid.bytes().all(|b| b.is_ascii_digit()));
+                }
+            }
+            let text = format!("{start}{value}{end}");
+            for body in [format!("{{\"token\":{value}}}"), text.clone()] {
+                parse_csrf(&body);
+                logged_answer(UPLOAD_TO_DISK, &body);
+            }
+            percent_decode(&text);
+            let base = reqwest::Url::parse("https://files.messenger.yandex.net/a").unwrap();
+            if let Ok(value) = HeaderValue::from_str(&text) {
+                let headers = HeaderMap::from_iter([(LOCATION, value)]);
+                if let Ok(next) = redirect_target(&base, &headers) {
+                    assert!(yandex_https(&next), "{next}");
+                }
+            }
+            if let Ok(url) = file_url(&text, Some(&end)) {
+                assert_eq!(url.host_str(), Some(FILES_HOST));
+                assert!(url.path().starts_with("/file_shortterm/"), "{url}");
+            }
+        }
+
+        /// The part planned is within what was asked, whatever range the storage says it sends.
+        #[test]
+        fn a_part_is_planned_from_any_numbers(
+            numbers in proptest::array::uniform3(proptest::prop_oneof![0..9u64, u64::MAX - 9..=u64::MAX]),
+            asked in proptest::array::uniform2(proptest::prop_oneof![0..9u64, u64::MAX - 9..=u64::MAX]),
+            sized in proptest::bool::ANY,
+        ) {
+            let [first, last, total] = numbers;
+            let total = if sized { total.to_string() } else { "*".to_owned() };
+            let part = format!("bytes {first}-{last}/{total}");
+            // A player's range that ends before it begins is not asked for.
+            let (from, to) = (asked[0].min(asked[1]), asked[0].max(asked[1]));
+            for range in [
+                None,
+                Some(ByteRange::Last(to)),
+                Some(ByteRange::From { from, to: None }),
+                Some(ByteRange::From { from, to: Some(to) }),
+            ] {
+                for (part, length) in [(Some(part.as_str()), None), (None, Some(first)), (None, None)] {
+                    if let (Ok(plan), Some(ByteRange::From { from, .. })) = (part_plan(range, part, length), range) {
+                        assert!(plan.first == from || length.is_none() && part.is_none(), "{plan:?}");
+                    }
+                }
+            }
+        }
+    }
 }

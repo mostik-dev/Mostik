@@ -186,7 +186,8 @@
 .sb-row.unread { color: var(--chrome-strong); font-weight: 900; }
 .sb-row.muted { opacity: 0.55; }
 .window.chat-dragging { cursor: grabbing; user-select: none; }
-.window.chat-dragging .sb-row[data-hover]:not(.selected) { background: transparent; }
+.window.chat-dragging .sb-row[data-hover]:not(.selected),
+.window.section-dragging .sb-row[data-hover]:not(.selected) { background: transparent; }
 .sb-row.dragging { opacity: 0.4; }
 .sb-row.drop-before { box-shadow: 0 -2px 0 var(--accent-blue); }
 .sb-row.drop-after { box-shadow: 0 2px 0 var(--accent-blue); }
@@ -195,6 +196,10 @@
 .section-emoji { font-size: 18px; line-height: 1; }
 .section-emoji-clear { flex: none; }
 .sb-section.drop-into { border-radius: 6px; box-shadow: inset 0 0 0 2px var(--accent-blue); }
+.window.section-dragging { cursor: grabbing; user-select: none; }
+.sb-section.dragging { opacity: 0.4; }
+.sb-section.drop-before { box-shadow: 0 -2px 0 var(--accent-blue); }
+.sb-section.drop-after { box-shadow: 0 2px 0 var(--accent-blue); }
 
 .sb-icon { width: 20px; display: grid; place-items: center; flex: none; opacity: 0.85; }
 .sb-icon.face { opacity: 1; }

@@ -688,17 +688,11 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
     // A note grows the frame when it needs more room: a wide video in a narrow thread.
     let card_w = move || frame.get().0.max(BOX_WIDTH_MIN);
     let noted = move || stage.get() == Stage::Failed;
-    let box_style = move || {
-        let (w, h) = frame.get();
-        if noted() {
-            format!("width:{:.0}px;min-height:{h:.0}px", card_w())
-        } else {
-            format!("width:{w:.0}px;height:{h:.0}px")
-        }
-    };
+    let box_w = move || if noted() { card_w() } else { frame.get().0 };
+    let box_h = move || format!("{:.0}px", frame.get().1);
     let play_again = play.clone();
     view! {
-        <div class="video-card" style=move || format!("width:{:.0}px", card_w())>
+        <div class="video-card" style:width=move || format!("{:.0}px", card_w())>
             <div class="video-meta">
                 <Icon icon=I::Film size=14/>
                 <span class="file-name" title=file.name.clone()>{file.name.clone()}</span>
@@ -707,7 +701,8 @@ pub(super) fn VideoCard(file: Attachment) -> impl IntoView {
                     <Icon icon=I::Download size=14/>
                 </button>
             </div>
-            <div class="video-box" class:noted=noted style=box_style>
+            <div class="video-box" class:noted=noted style:width=move || format!("{:.0}px", box_w())
+                style:height=move || (!noted()).then(box_h) style:min-height=move || noted().then(box_h)>
                 {move || match stage.get() {
                     Stage::Poster | Stage::Opening => {
                         let (play, poster) = (play.clone(), poster.clone());

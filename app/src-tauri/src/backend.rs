@@ -759,6 +759,11 @@ mod tests {
         };
         assert_eq!(down.to_string(), format!("get_chats_info: {}500)", cmd::NOT_RESPONDING));
         assert_eq!(WebError::Stalled.to_string(), cmd::DOWNLOAD_STALLED);
+        let refused = WebError::BadResponse("file: HTTP 404 Not Found".into());
+        assert_eq!(
+            refused.to_string(),
+            format!("{}file: HTTP 404 Not Found", cmd::BAD_RESPONSE)
+        );
         let network = WebError::from(reqwest::Proxy::all("http://").unwrap_err()).to_string();
         assert!(network.starts_with(cmd::NETWORK), "{network}");
         let body = json!({"Details": "secret"});

@@ -115,10 +115,19 @@ pub fn in_own_words(why: &str) -> String {
     if why == FILES_NOT_KEPT {
         return crate::i18n::tr().files_not_kept.to_owned();
     }
-    if let Some((prefix, reply)) = why.rsplit_once("bad server response: ")
-        && let Some(method) = reply.strip_suffix(": answer too large")
-    {
-        return format!("{prefix}{} ({method})", crate::i18n::tr().answer_too_large);
+    if let Some((prefix, reply)) = why.rsplit_once(mostik_ipc::cmd::BAD_RESPONSE) {
+        if let Some(method) = reply.strip_suffix(": answer too large") {
+            return format!("{prefix}{} ({method})", crate::i18n::tr().answer_too_large);
+        }
+        // "file: HTTP 404 Not Found": the status says the most; without one, what was asked for.
+        let (method, said) = reply.split_once(": ").unwrap_or((reply, ""));
+        let status = said.strip_prefix("HTTP ").and_then(|s| s.get(..3));
+        let of = match status {
+            Some(status) => format!(" (HTTP {status})"),
+            None if method.contains(' ') => String::new(),
+            None => format!(" ({method})"),
+        };
+        return format!("{prefix}{}{of}", crate::i18n::tr().bad_answer);
     }
     if why.starts_with(mostik_ipc::cmd::NO_ANSWER) {
         return crate::i18n::tr().no_answer.to_owned();
@@ -216,6 +225,35 @@ mod tests {
                 in_own_words(&format!("{prefix}bad server response: get_buckets: answer too large")),
                 format!("{prefix}{reason} (get_buckets)")
             );
+        }
+    }
+
+    #[test]
+    fn a_strange_answer_is_told_by_its_status() {
+        let reason = crate::i18n::tr().bad_answer;
+        for (why, told) in [
+            (
+                "bad server response: file: HTTP 404 Not Found",
+                format!("{reason} (HTTP 404)"),
+            ),
+            (
+                "bad server response: get_users_data: HTTP 200 OK, not JSON",
+                format!("{reason} (HTTP 200)"),
+            ),
+            (
+                "bad server response: file: another range came",
+                format!("{reason} (file)"),
+            ),
+            (
+                "bad server response: redirect without a usable Location",
+                reason.to_owned(),
+            ),
+            (
+                "a: b.pdf: bad server response: add_files: no file 7",
+                format!("a: b.pdf: {reason} (add_files)"),
+            ),
+        ] {
+            assert_eq!(in_own_words(why), told);
         }
     }
 

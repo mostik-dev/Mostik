@@ -971,7 +971,10 @@ async fn download_to(
         report,
     };
     tokio::select! {
-        done = live.web.download(file_id, &mut out, limit) => done.map(drop).map_err(|e| e.to_string()),
+        done = live.web.download(file_id, &mut out, limit) => done.map(drop).map_err(|e| {
+            eprintln!("download failed: {e:?}");
+            e.to_string()
+        }),
         _ = stopped => Err(STOPPED.to_owned()),
     }
 }

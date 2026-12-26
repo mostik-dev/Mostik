@@ -429,6 +429,10 @@ pub const NOT_RESPONDING: &str = "Telemost is not responding (HTTP ";
 /// How an error starts when the network failed; what the HTTP client says of it follows.
 pub const NETWORK: &str = "network: ";
 
+/// What an error says when Telemost's answer is not one of its usual: `<method>: HTTP <status>`, or the
+/// method and what is wrong with the answer, follow.
+pub const BAD_RESPONSE: &str = "bad server response: ";
+
 /// A download that got nothing for too long.
 pub const DOWNLOAD_STALLED: &str = "the download stalled";
 

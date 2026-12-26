@@ -10,7 +10,7 @@ use crate::icons::{I, Icon};
 use crate::keys::{self, Action};
 use crate::modal::Modal;
 use crate::settings::{
-    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_mac,
+    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_linux, on_mac,
 };
 use crate::{bridge, ops};
 
@@ -187,7 +187,9 @@ fn PrefNotifications() -> impl IntoView {
         if !c.live {
             return c.error.set(Some(tr().only_in_app_notifications.into()));
         }
-        ops::play_sound(c, c.settings.with_untracked(|s| s.sound.clone()));
+        if !c.settings.with_untracked(|s| s.system_sound) {
+            ops::play_sound(c, c.settings.with_untracked(|s| s.sound.clone()));
+        }
         spawn_local(async move {
             if let Err(e) = bridge::test_notification().await {
                 c.error.set(Some(e));
@@ -204,15 +206,23 @@ fn PrefNotifications() -> impl IntoView {
         <div class="pref-gap"></div>
         {checkbox(c, tr().p_notify_preview, |s| s.notify_preview, |s, v| s.notify_preview = v)}
         <h3 class="pref-h">{tr().p_sound}</h3>
-        <select class="pref-select" on:change=move |e| {
-            let v = event_target_value(&e);
-            ops::play_sound(c, v.clone());
-            c.settings.update(|s| s.sound = v);
-        }>
+        <select class="pref-select" disabled=move || c.settings.with(|s| s.system_sound)
+            on:change=move |e| {
+                let v = event_target_value(&e);
+                if !c.settings.with_untracked(|s| s.system_sound) {
+                    ops::play_sound(c, v.clone());
+                }
+                c.settings.update(|s| s.sound = v);
+            }
+        >
             {mostik_core::NOTIFICATION_SOUNDS.into_iter().map(|id| view! {
                 <option value=id selected=move || c.settings.with(|s| s.sound == id)>{tr().sound_name(id)}</option>
             }).collect_view()}
         </select>
+        {(c.live && on_linux()).then(|| view! {
+            {checkbox(c, tr().p_system_sound, |s| s.system_sound, |s, v| s.system_sound = v)}
+            <p class="pref-hint">{tr().p_system_sound_hint}</p>
+        })}
         <p class="pref-hint">{tr().p_notify_explain}</p>
         <button class="link" on:click=example>{tr().p_show_example}</button>
     }

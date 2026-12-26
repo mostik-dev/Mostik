@@ -45,7 +45,9 @@ pub fn set_preferences(
         tray_icon,
         spell_check,
         close_to_tray,
+        system_sound,
     } = args;
+    let system_sound = system_sound && cfg!(target_os = "linux");
     let english = lang == "en";
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::spell_check(&main, spell_check);
@@ -61,6 +63,7 @@ pub fn set_preferences(
             sound,
             tray_icon,
             close_to_tray,
+            system_sound,
         };
     }
     if restyle {

@@ -13,6 +13,8 @@ mod clipboard;
 mod downloads;
 mod folders;
 mod instance;
+#[cfg(target_os = "linux")]
+mod linux_notify;
 mod login;
 mod mcp;
 mod package;
@@ -43,32 +45,47 @@ pub(crate) fn show_main(app: &AppHandle) {
 fn open_from_notification(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.notification().on_action(move |performed| {
-        if performed.action_id() != "tap" {
-            return;
-        }
-        // Of a plugin's own chat: that chat.
-        let plugin = performed
+        let extra: serde_json::Map<String, serde_json::Value> = performed
             .notification()
-            .and_then(|n| n.extra().get("plugin")?.as_str().map(str::to_owned));
-        if let Some(plugin_id) = plugin {
-            let app = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                show_main(&app);
-                let _ = app.emit(
-                    backend::plugins::PLUGINS_EVENT,
-                    mostik_ipc::plugins::PluginEvent::OpenChat { plugin_id },
-                );
-            });
-            return;
-        }
-        let Some(target) = performed.notification().and_then(|n| backend::open_target(n.extra())) else {
-            return;
-        };
-        let app = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            show_main(&app);
-            let _ = app.emit(backend::OPEN_EVENT, &target);
+            .map(|notification| {
+                notification
+                    .extra()
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        notification_tapped(&handle, performed.action_id(), &extra);
+    });
+}
+
+/// A notification was activated (click or action): show the main window at the message or
+/// plugin chat it carries. Used by the Tauri plugin on non-Linux systems and the Linux D-Bus
+/// notification worker alike.
+pub(crate) fn notification_tapped(app: &AppHandle, action: &str, extra: &serde_json::Map<String, serde_json::Value>) {
+    if action != "tap" {
+        return;
+    }
+    // Of a plugin's own chat: that chat.
+    let plugin = extra.get("plugin").and_then(|v| v.as_str()).map(str::to_owned);
+    if let Some(plugin_id) = plugin {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            show_main(&handle);
+            let _ = handle.emit(
+                backend::plugins::PLUGINS_EVENT,
+                mostik_ipc::plugins::PluginEvent::OpenChat { plugin_id },
+            );
         });
+        return;
+    }
+    let Some(target) = backend::open_target(extra) else {
+        return;
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        show_main(&handle);
+        let _ = handle.emit(backend::OPEN_EVENT, &target);
     });
 }
 

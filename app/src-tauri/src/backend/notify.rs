@@ -4,14 +4,139 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex as StdMutex;
 
+use std::time::Duration;
+
 use mostik_core::event::Alert;
 use mostik_core::{Chat, ChatId, Message, NotifyLevel, Timestamp, User, UserId};
 use mostik_ipc::cmd::{self, Args, Out, SoundArgs};
 use mostik_yandex::clock;
 use tauri::{AppHandle, Manager};
+#[cfg(not(target_os = "linux"))]
 use tauri_plugin_notification::NotificationExt;
 
-use super::{AppState, NotifyMode, Shared, text};
+use super::{AppState, NotifyMode, Prefs, Shared, text};
+
+struct PendingNotice {
+    title: String,
+    body: String,
+    app_icon: Option<String>,
+    /// `AvatarId` of the sender, downloaded and passed as `image-path` on Linux.
+    avatar: Option<String>,
+    /// Freedesktop sound name for the `sound-name` hint.
+    sound: Option<&'static str>,
+    /// Data delivered back on notification activation (`chat`, `ts`, `thread`, `plugin`).
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn show_notice(app: &AppHandle, notice: PendingNotice) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        fn send(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) {
+            let notice = crate::linux_notify::Notice {
+                title: notice.title,
+                body: notice.body,
+                app_icon: notice.app_icon,
+                image_path,
+                sound: notice.sound,
+                extra: notice.extra,
+            };
+            if let Err(e) = crate::linux_notify::show(app, notice) {
+                eprintln!("notification not shown: {e}");
+            }
+        }
+        if let Some(avatar) = notice.avatar.clone() {
+            // A cached photo goes at once. The first fetch waits only briefly, then the
+            // notification goes out with the app icon while the download finishes in the
+            // background for the next message from this sender.
+            if let Some(path) = crate::backend::avatars::cached_path(app, &avatar) {
+                send(app, notice, Some(path));
+                return Ok(());
+            }
+            const FETCH_WAIT: Duration = Duration::from_millis(1200);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let fetch_app = app.clone();
+            let fetch_avatar = avatar.clone();
+            tauri::async_runtime::spawn(async move {
+                let path = crate::backend::avatars::path(&fetch_app, &fetch_avatar).await;
+                let _ = tx.send(path);
+            });
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let image_path = match tokio::time::timeout(FETCH_WAIT, rx).await {
+                    Ok(Ok(path)) => path,
+                    _ => None,
+                };
+                send(&app, notice, image_path);
+            });
+            Ok(())
+        } else {
+            send(app, notice, None);
+            Ok(())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let PendingNotice {
+            title,
+            body,
+            app_icon,
+            avatar: _,
+            sound: _,
+            extra,
+        } = notice;
+        let mut builder = app.notification().builder().title(title).body(body);
+        if let Some(icon) = app_icon {
+            builder = builder.icon(icon);
+        }
+        for (key, value) in &extra {
+            builder = builder.extra(key, value);
+        }
+        builder.show().map_err(|e| e.to_string())
+    }
+}
+
+/// The freedesktop sound event name for a new message; the desktop notification server plays it
+/// from the active sound theme.
+const SYSTEM_SOUND: &str = "message-new-instant";
+
+/// Whether notification sounds are delegated to the Linux notification server.
+fn system_sound_enabled(prefs: &Prefs) -> bool {
+    cfg!(target_os = "linux") && prefs.system_sound
+}
+
+#[cfg(target_os = "linux")]
+fn gnome_desktop(desktop: Option<&str>) -> bool {
+    desktop.is_some_and(|d| d.split(':').any(|name| name.eq_ignore_ascii_case("GNOME")))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn gnome_desktop(_desktop: Option<&str>) -> bool {
+    false
+}
+
+/// GNOME's Do Not Disturb switch is `org.gnome.desktop.notifications show-banners = false`.
+/// Missing schema or a non-GNOME session means false, without spawning any settings tool.
+#[cfg(target_os = "linux")]
+fn gnome_dnd() -> bool {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    if !gnome_desktop(desktop.as_deref()) {
+        return false;
+    }
+    use gtk::prelude::SettingsExt;
+
+    let Some(schema) = gtk::gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup("org.gnome.desktop.notifications", true))
+    else {
+        return false;
+    };
+    let settings = gtk::gio::Settings::new_full(&schema, None::<&gtk::gio::SettingsBackend>, None);
+    !settings.boolean("show-banners")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn gnome_dnd() -> bool {
+    false
+}
 
 /// Runs `f` with the people, public chats and ids `@` can point at.
 pub(super) fn with_names<R>(sh: &Shared, f: impl FnOnce(&mostik_core::markup::Mentionable) -> R) -> R {
@@ -236,24 +361,32 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
     } else {
         body
     };
-    // A click on the notification opens this message (see `open_from_notification`).
-    let mut builder = app
-        .notification()
-        .builder()
-        .title(title)
-        .body(as_text(body))
-        .extra("chat", &m.chat_id.0)
-        .extra("ts", m.ts);
-    if let Some(icon) = notification_icon(app) {
-        builder = builder.icon(icon);
-    }
+    // A click on the notification opens this message (see `notification_tapped`).
+    let mut extra = serde_json::Map::new();
+    extra.insert("chat".into(), serde_json::Value::from(m.chat_id.0.clone()));
+    extra.insert("ts".into(), serde_json::Value::from(m.ts));
     if let Some(parent) = m.thread_parent {
-        builder = builder.extra("thread", parent);
+        extra.insert("thread".into(), serde_json::Value::from(parent));
     }
-    if let Err(e) = builder.show() {
+    let avatar = author
+        .and_then(|a| a.avatar.clone())
+        .or_else(|| sh.avatars.get(&m.author.0).cloned());
+    let system_sound = system_sound_enabled(&prefs);
+    let audible = alert != Alert::Quiet;
+    let sound = (audible && system_sound && !gnome_dnd()).then_some(SYSTEM_SOUND);
+    let notice = PendingNotice {
+        title,
+        body: as_text(body),
+        app_icon: notification_icon(app),
+        avatar,
+        sound,
+        extra,
+    };
+    drop(sh);
+    if let Err(e) = show_notice(app, notice) {
         eprintln!("notification not shown: {e}");
     }
-    if alert != Alert::Quiet {
+    if audible && !system_sound {
         crate::sound::play(&prefs.sound);
     }
 }
@@ -293,21 +426,26 @@ pub(super) fn notify_plugin<Held>(
         true => said.chars().take(200).collect(),
         false => text(app, "Новое сообщение", "New message").to_owned(),
     };
-    let mut builder = app
-        .notification()
-        .builder()
-        .title(name)
-        .body(as_text(body))
-        .extra("plugin", plugin);
-    if let Some(icon) = notification_icon(app) {
-        builder = builder.icon(icon);
-    }
+    let mut extra = serde_json::Map::new();
+    extra.insert("plugin".into(), serde_json::Value::from(plugin));
+    let system_sound = system_sound_enabled(&prefs);
+    let sound = (system_sound && !gnome_dnd()).then_some(SYSTEM_SOUND);
+    let notice = PendingNotice {
+        title: name.to_owned(),
+        body: as_text(body),
+        app_icon: notification_icon(app),
+        avatar: None,
+        sound,
+        extra,
+    };
     let Some(held) = still() else { return };
-    if let Err(e) = builder.show() {
+    if let Err(e) = show_notice(app, notice) {
         eprintln!("notification not shown: {e}");
     }
     drop(held);
-    crate::sound::play(&prefs.sound);
+    if !system_sound {
+        crate::sound::play(&prefs.sound);
+    }
 }
 
 /// `body` shown as written. A Linux notification server reads a body as markup: KDE draws `<a href>` in a message as
@@ -356,19 +494,28 @@ fn notification_icon(app: &AppHandle) -> Option<String> {
 /// "Show an example" in the notification preferences.
 #[tauri::command]
 pub fn test_notification(app: AppHandle) -> Result<Out<cmd::TestNotification>, String> {
-    let mut builder = app
-        .notification()
-        .builder()
-        .title(text(&app, "Мостик", "Mostik"))
-        .body(text(
+    let prefs = app
+        .state::<AppState>()
+        .prefs
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
+    let system_sound = system_sound_enabled(&prefs);
+    let sound = (system_sound && !gnome_dnd()).then_some(SYSTEM_SOUND);
+    let notice = PendingNotice {
+        title: text(&app, "Мостик", "Mostik").to_owned(),
+        body: text(
             &app,
             "Так выглядит уведомление о новом сообщении.",
             "This is what a new message notification looks like.",
-        ));
-    if let Some(icon) = notification_icon(&app) {
-        builder = builder.icon(icon);
-    }
-    builder.show().map_err(|e| {
+        )
+        .to_owned(),
+        app_icon: notification_icon(&app),
+        avatar: None,
+        sound,
+        extra: serde_json::Map::new(),
+    };
+    show_notice(&app, notice).map_err(|e| {
         format!(
             "{}: {e}",
             text(
@@ -394,6 +541,22 @@ pub(crate) mod tests {
             as_text("<a href=\"https://x\">a & b</a>".into()),
             "&lt;a href=\"https://x\"&gt;a &amp; b&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn gnome_desktop_is_recognised() {
+        assert!(gnome_desktop(Some("ubuntu:GNOME")));
+        assert!(gnome_desktop(Some("GNOME")));
+        assert!(!gnome_desktop(Some("KDE")));
+        assert!(!gnome_desktop(None));
+    }
+
+    #[test]
+    fn system_sound_is_linux_only() {
+        let mut prefs = Prefs::default();
+        assert!(!system_sound_enabled(&prefs));
+        prefs.system_sound = true;
+        assert_eq!(system_sound_enabled(&prefs), cfg!(target_os = "linux"));
     }
 
     fn chat(id: &str, unread: u32) -> Chat {

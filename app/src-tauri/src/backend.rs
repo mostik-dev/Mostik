@@ -23,6 +23,7 @@ use tokio::sync::Mutex;
 use connection::Session;
 use files::{FileCache, note_files};
 
+pub mod avatars;
 pub mod calls;
 pub mod chats;
 pub mod connection;
@@ -59,7 +60,7 @@ pub const OPEN_EVENT: &str = "mostik://open";
 
 /// The message a clicked notification was about, from the `extra` data [`notify`] gives the
 /// notification.
-pub fn open_target(extra: &std::collections::HashMap<String, Value>) -> Option<OpenTarget> {
+pub fn open_target(extra: &serde_json::Map<String, Value>) -> Option<OpenTarget> {
     Some(OpenTarget {
         chat_id: ChatId(extra.get("chat")?.as_str()?.to_owned()),
         ts: extra.get("ts")?.as_u64()?,
@@ -96,6 +97,9 @@ struct Shared {
     muted_threads: BTreeSet<ChatId>,
     titles: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
+    /// Avatar ids of people seen in this connection, for notifications whose author is not sent
+    /// again on every push.
+    avatars: BTreeMap<String, String>,
     /// Public group chats the user is in: `@<name>` is the chat, not a person called so.
     channels: Vec<String>,
     /// Set once the snapshot is built: until then `muted`, `titles` and `names` are incomplete,
@@ -225,8 +229,13 @@ impl Shared {
 
     /// Records the names of `users`; a stand-in name is no name.
     fn learn_names<'a>(&mut self, users: impl IntoIterator<Item = &'a User>) {
-        for u in users.into_iter().filter(|u| u.has_name()) {
-            self.names.insert(u.id.0.clone(), u.display_name.clone());
+        for u in users {
+            if u.has_name() {
+                self.names.insert(u.id.0.clone(), u.display_name.clone());
+            }
+            if let Some(avatar) = &u.avatar {
+                self.avatars.insert(u.id.0.clone(), avatar.clone());
+            }
         }
     }
 
@@ -315,6 +324,8 @@ pub struct Prefs {
     pub tray_icon: TrayIcon,
     /// Closing the main window hides it to the tray (Linux and Windows).
     pub close_to_tray: bool,
+    /// Play notification sounds through the Linux notification server and respect GNOME DND.
+    pub system_sound: bool,
 }
 
 impl Default for Prefs {
@@ -333,6 +344,7 @@ impl Default for Prefs {
                 TrayIcon::App
             },
             close_to_tray: false,
+            system_sound: false,
         }
     }
 }

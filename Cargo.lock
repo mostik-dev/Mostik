@@ -3183,6 +3183,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core",
+ "zbus 6.2.1",
 ]
 
 [[package]]

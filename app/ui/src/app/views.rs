@@ -296,8 +296,10 @@ pub(super) fn ThreadPane() -> impl IntoView {
         (thread, newest)
     });
     // After every change of the replies, of the loading and of the connection, once laid out (after
-    // `restore`): a page may leave the pane short or near its end still.
+    // `restore`): a page may leave the pane short or near its end still. So may a place gone to among
+    // the replies loaded, and the scroll there is not the user's: no event of it loads them.
     Effect::new(move |_| {
+        c.thread_place.track();
         replies.track();
         pages.track();
         c.online.track();

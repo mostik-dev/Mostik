@@ -718,8 +718,10 @@ pub(super) fn MessageList() -> impl IntoView {
     // stopped for good. Checked after every change of the list and of the loading, once laid out
     // (after `restore`, which runs in an earlier frame callback), however the chat was opened.
     // A stretch of history goes on below the same way: newer pages load while it is short or sits
-    // at its bottom.
+    // at its bottom. A place gone to among the messages loaded may be near an end of them too, and
+    // the scroll there is not the user's.
     Effect::new(move |_| {
+        c.place.track();
         let id = c.current.get();
         messages.track();
         let older = !(c.loading_older.with(|l| l.contains(&id)) || c.exhausted.with(|e| e.contains(&id)));

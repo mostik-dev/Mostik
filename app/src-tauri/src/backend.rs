@@ -420,6 +420,54 @@ async fn live(state: &AppState) -> Result<Arc<Live>, String> {
         .ok_or_else(|| mostik_ipc::cmd::RECONNECTING.to_owned())
 }
 
+/// How long work begun before the connection closed waits for the next one: the first try to connect comes
+/// 4 to 6 s after, another one 8 to 12 s after that failed (see `connection::reconnect_pause`).
+const RECONNECTION: Duration = Duration::from_secs(30);
+
+/// The connection to finish over what session `session` began over `begun`, which may have closed meanwhile,
+/// as during a long upload: the one there is now, waited for a while when there is none.
+async fn live_again(state: &AppState, session: u64, begun: &Live) -> Result<Arc<Live>, String> {
+    let owner = begun.owner();
+    once_connected(|| async {
+        let there = state.live.lock().await.clone();
+        // The one of a session that has ended is there till it is taken down.
+        let of_it = there.as_ref().is_none_or(|l| l.session == session);
+        let there = there.map(|l| (l.owner(), l.xiva.is_closed(), l));
+        to_finish_over(of_it && state.session.is_current(session), &owner, there)
+    })
+    .await
+}
+
+/// The connection of [`live_again`] out of the one `there` is, with whose it is and whether it has closed.
+/// `None`: not yet. An error: never, the session has ended (not `current`) or came back as another account
+/// than `owner`.
+fn to_finish_over<T>(
+    current: bool,
+    owner: &files::Owner,
+    there: Option<(files::Owner, bool, T)>,
+) -> Result<Option<T>, String> {
+    match there {
+        Some((of, _, _)) if of != *owner => Err(mostik_ipc::cmd::RECONNECTING.to_owned()),
+        _ if !current => Err(mostik_ipc::cmd::RECONNECTING.to_owned()),
+        Some((_, false, live)) => Ok(Some(live)),
+        _ => Ok(None),
+    }
+}
+
+/// What `look` finds, asked again and again for [`RECONNECTION`] while it finds nothing.
+async fn once_connected<T, F: Future<Output = Result<Option<T>, String>>>(look: impl Fn() -> F) -> Result<T, String> {
+    let until = tokio::time::Instant::now() + RECONNECTION;
+    loop {
+        if let Some(found) = look().await? {
+            return Ok(found);
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(mostik_ipc::cmd::RECONNECTING.to_owned());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// How a message of a sending goes, as the web client sends them: the first as the user chose
 /// (without a sound, important), the later ones (the rest of a long text, more files) with no
 /// notification and not marked, so one sending does not ring many times.
@@ -744,6 +792,49 @@ mod tests {
         );
     }
 
+    /// A long upload is finished over the connection there is after it, not over the one it began over; never
+    /// over one of another session or account.
+    #[test]
+    fn work_goes_on_over_the_next_connection_of_the_same_account() {
+        let owner = |n: u8, connection| {
+            files::Owner::new(&UserId(format!("00000000-0000-4000-8000-00000000000{n}")), connection)
+        };
+        let (me, other) = (owner(1, 1), owner(2, 2));
+        let open = |of: files::Owner| Some((of, false, "next"));
+        assert_eq!(to_finish_over(true, &me, open(owner(1, 2))), Ok(Some("next")));
+        // Closed and not made again yet.
+        assert_eq!(to_finish_over(true, &me, Some((me.clone(), true, "closed"))), Ok(None));
+        assert_eq!(to_finish_over::<()>(true, &me, None), Ok(None));
+        assert!(to_finish_over(true, &me, open(other)).is_err());
+        assert!(to_finish_over(false, &me, open(me.clone())).is_err());
+        assert!(to_finish_over::<()>(false, &me, None).is_err());
+        // Two connections of a user Telemost has not named may be two people.
+        let unnamed = |n| files::Owner::new(&UserId(connection::UNKNOWN_ME.into()), n);
+        assert!(to_finish_over(true, &unnamed(1), open(unnamed(2))).is_err());
+        assert_eq!(to_finish_over(true, &unnamed(1), open(unnamed(1))), Ok(Some("next")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnection_is_waited_for_a_while() {
+        let started = tokio::time::Instant::now();
+        let back = || async { Ok((started.elapsed() > Duration::from_secs(8)).then_some("live")) };
+        assert_eq!(once_connected(back).await, Ok("live"));
+        assert!(started.elapsed() < Duration::from_secs(9));
+
+        let started = tokio::time::Instant::now();
+        let never = || async { Ok(None::<()>) };
+        assert_eq!(
+            once_connected(never).await,
+            Err(mostik_ipc::cmd::RECONNECTING.to_owned())
+        );
+        assert!(started.elapsed() >= RECONNECTION);
+
+        let started = tokio::time::Instant::now();
+        let ended = || async { Err::<Option<()>, _>("ended".to_owned()) };
+        assert_eq!(once_connected(ended).await, Err("ended".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
     /// The UI knows these errors by their words (see `mostik_ipc::cmd`).
     #[test]
     fn errors_of_the_connection_read_as_the_ui_expects() {
@@ -759,6 +850,11 @@ mod tests {
         };
         assert_eq!(down.to_string(), format!("get_chats_info: {}500)", cmd::NOT_RESPONDING));
         assert_eq!(WebError::Stalled.to_string(), cmd::DOWNLOAD_STALLED);
+        let refused = WebError::BadResponse("file: HTTP 404 Not Found".into());
+        assert_eq!(
+            refused.to_string(),
+            format!("{}file: HTTP 404 Not Found", cmd::BAD_RESPONSE)
+        );
         let network = WebError::from(reqwest::Proxy::all("http://").unwrap_err()).to_string();
         assert!(network.starts_with(cmd::NETWORK), "{network}");
         let body = json!({"Details": "secret"});

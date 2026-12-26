@@ -86,6 +86,10 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sy
 uuid.workspace = true
 # Catalogs signed in the tests, with keys made there.
 minisign = "0.10"
+# Tauri's own check of who may call a command, run without a window (see the tests of main.rs).
+tauri = { version = "2", features = ["test"] }
+# Waits of the tests without waiting.
+tokio = { version = "1", features = ["test-util"] }
 
 # The windows of two answers that plugins ask in; the dialog plugin shows its own by it. On Linux they are
 # GTK's (see window.rs).

@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
 
+use crate::app::drafts::DraftKey;
 use crate::app::{ChatTab, Ctx, ListPlace};
 use crate::bridge::{self, Page};
 use crate::i18n::tr;
@@ -237,6 +238,7 @@ fn add_older_page(c: Ctx, id: &ChatId, before: Timestamp, page: bridge::HistoryP
             e.insert(id.clone());
         });
     }
+    super::messages::confirm_found(c, &DraftKey::Chat(id.clone()), &page.sent);
     // By what is there before the page too: it may reach back past messages never shown.
     settle_held(c, id);
     add_page(c, page.users, page.messages);
@@ -379,14 +381,63 @@ pub(super) fn switch_to(c: Ctx, id: ChatId, record: bool) {
     }
     let back = (prev != id).then(|| super::nav::switch(c, &prev, &id));
     c.current.set(id.clone());
+    if prev != id {
+        keep_latest(c, &prev);
+    }
     c.editing.set(None);
     if let Some(panes) = back {
         let thread = crate::app::Pane::thread(&panes);
+        c.panes_under.set(panes.len());
         c.panes.set(panes);
         if let Some(parent) = thread {
             super::threads::restore_thread(c, id, parent);
         }
     }
+}
+
+/// How many of its latest messages a chat left keeps loaded, and how many before what the user comes back to
+/// in it.
+const LEFT_LOADED: usize = 300;
+const LEFT_BEFORE: usize = 50;
+
+/// Chat `id`, just left, keeps its latest messages, from the place it opens at again: where the user left it,
+/// or its first unread message. Opening a chat builds every message loaded, so one scrolled far up once would
+/// open slowly from then on. The older pages load again as the user scrolls up.
+fn keep_latest(c: Ctx, id: &ChatId) {
+    if !history_loaded(id) || super::dates::detached(c, id) {
+        return;
+    }
+    let Some(loaded_from) = cursor(id) else { return };
+    let start = c.snap.with_untracked(|s| {
+        let ch = s.chat(id)?;
+        let feed = || {
+            let feed = s
+                .messages
+                .iter()
+                .filter(|m| &m.chat_id == id && m.thread_parent.is_none());
+            feed.filter(|m| m.ts >= loaded_from)
+        };
+        let mut times: Vec<_> = feed().map(|m| m.ts).collect();
+        times.sort_unstable();
+        let mut at = times.len().checked_sub(LEFT_LOADED)?;
+        let mut back_to = |ts: Timestamp| at = at.min(times.partition_point(|t| *t < ts).saturating_sub(LEFT_BEFORE));
+        if let Some((ts, _)) = super::nav::feed_spot(id) {
+            back_to(ts);
+        }
+        if ch.unread > 0 {
+            // Not known where the unread ones start: all stay.
+            back_to(first_unread(s, ch, ch.unread, feed())?);
+        }
+        (at > 0).then(|| times[at])
+    });
+    let Some(start) = start else { return };
+    // An older page on its way goes on from what is dropped.
+    stop_older(c, id);
+    super::dates::drop_left(c, id, start);
+    set_cursor(c, id, Some(start));
+    c.exhausted.update(|e| {
+        e.remove(id);
+    });
 }
 
 /// A load of a chat's latest page on its way: its number, the connection it was asked over, and
@@ -710,6 +761,7 @@ fn apply_latest(
                 RECOUNT.with_borrow_mut(|r| r.remove(id));
             }
             super::call_activity::observe_latest(c, id, &page.messages);
+            super::messages::confirm_found(c, &DraftKey::Chat(id.clone()), &page.sent);
             let full = !page.more;
             FRESH.with_borrow_mut(|f| f.insert(id.clone()));
             RENEWED.with_borrow_mut(|r| r.insert(id.clone()));
@@ -1406,6 +1458,7 @@ pub fn uncovered(c: Ctx, thread: bool) -> bool {
     c.view.track();
     c.chat_tab.track();
     c.pane_full.track();
+    c.pane_under.track();
     c.panes.track();
     let front = front(c);
     if thread { front.thread.is_some() } else { front.shown() }
@@ -1681,6 +1734,71 @@ pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::drafts;
+
+    /// A chat with a long history loaded keeps, once left, its latest messages and those from the place the
+    /// user comes back to, and goes on from them when scrolled up.
+    #[test]
+    fn a_chat_left_keeps_its_latest_messages() {
+        let c = crate::ops::test_ctx();
+        let id = ChatId("long".into());
+        let sample = mostik_core::mock::demo(0).messages.remove(0);
+        let message = |n: u64, thread_parent: Option<Timestamp>| Message {
+            chat_id: id.clone(),
+            author: UserId("someone".into()),
+            ts: n,
+            seq_no: n,
+            thread_parent,
+            ..sample.clone()
+        };
+        // Leaves the chat with `unread` of its 1000 messages unread: where it starts then, and what is left.
+        let left = |unread: u32| {
+            c.snap.update(|s| {
+                let mut chat = Chat::new(id.clone(), ChatKind::Group { public: false });
+                (chat.unread, chat.seen_seq) = (unread, Some(1000 - u64::from(unread)));
+                s.chats = vec![chat];
+                s.messages = (1..=1000).map(|n| message(n, None)).collect();
+                // The replies come in pages of their own: they stay.
+                s.messages.push(message(2000, Some(5)));
+            });
+            FRESH.with_borrow_mut(|f| f.insert(id.clone()));
+            set_cursor(c, &id, Some(1));
+            c.exhausted.update(|e| {
+                e.insert(id.clone());
+            });
+            keep_latest(c, &id);
+            assert_eq!(c.exhausted.with_untracked(|e| e.contains(&id)), cursor(&id) == Some(1));
+            (cursor(&id).unwrap(), c.snap.with_untracked(|s| s.messages.len()))
+        };
+        assert_eq!(left(0), (701, 301));
+        assert_eq!(left(3), (701, 301));
+        assert_eq!(left(600), (351, 651));
+        super::super::nav::keep_feed_spot(&id, Some((500, 0.0)));
+        assert_eq!(left(3), (450, 552));
+        super::super::nav::keep_feed_spot(&id, Some((40, 0.0)));
+        assert_eq!(left(0), (1, 1001));
+        super::super::nav::forget(&id);
+        // Where the unread ones start is not known.
+        c.snap.update(|s| (s.chats[0].unread, s.chats[0].seen_seq) = (3, None));
+        keep_latest(c, &id);
+        assert_eq!(cursor(&id), Some(1));
+        // The user's own messages stay for "Sent", out of the feed.
+        c.snap.update(|s| {
+            s.chats[0].unread = 0;
+            s.messages[10].author = s.me.clone();
+        });
+        keep_latest(c, &id);
+        let own = c.snap.with_untracked(|s| {
+            s.messages
+                .iter()
+                .filter(|m| m.author == s.me)
+                .map(|m| m.ts)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!((own, in_history(&id, 11)), (vec![11], false));
+        FRESH.with_borrow_mut(|f| f.remove(&id));
+        set_cursor(c, &id, None);
+    }
 
     /// The parent of a thread open from "Threads" is from before the history loaded: the feed does not
     /// show it over today's messages as if nothing came between, and a jump to it loads its place, while
@@ -2027,6 +2145,7 @@ mod tests {
             peer_seen: 0,
             replies: None,
             deleted: vec![],
+            sent: vec![],
         }
     }
 
@@ -2435,6 +2554,26 @@ mod tests {
         page.messages.iter_mut().for_each(|m| m.chat_id = other.clone());
         latest(c, &other, page);
         assert!(held(c, &id) && !held(c, &other));
+    }
+
+    /// A text that did not seem to go is in a page the user has scrolled to, or in the latest one.
+    #[test]
+    fn a_page_of_the_feed_confirms_what_waited_in_its_field() {
+        let (c, id) = open_unread(1);
+        let field = DraftKey::Chat(id.clone());
+        let waits = || !drafts::get(c, &field).is_empty();
+        let sent = drafts::put_failed(c, &field);
+        latest(c, &id, page_of(11..=11, 110, true));
+        assert!(waits());
+        let with_it = |page| bridge::HistoryPage {
+            sent: vec![sent.clone()],
+            ..page
+        };
+        add_older_page(c, &id, 110, with_it(page_of(1..=10, 10, false)));
+        assert!(!waits());
+        drafts::put_failed(c, &field);
+        latest(c, &id, with_it(page_of(11..=11, 110, true)));
+        assert!(!waits());
     }
 
     /// With the whole history in and nothing unread in it, what Telemost counts was deleted: the chat is

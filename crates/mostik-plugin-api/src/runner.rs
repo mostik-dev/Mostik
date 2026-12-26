@@ -328,7 +328,7 @@ pub mod places {
     /// The data directory of Mostik, as Tauri names it, without the app.
     #[cfg(unix)]
     pub fn data_dir() -> Option<PathBuf> {
-        let home = || std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = || std::env::home_dir().filter(|p| p.is_absolute());
         let base = if cfg!(target_os = "macos") {
             home()?.join("Library/Application Support")
         } else {

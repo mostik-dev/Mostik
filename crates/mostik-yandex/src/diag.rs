@@ -79,11 +79,17 @@ pub fn id_pattern(id: &str) -> String {
 }
 
 /// Whether `MOSTIK_PUSH_LOG=<file>` asks for a traffic log (protocol research only: the file
-/// holds message texts and names).
+/// holds message texts and names). Debug builds only: a release build does not read the variable.
 pub fn traffic_logging() -> bool {
-    traffic_file().is_some()
+    #[cfg(debug_assertions)]
+    {
+        traffic_file().is_some()
+    }
+    #[cfg(not(debug_assertions))]
+    false
 }
 
+#[cfg(debug_assertions)]
 fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
@@ -105,6 +111,7 @@ fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+#[cfg(debug_assertions)]
 fn traffic_file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
     use std::sync::{Mutex, OnceLock};
     static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
@@ -118,15 +125,21 @@ fn traffic_file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
     .as_ref()
 }
 
-/// Appends one record to the traffic log, with the time in ms; does nothing without the variable.
-pub fn traffic_log(mut record: Value) {
-    use std::io::Write as _;
-    let Some(log) = traffic_file() else { return };
-    record["t"] = json!(crate::clock::now_ms());
-    let line = format!("{record}\n");
-    if let Ok(mut file) = log.lock() {
-        let _ = file.write_all(line.as_bytes());
+/// Appends one record to the traffic log, with the time in ms; does nothing without one (see
+/// [`traffic_logging`]).
+pub fn traffic_log(record: Value) {
+    #[cfg(debug_assertions)]
+    if let Some(log) = traffic_file() {
+        use std::io::Write as _;
+        let mut record = record;
+        record["t"] = json!(crate::clock::now_ms());
+        let line = format!("{record}\n");
+        if let Ok(mut file) = log.lock() {
+            let _ = file.write_all(line.as_bytes());
+        }
     }
+    #[cfg(not(debug_assertions))]
+    let _ = record;
 }
 
 /// A short sample of a frame that could not be decoded.
@@ -149,7 +162,41 @@ mod tests {
         assert_eq!(hex_sample(&[255; 1024]), "ff".repeat(256));
     }
 
-    #[cfg(unix)]
+    // A child process tests the real variable without changing the environment of other tests.
+    #[test]
+    fn traffic_log_environment() {
+        const CHILD: &str = "MOSTIK_TRAFFIC_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(traffic_logging(), cfg!(debug_assertions));
+            traffic_log(json!({ "body": "a message" }));
+            return;
+        }
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "diag::tests::traffic_log_environment", "--nocapture"])
+            .env(CHILD, "1")
+            .env("MOSTIK_PUSH_LOG", &path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && stdout
+                    .lines()
+                    .any(|line| line.starts_with("test result: ok. 1 passed;")),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let written = std::fs::read_to_string(&path);
+        let _ = std::fs::remove_file(&path);
+        if cfg!(debug_assertions) {
+            assert!(written.unwrap().contains("a message"));
+        } else {
+            assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        }
+    }
+
+    #[cfg(all(unix, debug_assertions))]
     #[test]
     fn traffic_logs_are_private() {
         use std::os::unix::fs::PermissionsExt;

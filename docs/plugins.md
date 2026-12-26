@@ -210,7 +210,9 @@ works on the plugin's own logic.
 To give a plugin to others, sign it, so their Mostik takes updates only from you:
 
 ```bash
-minisign -G     # once; the second line of minisign.pub goes into the manifest: publisher: Some("RW…".into())
+# Once; the second line of minisign.pub goes into the manifest: publisher: Some("RW…".into()).
+# With a minisign that writes minisign2.pub instead: `minisign -G -E`, for a key of the kind Mostik reads.
+minisign -G
 minisign -Sm target/wasm32-unknown-unknown/release/<crate>.wasm   # writes <crate>.wasm.minisig
 ```
 

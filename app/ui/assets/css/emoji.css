@@ -125,8 +125,9 @@
 .plugin-offer-from { display: flex; flex: 1 1 100%; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .plugin-offer-from > span { min-width: 0; }
 .plugin-offer-size { flex: 1; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
-.plugin-offer-text { max-height: 120px; margin-top: 2px; overflow-y: auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
-.pinned-label { color: var(--accent-orange); }
+/* The padding on the right leaves room for the overlay scrollbar. */
+.plugin-offer-text { max-height: 120px; margin-top: 2px; padding-right: 10px; overflow-y: auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pinned-label { color: var(--orange-text); }
 .pins-list { padding: 12px 0; }
 .pin-card { margin: 0 20px 12px; padding-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .pin-card > .link { margin-left: 72px; font-size: 13px; }
@@ -189,7 +190,7 @@
 .browse-list { margin-top: 12px; max-height: 60vh; overflow-y: auto; }
 .browse-row { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--border); }
 .browse-icon { width: 20px; display: grid; place-items: center; color: var(--text-muted); }
-.browse-row .joined { color: var(--online); }
+.browse-row .joined { color: var(--live-text); }
 /* "Threads": followed threads, new replies first. */
 .thread-row { align-items: flex-start; }
 .thread-row.selected { background: var(--bg-hover); }

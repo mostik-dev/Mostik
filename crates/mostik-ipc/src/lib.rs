@@ -58,9 +58,13 @@ pub struct HistoryPage {
     /// How many replies the thread has in all, whatever the page holds, without the deleted ones;
     /// none for a chat, or when Telemost does not say.
     pub replies: Option<u32>,
-    /// The deleted feed messages among its records, by number and time: Telemost counts them unread still.
+    /// The deleted messages among its records (a thread's page: its replies), by number and time: Telemost counts
+    /// them unread still.
     #[serde(default)]
     pub deleted: Vec<(u64, Timestamp)>,
+    /// The `PayloadId`s of the user's own messages among its records: what was sent from here is known by them.
+    #[serde(default)]
+    pub sent: Vec<String>,
 }
 
 /// Followed threads and the people they mention.
@@ -481,6 +485,7 @@ mod tests {
                 peer_seen: 80,
                 replies: Some(120),
                 deleted: vec![],
+                sent: vec!["p1".into()],
             },
             json!({
                 "messages": [],
@@ -489,6 +494,7 @@ mod tests {
                     "status": null, "availability": "Default", "is_robot": false, "avatar": null,
                 }],
                 "more": true, "oldest": 90, "newest": 95, "peer_seen": 80, "replies": 120, "deleted": [],
+                "sent": ["p1"],
             }),
         );
         pinned(

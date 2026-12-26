@@ -86,9 +86,15 @@ impl Shown {
     }
 }
 
-/// Whether the player is to play and says it has nothing to go on with.
+/// Whether the player has nothing to go on with, or to show.
 fn short_of_bytes(el: &web_sys::HtmlVideoElement) -> bool {
-    el.ready_state() < 3 && !el.ended() && plays(el)
+    waits(el.ready_state(), el.seeking(), plays(el)) && !el.ended()
+}
+
+/// Whether a player that is `ready` this far waits for bytes: one that is to play, and one that seeks, paused
+/// too and whatever it says, for WebKitGTK 2.54 says it has enough till the storage answers.
+fn waits(ready: u16, seeking: bool, plays: bool) -> bool {
+    seeking || plays && ready < 3
 }
 
 /// Whether a video short of bytes loads: before it has begun, or once it stands still.
@@ -360,8 +366,12 @@ pub(super) fn VideoBar(
             if let Some(root) = root.get_untracked() {
                 crate::modal::take_focus(&root);
             }
-        } else if let Some(before) = focus_before.try_update_value(Option::take).flatten() {
-            before.give_back();
+        } else {
+            // Esc there goes to WebKitGTK alone: it ends the full screen and does not tell the page of the key.
+            speeds_open.set(false);
+            if let Some(before) = focus_before.try_update_value(Option::take).flatten() {
+                before.give_back();
+            }
         }
     });
     on_cleanup(move || {
@@ -373,7 +383,8 @@ pub(super) fn VideoBar(
             before.give_back();
         }
     });
-    // The list of speeds closes at a press elsewhere, and at Esc before anything under it hears that.
+    // The list of speeds closes at a press elsewhere, and at Esc before anything under it hears that (in full
+    // screen the two close together, see above).
     super::scoped_window_listener(ev::mousedown, move |e| {
         if speeds_open.get_untracked() && !within(&e, ".video-ui") {
             speeds_open.set(false);
@@ -519,11 +530,8 @@ pub(super) fn VideoBar(
                 <input class="video-range video-seek" type="range" min="0" max="1" step="any" aria-label=tr().video_seek
                     aria-valuetext=move || clock(place.get())
                     disabled=move || total.get().is_none()
-                    style=move || format!(
-                        "--at:{:.4};--loaded:{:.4}",
-                        share(place.get(), total.get()),
-                        share(loaded.get().max(place.get()), total.get()),
-                    )
+                    style=("--at", move || format!("{:.4}", share(place.get(), total.get())))
+                    style=("--loaded", move || format!("{:.4}", share(loaded.get().max(place.get()), total.get())))
                     prop:value=move || share(place.get(), total.get()).to_string()
                     on:mousedown=note_focus on:input=drag on:change=move |_| dropped()/>
                 <span class="video-time wide-only">{move || total.get().map_or_else(|| "–:––".to_owned(), clock)}</span>
@@ -533,7 +541,7 @@ pub(super) fn VideoBar(
                     </button>
                     <span class="video-pop">
                         <input class="video-range" type="range" min="0" max="1" step="any" aria-label=tr().video_volume
-                            style=move || format!("--at:{0:.4};--loaded:{0:.4}", loudness.get())
+                            style=("--at", move || format!("{:.4}", loudness.get())) style=("--loaded", move || format!("{:.4}", loudness.get()))
                             prop:value=move || loudness.get().to_string()
                             on:mousedown=note_focus
                             on:input=move |e| {
@@ -591,6 +599,17 @@ mod tests {
         assert!(loads(false, 0.0));
         assert!(!loads(true, 200.0));
         assert!(loads(true, STILL_MS));
+    }
+
+    #[test]
+    fn a_seek_waits_for_bytes_whatever_the_player_says() {
+        assert!(waits(4, true, true));
+        assert!(waits(4, true, false));
+        assert!(waits(2, false, true));
+        assert!(!waits(2, false, false));
+        assert!(!waits(3, false, true));
+        // A seek within what is loaded is over before the wheel comes.
+        assert!(!loads(true, 200.0));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use mostik_core::{ChatId, Timestamp};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
-use crate::app::{Ctx, place_caret, scoped_window_listener, selection, wrap_selection};
+use crate::app::{Ctx, on_resize, place_caret, scoped_window_listener, selection, wrap_selection};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::keys::{self, Action};
@@ -364,6 +364,15 @@ pub fn FieldArea(
             crate::spelling::refresh(&el);
         }
     };
+    // Only the words in view are underlined.
+    let show_underlines = move || {
+        if let Some(el) = area.try_get_untracked().flatten() {
+            crate::spelling::show_in_view(&el);
+        }
+    };
+    if own {
+        on_resize(area, area, show_underlines);
+    }
     // A right click on an underlined word: its corrections instead of the browser's menu, opened
     // once they are known, so the menu is measured with them. The word is selected, as a browser
     // does, which also gives its offsets in the text.
@@ -525,6 +534,7 @@ pub fn FieldArea(
                 }
             }
             on:contextmenu=word_menu
+            on:scroll=move |_| show_underlines()
         ></div>
     }
 }

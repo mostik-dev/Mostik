@@ -734,6 +734,8 @@ pub struct HistoryData {
     /// The groups whose `ChatInfo` does not say whether they are open (`IsPublic`): taken for
     /// closed, they are asked about with `get_chats_info`.
     pub visibility_unknown: BTreeSet<ChatId>,
+    /// The deleted messages of the answer past the read position (see [`Snapshot::deleted`]).
+    pub deleted: Vec<(ChatId, u64, Timestamp)>,
 }
 
 /// The times of the records of a `history` page. Deleted messages and service records count
@@ -807,24 +809,41 @@ pub fn pinned_in(v: &Value, chat: &str) -> Option<Option<Timestamp>> {
     Some(info.get("PinnedMessageTs").and_then(uint).filter(|ts| *ts > 0))
 }
 
-/// The deleted feed messages among the records of a `history` page, by number and time.
+/// The deleted messages among the records of a `history` page, by number and time: those of the chat's feed,
+/// or the replies of a thread's page.
 pub fn deleted_records(v: &Value) -> Vec<(u64, Timestamp)> {
-    let records = v.pointer("/Chats/0/Messages").and_then(Value::as_array);
-    let chat = v.pointer("/Chats/0/ChatId").and_then(Value::as_str);
+    v.pointer("/Chats/0").map(deleted_in).unwrap_or_default()
+}
+
+/// The deleted messages among the records of chat `chat` of a `history` answer ([`deleted_records`]).
+fn deleted_in(chat: &Value) -> Vec<(u64, Timestamp)> {
+    let records = chat.get("Messages").and_then(Value::as_array);
+    let id = s(chat, &["ChatId"]);
+    let thread = id.and_then(thread_parent).map(|(_, parent)| parent);
     let deleted = |item: &Value| {
         let sm = item.get("ServerMessage").unwrap_or(item);
         let Parsed::Deleted {
-            ts,
-            thread_parent: None,
-            ..
-        } = parse_server_message(sm, chat, None)
+            ts, thread_parent: of, ..
+        } = parse_server_message(sm, id, None)
         else {
             return None;
         };
-        let seq = n(sm, &["ServerMessageInfo", "SeqNo"]).filter(|seq| *seq > 0)?;
+        let seq = n(sm, &["ServerMessageInfo", "SeqNo"]).filter(|seq| *seq > 0 && of == thread)?;
         Some((seq, ts))
     };
     records.into_iter().flatten().filter_map(deleted).collect()
+}
+
+/// The `PayloadId`s of the messages of `me` among the records of a `history` page.
+pub fn own_payloads(v: &Value, me: &UserId) -> Vec<String> {
+    let records = v.pointer("/Chats/0/Messages").and_then(Value::as_array);
+    let own = |item: &Value| {
+        let sm = item.get("ServerMessage").unwrap_or(item);
+        let from = s(sm, &["ServerMessageInfo", "From", "Guid"])?;
+        let payload = s(sm, &["ClientMessage", "Plain", "PayloadId"])?;
+        (from == me.0).then(|| payload.to_owned())
+    };
+    records.into_iter().flatten().filter_map(own).collect()
 }
 
 /// Parses the response of the `history` WS method.
@@ -869,9 +888,10 @@ pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
         out.last
             .insert(id.to_owned(), (last_ts, n(chat, &["LastSeqNo"]).unwrap_or(0)));
         let info = &chat["ChatInfo"];
-        let unread = n(chat, &["LastSeqNo"])
-            .unwrap_or(0)
-            .saturating_sub(n(chat, &["LastSeenByMeSeqNo"]).unwrap_or(0));
+        let seen = n(chat, &["LastSeenByMeSeqNo"]).unwrap_or(0);
+        let gone = deleted_in(chat).into_iter().filter(|(seq, _)| *seq > seen);
+        out.deleted.extend(gone.map(|(seq, ts)| (chat_id.clone(), seq, ts)));
+        let unread = n(chat, &["LastSeqNo"]).unwrap_or(0).saturating_sub(seen);
         let public = info.get("IsPublic").and_then(Value::as_bool);
         let kind = chat_kind(id, me, public.unwrap_or(false));
         if public.is_none() && matches!(kind, ChatKind::Group { .. }) && !chat_id.is_meeting() {
@@ -887,7 +907,7 @@ pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
             last_ts,
             peer_seen_ts: n(chat, &["LastSeenTsMcs"]).unwrap_or(0),
             last_seq: n(chat, &["LastSeqNo"]).unwrap_or(0),
-            seen_seq: Some(n(chat, &["LastSeenByMeSeqNo"]).unwrap_or(0)),
+            seen_seq: Some(seen),
             seen_ts: n(chat, &["LastSeenByMeTsMcs"]).unwrap_or(0),
             pinned: n(chat, &["PinnedMessageInfo", "PinnedMessageTs"]).filter(|ts| *ts > 0),
             organizations: info
@@ -1431,6 +1451,7 @@ pub fn snapshot(me: User, organization: String, mut data: HistoryData) -> Snapsh
             section("meetings", "Meeting chats", meetings),
         ],
         messages: data.messages,
+        deleted: data.deleted,
         folders: vec![],
         thread_mutings: Default::default(),
         paused: None,
@@ -1782,7 +1803,7 @@ pub fn apply_buckets(snapshot: &mut Snapshot, buckets: &Value) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     #[test]
     fn direct_chat_peer_is_named_by_partner_info() {
@@ -3116,6 +3137,28 @@ mod tests {
         );
     }
 
+    /// The chat list has the last message of each chat, deleted or not, and `LastSeqNo` counts it: a deleted
+    /// one past the read position is told of, for the unread count to go without it.
+    #[test]
+    fn the_chat_list_tells_of_a_last_message_deleted_unread() {
+        let chat = |id: &str, last: u64, seen: u64, deleted: bool| {
+            json!({"ChatId": id, "LastSeqNo": last, "LastSeenByMeSeqNo": seen,
+                "Messages": [{"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": id, "Text": {"MessageText": "hi"}}},
+                    "ServerMessageInfo": {"Timestamp": 50, "SeqNo": last, "Deleted": deleted, "From": {"Guid": "u"}}}}]})
+        };
+        let list = json!({"Chats": [
+            chat("0/0/gone", 5, 2, true),
+            chat("0/0/there", 3, 2, false),
+            chat("0/0/read", 3, 3, true),
+        ]});
+        let snap = snapshot(
+            User::named(UserId("me".into()), "Me"),
+            String::new(),
+            from_history(&list, None),
+        );
+        assert_eq!(snap.deleted, [(ChatId("0/0/gone".into()), 5, 50)]);
+    }
+
     #[test]
     fn presence_from_subscribe() {
         let st = json!({"LastMessages": [{"ClientMessage": {"UserStatus": {}}, "ServerMessageInfo": {"From": {"Guid": "a"}}},
@@ -3306,6 +3349,23 @@ mod tests {
             };
             assert_eq!(payload_id.as_deref(), expected);
         }
+    }
+
+    /// What was sent from here is known in a history page by its `PayloadId`, the user's own messages only.
+    #[test]
+    fn a_history_page_tells_the_payloads_of_own_messages() {
+        let record = |from: &str, payload: &str| {
+            json!({"ServerMessage": {
+                "ClientMessage": {"Plain": {"ChatId": "c", "PayloadId": payload, "Text": {"MessageText": "hi"}}},
+                "ServerMessageInfo": {"From": {"Guid": from}, "Timestamp": 7}}})
+        };
+        let mut unnamed = record("me", "gone");
+        unnamed["ServerMessage"]["ClientMessage"]["Plain"]["PayloadId"] = Value::Null;
+        let page = json!({"Chats": [{"ChatId": "c",
+            "Messages": [record("me", "p1"), record("other", "p2"), unnamed, record("me", "p3")]}]});
+        let me = UserId("me".into());
+        assert_eq!(own_payloads(&page, &me), ["p1", "p3"]);
+        assert!(own_payloads(&json!({"Chats": []}), &me).is_empty());
     }
 
     /// A pinned message names it; one unpinned comes as an empty diff, as other changes do, and what is pinned
@@ -3521,7 +3581,7 @@ mod tests {
     }
 
     /// A `StateSync` push the way the JSON one carries it: `Data` in base64.
-    fn sync_push(data: Value) -> Value {
+    pub(crate) fn sync_push(data: Value) -> Value {
         const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let bytes = data.to_string().into_bytes();
         let mut text = String::new();
@@ -3727,6 +3787,11 @@ mod tests {
         assert_eq!(oldest_record(&v), Some(5));
         // The first has no number.
         assert_eq!(deleted_records(&v), [(3, 5)]);
+        // A page of a thread has its deleted replies.
+        let thread = json!({"Chats": [{"ChatId": "100/0/a_1", "Messages": [
+            {"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": "100/0/a_1", "Timestamp": 5}},
+              "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 2, "Deleted": true}}}]}]});
+        assert_eq!(deleted_records(&thread), [(2, 5)]);
         assert_eq!(
             oldest_record(&json!({"Chats": [{"ChatId": "0/0/a", "Messages": []}]})),
             None

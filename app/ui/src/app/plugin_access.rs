@@ -1253,6 +1253,8 @@ fn Prefix(a: Access) -> impl IntoView {
     let typed = RwSignal::new(saved.get_untracked());
     Effect::new(move |_| typed.set(saved.get()));
     let changed = move || typed.with(|t| t.trim() != saved.with(String::clone));
+    // By the field: the page shows its other errors at its top, out of sight from here.
+    let refused = RwSignal::new(None::<String>);
     let save = move || {
         if !changed() {
             return;
@@ -1261,7 +1263,7 @@ fn Prefix(a: Access) -> impl IntoView {
         act(
             a.c,
             a.busy,
-            a.error,
+            refused,
             async move { bridge::set_plugin_prefix(&id, &prefix).await },
             |_| {},
         );
@@ -1273,10 +1275,12 @@ fn Prefix(a: Access) -> impl IntoView {
         <p class="pref-hint flush">{tr().prefix_hint}</p>
         <div class="access-prefix">
             <input class="text-input" aria-label=tr().prefix_label maxlength=MAX_PREFIX.to_string() spellcheck="false"
-                prop:value=move || typed.get() on:input=move |e| typed.set(event_target_value(&e))
+                prop:value=move || typed.get()
+                on:input=move |e| { refused.set(None); typed.set(event_target_value(&e)) }
                 on:keydown=move |e: ev::KeyboardEvent| if e.key() == "Enter" { save() }/>
             <button class="btn small" disabled=move || a.busy.get() || !changed() on:click=move |_| save()>{tr().save}</button>
         </div>
+        {move || refused.get().map(|e| view! { <p class="pref-error" role="alert">{e}</p> })}
         <div class="access-sample" role="note" aria-label=tr().prefix_as><b>{before}</b>" "<i>{tr().prefix_sample}</i></div>
         {move || typed.with(|t| t.trim().is_empty()).then(|| view! { <p class="pref-hint flush">{tr().prefix_empty}</p> })}
         <p class="pref-hint flush">{sent}</p>

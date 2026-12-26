@@ -1,0 +1,43 @@
+# New versions of the crates and of the actions, once a week, as pull requests into dev. GitHub reads this
+# file from the default branch: a change here works once it is in main.
+version: 2
+updates:
+  # Cargo.lock only, within what the Cargo.toml files allow. They already say what must not move by itself:
+  # opus-rs and wasmparser are pinned (`=`), rmcp and tauri-plugin-updater keep their minor (`~`), and webkit2gtk,
+  # gtk, webview2-com, windows and objc2 stay with the versions wry and tao use. A line that is
+  # raised there by hand is raised here with it, and no second list can fall behind.
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    # A version taken over by somebody else is mostly found out and withdrawn within days.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # These four go together, and the wasm-bindgen command of everyone who builds Mostik must be of the same
+      # version, the one in Cargo.lock. So they come apart from the rest.
+      wasm-bindgen:
+        patterns: ["wasm-bindgen", "wasm-bindgen-futures", "js-sys", "web-sys"]
+      crates:
+        patterns: ["*"]
+
+  # The commit and the version in the comment beside it.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # Pinned to a commit of its master, not to a release: it is moved by hand, with its date.
+      - dependency-name: "dtolnay/rust-toolchain"

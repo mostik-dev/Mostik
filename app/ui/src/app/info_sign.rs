@@ -150,7 +150,7 @@ pub(super) fn InfoSign(label: &'static str, children: ChildrenFn) -> impl IntoVi
             </button>
             <Show when=move || open.get()>
                 <div class="info-box" class:up=move || place.get().0 node_ref=shown role="group" aria-label=label tabindex="-1"
-                    style=move || format!("max-height:{:.0}px", place.get().1)>
+                    style:max-height=move || format!("{:.0}px", place.get().1)>
                     {children.with_value(|c| c())}
                 </div>
             </Show>

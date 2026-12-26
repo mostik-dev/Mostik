@@ -1,0 +1,9 @@
+# What the Secrets job of .github/workflows/ci.yml looks for: all the rules of gitleaks. Only what cannot be
+# a secret goes to the allowlist, each value with its reason. A real one does not: it is revoked.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "All hexadecimal digits in a row, twice: the made-up token of the tests in app/src-tauri/src/backend/video.rs"
+targetRules = ["generic-api-key"]
+regexes = ['''^(0123456789abcdef){2}$''']

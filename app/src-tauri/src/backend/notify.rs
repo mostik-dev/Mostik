@@ -339,7 +339,7 @@ fn notification_icon(app: &AppHandle) -> Option<String> {
             let dir = app.path().app_cache_dir().ok()?;
             let path = dir.join("notification-icon.png");
             if std::fs::read(&path).ok().as_deref() != Some(ICON) {
-                std::fs::create_dir_all(&dir).ok()?;
+                crate::folders::make(&dir).ok()?;
                 std::fs::write(&path, ICON).ok()?;
             }
             path.to_str().map(str::to_owned)

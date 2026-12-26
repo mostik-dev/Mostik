@@ -211,7 +211,8 @@ pub(super) fn HoverTip() -> impl IntoView {
     move || {
         tip.get().map(|t| {
             view! {
-                <div class="hover-tip" class:below=t.below node_ref=node style=format!("left:{:.0}px;top:{:.0}px", t.x, t.y)>
+                <div class="hover-tip" class:below=t.below node_ref=node
+                    style:left=format!("{:.0}px", t.x) style:top=format!("{:.0}px", t.y)>
                     {t.text}
                 </div>
             }
@@ -273,7 +274,7 @@ const PHOTO_RETRY_SECS: [u64; 4] = [2, 10, 60, 300];
 /// the whole session. Hidden, not taken out: when the view around is built again, the same `<img>`
 /// stays and does not load again, so the photo does not blink.
 #[component]
-pub(super) fn Photo(src: String, class: &'static str, #[prop(optional)] style: String) -> impl IntoView {
+pub(super) fn Photo(src: String, class: &'static str, #[prop(optional)] radius: Option<u32>) -> impl IntoView {
     let failed = RwSignal::new(false);
     let fails = StoredValue::new(0);
     let again = src.clone();
@@ -296,19 +297,27 @@ pub(super) fn Photo(src: String, class: &'static str, #[prop(optional)] style: S
         );
     };
     view! {
-        <img class=class src=src alt="" style=style hidden=move || failed.get()
+        <img class=class src=src alt="" style:border-radius=radius.map(|r| format!("{r}px")) hidden=move || failed.get()
             on:error=on_error on:load=move |_| failed.set(false)/>
     }
 }
 
+/// A person's photo. With `presence` it has their dot, with `status` their status stands by it: either
+/// way Telemost is asked about the person while the avatar is in view.
 #[component]
-pub(crate) fn Avatar(user: User, #[prop(default = 36)] size: u32, #[prop(optional)] presence: bool) -> impl IntoView {
+pub(crate) fn Avatar(
+    user: User,
+    #[prop(default = 36)] size: u32,
+    #[prop(optional)] presence: bool,
+    #[prop(optional)] status: bool,
+) -> impl IntoView {
+    let node = NodeRef::<html::Span>::new();
+    if (presence || status)
+        && let Some(c) = use_context::<super::Ctx>()
+    {
+        crate::ops::watch_person(c, user.id.clone(), super::sight::follow(node));
+    }
     let radius = if size >= 32 { 8 } else { 4 };
-    let style = format!(
-        "width:{size}px;height:{size}px;background:{};font-size:{}px;border-radius:{radius}px",
-        avatar_color(&user.id.0),
-        size * 2 / 5,
-    );
     // The dot follows the person's presence by itself: the avatar is not built again for it.
     let dot = presence.then(|| {
         let (c, id, known) = (use_context::<super::Ctx>(), user.id.clone(), presence_class(&user));
@@ -319,11 +328,14 @@ pub(crate) fn Avatar(user: User, #[prop(default = 36)] size: u32, #[prop(optiona
         view! { <span class=class></span> }
     });
     // The photo goes over the initials.
-    let photo = user.avatar.clone().map(
-        |id| view! { <Photo src=avatar_url(&id, size) class="avatar-img" style=format!("border-radius:{radius}px")/> },
-    );
+    let photo = user
+        .avatar
+        .clone()
+        .map(|id| view! { <Photo src=avatar_url(&id, size) class="avatar-img" radius=radius/> });
     view! {
-        <span class="avatar" style=style title=user.display_name.clone()>
+        <span class="avatar" node_ref=node title=user.display_name.clone()
+            style:width=format!("{size}px") style:height=format!("{size}px") style:background=avatar_color(&user.id.0)
+            style:font-size=format!("{}px", size * 2 / 5) style:border-radius=format!("{radius}px")>
             {initials(&user.display_name, size)}
             {photo}
             {dot}
@@ -383,7 +395,7 @@ impl Mark {
 
 pub(super) fn kind_icon(mark: &Mark, size: u32) -> AnyView {
     if let Some(emoji) = &mark.emoji {
-        return view! { <span class="chat-emoji" style=format!("font-size:{size}px")>{emoji.clone()}</span> }
+        return view! { <span class="chat-emoji" style:font-size=format!("{size}px")>{emoji.clone()}</span> }
             .into_any();
     }
     match &mark.kind {

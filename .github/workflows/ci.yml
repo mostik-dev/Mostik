@@ -1,4 +1,4 @@
-# dev and pull requests: build and tests on Linux.
+# dev and pull requests: build and tests on Linux, and a search for secrets in the history.
 # main: the same, then bundles in parallel (two AppImages, a deb and an rpm for Linux, NSIS setup for
 # Windows, an Apple Silicon .app and DMG for macOS), each after the tests on its platform, and a
 # GitHub release tagged vX.Y.Z with the bundles attached.
@@ -8,6 +8,9 @@
 # passphrase, and PACKAGES_TOKEN, a token that may write the contents of mostik-dev/packages. The
 # packages are copied to a release there, and the index is the files of its release "repodata", which
 # each version rewrites (packaging/repo).
+#
+# A release also lists the SHA-256 of its files in SHA256SUMS. REPO_GPG_KEY signs that list too
+# (SHA256SUMS.asc); without the secret it goes unsigned.
 #
 # macOS bundles are signed ad hoc (signingIdentity "-" in tauri.conf.json), without an Apple
 # Developer ID: Gatekeeper asks the user to allow the first launch.
@@ -46,6 +49,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   TAURI_CLI_VERSION: 2.12.4
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_CYCLONEDX_VERSION: 0.5.10
 
 jobs:
   version:
@@ -85,12 +90,43 @@ jobs:
             echo "release=$RELEASE"
           } | tee -a "$GITHUB_OUTPUT"
 
+  # A key pushed by mistake is public at once: this finds it in any commit of any branch, to be revoked. No
+  # job waits for it, so that a false alarm does not hold a release back; that one goes to .gitleaks.toml.
+  # The binary itself, not gitleaks-action: the action wants a licence for the repositories of organizations.
+  secrets:
+    name: Secrets
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # The checksum is the one of gitleaks_<version>_checksums.txt in the same release: both change together.
+      # The log is public too: --redact keeps the secret itself out of it.
+      - name: Look for secrets in the whole history
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive=$RUNNER_TEMP/gitleaks.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          # What gitleaks asks git for by itself, and the changes of merge commits, which git log leaves out:
+          # a secret can come in while a conflict is resolved.
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose \
+            --log-opts="--full-history --all --diff-filter=tuxdb --diff-merges=first-parent"
+
   test:
     name: Test
     needs: version
     runs-on: ubuntu-24.04
     steps:
+      # Two commits: the check for vulnerabilities asks whether a pull request changes Cargo.lock.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
 
       - name: Install system libraries
         run: |
@@ -107,10 +143,14 @@ jobs:
 
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
-          tool: wasm-bindgen@${{ needs.version.outputs.wasm-bindgen }}
+          tool: wasm-bindgen@${{ needs.version.outputs.wasm-bindgen }},cargo-deny@${{ env.CARGO_DENY_VERSION }}
 
       - name: Check formatting
         run: cargo fmt --all --check
+
+      # These follow from Cargo.lock and deny.toml alone: what fails here came with the change.
+      - name: Check the licenses and sources of the dependencies
+        run: cargo deny --locked check bans licenses sources
 
       # The desktop shell embeds app/ui/dist at compile time, so the UI goes first.
       - name: Build UI (wasm)
@@ -133,14 +173,31 @@ jobs:
           cargo test --locked --workspace --all-features
           cargo test --locked -p mostik-plugin-host -- --ignored the_example_plugin_runs
 
-      # The debug-only test stand override must be compiled out of release builds (cheap release profile).
-      - name: Release builds ignore the test stand
+      # The debug-only test stand override and traffic log must be compiled out of release builds (cheap
+      # release profile).
+      - name: Release builds ignore the test stand and the traffic log
         env:
           CARGO_TARGET_DIR: target/release-config
           CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
           CARGO_PROFILE_RELEASE_LTO: false
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-        run: cargo test --locked --release -p mostik-yandex endpoints::tests::stand_environment -- --exact
+        run: >-
+          cargo test --locked --release -p mostik-yandex --
+          --exact endpoints::tests::stand_environment diag::tests::traffic_log_environment
+
+      # A new advisory comes by itself, with no change here. It fails where it holds nothing back, on dev, and
+      # in a pull request to it that changes the dependencies. Elsewhere it only warns: a release does not
+      # wait for a crate it may not even be about, and the author of another change has nothing to mend.
+      # The way out is an update, or a line with the reason in deny.toml. Last, after what the tests say.
+      - name: Check the dependencies for known vulnerabilities
+        run: |
+          cargo deny --locked check advisories && exit 0
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            [ "$GITHUB_BASE_REF" = main ] || git diff --quiet HEAD^1 HEAD -- Cargo.lock || exit 1
+          elif [ "$GITHUB_REF" != refs/heads/main ]; then
+            exit 1
+          fi
+          echo "::warning::cargo-deny has something on the dependencies (see the log of this step): update them, or give the reason in deny.toml"
 
   bundle:
     name: Bundle (${{ matrix.platform }})
@@ -303,8 +360,13 @@ jobs:
       # The signing key gives the bundles .sig files for the updater.
       # bundleMediaFramework puts GStreamer's plugins into the AppImage. It is set here, not in
       # tauri.conf.json: a local `cargo tauri build` would take every plugin of its system.
+      # On Windows the code is built with Control Flow Guard: an indirect call lands only where a function
+      # starts. The `cc` crate passes it on to the C of the dependencies (aws-lc). Set for this one target, it
+      # reaches no other, the wasm least of all; RUSTFLAGS would, and would take the place of all rustflags
+      # of a .cargo/config.toml, while this one adds to those of its target.
       - name: Build bundles
         env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C control-flow-guard
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -316,6 +378,19 @@ jobs:
           if [ -n "${FFMPEG_LIBRARIES:-}" ]; then export LD_LIBRARY_PATH=$FFMPEG_LIBRARIES; fi
           cargo tauri build --ci ${{ matrix.build-args }} ${REPO_CONFIG:-} \
             --config '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true,"linux":{"appimage":{"bundleMediaFramework":true}}}}'
+
+      # The flag is easily lost (RUSTFLAGS set somewhere, another target), and nothing else would tell.
+      # GUARD_CF is 0x4000 in DllCharacteristics, 94 bytes into the PE header, whose offset is at 60.
+      - name: Check Control Flow Guard of the app
+        if: runner.os == 'Windows'
+        run: |
+          exe=target/release/mostik.exe
+          pe=$(od -An -tu4 -j60 -N4 "$exe")
+          flags=$(od -An -tu2 -j$((pe + 94)) -N2 "$exe")
+          if [ $((flags & 0x4000)) -eq 0 ]; then
+            echo "::error::$exe is built without Control Flow Guard (-C control-flow-guard)"
+            exit 1
+          fi
 
       # Without its plugins the AppImage still builds and starts, and plays no video at all, as 0.11.0
       # did: it must carry the chosen ones and no others.
@@ -351,6 +426,22 @@ jobs:
               exit 1
             fi
           done
+
+      # The AppImage keeps the WebKitGTK it was built with, holes and all, until the next release: which one
+      # goes into the release, and .github/workflows/webkitgtk.yml compares it with Ubuntu's every week.
+      - name: Record the WebKitGTK of the AppImage
+        if: runner.os == 'Linux'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [ ! -e "$RUNNER_TEMP/squashfs-root/usr/lib/libwebkit2gtk-4.1.so.0" ]; then
+            echo "::error::The AppImage has no libwebkit2gtk-4.1.so.0: what does it show its page with?"
+            exit 1
+          fi
+          mkdir -p dist
+          # The Ubuntu release and the version of its package.
+          (. /etc/os-release && echo "$VERSION_CODENAME $(dpkg-query -W -f '${Version}' libwebkit2gtk-4.1-0)") \
+            | tee "dist/Mostik_${PLATFORM}_webkitgtk.txt"
 
       # Their dependencies are named by hand in tauri.conf.json: each distribution must have them all.
       - name: Check that the deb and the rpm install
@@ -421,12 +512,72 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # What the release is made of, for those who look a known vulnerability up in it: the crates of the app on
+  # each system, and of its page, which is the same in all bundles. In CycloneDX, which such tools read.
+  # cargo-cyclonedx also names optional crates that nothing turns on (ring, quinn): only those of the
+  # tree cargo builds stay.
+  # When this job fails the release goes out without them, and running it again adds them.
+  sbom:
+    name: SBOM
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
+        with:
+          toolchain: ${{ needs.version.outputs.rust }}
+
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-cyclonedx@${{ env.CARGO_CYCLONEDX_VERSION }}
+
+      - name: Write the SBOM of each system and of the page
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # The version of the release, as the bundle job sets it.
+          sed -i "/^\[workspace\.package\]/,/^\[/s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+          mkdir dist
+          # The feature is the one `tauri build` turns on.
+          sbom() {
+            local platform=$1 crate=$2 binary=$3 target=$4 features=$5
+            cargo cyclonedx --manifest-path "$crate/Cargo.toml" --target "$target" --features "$features" \
+              --describe binaries --no-build-deps --format json --spec-version 1.5
+            cargo tree --manifest-path "$crate/Cargo.toml" --target "$target" --features "$features" \
+              --edges normal --prefix none --format '{p}' > built.txt
+            # A line of the tree is "<name> v<version>" and what else cargo has to say.
+            jq --rawfile tree built.txt '
+              [$tree | splits("\n") | split(" ") | "\(.[0]) \(.[1])"] as $built
+              | [.metadata.component, (.components[] | select(IN("\(.name) v\(.version)"; $built[]))) | ."bom-ref"] as $refs
+              | .components |= map(select(IN(."bom-ref"; $refs[])))
+              | .dependencies |= map(select(IN(.ref; $refs[])) | if .dependsOn then .dependsOn |= map(select(IN(.; $refs[]))) else . end)
+            ' "$crate/${binary}_bin.cdx.json" > "dist/Mostik_$platform.cdx.json"
+            if jq -e '.components[] | select(.name == "ring")' "dist/Mostik_$platform.cdx.json" > /dev/null; then
+              echo "::error::The SBOM for $platform names ring, which deny.toml keeps out of the app"
+              exit 1
+            fi
+          }
+          sbom linux app/src-tauri mostik x86_64-unknown-linux-gnu tauri/custom-protocol
+          sbom windows app/src-tauri mostik x86_64-pc-windows-msvc tauri/custom-protocol
+          sbom macos app/src-tauri mostik aarch64-apple-darwin tauri/custom-protocol
+          sbom ui app/ui mostik-ui wasm32-unknown-unknown ""
+          ls -l dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mostik-${{ needs.version.outputs.version }}-sbom
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
   # Runs even when a bundle job failed: GitHub sometimes finds no macOS runner for hours, and Linux
   # and Windows should not wait for it. Re-running the failed bundle job later runs this job again,
   # which adds the missing bundle to the same release and rewrites latest.json.
   release:
     name: Release
-    needs: [version, bundle]
+    needs: [version, bundle, sbom]
     if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.bundle.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -439,6 +590,33 @@ jobs:
           pattern: mostik-${{ needs.version.outputs.version }}-*
           path: dist
           merge-multiple: true
+
+      # A re-run finds the release already published: it uploads only the files the release lacks, and those
+      # people may be downloading stay untouched, though this run may have built other ones. before/files has
+      # the sum and the name of each file that is there whole; one whose upload broke off is not.
+      - name: See what the release already has
+        id: before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir before
+          touch before/files before/SHA256SUMS
+          echo '{}' > before/latest.json
+          if ! gh release view "v$VERSION" --json assets,isDraft > before/release.json; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          jq -r '.assets[] | select(.state == "uploaded" and .digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+            before/release.json > before/files
+          cat before/files
+          for name in SHA256SUMS latest.json; do
+            if grep -q "  $name$" before/files; then
+              gh release download "v$VERSION" --pattern "$name" --dir before --clobber
+            fi
+          done
 
       # The updater manifest: installed copies fetch it from the latest release and verify the
       # downloaded bundle against its signature. A platform whose bundle is missing is left out:
@@ -458,6 +636,13 @@ jobs:
           # The workflow log: stdout of platform() is the manifest.
           exec 3>&1
           platform() {
+            # The signature is of the very bundle: one that is in the release already keeps its entry.
+            local entry
+            entry=$(jq --arg key "$1" '.platforms[$key] // empty' before/latest.json)
+            if [ -n "$entry" ] && grep -q "  $(jq -r '.url | split("/") | last' <<< "$entry")$" before/files; then
+              jq -n --arg key "$1" --argjson entry "$entry" '{($key): $entry}'
+              return
+            fi
             # nullglob drops a pattern that matches nothing, but keeps a plain name of a missing file.
             local files=(dist/$2)
             if [ ! -e "${files[0]:-}" ]; then
@@ -469,6 +654,10 @@ jobs:
               return
             fi
             local file=${files[0]#dist/}
+            if grep -q "  $file$" before/files && ! grep -qxF "$(cd dist && sha256sum "$file")" before/files; then
+              echo "::error::$file is in the release without an entry in latest.json, and this run built another one" >&3
+              exit 1
+            fi
             jq -n --arg key "$1" --arg url "https://github.com/$GH_REPO/releases/download/v$VERSION/$file" \
               --arg sig "$(cat "dist/$file.sig")" '{($key): {signature: $sig, url: $url}}'
           }
@@ -485,28 +674,74 @@ jobs:
             '{version: $version, pub_date: $date, platforms: add}' platforms.json > latest.json
           cat latest.json
 
-      # A re-run finds the release already published: it uploads only the bundles the release
-      # lacks and replaces latest.json, so files people may be downloading stay untouched.
+      # A file that is in the release already gets into the new sums, and under their signature, only when the
+      # old sums vouch for it, or when this run built the same one (its upload broke off before the sums).
+      # Any other was replaced or added by hand, or by a stranger.
+      - name: Choose the files and write SHA256SUMS
+        run: |
+          shopt -s nullglob
+          mkdir upload
+          (cd dist && sha256sum -- *) > built
+          touch sums
+          while read -r sum name; do
+            case $name in latest.json | SHA256SUMS | SHA256SUMS.asc) continue ;; esac
+            if ! grep -qxF "$sum  $name" before/SHA256SUMS built; then
+              echo "::error::$name in the release is neither the one its SHA256SUMS lists nor the one of this run"
+              exit 1
+            fi
+            echo "$sum  $name" >> sums
+          done < before/files
+          for file in dist/*.{AppImage,deb,rpm,exe,dmg,app.tar.gz,cdx.json} dist/*_webkitgtk.txt; do
+            grep -q "  ${file#dist/}$" before/files || cp "$file" upload/
+          done
+          cp latest.json upload/
+          (cd upload && sha256sum -- *) >> sums
+          LC_ALL=C sort -k 2 sums > upload/SHA256SUMS
+          cat upload/SHA256SUMS
+
+      # With the key of the package repositories, which people can already get. Only this step has it.
+      - name: Sign SHA256SUMS
+        env:
+          REPO_GPG_KEY: ${{ secrets.REPO_GPG_KEY }}
+        run: |
+          if [ -z "$REPO_GPG_KEY" ]; then
+            echo "::notice::REPO_GPG_KEY is not set: SHA256SUMS goes without a signature"
+            exit 0
+          fi
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --import <<< "$REPO_GPG_KEY"
+          gpg --batch --armor --detach-sign --digest-algo SHA512 --output upload/SHA256SUMS.asc upload/SHA256SUMS
+          gpgconf --kill all
+          rm -rf "$GNUPGHOME"
+
       - name: Publish v${{ needs.version.outputs.version }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
+          PUBLISHED: ${{ steps.before.outputs.published }}
         run: |
-          shopt -s nullglob
-          files=(dist/*.AppImage dist/*.deb dist/*.rpm dist/*.exe dist/*.dmg dist/*.app.tar.gz)
-          if ! gh release view "v$VERSION" > /dev/null 2>&1; then
-            gh release create "v$VERSION" "${files[@]}" latest.json \
+          ls -l upload
+          if [ "$PUBLISHED" = false ]; then
+            gh release create "v$VERSION" upload/* \
               --target "$GITHUB_SHA" --title "Mostik v$VERSION" --generate-notes
             exit 0
           fi
-          present=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
-          missing=()
-          for file in "${files[@]}"; do
-            grep -qxF "${file#dist/}" <<< "$present" || missing+=("$file")
-          done
-          echo "Adding to v$VERSION: ${missing[*]:-nothing}"
-          gh release upload "v$VERSION" "${missing[@]}" latest.json --clobber
+          # What lists the others goes last: --clobber deletes a file before it uploads the new one, and a run
+          # that breaks off among the bundles must leave the release its latest.json and sums.
+          mkdir lists
+          mv upload/latest.json upload/SHA256SUMS* lists/
+          if [ -n "$(ls upload)" ]; then gh release upload "v$VERSION" upload/* --clobber; fi
+          # The old signature does not fit the new sums, and there may be no key for a new one.
+          if jq -e '.assets[] | select(.name == "SHA256SUMS.asc")' before/release.json > /dev/null; then
+            gh release delete-asset "v$VERSION" SHA256SUMS.asc --yes
+          fi
+          gh release upload "v$VERSION" lists/* --clobber
+          # gh publishes a release after its files: a run that broke off among them left a draft.
+          if [ "$(jq .isDraft before/release.json)" = true ]; then
+            gh release edit "v$VERSION" --draft=false
+          fi
 
   # The apt and rpm repositories in mostik-dev/packages (packaging/repo/index.sh), after the release
   # whose packages they get.

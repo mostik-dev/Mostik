@@ -22,6 +22,7 @@ mod org;
 mod outgoing;
 mod plugin_access;
 mod plugin_chat;
+mod plugin_drafts;
 mod plugin_page;
 mod plugin_picks;
 mod plugins;
@@ -84,12 +85,13 @@ pub(crate) use plugin_chat::open_plugin_chat;
 use preferences::{AddEmojiDialog, PrefTab, PreferencesDialog, UpdateActions};
 use profile::{ProfilePane, StatusDialog};
 use rail::Rail;
-use sidebar::{Sidebar, chat_drag_to, chat_drop};
+use sidebar::{Sidebar, chat_drag_to, chat_drop, section_drag_to, section_drop};
 use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
     pane_layout, set_locale, store_width, stored_width,
 };
 use topbar::TopBar;
+pub(crate) use views::on_resize;
 use views::{DraftsView, ThreadPane, ThreadsView};
 
 #[cfg(feature = "demo")]
@@ -124,7 +126,9 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
     let sidebar_w = RwSignal::new(stored_width("mostik.sidebar_w", 270.0));
     let thread_w = RwSignal::new(stored_width("mostik.thread_w", 400.0));
     let win_w = RwSignal::new(win_w);
-    let (pane_w, pane_full) = pane_layout(thread, profile, win_w, sidebar_w, thread_w);
+    let view = RwSignal::new(ViewMode::Home);
+    let panes_under = RwSignal::new(0);
+    let pane = pane_layout(panes, panes_under, view, [win_w, sidebar_w, thread_w]);
     let call_activity = RwSignal::new(Default::default());
     let current = RwSignal::new(ChatId(String::new()));
     // One pass over the snapshot for all the thread lines of the feed.
@@ -133,6 +137,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         snap,
         current,
         panes,
+        panes_under,
         thread,
         collapsed: RwSignal::new(crate::opened::load_collapsed()),
         sb_query: RwSignal::new(String::new()),
@@ -185,8 +190,9 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         chat_tab: RwSignal::new(ChatTab::Messages),
         win_w,
         screen_held: RwSignal::new(false),
-        pane_w,
-        pane_full,
+        pane_w: pane.width,
+        pane_full: pane.full,
+        pane_under: pane.under,
         browsing: RwSignal::new(false),
         settings,
         status_dialog: RwSignal::new(false),
@@ -197,7 +203,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         new_message: RwSignal::new(false),
         creating_channel: RwSignal::new(None),
         details: Memo::new(move |_| panes.with(|p| Pane::details(p))),
-        view: RwSignal::new(ViewMode::Home),
+        view,
         drafts: RwSignal::new(drafts::load()),
         profile,
         profiles: RwSignal::new(std::collections::HashMap::new()),
@@ -208,6 +214,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         dragging: RwSignal::new(None),
         chat_order: RwSignal::new(order::load()),
         chat_drag: RwSignal::new(None),
+        section_drag: RwSignal::new(None),
         prefs: RwSignal::new(false),
         search: RwSignal::new(String::new()),
         now: RwSignal::new(now),
@@ -251,6 +258,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         plugin_chat: RwSignal::new(None),
         plugin_chat_news: RwSignal::new(0),
         plugin_stream: RwSignal::new(Vec::new()),
+        plugin_drafts: RwSignal::new(Default::default()),
         plugins_known: RwSignal::new(!live),
         offers: RwSignal::new(vec![]),
         scheduled: RwSignal::new(Default::default()),
@@ -290,17 +298,13 @@ pub fn App() -> impl IntoView {
     // Clear the displayed pause when it ends. The backend checks the deadline independently
     // when delivering notifications, including while the window is hidden.
     Effect::new(move |_| {
-        let now = (c.now.get() * 1000.0) as Timestamp;
-        if c.snap.with_untracked(|s| s.paused.is_some_and(|p| !p.active_at(now))) {
-            c.snap.update(|s| {
-                ops::end_pause(s, now);
-                // A poll asked before does not bring the pause back.
-                ops::status_ended(s.me.clone());
-            });
-        }
+        c.now.track();
+        ops::check_own_status(c);
     });
-    // Colleagues' presence: polled, and changes come as pushes meanwhile. Leaving is not pushed: a
-    // person whose last `Heartbeat` is too old turns gray locally.
+    // The clock stands while the window is hidden; colleagues still see the own status.
+    set_interval(move || ops::check_own_status(c), ops::OWN_STATUS_EVERY);
+    // Colleagues' presence: those in view are polled, and changes come as pushes meanwhile. Leaving is
+    // not pushed: a person whose last `Heartbeat` is too old turns gray locally.
     set_interval(
         move || {
             if c.phase.get_untracked() == Phase::Ready {
@@ -310,7 +314,13 @@ pub fn App() -> impl IntoView {
         ops::PRESENCE_EVERY,
     );
     set_interval(move || ops::expire_presence(c), Duration::from_secs(60));
-    ops::watch_new_people(c);
+    ops::watch_people_shown(c);
+    // Back from the tray: those shown whose turn passed meanwhile are asked about at once.
+    timers::on_visibility(move |shown| {
+        if shown {
+            ops::ask_shown(c);
+        }
+    });
     ops::watch_new(c);
     set_interval(
         move || ops::call_activity::check_calls(c),
@@ -523,18 +533,22 @@ pub fn App() -> impl IntoView {
     scoped_window_listener(ev::pointermove, move |e| {
         drag_to(e.client_x() as f64);
         chat_drag_to(c, &e);
+        section_drag_to(c, &e);
     });
     scoped_window_listener(ev::mousemove, move |e| {
         drag_to(e.client_x() as f64);
         chat_drag_to(c, &e);
+        section_drag_to(c, &e);
     });
     scoped_window_listener(ev::pointerup, move |_| {
         drag_end();
         chat_drop(c);
+        section_drop(c);
     });
     scoped_window_listener(ev::mouseup, move |_| {
         drag_end();
         chat_drop(c);
+        section_drop(c);
     });
 
     // Ctrl+= / Ctrl+- / Ctrl+0 zoom, Ctrl+, opens Preferences, as in Slack; Cmd on macOS. Or the
@@ -645,13 +659,16 @@ pub fn App() -> impl IntoView {
             c.bug_report.set(false);
         } else if c.date_picker.with_untracked(Option::is_some) {
             c.date_picker.set(None);
-        } else if c.panes.with_untracked(|p| matches!(p.last(), Some(Pane::Profile(_)))) {
+        } else if !c.pane_under.get_untracked()
+            && c.panes.with_untracked(|p| matches!(p.last(), Some(Pane::Profile(_))))
+        {
             // Back to the thread or the details under the profile, as with its "×".
             ops::close_profile(c);
         } else if c.editing.with_untracked(Option::is_some) {
             return;
         } else if drafts::cancel_reply(c) {
-        } else if c.panes.with_untracked(|p| matches!(p.as_slice(), [Pane::Thread(_)])) {
+        } else if !c.pane_under.get_untracked() && c.panes.with_untracked(|p| matches!(p.as_slice(), [Pane::Thread(_)]))
+        {
             // Nothing else to close: the thread, as with its "×". What was typed stays in the drafts.
             ops::close_thread(c);
         } else {
@@ -695,6 +712,7 @@ pub fn App() -> impl IntoView {
         c.view.track();
         c.chat_tab.track();
         c.pane_full.track();
+        c.pane_under.track();
         c.panes.track();
         let now = ops::front(c);
         ops::front_changed(c, was.as_ref(), &now);
@@ -879,7 +897,7 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
 #[component]
 fn Workspace() -> impl IntoView {
     let c = ctx();
-    let pane_open = move || c.thread.get().is_some() || c.profile.get().is_some();
+    let pane_open = move || (c.thread.get().is_some() || c.profile.get().is_some()) && !c.pane_under.get();
     // Here, not with the field of the chat: a thread takes files where the chat has no field.
     crate::compose::attach_dropped(c);
     view! {
@@ -888,6 +906,8 @@ fn Workspace() -> impl IntoView {
                 "window dragging"
             } else if c.chat_drag.with(|d| d.as_ref().is_some_and(|d| d.active && !d.dropped)) {
                 "window chat-dragging"
+            } else if c.section_drag.with(|d| d.as_ref().is_some_and(|d| d.active && !d.dropped)) {
+                "window section-dragging"
             } else {
                 "window"
             }
@@ -896,7 +916,7 @@ fn Workspace() -> impl IntoView {
             <div class="body">
                 <Rail/>
                 <div class=move || if c.pane_full.get() { "card pane-full" } else { "card" }
-                    style=move || c.pane_w.get().map(|w| format!("--pane-w:{w:.0}px")).unwrap_or_default()>
+                    style=("--pane-w", move || c.pane_w.get().map(|w| format!("{w:.0}px")))>
                     <Sidebar/>
                     <div class="resizer" title=tr().drag_to_resize
                         on:mousedown=move |e| { e.prevent_default(); c.dragging.set(Some(Drag::Sidebar)); }></div>

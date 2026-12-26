@@ -13,7 +13,7 @@ use crate::{bridge, ops, time};
 
 use super::avatar::{Avatar, display_title, status_badge};
 use super::composer::InlineEditor;
-use super::feed::feed_names;
+use super::feed::{Touch, feed_names, feed_person, feed_role, touch_of};
 use super::file_kind::FileIcon;
 use super::state::{Ctx, CtxMenu, CtxTarget, close_menus, ctx, selected_in_message, wants_native_menu};
 use super::text::render_text;
@@ -33,6 +33,9 @@ pub(super) fn MessageRow(
     /// message (reactions, the menu, its thread) works on the loaded ones, so it is not offered.
     #[prop(optional)]
     detached: bool,
+    /// What the user is at in it, as its feed tells.
+    #[prop(optional, into)]
+    touch: Option<Signal<Touch>>,
 ) -> impl IntoView {
     let c = ctx();
     let names = feed_names(c);
@@ -51,10 +54,7 @@ pub(super) fn MessageRow(
     let from = (author_id.clone(), ts);
     // Only what the line shows of the author: their presence changes as they write, and the
     // avatar would be built again and blink.
-    let author = {
-        let id = author_id.clone();
-        Memo::new(move |_| c.snap.with(|s| s.user(&id).map(super::avatar::face)))
-    };
+    let author = feed_person(c, &author_id);
     let text = Memo::new(move |_| msg.with(|m| (m.text.clone(), m.edited)));
     let important = Memo::new(move |_| msg.with(|m| m.important));
     // A reply shows the original above its text; forwarded messages go below it.
@@ -70,10 +70,7 @@ pub(super) fn MessageRow(
     let reactions = Memo::new(move |_| msg.with(|m| m.reactions.clone()));
     // What the user may do in the chat, as far as known: a channel they only read takes no
     // reactions, say. It may change while the message shows.
-    let role = {
-        let id = chat_id.clone();
-        Memo::new(move |_| c.snap.with(|s| s.chat(&id).and_then(|ch| ch.role)))
-    };
+    let role = feed_role(c, &chat_id);
     let can = move |right: Right| role.get().is_none_or(|r| r.can(right));
     let thread = Memo::new(move |_| msg.with(|m| m.thread.clone().filter(|t| !in_thread && t.reply_count > 0)));
     // A small thread's count may hold deleted replies only: one known to is set right before it shows, the
@@ -96,18 +93,8 @@ pub(super) fn MessageRow(
             !mine && text.with(|(t, _)| names.with(|n| n.with(|who| mostik_core::markup::mentions_me(t, who, me))))
         })
     };
-    let editing = {
-        let key = key.clone();
-        Memo::new(move |_| {
-            // A thread's parent opens the editor where its edit was opened: in the chat or the pane.
-            c.editing.with(|e| {
-                e.as_ref().is_some_and(|m| {
-                    (m.chat_id.clone(), m.ts) == key
-                        && (m.thread_parent.is_some() || c.editing_in_thread.get() == in_thread)
-                })
-            })
-        })
-    };
+    let touch = touch.unwrap_or_else(|| touch_of(c, chat_id.clone(), ts, in_thread).into());
+    let editing = Memo::new(move |_| touch.get().editing);
 
     let open_thread = move |_| ops::open_thread(c, ts);
     let show_profile = {
@@ -143,7 +130,7 @@ pub(super) fn MessageRow(
                 return view! { <span class="msg-hover-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span> }.into_any();
             }
             match author.get() {
-                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=36/></button> }.into_any(),
+                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=36 status=true/></button> }.into_any(),
                 None => view! { <span class="avatar unknown"></span> }.into_any(),
             }
         }
@@ -171,12 +158,7 @@ pub(super) fn MessageRow(
         })
     };
     // Like "Pinned to this conversation" in Slack.
-    let pinned = {
-        let chat = chat_id.clone();
-        Memo::new(move |_| {
-            thread_parent.is_none() && c.snap.with(|s| s.chat(&chat).and_then(|ch| ch.pinned)) == Some(ts)
-        })
-    };
+    let pinned = Memo::new(move |_| thread_parent.is_none() && touch.get().pinned);
     let pinned_label = move || {
         pinned.get().then(|| {
             view! { <div class="important-label pinned-label"><Icon icon=I::Pin size=12/><span>{tr().pinned_label}</span></div> }
@@ -262,15 +244,18 @@ pub(super) fn MessageRow(
                 .then(|| view! { <ThreadLine chat=chat.clone() parent=ts thread=thread detached=detached/> })
         }
     };
-    let reply_btn = (!in_thread && chat_id.has_threads()).then(|| {
-        view! {
-            <Show when=move || can(Right::WriteToThread)>
-                <button data-tip=tr().reply_in_thread aria-label=tr().reply_in_thread on:click=open_thread>
-                    <Icon icon=I::Threads size=16/>
-                </button>
-            </Show>
-        }
-    });
+    let threaded = !in_thread && chat_id.has_threads();
+    let reply_btn = move || {
+        threaded.then(|| {
+            view! {
+                <Show when=move || can(Right::WriteToThread)>
+                    <button data-tip=tr().reply_in_thread aria-label=tr().reply_in_thread on:click=open_thread>
+                        <Icon icon=I::Threads size=16/>
+                    </button>
+                </Show>
+            }
+        })
+    };
     let important_tip = move || {
         if important.get() {
             tr().unmark_important
@@ -278,71 +263,15 @@ pub(super) fn MessageRow(
             tr().mark_important
         }
     };
-    let picker_open = {
+    let picker_open = Memo::new(move |_| touch.get().picker);
+    // The buttons show under the pointer only: they are built as it first comes, not for every row of a long
+    // history.
+    let visited = RwSignal::new(false);
+    let actions = {
         let key = key.clone();
-        Memo::new(move |_| c.picker.with(|p| p.as_ref() == Some(&key)))
-    };
-    let ctx_open = {
-        let key = key.clone();
-        Memo::new(move |_| c.ctx_menu.with(|m| m.as_ref().is_some_and(|m| m.is_message(&key))))
-    };
-    let highlighted = {
-        let key = key.clone();
-        Memo::new(move |_| c.highlight.with(|h| h.as_ref() == Some(&key)))
-    };
-    // A right click on a message opens the same menu as "More", but at the cursor, as in Slack.
-    // Selected text of the message keeps this menu: it offers to quote or copy the selection.
-    let on_ctx = move |e: ev::MouseEvent| {
-        let quote = selected_in_message(ts);
-        if detached || editing.get_untracked() || (quote.is_none() && wants_native_menu(&e)) {
-            return;
-        }
-        e.prevent_default();
-        c.picker.set(None);
-        c.ctx_menu.set(Some(CtxMenu {
-            x: e.client_x() as f64,
-            y: e.client_y() as f64,
-            target: CtxTarget::Message {
-                msg: Box::new(msg.get_untracked()),
-                mine,
-                quote,
-                in_thread,
-            },
-        }));
-    };
-
-    view! {
-        <div class=move || {
-            let mut cls = String::from("msg");
-            if grouped.get() { cls.push_str(" grouped"); }
-            if mentions_me.get() { cls.push_str(" mention-me"); }
-            if important.get() { cls.push_str(" important"); }
-            if editing.get() { cls.push_str(" editing"); }
-            if picker_open.get() || ctx_open.get() { cls.push_str(" active"); }
-            if highlighted.get() { cls.push_str(" highlight"); }
-            cls
-        } data-ts=ts.to_string() on:contextmenu=on_ctx>
-            {important_label}
-            {pinned_label}
-            <div class="msg-row">
-                <div class="msg-gutter">{gutter}</div>
-                <div class="msg-content">
-                    {header}
-                    {reply_block}
-                    // The editor depends on `editing` only: changes of the message do not rebuild it.
-                    {move || if editing.get() {
-                        view! { <InlineEditor msg=msg.get_untracked()/> }.into_any()
-                    } else {
-                        body.clone().into_any()
-                    }}
-                    {move || media.get().map(|m| view! { <MediaView media=m/> })}
-                    {forwarded_blocks}
-                    {move || view! { <Attachments list=attachments.get() from=from.clone()/> }}
-                    {reactions_view}
-                    {thread_view}
-                </div>
-            </div>
-            {(!detached).then(|| view! {
+        move || {
+            let key = key.clone();
+            (!detached && visited.get()).then(|| view! {
                 <div class="msg-actions">
                     <Show when=move || can(Right::SendReactions)>
                         <button data-tip=tr().reaction aria-label=tr().reaction on:click={
@@ -373,7 +302,64 @@ pub(super) fn MessageRow(
                         c.ctx_menu.set(Some(CtxMenu { x, y, target: CtxTarget::Message { msg: Box::new(msg.get_untracked()), mine, quote, in_thread } }));
                     }><Icon icon=I::Kebab size=16/></button>
                 </div>
-            })}
+            })
+        }
+    };
+    // A right click on a message opens the same menu as "More", but at the cursor, as in Slack.
+    // Selected text of the message keeps this menu: it offers to quote or copy the selection.
+    let on_ctx = move |e: ev::MouseEvent| {
+        let quote = selected_in_message(ts);
+        if detached || editing.get_untracked() || (quote.is_none() && wants_native_menu(&e)) {
+            return;
+        }
+        e.prevent_default();
+        c.picker.set(None);
+        c.ctx_menu.set(Some(CtxMenu {
+            x: e.client_x() as f64,
+            y: e.client_y() as f64,
+            target: CtxTarget::Message {
+                msg: Box::new(msg.get_untracked()),
+                mine,
+                quote,
+                in_thread,
+            },
+        }));
+    };
+
+    view! {
+        <div class=move || {
+            let mut cls = String::from("msg");
+            let touch = touch.get();
+            if grouped.get() { cls.push_str(" grouped"); }
+            if mentions_me.get() { cls.push_str(" mention-me"); }
+            if important.get() { cls.push_str(" important"); }
+            if touch.editing { cls.push_str(" editing"); }
+            if touch.picker || touch.menu { cls.push_str(" active"); }
+            if touch.highlight { cls.push_str(" highlight"); }
+            cls
+        } data-ts=ts.to_string() on:contextmenu=on_ctx
+            on:mouseover=move |_| if !visited.get_untracked() { visited.set(true) }>
+            {important_label}
+            {pinned_label}
+            <div class="msg-row">
+                <div class="msg-gutter">{gutter}</div>
+                <div class="msg-content">
+                    {header}
+                    {reply_block}
+                    // The editor depends on `editing` only: changes of the message do not rebuild it.
+                    {move || if editing.get() {
+                        view! { <InlineEditor msg=msg.get_untracked()/> }.into_any()
+                    } else {
+                        body.clone().into_any()
+                    }}
+                    {move || media.get().map(|m| view! { <MediaView media=m/> })}
+                    {forwarded_blocks}
+                    {move || view! { <Attachments list=attachments.get() from=from.clone()/> }}
+                    {reactions_view}
+                    {thread_view}
+                </div>
+            </div>
+            {actions}
             <Show when=move || picker_open.get()>
                 <ReactionPicker msg=msg/>
             </Show>
@@ -406,27 +392,24 @@ fn ThreadLine(chat: ChatId, parent: Timestamp, thread: Memo<Option<ThreadSummary
             })
         })
     };
+    let people = Memo::new(move |_| {
+        // Made for this line alone outside a feed: a person's face is followed while they are in the line.
+        ids.with(|ids| ids.iter().map(|id| feed_person(c, id)).collect::<Vec<_>>())
+    });
     let faces = Memo::new(move |_| {
-        ids.with(|ids| {
-            c.snap.with(|s| {
-                ids.iter()
-                    .filter_map(|id| s.user(id).map(super::avatar::face))
-                    .take(MAX_THREAD_FACES)
-                    .collect::<Vec<_>>()
-            })
-        })
+        let known = |people: &Vec<Memo<Option<User>>>| {
+            people
+                .iter()
+                .filter_map(|u| u.get())
+                .take(MAX_THREAD_FACES)
+                .collect::<Vec<_>>()
+        };
+        people.with(known)
     });
     let node = NodeRef::<html::Button>::new();
     // Not for a copy outside the loaded history: what is asked for goes to the feed's message.
     if !detached {
-        let shown = RwSignal::new(false);
-        let watched = StoredValue::new_local(None::<(web_sys::Element, u32)>);
-        node.on_load(move |el| {
-            let el: web_sys::Element = el.into();
-            if let Some(n) = super::sight::watch(&el, shown) {
-                watched.set_value(Some((el, n)));
-            }
-        });
+        let shown = super::sight::follow(node);
         // Whether the line is counted among those in view (`ops::line_shown`).
         let counted = StoredValue::new(false);
         let key = (chat.clone(), parent);
@@ -448,9 +431,6 @@ fn ThreadLine(chat: ChatId, parent: Timestamp, thread: Memo<Option<ThreadSummary
         });
         let key = (chat.clone(), parent);
         on_cleanup(move || {
-            if let Some((el, n)) = watched.try_update_value(Option::take).flatten() {
-                super::sight::unwatch(&el, n);
-            }
             if counted.try_get_value() == Some(true) {
                 ops::line_shown(&key, false);
             }
@@ -852,7 +832,7 @@ fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoVie
                     };
                     view! {
                         // The press keeps the focus and caret where they are: the viewer gives them back.
-                        <button class="image" style=format!("width:{w:.0}px;height:{h:.0}px") title=a.name.clone()
+                        <button class="image" style:width=format!("{w:.0}px") style:height=format!("{h:.0}px") title=a.name.clone()
                             on:mousedown=|e: ev::MouseEvent| e.prevent_default() on:click=move |_| open(n)>
                             <img node_ref=img src=src alt=a.name.clone() loading="lazy" on:load=check_preview/>
                         </button>
@@ -1273,6 +1253,7 @@ fn OutgoingRow(id: String) -> impl IntoView {
 }
 
 fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + use<> {
+    let is_text = out.is_text();
     let failed = out.failed;
     let status = match &failed {
         Some(_) => view! { <span class="out-status failed">{tr().not_sent}</span> }.into_any(),
@@ -1333,7 +1314,17 @@ fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + u
         .collect_view();
     let attempts = out.attempts;
     let actions = failed.map(|why| {
-        let (retry, remove) = (id.clone(), id.clone());
+        let (retry, edit, remove) = (id.clone(), id.clone(), id.clone());
+        // A text by itself goes back into its field, once that is empty.
+        let edit = is_text.then(|| {
+            let (editable, in_thread) = (edit.clone(), out.thread.is_some());
+            view! {
+                <button class="btn small" disabled=move || !ops::can_edit_failed(c, &editable) on:click=move |_| {
+                    ops::edit_failed(c, &edit);
+                    request_animation_frame(move || super::composer::focus_composer(in_thread));
+                }>{tr().edit_text}</button>
+            }
+        });
         let why = match attempts {
             0 | 1 => failure_reason(&why),
             n => format!("{} ({})", failure_reason(&why), tr().attempt(n)),
@@ -1342,6 +1333,7 @@ fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + u
             <div class="out-failed">
                 <span class="out-why">{why}</span>
                 <button class="btn small" on:click=move |_| ops::retry_upload(c, &retry)>{tr().retry}</button>
+                {edit}
                 <button class="btn small" on:click=move |_| ops::drop_upload(c, &remove)>{tr().remove}</button>
             </div>
         }

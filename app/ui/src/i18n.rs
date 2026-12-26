@@ -392,6 +392,7 @@ pub struct Tr {
     pub disk_bad_destination: &'static str,
     pub disk_file_too_large: &'static str,
     pub answer_too_large: &'static str,
+    pub bad_answer: &'static str,
     pub no_answer: &'static str,
     pub network_failed: &'static str,
     pub not_returned: &'static str,
@@ -592,6 +593,7 @@ pub struct Tr {
     pub no_files_here: &'static str,
     pub remove_file: &'static str,
     pub delivery_unknown: &'static str,
+    pub files_not_kept: &'static str,
     pub send_silent: &'static str,
     pub voice_message: &'static str,
     pub who_read: &'static str,
@@ -766,6 +768,7 @@ pub struct Tr {
     pub plugin_running: &'static str,
     pub plugin_chat_note: &'static str,
     pub plugin_chat_empty: &'static str,
+    pub err_plugin_chat: &'static str,
     pub plugin_chat_off: &'static str,
     pub plugin_chat_to_message: &'static str,
     pub plugin_chat_mute: &'static str,
@@ -797,6 +800,8 @@ pub struct Tr {
     pub plugin_chats: &'static str,
     pub err_plugin_command: &'static str,
     pub err_plugin_action: &'static str,
+    pub link_to_ip: &'static str,
+    pub link_to_own_network: &'static str,
     pub plugins_not_known: &'static str,
     pub plugin_settings_hint: &'static str,
     pub plugin_settings_gone: &'static str,
@@ -886,7 +891,7 @@ pub static RU: Tr = Tr {
     connecting: "Подключаемся к Телемосту…",
     finish_login: "Завершите вход в окне Яндекс ID…",
     session_store_unavailable: "Не удалось получить доступ к хранилищу паролей. Проверьте, что оно разблокировано.",
-    session_delete_failed: "Не удалось удалить все данные сессии из хранилища паролей. Сессия могла остаться, но сам Mostik в неё не войдёт.",
+    session_delete_failed: "Не удалось удалить все данные сессии из хранилища паролей. Сессия могла остаться, но сам Мостик в неё не войдёт.",
     saved_session_corrupt: "Сохранённая сессия повреждена. Войдите снова.",
     saved_session_missing: "Сохранённая сессия удалена. Войдите снова.",
     signing_out: "Выходим из аккаунта…",
@@ -1153,9 +1158,9 @@ pub static RU: Tr = Tr {
     update_download: "Скачать",
     p_updates: "Обновления",
     custom_emoji: "Кастомные emoji",
-    custom_emoji_hint: "Свои emoji видят все в организации, кто пользуется Mostik: в тексте и в реакциях. В официальном Телемосте вместо них будет текст :имя:, а реакция окажется пустой.",
+    custom_emoji_hint: "Свои emoji видят все в организации, кто пользуется Мостиком: в тексте и в реакциях. В официальном Телемосте вместо них будет текст :имя:, а реакция окажется пустой.",
     add_emoji: "Добавить emoji",
-    no_custom_emoji: "Пока нет ни одного emoji. Добавить его можно кнопкой выше или кнопкой «Добавить emoji» внизу окна выбора emoji. Первое добавленное создаст в организации служебный чат mostik-service: Mostik прячет его и хранит там emoji.",
+    no_custom_emoji: "Пока нет ни одного emoji. Добавить его можно кнопкой выше или кнопкой «Добавить emoji» внизу окна выбора emoji. Первое добавленное создаст в организации служебный чат mostik-service: Мостик прячет его и хранит там emoji.",
     emoji_author: "Автор:",
     emoji_taken: "Имя уже занято более ранним emoji: удалите это",
     emoji_delete_hint: "Правый клик удаляет ваш emoji",
@@ -1171,7 +1176,7 @@ pub static RU: Tr = Tr {
     folders_changed: "Разделы уже изменились. Повторите правку.",
     folders_rejected: "Не удалось сохранить правку разделов. Изменение отменено.",
     folders_waiting: "Правка разделов ждёт сохранения.",
-    emoji_image_hint: "Лучше всего подходят квадратные картинки с прозрачным фоном. Большую картинку Mostik уменьшит до 128 px; GIF должен быть не больше 128 КБ.",
+    emoji_image_hint: "Лучше всего подходят квадратные картинки с прозрачным фоном. Большую картинку Мостик уменьшит до 128 px; GIF должен быть не больше 128 КБ.",
     emoji_name_hint: "Латинские строчные буквы, цифры, «_» и «-». Это же имя набирают в сообщении, чтобы вставить emoji.",
     emoji_adding: "Добавляю…",
     emoji_offline: "Кастомные emoji работают только в приложении.",
@@ -1214,6 +1219,7 @@ pub static RU: Tr = Tr {
     disk_full: "на Яндекс Диске не хватает места, файлы больше 50 МБ отправляются через него",
     disk_file_too_large: "Яндекс Диск не принимает такие большие файлы, а файлы больше 50 МБ отправляются через него",
     answer_too_large: "Телемост вернул слишком большой ответ",
+    bad_answer: "Телемост вернул неожиданный ответ",
     no_answer: "Телемост не ответил вовремя",
     network_failed: "Сбой сети",
     not_returned: "Телемост не вернул нужные данные",
@@ -1404,6 +1410,7 @@ pub static RU: Tr = Tr {
     no_files_here: "В этот чат нельзя отправлять файлы",
     remove_file: "Убрать файл",
     delivery_unknown: "Не удалось подтвердить отправку. Проверьте чат перед повторной попыткой.",
+    files_not_kept: "Сохранился только текст: прикрепите файлы снова.",
     send_silent: "Отправить без звука",
     voice_message: "Голосовое сообщение",
     who_read: "Кто прочитал",
@@ -1578,6 +1585,7 @@ pub static RU: Tr = Tr {
     plugin_running: "Плагин работает…",
     plugin_chat_note: "Чат плагина в Мостике: в Телемост он не уходит, и видите его только вы.",
     plugin_chat_empty: "Здесь пока пусто",
+    err_plugin_chat: "Чат плагина не загрузился",
     plugin_chat_off: "Плагин выключен: включите его в настройках.",
     plugin_chat_to_message: "к сообщению",
     plugin_chat_mute: "Не уведомлять о новых сообщениях",
@@ -1607,6 +1615,8 @@ pub static RU: Tr = Tr {
     plugin_chats: "Чаты плагинов",
     err_plugin_command: "Команда не выполнена",
     err_plugin_action: "Действие плагина не выполнено",
+    link_to_ip: "ссылка ведёт на IP-адрес, такие Мостик не открывает",
+    link_to_own_network: "ссылка ведёт на этот компьютер или в его сеть, такие Мостик не открывает",
     plugins_not_known: "Плагины ещё не загрузились, текст не отправлен. Повторите через секунду или начните текст с //, чтобы отправить его как есть.",
     plugin_settings_hint: "Меняют работу плагина, но не дают ему новых прав.",
     plugin_settings_gone: "Плагин выключен или удалён: его настроек сейчас нет.",
@@ -2023,6 +2033,7 @@ pub static EN: Tr = Tr {
     disk_full: "there is no room left on Yandex Disk, files over 50 MB are sent through it",
     disk_file_too_large: "Yandex Disk does not take files this large, and files over 50 MB are sent through it",
     answer_too_large: "Telemost returned too much data",
+    bad_answer: "Telemost gave an unexpected answer",
     no_answer: "Telemost did not answer in time",
     network_failed: "The network failed",
     not_returned: "Telemost did not return the data",
@@ -2213,6 +2224,7 @@ pub static EN: Tr = Tr {
     no_files_here: "You can't send files to this chat",
     remove_file: "Remove file",
     delivery_unknown: "Delivery wasn’t confirmed. Check the conversation before retrying.",
+    files_not_kept: "Only the text was kept: attach the files again.",
     send_silent: "Send without sound",
     voice_message: "Voice message",
     who_read: "Who read it",
@@ -2387,6 +2399,7 @@ pub static EN: Tr = Tr {
     plugin_running: "Plugin is running…",
     plugin_chat_note: "The plugin's chat in Mostik: it does not go to Telemost, and only you see it.",
     plugin_chat_empty: "Nothing here yet",
+    err_plugin_chat: "Couldn't load the plugin's chat",
     plugin_chat_off: "The plugin is off: turn it on in Preferences.",
     plugin_chat_to_message: "to the message",
     plugin_chat_mute: "Do not notify of new messages",
@@ -2416,6 +2429,8 @@ pub static EN: Tr = Tr {
     plugin_chats: "Plugin chats",
     err_plugin_command: "The command failed",
     err_plugin_action: "The plugin action failed",
+    link_to_ip: "the link leads to an IP address, Mostik does not open those",
+    link_to_own_network: "the link leads to this computer or its network, Mostik does not open those",
     plugins_not_known: "Plugins have not loaded yet, so the text was not sent. Try again in a moment, or start it with // to send it as is.",
     plugin_settings_hint: "They change how the plugin works but grant no new permissions.",
     plugin_settings_gone: "The plugin is off or removed, so it has no settings now.",
@@ -3700,6 +3715,29 @@ impl Tr {
         }
     }
 
+    /// More than `most` characters after a plugin's command.
+    pub fn command_too_long(&self, most: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("после команды больше {most} знаков"),
+            Lang::En => format!("more than {most} characters after the command"),
+        }
+    }
+
+    /// Plugins and agents may make no request to Telemost for `seconds`.
+    pub fn plugin_requests_over(&self, seconds: u64) -> String {
+        let (n, minutes) = if seconds < 120 {
+            (seconds, false)
+        } else {
+            (seconds.div_ceil(60), true)
+        };
+        match (self.lang, minutes) {
+            (Lang::Ru, false) => format!("плагины исчерпали лимит запросов к Телемосту, подождите {n} с"),
+            (Lang::Ru, true) => format!("плагины исчерпали лимит запросов к Телемосту, подождите {n} мин"),
+            (Lang::En, false) => format!("plugins reached the limit of requests to Telemost, wait {n} s"),
+            (Lang::En, true) => format!("plugins reached the limit of requests to Telemost, wait {n} min"),
+        }
+    }
+
     /// Plugins make no requests until `when`.
     pub fn plugin_requests_closed(&self, when: &str) -> String {
         match self.lang {
@@ -4228,6 +4266,7 @@ mod tests {
                 t.plugin_settings_hint,
                 t.plugin_chat_note,
                 t.plugin_chat_empty,
+                t.err_plugin_chat,
                 t.plugin_chat_off,
                 t.plugin_chat_to_message,
                 t.plugin_chat_mute,

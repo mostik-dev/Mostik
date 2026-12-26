@@ -151,7 +151,7 @@ fn reply_in(query: &str) -> Option<Timestamp> {
 }
 
 /// `part` as JavaScript's `encodeURIComponent` writes it, as the web client does.
-fn encode(part: &str) -> String {
+pub fn encode(part: &str) -> String {
     let mut out = String::with_capacity(part.len());
     for b in part.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {

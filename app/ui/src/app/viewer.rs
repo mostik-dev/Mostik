@@ -442,18 +442,20 @@ pub(crate) fn Viewer() -> impl IntoView {
                 let id = id.clone();
                 move || !c.live || ready.with(|r| r.as_ref() == Some(&id))
             };
-            let style = move || {
-                let Some((w, h)) = natural.get() else { return "visibility:hidden".to_owned() };
-                let k = fit();
+            // Where the picture is; hidden while its size is not known.
+            let width = move || natural.get().map(|(w, _)| format!("{:.1}px", w * fit()));
+            let height = move || natural.get().map(|(_, h)| format!("{:.1}px", h * fit()));
+            let transform = move || {
                 let (px, py) = pan.get();
-                format!(
-                    "width:{:.1}px;height:{:.1}px;transform:translate(-50%,-50%) translate({px:.1}px,{py:.1}px) rotate({}deg) scale({:.3})",
-                    w * k,
-                    h * k,
-                    u32::from(turns.get()) * 90,
-                    zoom.get(),
-                )
+                natural.get().map(|_| {
+                    format!(
+                        "translate(-50%,-50%) translate({px:.1}px,{py:.1}px) rotate({}deg) scale({:.3})",
+                        u32::from(turns.get()) * 90,
+                        zoom.get(),
+                    )
+                })
             };
+            let hidden = move |shown: bool| (!shown || natural.get().is_none()).then_some("hidden");
             let img = NodeRef::<html::Img>::new();
             let loaded = {
                 let id = id.clone();
@@ -468,10 +470,7 @@ pub(crate) fn Viewer() -> impl IntoView {
                     }
                 }
             };
-            let full_style = {
-                let shows = shows.clone();
-                move || if shows() { style() } else { format!("{};visibility:hidden", style()) }
-            };
+            let full_shows = shows.clone();
             let thumb = bridge::file_url(&id, Some("middle"));
             // A thumbnail of a picture whose size the message does not give tells its proportions.
             let thumb_img = NodeRef::<html::Img>::new();
@@ -495,11 +494,13 @@ pub(crate) fn Viewer() -> impl IntoView {
             view! {
                 <Show when=move || !shows()>
                     <img node_ref=thumb_img class="viewer-img viewer-thumb" class:grab=dragging src=thumb.clone() alt=""
-                        draggable="false" style=style on:load=thumb_loaded on:click=click
+                        draggable="false" style:width=width style:height=height style:transform=transform
+                        style:visibility=move || hidden(true) on:load=thumb_loaded on:click=click
                         on:pointerdown=pointerdown on:pointermove=pointermove on:pointerup=pointerup on:pointercancel=pointerup/>
                 </Show>
                 <img node_ref=img class="viewer-img" class:grab=dragging src=bridge::file_url(&id, None)
-                    alt=s.file.name.clone() draggable="false" style=full_style on:load=loaded on:click=click
+                    alt=s.file.name.clone() draggable="false" style:width=width style:height=height style:transform=transform
+                    style:visibility=move || hidden(full_shows()) on:load=loaded on:click=click
                     on:pointerdown=pointerdown on:pointermove=pointermove on:pointerup=pointerup on:pointercancel=pointerup/>
             }
         })

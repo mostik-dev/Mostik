@@ -336,4 +336,185 @@ mod tests {
             assert!(mention.contains(&format!("class=\"{class} person\"")), "{mention}");
         }
     }
+
+    /// The tags the text of a message is made of, with the attributes each has, and the classes.
+    #[cfg(not(target_arch = "wasm32"))]
+    const TAGS: [(&str, &[&str]); 10] = [
+        ("span", &["class"]),
+        ("b", &[]),
+        ("i", &[]),
+        ("s", &[]),
+        ("u", &[]),
+        ("code", &[]),
+        ("pre", &["class"]),
+        ("bdi", &["dir"]),
+        ("a", &["class", "href", "title"]),
+        ("img", &["class", "src", "alt", "title", "draggable"]),
+    ];
+    #[cfg(not(target_arch = "wasm32"))]
+    const CLASSES: [&str; 12] = [
+        "msg-link",
+        "msg-link-text",
+        "code-block",
+        "edited",
+        "mention",
+        "mention me",
+        "mention person",
+        "mention me person",
+        "mention group",
+        "mention me group",
+        "mention-text",
+        "custom-emoji",
+    ];
+    /// Where the images of custom emoji are: one part of an address, encoded, comes after it.
+    #[cfg(not(target_arch = "wasm32"))]
+    const EMOJI: &str = "mostikfile://localhost/emoji/";
+
+    /// What in `html` the views above do not make, if anything: another tag, attribute or class, an
+    /// address of another scheme, a mark that is not closed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn foreign(html: &str) -> Option<String> {
+        let mut open = Vec::new();
+        let mut rest = html;
+        while let Some(at) = rest.find('<') {
+            if rest[..at].contains('>') {
+                return Some(rest[..at].to_owned());
+            }
+            // What Leptos puts between pieces of text.
+            if let Some(after) = rest[at..].strip_prefix("<!>") {
+                rest = after;
+                continue;
+            }
+            let Some(end) = rest[at..].find('>') else {
+                return Some(rest[at..].to_owned());
+            };
+            let tag = &rest[at + 1..at + end];
+            rest = &rest[at + end + 1..];
+            if let Some(name) = tag.strip_prefix('/') {
+                if open.pop() != Some(name) {
+                    return Some(tag.to_owned());
+                }
+                continue;
+            }
+            let (name, mut attributes) = tag.split_once(' ').unwrap_or((tag, ""));
+            let Some((_, known)) = TAGS.iter().find(|(known, _)| *known == name) else {
+                return Some(tag.to_owned());
+            };
+            if name != "img" {
+                open.push(name);
+            }
+            while !attributes.trim_start().is_empty() {
+                let Some((key, value, after)) = attributes
+                    .trim_start()
+                    .split_once("=\"")
+                    .and_then(|(key, after)| after.split_once('"').map(|(value, after)| (key, value, after)))
+                else {
+                    return Some(tag.to_owned());
+                };
+                let ours = match key {
+                    "class" => CLASSES.contains(&value),
+                    "dir" => value == "ltr",
+                    "draggable" => value == "false",
+                    "src" => value.strip_prefix(EMOJI).is_some_and(|id| {
+                        id.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
+                    }),
+                    "href" => {
+                        let value = value.to_ascii_lowercase();
+                        ["http://", "https://", "mailto:"].iter().any(|s| value.starts_with(s))
+                    }
+                    _ => true,
+                };
+                if !known.contains(&key) || !ours {
+                    return Some(tag.to_owned());
+                }
+                attributes = after;
+            }
+        }
+        (rest.contains('>') || !open.is_empty()).then(|| format!("{open:?} {rest}"))
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn markup_of_others_is_told_from_ours() {
+        for ours in [
+            "a &lt;b&gt;",
+            "<b>x</b><!><span class=\"mention me\">@</span>",
+            "<a class=\"msg-link\" href=\"https://e.org\" title=\"&quot;\">x</a>",
+            "<img class=\"custom-emoji\" src=\"mostikfile://localhost/emoji/a%2Fb\" alt=\":a:\">",
+        ] {
+            assert_eq!(foreign(ours), None);
+        }
+        for theirs in [
+            "<img src=x onerror=alert(1)>",
+            "<img src=\"https://evil.example/x\">",
+            "<img src=\"mostikfile://localhost/emoji/../remote/x\">",
+            "<img src=\"mostikfile://localhost/emoji/x\" onerror=\"x\">",
+            "<script>x</script>",
+            "<b onclick=\"x\">x</b>",
+            "<b style=\"top:0\">x</b>",
+            "<span class=\"modal\">x</span>",
+            "<a href=\"javascript:x\">x</a>",
+            "</span>",
+            "<b>",
+            "<!-- x -->",
+            "a > b",
+            "a <",
+        ] {
+            assert!(foreign(theirs).is_some(), "{theirs}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            // The same texts every time: CI does not fail by chance.
+            rng_seed: proptest::test_runner::RngSeed::Fixed(1),
+            failure_persistence: None,
+            ..Default::default()
+        })]
+
+        /// The text of a message, and of names in it, never becomes tags or attributes. A custom emoji
+        /// is an image of the app, whatever the server says of its name and file.
+        #[test]
+        fn text_never_becomes_markup(
+            pieces in proptest::collection::vec(proptest::sample::select(mostik_core::mock::HOSTILE_TEXT), 0..24),
+            any in proptest::prelude::any::<String>(),
+            at in proptest::prelude::any::<proptest::sample::Index>(),
+            edited in proptest::bool::ANY,
+            name in proptest::sample::select(mostik_core::mock::HOSTILE_TEXT),
+            file in proptest::collection::vec(proptest::sample::select(mostik_core::mock::HOSTILE_TEXT), 0..4),
+        ) {
+            let c = crate::ops::test_ctx();
+            let file = format!("{}{any}", file.concat());
+            let emoji = |name: &str| custom_emoji::CustomEmoji {
+                name: name.to_owned(),
+                kind: 0,
+                file_id: file.clone(),
+                owner: UserId(String::new()),
+                ts: 0,
+            };
+            let mut set = custom_emoji::EmojiSet::empty(ChatId(String::new()), vec![]);
+            set.emoji = vec![emoji("party_parrot"), emoji(name)];
+            c.custom.set(vec![set]);
+            provide_context(c);
+            let id = "01234567-89ab-cdef-0123-456789abcdef";
+            let who = Mentionable {
+                people: &["Anna", "**Bob**"],
+                channels: &["general", "<img src=x onerror=alert(1)>"],
+                ids: &[(id, "\" onclick=\"alert(1)\"><script>")],
+            };
+            let mut pieces = pieces;
+            let place = at.index(pieces.len() + 1);
+            pieces.insert(place, &any);
+            let text = format!("{}:{name}:", pieces.concat());
+            let me = Me { id, name: "Anna" };
+            for html in [render_text(&text, &who, me, edited).to_html(), render_answer(&text).to_html()] {
+                proptest::prop_assert!(foreign(&html).is_none(), "{:?} in {html}", foreign(&html));
+            }
+            let html = render_text("a :party_parrot:", &who, me, false).to_html();
+            let src = format!("src=\"{EMOJI}{}\"", mostik_core::links::encode(&file));
+            proptest::prop_assert!(html.contains(&src) && foreign(&html).is_none(), "{src} in {html}");
+        }
+    }
 }

@@ -133,6 +133,13 @@ impl TextSend {
     }
 }
 
+/// The PayloadId of the gallery of sending `upload`, whose caption is the first part of its text. The parts
+/// that go by themselves have those of a [`TextSend`] with its id.
+pub fn gallery_payload(upload: &str) -> String {
+    let id = format!("{upload}-gallery");
+    TextSend { id, part: 0 }.payload(0)
+}
+
 /// How a new message goes, as the buttons by the official client's field set it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -422,6 +429,10 @@ pub const NOT_RESPONDING: &str = "Telemost is not responding (HTTP ";
 /// How an error starts when the network failed; what the HTTP client says of it follows.
 pub const NETWORK: &str = "network: ";
 
+/// What an error says when Telemost's answer is not one of its usual: `<method>: HTTP <status>`, or the
+/// method and what is wrong with the answer, follow.
+pub const BAD_RESPONSE: &str = "bad server response: ";
+
 /// A download that got nothing for too long.
 pub const DOWNLOAD_STALLED: &str = "the download stalled";
 
@@ -519,6 +530,26 @@ pub const CALL_CLOSED: &str = "the call window was closed";
 /// [`SaveFile`] refused: [`crate::SAVES_AT_ONCE`] downloads are going on. The UI says to wait,
 /// rather than show a failed download.
 pub const DOWNLOADS_BUSY: &str = "several files are downloading already";
+
+/// A plugin's command refused: more was typed after it than this many characters, which follow. The UI says it
+/// in its own words, as with the ones below.
+pub const COMMAND_TOO_LONG: &str = "the arguments of the command are too long, characters at most: ";
+
+/// Plugins and agents have made all the requests to Telemost they may for now: [`plugin_requests_over`].
+const PLUGIN_REQUESTS_OVER: &str = "Mostik's Telemost request limit reached: wait ";
+const PLUGIN_REQUESTS_OR: &str = " s, or ask for less";
+
+/// The refusal of a request of a plugin or an agent for `seconds`, for the agent to read too.
+pub fn plugin_requests_over(seconds: u64) -> String {
+    format!("{PLUGIN_REQUESTS_OVER}{seconds}{PLUGIN_REQUESTS_OR}")
+}
+
+/// What is before the refusal of [`plugin_requests_over`] in `why`, its seconds, and what is after it.
+pub fn split_requests_over(why: &str) -> Option<(&str, u64, &str)> {
+    let (before, rest) = why.split_once(PLUGIN_REQUESTS_OVER)?;
+    let (seconds, after) = rest.split_once(PLUGIN_REQUESTS_OR)?;
+    Some((before, seconds.parse().ok()?, after))
+}
 
 /// Errors and sign-out reasons that the UI displays in its own language.
 pub const SESSION_STORE_UNAVAILABLE: &str = "the password store is unavailable";
@@ -684,6 +715,15 @@ pub const FOLDERS_STALE: &str = "folder save conflict";
 
 /// How many people one [`Presence`] request asks about at most: the rest are left out.
 pub const PRESENCE_MAX: usize = 150;
+
+/// What Telemost told of the people asked about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceAnswer {
+    pub people: Vec<PresenceInfo>,
+    /// Telemost refused some of the requests as too many: the rest were not sent, and the next are to wait.
+    pub too_many: bool,
+}
 
 /// Presence of these people.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1258,7 +1298,7 @@ commands! {
     SaveChatFolders = "save_chat_folders", FoldersArgs => FolderSave;
 
     // Presence.
-    Presence = "presence", GuidsArgs => Vec<PresenceInfo>;
+    Presence = "presence", GuidsArgs => PresenceAnswer;
     SetStatus = "set_status", StatusArgs => ();
 
     // Calls.

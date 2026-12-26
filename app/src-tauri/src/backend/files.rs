@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::messages::sent_from_reply;
-use super::{AppState, Live, PendingFile, live, push, sending_options, service, target_chat, text};
+use super::{AppState, Live, PendingFile, live, live_again, push, sending_options, service, target_chat, text};
 use crate::call;
 
 /// In-memory attachment cache: showing an image again does not hit the network.
@@ -333,7 +333,7 @@ impl SavedFiles {
         if let Ok(dir) = app.path().app_data_dir()
             && let Ok(json) = serde_json::to_vec(self)
         {
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::folders::make(&dir);
             let part = dir.join(format!("{SAVED_FILES}.{}.part", std::process::id()));
             if std::fs::write(&part, json).is_err() || std::fs::rename(&part, dir.join(SAVED_FILES)).is_err() {
                 let _ = std::fs::remove_file(&part);
@@ -971,7 +971,10 @@ async fn download_to(
         report,
     };
     tokio::select! {
-        done = live.web.download(file_id, &mut out, limit) => done.map(drop).map_err(|e| e.to_string()),
+        done = live.web.download(file_id, &mut out, limit) => done.map(drop).map_err(|e| {
+            eprintln!("download failed: {e:?}");
+            e.to_string()
+        }),
         _ = stopped => Err(STOPPED.to_owned()),
     }
 }
@@ -1028,6 +1031,7 @@ pub async fn open_url(
         // The meeting rings for the user: joining it by its link answers it, and the ringtone
         // does not play while the window opens.
         let ring = crate::ring::answer(&app, None, &url);
+        super::calls::note_joined(&state, session, &url);
         let opened = call::open(&app, &url, info, (live.web.jar(), super::call_owner(&live)), session).await;
         if opened.is_ok() {
             crate::ring::accept(&app, &url);
@@ -1431,6 +1435,15 @@ enum Part {
 }
 
 fn payload_id(state: &AppState, upload: Option<&String>, part: Part) -> String {
+    // The page knows these two as well: after a restart it looks for them in the history (#145).
+    match (upload, &part) {
+        (Some(upload), Part::Gallery) => return cmd::gallery_payload(upload),
+        (Some(upload), Part::Text(i)) => {
+            let id = upload.clone();
+            return cmd::TextSend { id, part: 0 }.payload(*i);
+        }
+        _ => {}
+    }
     let mut id = None;
     mark_sent(state, upload, |s| {
         id = Some(s.payloads.entry(part).or_insert_with(request_id).clone());
@@ -1604,7 +1617,7 @@ pub async fn send_files(
         }
         uploads.start(key.clone(), args.upload.as_ref(), abort)?;
     }
-    let result = Abortable::new(send_selected(app, &state, live, args), registration).await;
+    let result = Abortable::new(send_selected(app, &state, (generation, live), args), registration).await;
     if let Ok(mut uploads) = state.uploads.lock()
         && state.session.is_current(generation)
     {
@@ -1618,7 +1631,7 @@ pub async fn send_files(
 async fn send_selected(
     app: AppHandle,
     state: &AppState,
-    live: Arc<Live>,
+    (session, live): (u64, Arc<Live>),
     args: SendFilesArgs,
 ) -> Result<Out<cmd::SendFiles>, String> {
     let SendFilesArgs {
@@ -1749,9 +1762,19 @@ async fn send_selected(
             paths: vec![path],
         });
     }
-    let sent = send_parts(state, upload.as_ref(), &parts, done.texts, queue, |msg, caption| {
-        send_plain(&live, &chat_id, thread, msg, caption)
-    })
+    // Over the connection there is by then: the one the uploads began over may have closed meanwhile.
+    let (begun, chat) = (&live, &chat_id);
+    let sent = send_parts(
+        state,
+        upload.as_ref(),
+        &parts,
+        done.texts,
+        queue,
+        |msg, caption| async move {
+            let live = live_again(state, session, begun).await?;
+            send_plain(&live, chat, thread, msg, caption).await
+        },
+    )
     .await?;
     if sent.unsent.is_none()
         && let Some(upload) = &upload

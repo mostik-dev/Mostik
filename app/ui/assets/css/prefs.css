@@ -134,7 +134,7 @@
 .plugin-card .pref-actions { flex-wrap: wrap; }
 .plugin-card .pref-actions .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-state .btn { flex: none; }
-.prefs-section .plugin-problem { margin: 8px 0 0; padding: 6px 10px; border-radius: 6px; background: rgba(232, 103, 138, 0.12); color: var(--badge); font-size: 13px; }
+.prefs-section .plugin-problem { margin: 8px 0 0; padding: 6px 10px; border-radius: 6px; background: rgba(232, 103, 138, 0.12); color: var(--fail-text); font-size: 13px; }
 .plugin-sub { margin-top: 12px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
 .plugin-lines { margin: 4px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 .plugin-lines li + li { margin-top: 2px; }

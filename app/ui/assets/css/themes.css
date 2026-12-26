@@ -34,6 +34,7 @@
   --mention-bg: rgba(240, 196, 92, 0.08); --mention-bar: #e3a24a;
   --mention-chip: rgba(130, 181, 238, 0.16); --mention-chip-me: rgba(240, 196, 92, 0.24);
   --important-bg: rgba(79, 191, 143, 0.08);
+  --fail-text: #e8678a;
 }
 :root[data-theme="moss"], .swatch[data-theme="moss"] {
   --frame-a: #4d5532; --frame-b: #30351f; --frame-c: #232716;
@@ -96,6 +97,14 @@
   --mention-chip-me: rgba(242, 199, 68, 0.4);
   --important-bg: #f2fbf6;
 }
+/* Dusk is made for the dark: its pale green, red and code are lost on white. Text pairs: 5.8, 7.4, 4.9. */
+:root[data-theme="dusk"][data-mode="light"] {
+  --code-text: #c01343;
+  --danger-text: #a8123f;
+  --fail-text: var(--badge);
+  --live-text: #1a734c;
+}
+:root[data-theme="dusk"][data-mode="light"] .browse-row .dm-preview { color: var(--text-muted); opacity: 1; }
 :root[data-mode="light"] .modal,
 :root[data-mode="light"] .popover,
 :root[data-mode="light"] .search-results,

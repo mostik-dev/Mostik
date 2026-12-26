@@ -190,7 +190,7 @@
 .browse-list { margin-top: 12px; max-height: 60vh; overflow-y: auto; }
 .browse-row { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--border); }
 .browse-icon { width: 20px; display: grid; place-items: center; color: var(--text-muted); }
-.browse-row .joined { color: var(--online); }
+.browse-row .joined { color: var(--live-text); }
 /* "Threads": followed threads, new replies first. */
 .thread-row { align-items: flex-start; }
 .thread-row.selected { background: var(--bg-hover); }

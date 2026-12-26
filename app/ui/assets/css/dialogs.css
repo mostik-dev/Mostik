@@ -374,7 +374,7 @@
 .popover.menu { display: flex; flex-direction: column; min-width: 220px; padding: 6px 0; }
 .popover.menu button { padding: 6px 16px; text-align: left; }
 .popover.menu button:hover { background: var(--highlight); color: #fff; }
-.popover.menu button.danger { color: #e8678a; }
+.popover.menu button.danger { color: var(--danger-text); }
 .popover.menu button.danger:hover { background: var(--badge); color: #fff; }
 /* The right-click menu opens at the cursor, above the whole window. */
 .popover.ctx-menu { position: fixed; right: auto; z-index: 50; }

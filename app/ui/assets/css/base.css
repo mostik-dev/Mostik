@@ -32,6 +32,10 @@
   --orange-text: var(--accent-orange);
   /* Words of an error on the red box of the sign-in: darker in light mode too. */
   --red-text: #f4a3bb;
+  /* Words: to delete or leave, not sent, a call going on. Dusk has its own, to be read on its colours. */
+  --danger-text: #e8678a;
+  --fail-text: var(--badge);
+  --live-text: var(--online);
   /* The highlighted item of a menu or list (white text on it) and the selected option. */
   --highlight: #1264a3;
   /* Unread counts, and red for danger: leave, delete, errors. */

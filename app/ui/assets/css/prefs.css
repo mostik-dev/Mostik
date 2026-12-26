@@ -231,7 +231,7 @@
 .let-in-line { min-width: 0; overflow-wrap: anywhere; }
 .let-in-inside { padding: 0 10px 8px 30px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 .let-in-inside p { margin: 6px 0 0; }
-.let-in-chats { max-height: 28vh; margin: 0; padding: 0 0 0 16px; overflow-y: auto; color: var(--text); }
+.let-in-chats { max-height: 28vh; margin: 0; padding: 0 12px 0 16px; overflow-y: auto; color: var(--text); }
 .let-in-chats small { margin-left: 6px; color: var(--orange-text); }
 /* Who connects: the agent, the plugin, the programs that started it. */
 .let-in-who { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; font-size: 13px; }

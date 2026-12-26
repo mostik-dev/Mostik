@@ -110,7 +110,7 @@
 .plugin-badge { flex: none; padding: 0 7px; border: 1px solid var(--border); border-radius: 9px; font-size: 12px; line-height: 16px; color: var(--text-muted); white-space: nowrap; }
 .plugin-badge.official { border-color: var(--accent-blue); background: rgba(29, 155, 209, 0.15); color: var(--accent-blue); font-weight: 700; }
 .plugin-badge.reviewed { border-color: var(--accent-blue); color: var(--accent-blue); }
-.plugin-badge.unreviewed { border-color: var(--accent-orange); color: var(--accent-orange); }
+.plugin-badge.unreviewed { border-color: var(--orange-text); color: var(--orange-text); }
 .pref-check.plugin-toggle { flex: none; margin-top: 0; }
 /* The sign (i) beside a name and its box, as wide as the whole line it is on, under it or over it. */
 .info-sign { flex: none; }
@@ -172,8 +172,8 @@
 .right.some { border: 1px dashed var(--accent-blue); color: var(--accent-blue); }
 .right.picked { border-color: var(--accent-blue); color: var(--accent-blue); }
 .right.picked .right-more { border-left-color: var(--accent-blue); }
-.right.picked.unasked { border-color: var(--accent-orange); color: var(--accent-orange); }
-.right.picked.unasked .right-more { border-left-color: var(--accent-orange); }
+.right.picked.unasked { border-color: var(--orange-text); color: var(--orange-text); }
+.right.picked.unasked .right-more { border-left-color: var(--orange-text); }
 .right.on { border-color: var(--highlight); background: var(--highlight); color: #fff; }
 .right.on.unasked { border-color: #a85f10; background: #a85f10; }
 .right-more { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; border-left: 1px solid rgba(255, 255, 255, 0.25); }
@@ -187,7 +187,7 @@
 .access-bar .pref-select { min-width: 0; height: 30px; margin-top: 0; }
 .access-bar-actions { display: flex; gap: 8px; margin-left: auto; }
 .access.ask-access { flex: none; min-height: 160px; max-height: 42vh; overflow-y: auto; padding-right: 24px; }
-.access-bar .access-warn, .modal .access-warn { flex: 0 0 100%; margin: 0; color: var(--accent-orange); font-size: 12px; }
+.access-bar .access-warn, .modal .access-warn { flex: 0 0 100%; margin: 0; color: var(--orange-text); font-size: 12px; }
 .access-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 6px 20px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .access-pending span { flex: 1 1 120px; }
 /* Small enough that all fit in one row of Preferences, a count of chats with access included: one left alone on a second row looked like a mistake. */
@@ -227,12 +227,12 @@
 .let-in-part summary:hover { background: var(--bg-hover); }
 .let-in-part[open] .access-chevron { transform: rotate(90deg); }
 .let-in-part.warn { border-color: var(--accent-orange); }
-.let-in-part.warn .let-in-line { color: var(--accent-orange); }
+.let-in-part.warn .let-in-line { color: var(--orange-text); }
 .let-in-line { min-width: 0; overflow-wrap: anywhere; }
 .let-in-inside { padding: 0 10px 8px 30px; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 .let-in-inside p { margin: 6px 0 0; }
 .let-in-chats { max-height: 28vh; margin: 0; padding: 0 0 0 16px; overflow-y: auto; color: var(--text); }
-.let-in-chats small { margin-left: 6px; color: var(--accent-orange); }
+.let-in-chats small { margin-left: 6px; color: var(--orange-text); }
 /* Who connects: the agent, the plugin, the programs that started it. */
 .let-in-who { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 0; font-size: 13px; }
 .let-in-who dt { color: var(--text-muted); }
@@ -268,7 +268,7 @@
 .tool-params li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 6px; }
 .tool-params .tool-text { flex: 0 0 100%; min-width: 0; margin-top: 0; }
 .tool-mark { display: inline-flex; flex: none; margin-top: 8px; color: var(--text-muted); cursor: help; }
-.tool-mark.sends { color: var(--accent-orange); }
+.tool-mark.sends { color: var(--orange-text); }
 .tool-required { font-size: 12px; color: var(--text-muted); }
 .tool-prompt { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 6px; font: inherit; font-size: 12px; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; user-select: text; }
 .plugin-log-toggle { display: inline-flex; align-items: center; gap: 6px; color: inherit; font: inherit; }

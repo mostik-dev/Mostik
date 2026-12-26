@@ -26,8 +26,10 @@
   --accent-green-hover: #148567;
   /* Focus rings, drop and resize marks, the outline of an own reaction: the same in both modes. */
   --accent-blue: #1d9bd1;
-  /* The offline banner and the pinned mark. */
+  /* The offline banner, and lines of what to be careful with. */
   --accent-orange: #e8912d;
+  /* Orange words and signs: darker in light mode, to be read on white. */
+  --orange-text: var(--accent-orange);
   /* The highlighted item of a menu or list (white text on it) and the selected option. */
   --highlight: #1264a3;
   /* Unread counts, and red for danger: leave, delete, errors. */

@@ -127,7 +127,7 @@
 .plugin-offer-size { flex: 1; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 /* The padding on the right leaves room for the overlay scrollbar. */
 .plugin-offer-text { max-height: 120px; margin-top: 2px; padding-right: 10px; overflow-y: auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
-.pinned-label { color: var(--accent-orange); }
+.pinned-label { color: var(--orange-text); }
 .pins-list { padding: 12px 0; }
 .pin-card { margin: 0 20px 12px; padding-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .pin-card > .link { margin-left: 72px; font-size: 13px; }

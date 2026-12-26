@@ -1320,6 +1320,8 @@ async fn read_plugins(app: &AppHandle) -> bool {
                 BTreeSet::new(),
             );
         }
+        // No other Mostik writes here now, and this one has not begun to: what is there is of one that is gone.
+        remove_leftovers(&dir);
         // The key and the signatures from the password store, once: without them nothing of the
         // registry can be told to be Mostik's, so no plugin loads and nothing is written. A write
         // cut short is finished first.
@@ -2880,6 +2882,27 @@ async fn account_known(app: &AppHandle, generation: u64) -> bool {
         note_account(app, &live.me.0, generation).await;
     }
     lock(&state.plugins.inner).account == Some(generation)
+}
+
+/// Removes from `dir` the temporary files of the registry that a Mostik stopped in the middle of a write left
+/// ([`written_beside`]): `registry.<process>.<number>.tmp` of other processes. Only with the lock held (see
+/// [`plugins_held`]): the registry alone is written under it always.
+fn remove_leftovers(dir: &Path) {
+    let own = std::process::id().to_string();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let parts: Vec<&str> = name.to_str().unwrap_or_default().split('.').collect();
+        if let [stem, pid, n, "tmp"] = parts[..]
+            && REGISTRY.strip_suffix(".json") == Some(stem)
+            && number(pid)
+            && number(n)
+            && pid != own
+            && e.file_type().is_ok_and(|t| t.is_file())
+        {
+            removed(&e.path());
+        }
+    }
 }
 
 /// Removes the temporary files a write cut short left in `dir`, and data an update set aside;
@@ -8127,6 +8150,34 @@ mod tests {
         assert_eq!(left, [true, true, false, false, false]);
         remove_temporary(&dir, false);
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Mostik killed in the middle of a write leaves its temporary file: the next one removes it, and nothing
+    /// that is not surely one of these.
+    #[test]
+    fn a_start_removes_what_a_killed_mostik_was_writing() {
+        let dir = std::env::temp_dir().join(format!("mostik-leftovers-{}", new_chat_key()));
+        std::fs::create_dir_all(dir.join("registry.1.5.tmp")).unwrap();
+        let own = format!("registry.{}.0.tmp", std::process::id());
+        let gone = ["registry.1.4.tmp", "registry.4294967295.0.tmp"];
+        let stay = [
+            own.as_str(),
+            REGISTRY,
+            NEXT,
+            OFF,
+            "registry.tmp",
+            "registry.a.4.tmp",
+            "registry.1.4.tmp.bak",
+            "off.1.4.tmp",
+        ];
+        for n in gone.iter().chain(&stay) {
+            std::fs::write(dir.join(n), "x").unwrap();
+        }
+        remove_leftovers(&dir);
+        assert!(gone.iter().all(|n| missing(&dir.join(n))));
+        assert!(stay.iter().all(|n| dir.join(n).is_file()));
+        assert!(dir.join("registry.1.5.tmp").is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -408,6 +408,17 @@ fn read_kept<T: Default + serde::de::DeserializeOwned>(path: &std::path::Path, m
     serde_json::from_slice(&bytes).map_err(|e| format!("{} does not read: {e}", path.display()))
 }
 
+/// The chat at `path` for the page: one that does not read is not shown as an empty one.
+fn read_shown(app: &AppHandle, path: &Path) -> Result<ChatFile, String> {
+    read_kept(path, MAX_CHAT_FILE).map_err(|_| {
+        t(
+            app,
+            "файл чата не читается".into(),
+            "the chat's file cannot be read".into(),
+        )
+    })
+}
+
 /// The wake-ups at `path` of the plugin under approval `install`: those of another, left by an update that was
 /// cut short, are none of it.
 fn wakes_of(path: &Path, install: u64) -> Wakes {
@@ -1057,7 +1068,7 @@ pub(super) fn shown_now(app: &AppHandle, id: &str) -> Result<PluginChat, String>
     if lock(&state.plugins.inner).account != Some(state.session.current()) {
         return Ok(PluginChat::default());
     }
-    Ok(shown(&read(&path, MAX_CHAT_FILE), &now))
+    Ok(shown(&read_shown(app, &path)?, &now))
 }
 
 /// A plugin's own chat, of the account whose the plugins' data are.
@@ -1068,7 +1079,8 @@ pub async fn plugin_chat(app: AppHandle, args: Args<cmd::PluginChat>) -> Result<
     let state = app.state::<AppState>();
     let generation = state.session.current();
     if !account_known(&app, generation).await {
-        return Ok(PluginChat::default());
+        // Not an empty chat: what is there is not known.
+        return Err(super::sends::not_connected(&app));
     }
     let (path, _) = paths(&app, &id)?;
     let now = super::talk::now(&app, &id);
@@ -1078,7 +1090,7 @@ pub async fn plugin_chat(app: AppHandle, args: Args<cmd::PluginChat>) -> Result<
     if account != Some(generation) || account != Some(state.session.current()) {
         return Ok(PluginChat::default());
     }
-    Ok(shown(&read(&path, MAX_CHAT_FILE), &now))
+    Ok(shown(&read_shown(&app, &path)?, &now))
 }
 
 /// The user saw a plugin's chat up to message `n`.

@@ -777,7 +777,7 @@ fn said_not(app: &AppHandle, why: String) -> Result<String, String> {
     Err(t(app, format!("Не отправлено: {why}"), format!("Not sent: {why}")))
 }
 
-fn not_connected(app: &AppHandle) -> String {
+pub(super) fn not_connected(app: &AppHandle) -> String {
     t(
         app,
         "Мостик сейчас не подключён к Телемосту: повторите позже".into(),

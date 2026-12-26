@@ -85,6 +85,9 @@ pub(super) fn PluginChatView() -> impl IntoView {
     // The day of today, which changes once a day: "Today" and "Yesterday" follow it.
     let today = Memo::new(move |_| time::day_key((c.now.get() * 1000.0) as u64));
     let error = RwSignal::new(None::<String>);
+    // Not read yet, and why it could not be: a chat not read is not said to be empty.
+    let loading = RwSignal::new(c.live);
+    let unread = RwSignal::new(None::<String>);
     let sending = RwSignal::new(false);
     let list = NodeRef::<Div>::new();
     let list_seen = seen(list);
@@ -104,10 +107,19 @@ pub(super) fn PluginChatView() -> impl IntoView {
         let ticket = order.ask();
         let asked = id.clone();
         spawn_local(async move {
-            if let Ok(got) = bridge::plugin_chat(&asked).await
-                && c.plugin_chat.get_untracked().as_deref() == Some(asked.as_str())
-            {
-                take_chat(chat, tab, (order, ticket), got);
+            let got = bridge::plugin_chat(&asked).await;
+            if c.plugin_chat.get_untracked().as_deref() != Some(asked.as_str()) {
+                return;
+            }
+            loading.try_set(false);
+            match got {
+                Ok(got) => {
+                    unread.try_set(None);
+                    take_chat(chat, tab, (order, ticket), got);
+                }
+                Err(e) => {
+                    unread.try_set(Some(e));
+                }
             }
         });
         id
@@ -129,6 +141,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
         pane.set(None);
         pane_made.set(false);
         chat.set(PluginChat::default());
+        loading.set(c.live);
+        unread.set(None);
     });
     // The pieces of answers as they come; one that does not fit what is shown has the chat read again.
     Effect::new(move |_| {
@@ -438,8 +452,12 @@ pub(super) fn PluginChatView() -> impl IntoView {
             {move || agents.get().then(|| view! { <Tabs chat=chat tab=tab id=id order=order/> })}
         </header>
         <div class="messages plugin-chat" node_ref=list>
-            {move || shown().is_empty().then(|| {
-                let empty = if agents.get() { tr().conv_empty } else { tr().plugin_chat_empty };
+            {move || (shown().is_empty() && unread.with(Option::is_none)).then(|| {
+                let empty = match (loading.get(), agents.get()) {
+                    (true, _) => tr().loading,
+                    (false, true) => tr().conv_empty,
+                    (false, false) => tr().plugin_chat_empty,
+                };
                 view! { <div class="empty-state"><h3>{empty}</h3></div> }
             })}
             <For
@@ -457,6 +475,12 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 }
             />
         </div>
+        {move || unread.get().map(|e| view! {
+            <div class="plugin-chat-error" role="alert">
+                {format!("{}: {e} ", tr().err_plugin_chat)}
+                <button class="link" on:click=move |_| c.plugin_chat_news.update(|n| *n += 1)>{tr().retry}</button>
+            </div>
+        })}
         {move || error.get().map(|e| view! { <div class="plugin-chat-error">{e}</div> })}
         // Made again only when these change, not with every state of the plugins: the field keeps what is typed.
         // Made anew, not rebuilt in place: the field of another plugin does not show what was typed in this one.

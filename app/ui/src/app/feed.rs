@@ -912,6 +912,11 @@ pub(super) fn MessageList() -> impl IntoView {
         }
         let top = el.scroll_top();
         let last = last_top.get_value();
+        // Another chat has just come into the list, and `restore` has not put it in place yet: the browser
+        // has cut the scroll of a longer one to the end of this one. The user is not there.
+        if last.is_none() && restoring.get_value() {
+            return;
+        }
         last_top.set_value(Some(top));
         let up = last.is_some_and(|last| top < last);
         let down = last.is_some_and(|last| top > last);

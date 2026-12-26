@@ -319,6 +319,11 @@ mod tests {
             in_own_words("get_chats_info: Telemost is not responding (HTTP 500)"),
             tr.not_responding("500")
         );
+        // The socket refused while connecting, as the sign-in screen gets it.
+        assert_eq!(
+            in_own_words("WebSocket: Telemost is not responding (HTTP 503)"),
+            tr.not_responding("503")
+        );
         assert_eq!(in_own_words("something else"), "something else");
     }
 

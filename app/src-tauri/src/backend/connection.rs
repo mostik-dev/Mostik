@@ -492,8 +492,29 @@ impl From<WebError> for ConnectError {
     fn from(e: WebError) -> Self {
         match e {
             WebError::Unauthorized => ConnectError::Unauthorized,
-            other => ConnectError::Other(other.to_string()),
+            other => ConnectError::Other(page_failure(&other)),
         }
+    }
+}
+
+/// Why the page of Telemost did not load, as the UI knows it (see `mostik_ipc::cmd`).
+fn page_failure(e: &WebError) -> String {
+    match e {
+        // Not the page there should be: what it lacks says nothing to the user.
+        WebError::MissingParam(name) => format!("{}the page with {name}", cmd::NOT_RETURNED),
+        WebError::BadResponse(why) => format!("{}the page: {why}", cmd::NOT_RETURNED),
+        WebError::Net(_) => format!("{}{e}", cmd::NETWORK),
+        _ => e.to_string(),
+    }
+}
+
+/// Why the socket did not open, as the UI knows it (see `mostik_ipc::cmd`).
+fn socket_failure(e: &XivaError) -> String {
+    match (e, e.refused_with()) {
+        (_, Some(status)) if status >= 500 => format!("WebSocket: {}{status})", cmd::NOT_RESPONDING),
+        (_, Some(status)) => format!("{}: HTTP {status}", cmd::REQUEST_REJECTED),
+        (XivaError::ConnectTimeout(seconds), _) => format!("{}the connection within {seconds} s", cmd::NO_ANSWER),
+        _ => format!("{}{e}", cmd::NETWORK),
     }
 }
 
@@ -798,7 +819,7 @@ async fn connect_inner(
     .await
     .map_err(|e| {
         probe["xiva"] = err_json(&e);
-        ConnectError::Other(format!("Could not connect to Telemost: {e}"))
+        ConnectError::Other(socket_failure(&e))
     })?;
     probe["xiva"] = json!({ "connected": true });
 
@@ -1023,9 +1044,36 @@ async fn connect_inner(
 
 #[cfg(test)]
 mod tests {
-    use super::{Installed, place, reconnect_pause};
+    use super::{Installed, page_failure, place, reconnect_pause, socket_failure};
     use serde_json::json;
     use std::time::Duration;
+
+    /// Why there is no connection shows on the sign-in screen: the UI knows each of these by its words.
+    #[test]
+    fn a_failed_connection_reads_as_the_ui_expects() {
+        use mostik_ipc::cmd;
+        use mostik_yandex::net::NetError;
+        use mostik_yandex::web::WebError;
+        use mostik_yandex::xiva_client::XivaError;
+        let slow = socket_failure(&XivaError::ConnectTimeout(20));
+        assert!(slow.starts_with(cmd::NO_ANSWER), "{slow}");
+        let reset = || NetError::Io(std::io::ErrorKind::ConnectionReset.into());
+        for cut in [socket_failure(&reset().into()), page_failure(&reset().into())] {
+            assert!(cut.starts_with(cmd::NETWORK), "{cut}");
+        }
+        for page in [
+            WebError::MissingParam("puid"),
+            WebError::BadResponse("page: HTTP 404".into()),
+        ] {
+            let page = page_failure(&page);
+            assert!(page.starts_with(cmd::NOT_RETURNED), "{page}");
+        }
+        let down = WebError::Unavailable {
+            method: "page".into(),
+            status: 503,
+        };
+        assert_eq!(page_failure(&down), format!("page: {}503)", cmd::NOT_RESPONDING));
+    }
 
     /// The first connection, closed while it was being prepared, does not take the place of the one
     /// made after it.

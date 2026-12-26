@@ -85,7 +85,7 @@ pub(crate) use plugin_chat::open_plugin_chat;
 use preferences::{AddEmojiDialog, PrefTab, PreferencesDialog, UpdateActions};
 use profile::{ProfilePane, StatusDialog};
 use rail::Rail;
-use sidebar::{Sidebar, chat_drag_to, chat_drop};
+use sidebar::{Sidebar, chat_drag_to, chat_drop, section_drag_to, section_drop};
 use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
     pane_layout, set_locale, store_width, stored_width,
@@ -214,6 +214,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         dragging: RwSignal::new(None),
         chat_order: RwSignal::new(order::load()),
         chat_drag: RwSignal::new(None),
+        section_drag: RwSignal::new(None),
         prefs: RwSignal::new(false),
         search: RwSignal::new(String::new()),
         now: RwSignal::new(now),
@@ -532,18 +533,22 @@ pub fn App() -> impl IntoView {
     scoped_window_listener(ev::pointermove, move |e| {
         drag_to(e.client_x() as f64);
         chat_drag_to(c, &e);
+        section_drag_to(c, &e);
     });
     scoped_window_listener(ev::mousemove, move |e| {
         drag_to(e.client_x() as f64);
         chat_drag_to(c, &e);
+        section_drag_to(c, &e);
     });
     scoped_window_listener(ev::pointerup, move |_| {
         drag_end();
         chat_drop(c);
+        section_drop(c);
     });
     scoped_window_listener(ev::mouseup, move |_| {
         drag_end();
         chat_drop(c);
+        section_drop(c);
     });
 
     // Ctrl+= / Ctrl+- / Ctrl+0 zoom, Ctrl+, opens Preferences, as in Slack; Cmd on macOS. Or the
@@ -901,6 +906,8 @@ fn Workspace() -> impl IntoView {
                 "window dragging"
             } else if c.chat_drag.with(|d| d.as_ref().is_some_and(|d| d.active && !d.dropped)) {
                 "window chat-dragging"
+            } else if c.section_drag.with(|d| d.as_ref().is_some_and(|d| d.active && !d.dropped)) {
+                "window section-dragging"
             } else {
                 "window"
             }

@@ -17,9 +17,7 @@ use super::avatar::{Avatar, Mark, chat_face, chat_person, display_title, kind_ic
 use super::fit_name::FitName;
 use super::menus::open_menu_below;
 use super::org::{in_current_org, org_name};
-use super::state::{
-    ChatDrag, Ctx, CtxMenu, CtxTarget, DropAt, NewChannel, SectionDrag, SectionDrop, ViewMode, ctx,
-};
+use super::state::{ChatDrag, Ctx, CtxMenu, CtxTarget, DropAt, NewChannel, SectionDrag, SectionDrop, ViewMode, ctx};
 use super::typing::typers;
 use super::unread::MoreUnreads;
 use super::views::{ActivityList, DmList};
@@ -459,10 +457,8 @@ fn SidebarSection(section: Section) -> impl IntoView {
     let dragged = {
         let id = section.id.clone();
         Memo::new(move |_| {
-            c.section_drag.with(|d| {
-                d.as_ref()
-                    .is_some_and(|d| d.active && !d.dropped && d.section == id)
-            })
+            c.section_drag
+                .with(|d| d.as_ref().is_some_and(|d| d.active && !d.dropped && d.section == id))
         })
     };
     let drop_before = {
@@ -470,11 +466,7 @@ fn SidebarSection(section: Section) -> impl IntoView {
         Memo::new(move |_| {
             c.section_drag.with(|d| {
                 d.as_ref().is_some_and(|d| {
-                    d.active
-                        && !d.dropped
-                        && d.target
-                            .as_ref()
-                            .is_some_and(|t| t.section == id && !t.after)
+                    d.active && !d.dropped && d.target.as_ref().is_some_and(|t| t.section == id && !t.after)
                 })
             })
         })
@@ -484,11 +476,7 @@ fn SidebarSection(section: Section) -> impl IntoView {
         Memo::new(move |_| {
             c.section_drag.with(|d| {
                 d.as_ref().is_some_and(|d| {
-                    d.active
-                        && !d.dropped
-                        && d.target
-                            .as_ref()
-                            .is_some_and(|t| t.section == id && t.after)
+                    d.active && !d.dropped && d.target.as_ref().is_some_and(|t| t.section == id && t.after)
                 })
             })
         })
@@ -843,9 +831,15 @@ fn section_drop_target(d: &SectionDrag, y: f64) -> Option<SectionDrop> {
             continue;
         }
         if y < r.top() + r.height() / 2.0 {
-            return Some(SectionDrop { section: id, after: false });
+            return Some(SectionDrop {
+                section: id,
+                after: false,
+            });
         }
-        anchor = Some(SectionDrop { section: id, after: true });
+        anchor = Some(SectionDrop {
+            section: id,
+            after: true,
+        });
     }
     anchor
 }
@@ -853,7 +847,9 @@ fn section_drop_target(d: &SectionDrag, y: f64) -> Option<SectionDrop> {
 /// Pointer move with a sidebar section held: starts the drag after a few pixels, then tracks the
 /// drop place and scrolls the sidebar near its edges.
 pub(super) fn section_drag_to(c: Ctx, e: &ev::MouseEvent) {
-    let Some(d) = c.section_drag.get_untracked() else { return };
+    let Some(d) = c.section_drag.get_untracked() else {
+        return;
+    };
     if d.dropped {
         return;
     }
@@ -878,7 +874,9 @@ pub(super) fn section_drag_to(c: Ctx, e: &ev::MouseEvent) {
 
 /// Button released: puts the dragged section in its new place.
 pub(super) fn section_drop(c: Ctx) {
-    let Some(d) = c.section_drag.get_untracked() else { return };
+    let Some(d) = c.section_drag.get_untracked() else {
+        return;
+    };
     if !d.active {
         return c.section_drag.set(None);
     }

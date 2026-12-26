@@ -22,6 +22,7 @@ mod org;
 mod outgoing;
 mod plugin_access;
 mod plugin_chat;
+mod plugin_drafts;
 mod plugin_page;
 mod plugin_picks;
 mod plugins;
@@ -256,6 +257,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         plugin_chat: RwSignal::new(None),
         plugin_chat_news: RwSignal::new(0),
         plugin_stream: RwSignal::new(Vec::new()),
+        plugin_drafts: RwSignal::new(Default::default()),
         plugins_known: RwSignal::new(!live),
         offers: RwSignal::new(vec![]),
         scheduled: RwSignal::new(Default::default()),

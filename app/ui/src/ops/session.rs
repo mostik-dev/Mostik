@@ -504,6 +504,8 @@ fn begin_sign_out(c: Ctx) {
     LEAVING.set(true);
     storage::set(SIGN_OUT_NOTE, mostik_ipc::cmd::SESSION_DELETE_FAILED);
     c.phase.set(Phase::Loading(tr().signing_out));
+    // The page loads again after it, but may fail to: these are of this account.
+    c.plugin_drafts.set(Default::default());
 }
 
 /// The backend has signed out, or failed with `problem`: that is for the login screen.

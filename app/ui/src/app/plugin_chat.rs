@@ -29,6 +29,7 @@ use crate::{ops, time};
 
 use super::avatar::{Avatar, face};
 use super::fit_name::FitName;
+use super::plugin_drafts::Place;
 use super::plugins::{icon_of, plugin_icon};
 use super::state::{Ctx, ViewMode, ctx};
 
@@ -88,6 +89,8 @@ pub(super) fn PluginChatView() -> impl IntoView {
     // Not read yet, and why it could not be: a chat not read is not said to be empty.
     let loading = RwSignal::new(c.live);
     let unread = RwSignal::new(None::<String>);
+    // The conversation left with a draft is shown once, at the first reading that came.
+    let returned = StoredValue::new(false);
     let sending = RwSignal::new(false);
     let list = NodeRef::<Div>::new();
     let list_seen = seen(list);
@@ -111,12 +114,31 @@ pub(super) fn PluginChatView() -> impl IntoView {
             if c.plugin_chat.get_untracked().as_deref() != Some(asked.as_str()) {
                 return;
             }
-            loading.try_set(false);
+            // What came later is shown already, or nothing yet of this chat opened again: it tells nothing.
+            let old = order.past(ticket);
+            if !old {
+                loading.try_set(false);
+            }
             match got {
                 Ok(got) => {
-                    unread.try_set(None);
                     take_chat(chat, tab, (order, ticket), got);
+                    if old {
+                        return;
+                    }
+                    unread.try_set(None);
+                    // Back in the chat: the conversation the user was typing in, not the last one.
+                    let left = c.plugin_drafts.with_untracked(|d| d.left_in(&(asked, false)));
+                    let there = |k: &String| {
+                        chat.try_with_untracked(|ch| ch.conversations.iter().any(|c| &c.key == k && !c.thread))
+                            == Some(true)
+                    };
+                    let first = returned.try_get_value() == Some(false);
+                    returned.try_set_value(true);
+                    if let Some(left) = left.filter(|l| first && l.as_ref().is_none_or(there)) {
+                        tab.try_set(left);
+                    }
                 }
+                Err(_) if old => {}
                 Err(e) => {
                     unread.try_set(Some(e));
                 }
@@ -143,6 +165,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
         chat.set(PluginChat::default());
         loading.set(c.live);
         unread.set(None);
+        returned.set_value(false);
     });
     // The pieces of answers as they come; one that does not fit what is shown has the chat read again.
     Effect::new(move |_| {
@@ -272,6 +295,9 @@ pub(super) fn PluginChatView() -> impl IntoView {
         let key = tab.get_untracked().filter(|_| agents.get_untracked());
         let before: Vec<String> = chat.with_untracked(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect());
         let ticket = order.ask();
+        let place = (id.clone(), false);
+        // On its way: no draft for a field made meanwhile, which would send it again.
+        c.plugin_drafts.update_untracked(|d| d.set(&place, &key, String::new()));
         spawn_local(async move {
             match bridge::plugin_chat_send(&id, &text, key.as_deref()).await {
                 Ok(got) => {
@@ -287,9 +313,11 @@ pub(super) fn PluginChatView() -> impl IntoView {
                         }
                         take_chat(chat, tab, (order, ticket), got);
                     }
+                    c.plugin_drafts.update_untracked(|d| d.went(&place, &key, &text));
                     sent.try_set(Some((key, text)));
                 }
                 Err(e) => {
+                    c.plugin_drafts.update(|d| d.put_back(&place, &key, &text));
                     error.try_set(Some(e));
                 }
             }
@@ -486,10 +514,12 @@ pub(super) fn PluginChatView() -> impl IntoView {
         // Made anew, not rebuilt in place: the field of another plugin does not show what was typed in this one.
         <For each=move || [field_is.get()] key=Clone::clone let:is>
         {match is {
-            (_, true, true) => view! {
-                <Field send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent
+            (id, true, true) => view! {
+                <Field place=(id, false) send=send sending=sending placeholder=placeholder going=Signal::derive(move || going.get()) stop=stop sent=sent
                     to=Signal::derive(move || tab.get().filter(|_| agents.get()))
-                    live=Signal::derive(move || chat.with(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect()))/>
+                    live=Signal::derive(move || (!loading.get() && unread.with(Option::is_none)).then(|| {
+                        chat.with(|ch| ch.conversations.iter().map(|c| c.key.clone()).collect())
+                    }))/>
             }.into_any(),
             // It answers only its buttons.
             (_, true, false) => ().into_any(),
@@ -609,6 +639,11 @@ impl Order {
         if let Some(asked) = self.asked.try_get_value() {
             self.taken.try_set_value(asked);
         }
+    }
+
+    /// Whether what was asked for as `ticket`, or later, is shown.
+    fn past(self, ticket: u64) -> bool {
+        self.taken.try_get_value().is_none_or(|taken| ticket <= taken)
     }
 
     /// Whether what came as `ticket` is newer than what is shown: then it is shown. One older may still hold a
@@ -831,11 +866,14 @@ fn Thread(
     // The answers there are: what was typed for one gone goes on in the next.
     let answers = Signal::derive(move || {
         chat.with(|ch| {
-            ch.posts
-                .iter()
-                .filter(|p| p.author == PostAuthor::Agent)
-                .filter_map(|p| Some(format!("{}#{}", p.conversation.as_ref()?, p.n)))
-                .collect::<Vec<_>>()
+            // Made as a thread opens, from an answer shown: the chat is read by then.
+            Some(
+                ch.posts
+                    .iter()
+                    .filter(|p| p.author == PostAuthor::Agent)
+                    .filter_map(|p| Some(format!("{}#{}", p.conversation.as_ref()?, p.n)))
+                    .collect::<Vec<_>>(),
+            )
         })
     });
     let send = move |text: String| {
@@ -851,8 +889,11 @@ fn Thread(
             return;
         }
         let (id, had, field) = (id.get_untracked(), key(), to.get_untracked());
+        let place = (id.clone(), true);
         sending.set(true);
         error.set(None);
+        c.plugin_drafts
+            .update_untracked(|d| d.set(&place, &field, String::new()));
         spawn_local(async move {
             let made = match had {
                 Some(key) => Ok(key),
@@ -868,9 +909,11 @@ fn Thread(
                     if c.plugin_chat.get_untracked().as_deref() == Some(id.as_str()) {
                         take_chat(chat, tab, (order, ticket), got);
                     }
+                    c.plugin_drafts.update_untracked(|d| d.went(&place, &field, &text));
                     sent.try_set(Some((field, text)));
                 }
                 Err(e) => {
+                    c.plugin_drafts.update(|d| d.put_back(&place, &field, &text));
                     error.try_set(Some((at, e)));
                 }
             }
@@ -973,7 +1016,7 @@ fn Thread(
                 error.get().filter(|(of, _)| Some(of) == at.as_ref()).map(|(_, e)| view! { <div class="plugin-chat-error">{e}</div> })
             }}
             {move || on.get().then(|| view! {
-                <Field send=send sending=sending placeholder=placeholder going=going stop=stop sent=sent to=to
+                <Field place=(id.get_untracked(), true) send=send sending=sending placeholder=placeholder going=going stop=stop sent=sent to=to
                     live=answers in_thread=true/>
             })}
         </aside>
@@ -1253,6 +1296,8 @@ fn Post(
 /// Where the user writes to the plugin: plain text, Enter sends, Shift+Enter breaks the line.
 #[component]
 fn Field(
+    /// Where it is, for what is typed in it to be there when the user comes back.
+    place: Place,
     send: impl Fn(String) + Copy + Send + Sync + 'static,
     sending: RwSignal<bool>,
     placeholder: Signal<String>,
@@ -1264,24 +1309,36 @@ fn Field(
     sent: RwSignal<Option<(Option<String>, String)>>,
     /// The conversation it writes in: each has what was typed in it.
     to: Signal<Option<String>>,
-    /// The conversations there are: what was typed in one that went goes on in a new one.
-    live: Signal<Vec<String>>,
+    /// The conversations there are, once the chat is read: what was typed in one that went goes on in a new one.
+    live: Signal<Option<Vec<String>>>,
     /// It is a thread's, in its pane.
     #[prop(optional)]
     in_thread: bool,
 ) -> impl IntoView {
     let field = NodeRef::<leptos::html::Textarea>::new();
-    // What the field holds, read from it: a field made again keeps it.
     let typed = move || field.get_untracked().map(|el| el.value()).unwrap_or_default();
-    // What is typed in the other conversations, and the one the field shows.
-    let drafts = StoredValue::new(std::collections::HashMap::<Option<String>, String>::new());
+    // What is typed in each conversation, kept as it is typed, and the one the field shows.
+    let drafts = ctx().plugin_drafts;
+    let place = StoredValue::new(place);
+    let draft =
+        move |to: &Option<String>| place.with_value(|p| drafts.with_untracked(|d| d.get(p, to).map(str::to_owned)));
+    let keep = move |to: &Option<String>, text: String| {
+        place.with_value(|p| drafts.update_untracked(|d| d.set(p, to, text)));
+    };
     let shown = StoredValue::new(to.get_untracked());
-    Effect::new(move |_| {
+    Effect::new(move |made: Option<bool>| {
         let now = to.get();
+        let Some(el) = field.get() else { return false };
+        // Just made: what waits for it. Not by an attribute, which may be set after this and empty it.
+        if made != Some(true) {
+            el.set_value(&draft(&now).unwrap_or_default());
+            shown.set_value(now);
+            return true;
+        }
         let was = shown.get_value();
-        let Some(el) = field.get_untracked().filter(|_| now != was) else {
-            return;
-        };
+        if now == was {
+            return true;
+        }
         // A message that just went from there is not kept: the effect below has not taken it yet.
         let text = el.value();
         let text = match sent.with_untracked(|s| s.as_ref().is_some_and(|(k, t)| *k == was && *t == text)) {
@@ -1290,39 +1347,48 @@ fn Field(
         };
         // Of one that went, to "+" when nothing is typed there, else dropped: not to another conversation or
         // thread, it was not written for it, nor to one made again with its key. Kept while it goes, as it may.
-        let went = !sending.get_untracked() && was.as_ref().is_some_and(|k| !live.with_untracked(|l| l.contains(k)));
+        let gone = |k: &String| live.with_untracked(|l| l.as_ref().is_some_and(|l| !l.contains(k)));
+        let went = !sending.get_untracked() && was.as_ref().is_some_and(gone);
         let at = match went {
             false => Some(was.clone()),
-            true => (now.is_none() && drafts.with_value(|d| !d.contains_key(&None))).then_some(None),
+            true => (now.is_none() && draft(&None).is_none()).then_some(None),
         };
-        drafts.update_value(|d| {
-            d.remove(&was);
-            if let Some(at) = at.filter(|_| !text.is_empty()) {
-                d.insert(at, text);
-            }
-        });
-        el.set_value(&drafts.with_value(|d| d.get(&now).cloned()).unwrap_or_default());
+        keep(&was, String::new());
+        if let Some(at) = at {
+            keep(&at, text);
+        }
+        el.set_value(&draft(&now).unwrap_or_default());
+        place.with_value(|p| drafts.update_untracked(|d| d.show(p, &now)));
         shown.set_value(now);
+        true
     });
     // What was typed in one that went while another was shown goes with it: not to one made again with its key.
     Effect::new(move |_| {
-        live.with(|l| drafts.update_value(|d| d.retain(|k, _| k.as_ref().is_none_or(|k| l.contains(k)))));
+        live.with(|l| {
+            if let Some(l) = l {
+                place.with_value(|p| drafts.update_untracked(|d| d.keep_conversations(p, l)));
+            }
+        });
     });
     Effect::new(move |_| {
         let Some((key, went)) = sent.get() else { return };
         sent.set(None);
-        if key == shown.get_value() {
-            if typed() == went
-                && let Some(el) = field.get_untracked()
-            {
-                el.set_value("");
-            }
-        } else {
-            drafts.update_value(|d| {
-                if d.get(&key) == Some(&went) {
-                    d.remove(&key);
-                }
-            });
+        place.with_value(|p| drafts.update_untracked(|d| d.went(p, &key, &went)));
+        if key == shown.get_value()
+            && typed() == went
+            && let Some(el) = field.get_untracked()
+        {
+            el.set_value("");
+        }
+    });
+    // A text that did not go after all, in a field made since it was sent: there again, if nothing is typed.
+    Effect::new(move |_| {
+        drafts.track();
+        if let Some(el) = field.get_untracked()
+            && el.value().is_empty()
+            && let Some(text) = shown.with_value(draft)
+        {
+            el.set_value(&text);
         }
     });
     let go = move || send(typed());
@@ -1340,6 +1406,7 @@ fn Field(
                 // Read only while a message goes: what is typed meanwhile would stay in the conversation it left.
                 <textarea node_ref=field rows="2" maxlength="4000" prop:readOnly=move || sending.get()
                     placeholder=move || placeholder.get()
+                    on:input=move |_| shown.with_value(|to| keep(to, typed()))
                     on:keydown=keydown></textarea>
                 <div class="composer-bottom">
                     {move || sending.get().then(|| view! { <span class="composer-hint">{tr().plugin_running}</span> })}

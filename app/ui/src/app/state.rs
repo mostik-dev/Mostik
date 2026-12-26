@@ -234,6 +234,8 @@ pub struct Ctx {
     pub plugin_chat_news: RwSignal<u64>,
     /// The pieces of agents' answers come for the plugin chat that is open, for it to take.
     pub plugin_stream: RwSignal<Vec<crate::ops::Piece>>,
+    /// What is typed in the plugins' chats and has not gone, for this session.
+    pub plugin_drafts: RwSignal<super::plugin_drafts::PluginDrafts>,
     /// The backend has told the plugins (always so in the browser demo, which has none): until
     /// then a `/command` is not sent as text, it may be a plugin's.
     pub plugins_known: RwSignal<bool>,

@@ -484,9 +484,15 @@ pub(super) fn MessageList() -> impl IntoView {
         }
         now
     });
+    // The mark of the pinned message makes its row taller, and the list does not change with it.
+    let pinned = Memo::new(move |_| {
+        let id = c.current.get();
+        c.snap.with(|s| s.chat(&id).and_then(|ch| ch.pinned))
+    });
     Effect::new(move |_| {
         messages.track();
         outgoing.track();
+        pinned.track();
         // When the loading stops, an older page has come or the start of the chat shows above.
         c.loading_older.track();
         let id = c.current.get_untracked();

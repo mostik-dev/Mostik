@@ -366,8 +366,12 @@ pub(super) fn VideoBar(
             if let Some(root) = root.get_untracked() {
                 crate::modal::take_focus(&root);
             }
-        } else if let Some(before) = focus_before.try_update_value(Option::take).flatten() {
-            before.give_back();
+        } else {
+            // Esc there goes to WebKitGTK alone: it ends the full screen and does not tell the page of the key.
+            speeds_open.set(false);
+            if let Some(before) = focus_before.try_update_value(Option::take).flatten() {
+                before.give_back();
+            }
         }
     });
     on_cleanup(move || {
@@ -379,7 +383,8 @@ pub(super) fn VideoBar(
             before.give_back();
         }
     });
-    // The list of speeds closes at a press elsewhere, and at Esc before anything under it hears that.
+    // The list of speeds closes at a press elsewhere, and at Esc before anything under it hears that (in full
+    // screen the two close together, see above).
     super::scoped_window_listener(ev::mousedown, move |e| {
         if speeds_open.get_untracked() && !within(&e, ".video-ui") {
             speeds_open.set(false);

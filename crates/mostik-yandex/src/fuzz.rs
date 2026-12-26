@@ -237,7 +237,7 @@ fn changed(samples: Vec<Value>) -> impl Strategy<Value = Value> {
             match change {
                 Change::Replace(with) => *value.pointer_mut(place).expect("a part") = with,
                 Change::Copy(from) => {
-                    let with = value.pointer(from.get(&places)).expect("a part").clone();
+                    let with = value.pointer(from.get(&places).as_str()).expect("a part").clone();
                     *value.pointer_mut(place).expect("a part") = with;
                 }
                 Change::Remove => {

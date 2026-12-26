@@ -384,6 +384,7 @@ pub(super) fn switch_to(c: Ctx, id: ChatId, record: bool) {
     c.editing.set(None);
     if let Some(panes) = back {
         let thread = crate::app::Pane::thread(&panes);
+        c.panes_under.set(panes.len());
         c.panes.set(panes);
         if let Some(parent) = thread {
             super::threads::restore_thread(c, id, parent);
@@ -1409,6 +1410,7 @@ pub fn uncovered(c: Ctx, thread: bool) -> bool {
     c.view.track();
     c.chat_tab.track();
     c.pane_full.track();
+    c.pane_under.track();
     c.panes.track();
     let front = front(c);
     if thread { front.thread.is_some() } else { front.shown() }

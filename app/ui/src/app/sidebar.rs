@@ -90,7 +90,7 @@ pub(super) fn Sidebar() -> impl IntoView {
                             cls.push_str(" unread");
                         }
                         view! {
-                            <button class=cls on:click=move |_| c.view.set(ViewMode::Threads)>
+                            <button class=cls on:click=move |_| ops::show_page(c, ViewMode::Threads)>
                                 <span class="sb-icon"><Icon icon=I::Threads size=15/></span>
                                 <span class="sb-name">{tr().threads}</span>
                                 {(unread > 0).then(|| view! { <span class="badge">{unread}</span> })}
@@ -98,7 +98,7 @@ pub(super) fn Sidebar() -> impl IntoView {
                         }
                     }}
                     <button class=move || if c.view.get() == ViewMode::Drafts { "sb-row selected" } else { "sb-row" }
-                        on:click=move |_| c.view.set(ViewMode::Drafts)>
+                        on:click=move |_| ops::show_page(c, ViewMode::Drafts)>
                         <span class="sb-icon"><Icon icon=I::Send size=15/></span>
                         <span class="sb-name">{tr().drafts_and_sent}</span>
                         {move || {

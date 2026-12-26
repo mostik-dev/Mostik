@@ -140,7 +140,7 @@ pub(super) fn menu_open(c: Ctx) -> bool {
 /// Opens "Scheduled" in "Drafts & sent".
 fn open_scheduled(c: Ctx) {
     c.drafts_tab.set(DraftsTab::Scheduled);
-    c.view.set(ViewMode::Drafts);
+    ops::show_page(c, ViewMode::Drafts);
 }
 
 /// The grey line above the field of a chat with scheduled messages, as in Slack: how many, and

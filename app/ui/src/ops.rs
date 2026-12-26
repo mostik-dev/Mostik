@@ -44,8 +44,8 @@ pub use messages::{
 };
 pub use nav::{
     Found, Search, Spot, close_details, close_profile, close_thread, feed_spot, keep_feed_spot, keep_members,
-    keep_search, keep_short_of_end, keep_thread_spot, members_view, on_leaving, open_details, take_search, thread_spot,
-    unmeasured, visible_thread,
+    keep_search, keep_short_of_end, keep_thread_spot, members_view, on_leaving, open_details, page_over_panes,
+    show_page, take_search, thread_spot, unmeasured, visible_thread,
 };
 pub use people::{
     OWN_STATUS_EVERY, Opened, PRESENCE_EVERY, STATUS_MAX_CHARS, StatusChange, ask_shown, check_own_status,

@@ -125,7 +125,9 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
     let sidebar_w = RwSignal::new(stored_width("mostik.sidebar_w", 270.0));
     let thread_w = RwSignal::new(stored_width("mostik.thread_w", 400.0));
     let win_w = RwSignal::new(win_w);
-    let (pane_w, pane_full) = pane_layout(thread, profile, win_w, sidebar_w, thread_w);
+    let view = RwSignal::new(ViewMode::Home);
+    let panes_under = RwSignal::new(0);
+    let pane = pane_layout(panes, panes_under, view, [win_w, sidebar_w, thread_w]);
     let call_activity = RwSignal::new(Default::default());
     let current = RwSignal::new(ChatId(String::new()));
     // One pass over the snapshot for all the thread lines of the feed.
@@ -134,6 +136,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         snap,
         current,
         panes,
+        panes_under,
         thread,
         collapsed: RwSignal::new(crate::opened::load_collapsed()),
         sb_query: RwSignal::new(String::new()),
@@ -186,8 +189,9 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         chat_tab: RwSignal::new(ChatTab::Messages),
         win_w,
         screen_held: RwSignal::new(false),
-        pane_w,
-        pane_full,
+        pane_w: pane.width,
+        pane_full: pane.full,
+        pane_under: pane.under,
         browsing: RwSignal::new(false),
         settings,
         status_dialog: RwSignal::new(false),
@@ -198,7 +202,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         new_message: RwSignal::new(false),
         creating_channel: RwSignal::new(None),
         details: Memo::new(move |_| panes.with(|p| Pane::details(p))),
-        view: RwSignal::new(ViewMode::Home),
+        view,
         drafts: RwSignal::new(drafts::load()),
         profile,
         profiles: RwSignal::new(std::collections::HashMap::new()),
@@ -648,13 +652,16 @@ pub fn App() -> impl IntoView {
             c.bug_report.set(false);
         } else if c.date_picker.with_untracked(Option::is_some) {
             c.date_picker.set(None);
-        } else if c.panes.with_untracked(|p| matches!(p.last(), Some(Pane::Profile(_)))) {
+        } else if !c.pane_under.get_untracked()
+            && c.panes.with_untracked(|p| matches!(p.last(), Some(Pane::Profile(_))))
+        {
             // Back to the thread or the details under the profile, as with its "×".
             ops::close_profile(c);
         } else if c.editing.with_untracked(Option::is_some) {
             return;
         } else if drafts::cancel_reply(c) {
-        } else if c.panes.with_untracked(|p| matches!(p.as_slice(), [Pane::Thread(_)])) {
+        } else if !c.pane_under.get_untracked() && c.panes.with_untracked(|p| matches!(p.as_slice(), [Pane::Thread(_)]))
+        {
             // Nothing else to close: the thread, as with its "×". What was typed stays in the drafts.
             ops::close_thread(c);
         } else {
@@ -698,6 +705,7 @@ pub fn App() -> impl IntoView {
         c.view.track();
         c.chat_tab.track();
         c.pane_full.track();
+        c.pane_under.track();
         c.panes.track();
         let now = ops::front(c);
         ops::front_changed(c, was.as_ref(), &now);
@@ -882,7 +890,7 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
 #[component]
 fn Workspace() -> impl IntoView {
     let c = ctx();
-    let pane_open = move || c.thread.get().is_some() || c.profile.get().is_some();
+    let pane_open = move || (c.thread.get().is_some() || c.profile.get().is_some()) && !c.pane_under.get();
     // Here, not with the field of the chat: a thread takes files where the chat has no field.
     crate::compose::attach_dropped(c);
     view! {

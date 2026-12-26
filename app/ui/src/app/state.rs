@@ -28,6 +28,9 @@ pub struct Ctx {
     /// What lies over the current chat on the right, bottom first (see [`Pane`]). The ops change it
     /// (see `ops::nav`); `thread`, `profile` and `details` say what it shows.
     pub panes: RwSignal<Vec<Pane>>,
+    /// How many of [`Ctx::panes`], from the bottom, were there as the user chose the page of the Home view
+    /// shown (`ops::show_page`): the page goes over them where there is no room for both.
+    pub panes_under: RwSignal<usize>,
     /// The current chat's thread: in the right pane, or under a profile or the details over it.
     pub thread: Memo<Option<Timestamp>>,
     pub collapsed: RwSignal<HashSet<String>>,
@@ -135,6 +138,9 @@ pub struct Ctx {
     /// window too narrow for both): the chat's messages are out of sight. The layout shows it so,
     /// and the chat is not read meanwhile.
     pub pane_full: Memo<bool>,
+    /// The thread or profile pane is open and has no room beside the page of the Home view the user went
+    /// to after it: it does not show, nor is it read, until they are back in the chat.
+    pub pane_under: Memo<bool>,
     /// The "Browse channels" dialog.
     pub browsing: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
@@ -481,21 +487,36 @@ pub(super) fn pane_width(win_w: f64, sidebar_w: f64, thread_w: f64) -> Option<f6
     }
 }
 
-/// The pane's width ([`pane_width`]) and whether it takes the whole column ([`Ctx::pane_full`]), from
-/// the thread and profile shown (see [`Pane`]) and the widths: derived, so they are current as soon
-/// as any of these changes, for the layout, for what is read and for a jump to a message alike.
+/// The right pane as it is laid out: see [`pane_layout`].
+#[derive(Clone, Copy)]
+pub(super) struct PaneLayout {
+    /// Its width beside the chat ([`pane_width`]).
+    pub width: Memo<Option<f64>>,
+    /// It takes the whole column ([`Ctx::pane_full`]).
+    pub full: Memo<bool>,
+    /// A page of the Home view takes the whole column instead ([`Ctx::pane_under`]).
+    pub under: Memo<bool>,
+}
+
+/// The layout of the right pane, from the panes open and those a page of the Home view was opened over
+/// ([`Ctx::panes_under`]), the view and the widths (the window's, the sidebar's, the pane's): derived, so
+/// it is current as soon as any of these changes, for the layout, for what is read and for a jump to a
+/// message alike.
 pub(super) fn pane_layout(
-    thread: Memo<Option<Timestamp>>,
-    profile: Memo<Option<UserId>>,
-    win_w: RwSignal<f64>,
-    sidebar_w: RwSignal<f64>,
-    thread_w: RwSignal<f64>,
-) -> (Memo<Option<f64>>, Memo<bool>) {
-    let pane_w = Memo::new(move |_| pane_width(win_w.get(), sidebar_w.get(), thread_w.get()));
-    let pane_full = Memo::new(move |_| {
-        (thread.with(Option::is_some) || profile.with(Option::is_some)) && pane_w.with(Option::is_none)
-    });
-    (pane_w, pane_full)
+    panes: RwSignal<Vec<Pane>>,
+    panes_under: RwSignal<usize>,
+    view: RwSignal<ViewMode>,
+    [win_w, sidebar_w, thread_w]: [RwSignal<f64>; 3],
+) -> PaneLayout {
+    let width = Memo::new(move |_| pane_width(win_w.get(), sidebar_w.get(), thread_w.get()));
+    let beside = |p: &Pane| !matches!(p, Pane::Details(_));
+    let open = Memo::new(move |_| panes.with(|p| p.iter().any(beside)));
+    // Opened from the page itself: over it.
+    let over_page = Memo::new(move |_| panes.with(|p| p.iter().skip(panes_under.get()).any(beside)));
+    let under =
+        Memo::new(move |_| open.get() && width.with(Option::is_none) && view.get().is_home_page() && !over_page.get());
+    let full = Memo::new(move |_| open.get() && width.with(Option::is_none) && !under.get());
+    PaneLayout { width, full, under }
 }
 
 pub(super) fn stored_width(key: &str, default: f64) -> f64 {
@@ -697,10 +718,13 @@ mod tests {
     #[test]
     fn a_pane_over_the_whole_column_shows_at_once() {
         let panes = RwSignal::new(Vec::new());
-        let thread = Memo::new(move |_| panes.with(|p| Pane::thread(p)));
-        let profile = Memo::new(move |_| panes.with(|p| Pane::profile(p)));
         let (win_w, sidebar_w, thread_w) = (RwSignal::new(700.0), RwSignal::new(270.0), RwSignal::new(400.0));
-        let (pane_w, pane_full) = pane_layout(thread, profile, win_w, sidebar_w, thread_w);
+        let view = RwSignal::new(ViewMode::Home);
+        let PaneLayout {
+            width: pane_w,
+            full: pane_full,
+            ..
+        } = pane_layout(panes, RwSignal::new(0), view, [win_w, sidebar_w, thread_w]);
         assert_eq!(pane_w.get_untracked(), None);
         assert!(!pane_full.get_untracked());
         panes.set(vec![Pane::Thread(42)]);

@@ -48,14 +48,14 @@ struct Pressing {
 
 /// Opens plugin `id`'s own chat.
 pub(crate) fn open_plugin_chat(c: Ctx, id: String) {
-    // Shown already: made again, it would lose what is typed, the conversation shown and the thread open.
-    if c.view.get_untracked() == ViewMode::PluginChat
-        && c.plugin_chat.with_untracked(|p| p.as_deref() == Some(id.as_str()))
-    {
-        return;
+    // Shown already: made again, it would lose the conversation shown and the thread open.
+    let shown = c.view.get_untracked() == ViewMode::PluginChat
+        && c.plugin_chat.with_untracked(|p| p.as_deref() == Some(id.as_str()));
+    if shown {
+        return ops::page_over_panes(c);
     }
     c.plugin_chat.set(Some(id));
-    c.view.set(ViewMode::PluginChat);
+    ops::show_page(c, ViewMode::PluginChat);
 }
 
 /// The chat of the plugin [`Ctx::plugin_chat`] names.

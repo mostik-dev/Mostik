@@ -199,7 +199,7 @@ pub(super) fn ThreadPane() -> impl IntoView {
         if settling.try_get_value() != Some(false) || el.client_height() == 0 {
             return;
         }
-        let short = el.scroll_height() <= el.client_height();
+        let short = short(&el);
         if short || (el.scroll_top() < NEAR_TOP && stick.try_get_value() == Some(false)) {
             ops::load_replies(c, ops::End::Older);
         }
@@ -430,6 +430,17 @@ pub(super) fn ThreadPane() -> impl IntoView {
 /// How far the content of `pane` goes on below its view.
 pub(super) fn below(pane: &web_sys::Element) -> i32 {
     pane.scroll_height() - pane.scroll_top() - pane.client_height()
+}
+
+/// Whether the content of `pane` does not fill its view, so that nothing scrolls.
+pub(super) fn short(pane: &web_sys::Element) -> bool {
+    fits(pane.scroll_height(), pane.client_height())
+}
+
+/// The same by the heights of the content and of the view. With the page scaled (a desktop at 120%, a zoom)
+/// each is rounded by itself, and an empty pane may say it is a pixel higher than its view.
+fn fits(content: i32, view: i32) -> bool {
+    content <= view + 1
 }
 
 /// The message of `pane` that stays in place as the pane changes, and how far below the top of the
@@ -1042,6 +1053,13 @@ pub(super) fn DraftsView() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A desktop at 120%: an empty chat is 450 px high in a view of 449 px, and its older messages load.
+    #[test]
+    fn a_pixel_of_rounding_does_not_fill_a_pane() {
+        assert!(fits(300, 449) && fits(449, 449) && fits(450, 449));
+        assert!(!fits(451, 449));
+    }
 
     #[test]
     fn dm_rows_use_the_latest_top_level_message_and_fall_back_to_chat_time() {

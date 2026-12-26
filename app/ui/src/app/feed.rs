@@ -21,7 +21,7 @@ use super::menus::{open_menu_below_center, open_menu_below_end};
 use super::message::{MessageRow, Outbox};
 use super::state::{ChatTab, Ctx, CtxMenu, CtxTarget, DetailsTab, ListPlace, close_menus, ctx};
 use super::unread::{NewBar, NewLine, NewMessages};
-use super::views::{anchor, below};
+use super::views::{anchor, below, short};
 
 #[component]
 pub(super) fn ChannelHeader() -> impl IntoView {
@@ -746,7 +746,7 @@ pub(super) fn MessageList() -> impl IntoView {
             if c.current.get_untracked() != id || el.client_height() == 0 {
                 return;
             }
-            let short = el.scroll_height() <= el.client_height();
+            let short = short(&el);
             let at_top = el.scroll_top() < NEAR_TOP && stick.try_get_untracked() == Some(false);
             if older && (short || at_top) {
                 ops::load_older(c);
@@ -846,7 +846,7 @@ pub(super) fn MessageList() -> impl IntoView {
                 last_top.try_set_value(Some(list.scroll_top()));
                 restore();
                 if ops::history_loaded(&c.current.get_untracked()) {
-                    let short = list.scroll_height() <= list.client_height();
+                    let short = short(&list);
                     let at_top = list.scroll_top() < NEAR_TOP && stick.try_get_untracked() == Some(false);
                     if short || at_top {
                         ops::load_older(c);
@@ -895,7 +895,7 @@ pub(super) fn MessageList() -> impl IntoView {
             // Taken up to the top, or no longer filled, the list loads older messages, as when the
             // user scrolls there: its scroll event does not count as the user's.
             let id = c.current.get_untracked();
-            let short = list.scroll_height() <= list.client_height();
+            let short = short(&list);
             if ops::history_loaded(&id) && (short || (moved < 0 && list.scroll_top() < NEAR_TOP)) {
                 ops::load_older(c);
             }

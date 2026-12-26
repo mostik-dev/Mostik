@@ -35,7 +35,7 @@ use tokio::sync::Mutex;
 use super::chats::{chat_info_raw, put_notify_level};
 use super::files::pick;
 use super::messages::{Span, history_page};
-use super::{AppState, Live, Shared, live, push, rpc, rpc_ok, text};
+use super::{AppState, Live, Shared, live, live_again, push, rpc, rpc_ok, text};
 
 /// The custom emoji sets changed: the payload is the new list.
 pub const EMOJI_EVENT: &str = "mostik://emoji";
@@ -1432,6 +1432,8 @@ pub async fn add_custom_emoji(
     let info = wire::file_info(&file_id, &file_name, size);
     let item = wire::gallery_image(prepared.width.into(), prepared.height.into(), info);
     let msg = wire::gallery(&chat, &payload, vec![item], &ce::caption(&emoji.name));
+    // The connection may have closed while the image was going.
+    let live = live_again(&state, generation, &live).await?;
     push(&live, msg).await?;
     super::files::forget_selections(&state, [&emoji.path]);
     refresh(&app, &live, &chat, orgs).await?;

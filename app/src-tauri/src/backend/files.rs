@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::messages::sent_from_reply;
-use super::{AppState, Live, PendingFile, live, push, sending_options, service, target_chat, text};
+use super::{AppState, Live, PendingFile, live, live_again, push, sending_options, service, target_chat, text};
 use crate::call;
 
 /// In-memory attachment cache: showing an image again does not hit the network.
@@ -1617,7 +1617,7 @@ pub async fn send_files(
         }
         uploads.start(key.clone(), args.upload.as_ref(), abort)?;
     }
-    let result = Abortable::new(send_selected(app, &state, live, args), registration).await;
+    let result = Abortable::new(send_selected(app, &state, (generation, live), args), registration).await;
     if let Ok(mut uploads) = state.uploads.lock()
         && state.session.is_current(generation)
     {
@@ -1631,7 +1631,7 @@ pub async fn send_files(
 async fn send_selected(
     app: AppHandle,
     state: &AppState,
-    live: Arc<Live>,
+    (session, live): (u64, Arc<Live>),
     args: SendFilesArgs,
 ) -> Result<Out<cmd::SendFiles>, String> {
     let SendFilesArgs {
@@ -1762,9 +1762,19 @@ async fn send_selected(
             paths: vec![path],
         });
     }
-    let sent = send_parts(state, upload.as_ref(), &parts, done.texts, queue, |msg, caption| {
-        send_plain(&live, &chat_id, thread, msg, caption)
-    })
+    // Over the connection there is by then: the one the uploads began over may have closed meanwhile.
+    let (begun, chat) = (&live, &chat_id);
+    let sent = send_parts(
+        state,
+        upload.as_ref(),
+        &parts,
+        done.texts,
+        queue,
+        |msg, caption| async move {
+            let live = live_again(state, session, begun).await?;
+            send_plain(&live, chat, thread, msg, caption).await
+        },
+    )
     .await?;
     if sent.unsent.is_none()
         && let Some(upload) = &upload

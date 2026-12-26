@@ -1429,6 +1429,42 @@ mod tests {
         assert_eq!(counts(&s), Some((3, 1)));
     }
 
+    /// The chat list tells that its last message, unread, was deleted while offline: a copy loaded before does
+    /// not bring it back into the counts, nor does its push, come late, take the one there out of them.
+    #[test]
+    fn a_last_message_deleted_while_offline_leaves_the_counts_once() {
+        let general = ChatId("general".into());
+        let counts = |s: &Snapshot| s.chat(&general).map(|ch| (ch.unread, ch.mentions()));
+        let fresh = |deleted: &[(u64, Timestamp)]| {
+            let mut fresh = mostik_core::mock::demo(1_794_300_000_000_000);
+            let ch = fresh.chats.iter_mut().find(|ch| ch.id == general).unwrap();
+            (ch.unread, ch.last_seq, ch.seen_seq) = (2, 9, Some(7));
+            ch.personal_mentions = [900].into();
+            fresh.messages = vec![];
+            fresh.deleted = deleted.iter().map(|(n, ts)| (general.clone(), *n, *ts)).collect();
+            fresh
+        };
+        // Both unread messages loaded before, or the deleted one alone.
+        let both = vec![message(800, 8, "there"), message(900, 9, "deleted")];
+        for loaded in [both.clone(), both[1..].to_vec()] {
+            let c = crate::ops::test_ctx();
+            let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+            s.messages = loaded;
+            merge_fresh(&mut s, fresh(&[(9, 900)]), &Default::default(), &Default::default());
+            assert_eq!(counts(&s), Some((1, 0)));
+            assert!(s.deleted.is_empty());
+            c.snap.set(s);
+            crate::ops::snapshot::remove(c, &general, 900, None);
+            assert_eq!(c.snap.with_untracked(counts), Some((1, 0)));
+        }
+        // At a start there is nothing loaded: the only unread one deleted, none is left.
+        let mut s = fresh(&[(9, 900)]);
+        s.chats.iter_mut().for_each(|ch| ch.seen_seq = Some(8));
+        s.chats.iter_mut().for_each(|ch| ch.unread = 1);
+        recount_loaded(&mut s);
+        assert_eq!(counts(&s), Some((0, 0)));
+    }
+
     /// A chat the user keeps unread here stays unread through a reconnection, though it was read
     /// on another device meanwhile; what came while offline counts too.
     #[test]

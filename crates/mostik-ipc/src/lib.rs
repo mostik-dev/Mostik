@@ -58,7 +58,8 @@ pub struct HistoryPage {
     /// How many replies the thread has in all, whatever the page holds, without the deleted ones;
     /// none for a chat, or when Telemost does not say.
     pub replies: Option<u32>,
-    /// The deleted feed messages among its records, by number and time: Telemost counts them unread still.
+    /// The deleted messages among its records (a thread's page: its replies), by number and time: Telemost counts
+    /// them unread still.
     #[serde(default)]
     pub deleted: Vec<(u64, Timestamp)>,
     /// The `PayloadId`s of the user's own messages among its records: what was sent from here is known by them.

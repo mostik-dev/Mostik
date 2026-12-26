@@ -521,6 +521,7 @@ pub fn demo(now: Timestamp) -> Snapshot {
         ],
         sections,
         messages,
+        deleted: vec![],
         folders: vec![],
         thread_mutings: Default::default(),
         paused: None,

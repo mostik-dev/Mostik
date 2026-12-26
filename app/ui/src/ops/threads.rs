@@ -1445,6 +1445,7 @@ pub fn load_threads(c: Ctx) {
                 LIST.set(Listed::Known);
                 LISTED_OVER.set(Some(connection));
                 read_listed(c);
+                spawn_local(super::deleted_unread::leave_out(c));
             }
             Err(e) => {
                 leptos::logging::warn!("threads: {e}");
@@ -1595,6 +1596,9 @@ pub(super) fn uncounted(thread: &Thread) -> Vec<u64> {
 pub(super) fn note_deleted_reply(thread: &Thread, seq: u64, ts: Timestamp) {
     if seq > 0 {
         DELETED_REPLIES.with_borrow_mut(|d| {
+            if d.iter().any(|(of, n, _)| of == thread && *n == seq) {
+                return;
+            }
             if d.len() >= DELETED_REPLIES_KEPT {
                 d.pop_front();
             }
@@ -1608,11 +1612,43 @@ pub(super) fn note_deleted_reply(thread: &Thread, seq: u64, ts: Timestamp) {
     });
 }
 
+/// Whether the reply of thread `thread` written at `ts` is known to be deleted ([`note_deleted_reply`]).
+pub(super) fn is_noted_reply(thread: &Thread, ts: Timestamp) -> bool {
+    DELETED_REPLIES.with_borrow(|d| d.iter().any(|(of, _, at)| of == thread && *at == ts))
+}
+
+/// A reply of thread `thread` left the unread count of the thread before its deletion came: now it leaves
+/// the replies, of which there are no fewer than the unread ones (the list may have been without it).
+pub(super) fn remove_counted_reply(list: &mut [FollowedThread], thread: &Thread) {
+    let t = list
+        .iter_mut()
+        .find(|t| (&t.parent.chat_id, t.parent.ts) == (&thread.0, thread.1));
+    if let Some(t) = t
+        && let Some(s) = t.parent.thread.as_mut()
+    {
+        s.reply_count = s.reply_count.saturating_sub(1).max(t.unread);
+    }
+}
+
 /// Leaves the replies deleted this session out of what is unread in `t`; returns whether that changed it.
 pub(super) fn leave_deleted(t: &mut FollowedThread) -> bool {
     let before = (t.unread, t.personal_mentions.len());
     DELETED_REPLIES.with_borrow_mut(|d| apply::leave_deleted(std::slice::from_mut(t), d.make_contiguous()));
     before != (t.unread, t.personal_mentions.len())
+}
+
+/// The unread replies of thread `thread` deleted before the connection, `records` of a page by number and time,
+/// leave its count.
+pub(super) fn count_deleted(c: Ctx, thread: &Thread, records: &[(u64, Timestamp)]) {
+    for (seq, ts) in records {
+        note_deleted_reply(thread, *seq, *ts);
+    }
+    c.threads.try_maybe_update(|list| {
+        let t = list
+            .iter_mut()
+            .find(|t| (&t.parent.chat_id, t.parent.ts) == (&thread.0, thread.1));
+        (t.is_some_and(leave_deleted), ())
+    });
 }
 
 /// Marks a followed thread read up to its last known reply.

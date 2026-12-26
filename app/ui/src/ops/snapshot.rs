@@ -203,7 +203,7 @@ pub(super) fn note_deleted(chat: &ChatId, seq: u64) -> bool {
 }
 
 /// Whether feed message `seq` of chat `chat` is noted as deleted.
-fn is_noted(chat: &ChatId, seq: u64) -> bool {
+pub(super) fn is_noted(chat: &ChatId, seq: u64) -> bool {
     seq > 0 && DELETED_SEQ.with_borrow(|d| d.iter().any(|(id, n)| id == chat && *n == seq))
 }
 
@@ -261,8 +261,13 @@ pub(super) fn recount_chat(s: &mut Snapshot, chat: &ChatId, gone: &[u64]) {
     }
 }
 
-/// At startup and after reconnection the chat list usually contains just one message per chat.
+/// At startup and after reconnection the chat list usually contains just one message per chat. One deleted is
+/// noted first ([`Snapshot::deleted`]): neither a copy loaded before nor its push, come later, changes the
+/// counts again.
 pub(super) fn recount_loaded(s: &mut Snapshot) {
+    for (chat, seq, ts) in std::mem::take(&mut s.deleted) {
+        note_deleted_records(s, &chat, &[(seq, ts)]);
+    }
     let ids: Vec<_> = s
         .chats
         .iter()
@@ -303,6 +308,8 @@ pub fn remove(c: Ctx, chat: &ChatId, ts: Timestamp, thread_parent: Option<Timest
         parent: thread_parent,
         unread_reply: false,
     };
+    // A reply a page's record told of before its push: out of its thread's count already.
+    let mut counted_reply = false;
     c.snap.update(|s| {
         // One a page's record told of before its push: out of the chat's count already.
         let counted = s
@@ -325,6 +332,9 @@ pub fn remove(c: Ctx, chat: &ChatId, ts: Timestamp, thread_parent: Option<Timest
         {
             ch.unread = unread;
         }
+        counted_reply = r
+            .parent
+            .is_some_and(|p| super::threads::is_noted_reply(&(chat.clone(), p), ts));
         // What the session keeps apart: the numbers of deleted feed messages, the replies seen and
         // not counted, the threads checked.
         if let Some(m) = &r.message {
@@ -353,8 +363,10 @@ pub fn remove(c: Ctx, chat: &ChatId, ts: Timestamp, thread_parent: Option<Timest
     if let Some(ts) = outside {
         c.older_changed.set(Some((chat.clone(), ts)));
     }
-    c.threads
-        .update(|list| apply::remove_from_threads(list, chat, ts, &removal));
+    c.threads.update(|list| match parent {
+        Some(parent) if counted_reply => super::threads::remove_counted_reply(list, &(chat.clone(), parent)),
+        _ => apply::remove_from_threads(list, chat, ts, &removal),
+    });
     match parent {
         Some(parent) => super::threads::reply_deleted(c, chat, parent),
         None => {

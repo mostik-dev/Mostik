@@ -4,6 +4,7 @@ pub(crate) mod call_activity;
 mod calls;
 mod chats;
 mod dates;
+mod deleted_unread;
 mod events;
 mod links;
 mod messages;

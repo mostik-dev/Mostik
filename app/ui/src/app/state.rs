@@ -659,6 +659,7 @@ pub(super) fn empty_snapshot() -> Snapshot {
         chats: vec![],
         sections: vec![],
         messages: vec![],
+        deleted: vec![],
         folders: vec![],
         thread_mutings: Default::default(),
         paused: None,

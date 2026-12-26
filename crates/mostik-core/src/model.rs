@@ -948,6 +948,10 @@ pub struct Snapshot {
     pub chats: Vec<Chat>,
     pub sections: Vec<Section>,
     pub messages: Vec<Message>,
+    /// Messages of the chat list deleted past the read position, by chat, number and time: the unread
+    /// counts take them in, as Telemost's do, till the UI has noted them.
+    #[serde(default)]
+    pub deleted: Vec<(ChatId, u64, Timestamp)>,
     /// Telemost chat folders listing their chats by hand, of every organization.
     #[serde(default)]
     pub folders: Vec<ChatFolder>,
@@ -2023,6 +2027,7 @@ mod tests {
             chats: vec![],
             sections: vec![],
             messages: vec![],
+            deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
             paused: None,
@@ -2520,6 +2525,7 @@ mod tests {
             chats,
             sections: vec![],
             messages: vec![],
+            deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
             paused: None,
@@ -2807,6 +2813,7 @@ mod tests {
             users: vec![],
             chats: vec![],
             sections: vec![],
+            deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
             paused: None,

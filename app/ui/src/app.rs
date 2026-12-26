@@ -90,6 +90,7 @@ use state::{
     pane_layout, set_locale, store_width, stored_width,
 };
 use topbar::TopBar;
+pub(crate) use views::on_resize;
 use views::{DraftsView, ThreadPane, ThreadsView};
 
 #[cfg(feature = "demo")]

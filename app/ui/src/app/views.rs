@@ -460,7 +460,7 @@ fn put(pane: &web_sys::Element, ts: Timestamp, offset: f64) {
 
 /// Calls `run` as the scrolled `pane` or its content `body` changes its size (a new reply, a picture
 /// that has loaded, the field under the pane growing).
-pub(super) fn on_resize(
+pub(crate) fn on_resize(
     pane: NodeRef<leptos::html::Div>,
     body: NodeRef<leptos::html::Div>,
     run: impl Fn() + Copy + Send + Sync + 'static,

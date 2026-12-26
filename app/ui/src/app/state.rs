@@ -389,8 +389,12 @@ pub enum CtxTarget {
 }
 
 impl CtxMenu {
-    pub(super) fn is_message(&self, key: &(ChatId, Timestamp)) -> bool {
-        matches!(&self.target, CtxTarget::Message { msg, .. } if (&msg.chat_id, msg.ts) == (&key.0, key.1))
+    /// The message the menu is of: its chat and time.
+    pub(super) fn message(&self) -> Option<(ChatId, Timestamp)> {
+        match &self.target {
+            CtxTarget::Message { msg, .. } => Some((msg.chat_id.clone(), msg.ts)),
+            _ => None,
+        }
     }
 
     pub(super) fn is_chat(&self, id: &ChatId) -> bool {

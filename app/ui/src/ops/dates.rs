@@ -367,6 +367,16 @@ fn drop_before(c: Ctx, id: &ChatId, start: Option<Timestamp>) {
     c.snap.update(|s| s.messages.retain(|m| stays(m, id, start, kept)));
 }
 
+/// The same for a chat left with more loaded than it keeps, but for the user's own messages: "Sent" shows them
+/// from what is loaded, and the feed only what its history holds.
+pub(super) fn drop_left(c: Ctx, id: &ChatId, start: Timestamp) {
+    let kept = kept_parent(c, id);
+    c.snap.update(|s| {
+        let me = s.me.clone();
+        s.messages.retain(|m| m.author == me || stays(m, id, start, kept));
+    });
+}
+
 /// Whether message `m` stays when the feed of chat `id` loses what is older than `start`: a
 /// message of another chat, a reply, a newer message, or `kept`, the parent of a thread that stays.
 fn stays(m: &Message, id: &ChatId, start: Timestamp, kept: Option<Timestamp>) -> bool {

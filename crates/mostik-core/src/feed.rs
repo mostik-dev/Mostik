@@ -87,12 +87,10 @@ pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D) -> V
 
 /// The line of message `ts` in a layout.
 pub fn find_line<D>(days: &[FeedDay<D>], ts: Timestamp) -> Option<&FeedLine> {
-    days.iter().find_map(|d| {
-        d.lines
-            .binary_search_by_key(&ts, |l| l.msg.ts)
-            .ok()
-            .map(|i| &d.lines[i])
-    })
+    // Both the days and their lines go by time.
+    let after = days.partition_point(|d| d.lines.first().is_some_and(|l| l.msg.ts <= ts));
+    let lines = &days[after.checked_sub(1)?].lines;
+    lines.binary_search_by_key(&ts, |l| l.msg.ts).ok().map(|i| &lines[i])
 }
 
 #[cfg(test)]

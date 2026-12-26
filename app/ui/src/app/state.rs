@@ -178,6 +178,8 @@ pub struct Ctx {
     pub chat_order: RwSignal<order::ChatOrder>,
     /// A sidebar chat being dragged to a new place.
     pub chat_drag: RwSignal<Option<ChatDrag>>,
+    /// A sidebar section being dragged to a new place.
+    pub section_drag: RwSignal<Option<SectionDrag>>,
     pub prefs: RwSignal<bool>,
     pub search: RwSignal<String>,
     /// Time in ms for visible clocks and countdowns.
@@ -332,6 +334,27 @@ pub struct ChatDrag {
 pub struct DropAt {
     pub section: String,
     pub anchor: Option<(ChatId, bool)>,
+}
+
+/// A sidebar section held with the mouse button.
+#[derive(Clone, PartialEq)]
+pub struct SectionDrag {
+    pub section: String,
+    /// Where the button went down.
+    pub from: (f64, f64),
+    /// The pointer moved far enough: it is a drag, not a click.
+    pub active: bool,
+    /// Where the section would go.
+    pub target: Option<SectionDrop>,
+    /// Already dropped: the click that follows the button release must not fold the section.
+    pub dropped: bool,
+}
+
+/// Drop place of a dragged section: next to another section, after it with `after`.
+#[derive(Clone, PartialEq)]
+pub struct SectionDrop {
+    pub section: String,
+    pub after: bool,
 }
 
 /// Where "Create a channel" was started: from one's own section, the new channel goes into it.

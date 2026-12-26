@@ -17,7 +17,7 @@ use super::avatar::{Avatar, Mark, chat_face, chat_person, display_title, kind_ic
 use super::fit_name::FitName;
 use super::menus::open_menu_below;
 use super::org::{in_current_org, org_name};
-use super::state::{ChatDrag, Ctx, CtxMenu, CtxTarget, DropAt, NewChannel, ViewMode, ctx};
+use super::state::{ChatDrag, Ctx, CtxMenu, CtxTarget, DropAt, NewChannel, SectionDrag, SectionDrop, ViewMode, ctx};
 use super::typing::typers;
 use super::unread::MoreUnreads;
 use super::views::{ActivityList, DmList};
@@ -440,6 +440,10 @@ fn SidebarSection(section: Section) -> impl IntoView {
     let toggle = {
         let id = section.id.clone();
         move |_| {
+            // The click that ends a drag.
+            if c.section_drag.with_untracked(|d| d.as_ref().is_some_and(|d| d.active)) {
+                return;
+            }
             c.collapsed.update(|s| {
                 if !s.remove(&id) {
                     s.insert(id.clone());
@@ -448,6 +452,52 @@ fn SidebarSection(section: Section) -> impl IntoView {
         }
     };
     let section_id = section.id.clone();
+    let folder = folders::is_folder(&section_id);
+    // Drag state of this section: being dragged, or the drop place before or after it.
+    let dragged = {
+        let id = section.id.clone();
+        Memo::new(move |_| {
+            c.section_drag
+                .with(|d| d.as_ref().is_some_and(|d| d.active && !d.dropped && d.section == id))
+        })
+    };
+    let drop_before = {
+        let id = section.id.clone();
+        Memo::new(move |_| {
+            c.section_drag.with(|d| {
+                d.as_ref().is_some_and(|d| {
+                    d.active && !d.dropped && d.target.as_ref().is_some_and(|t| t.section == id && !t.after)
+                })
+            })
+        })
+    };
+    let drop_after = {
+        let id = section.id.clone();
+        Memo::new(move |_| {
+            c.section_drag.with(|d| {
+                d.as_ref().is_some_and(|d| {
+                    d.active && !d.dropped && d.target.as_ref().is_some_and(|t| t.section == id && t.after)
+                })
+            })
+        })
+    };
+    let hold = {
+        let id = section.id.clone();
+        move |e: ev::MouseEvent| {
+            if e.button() != 0 || !folders::is_folder(&id) {
+                return;
+            }
+            // No text selection: the section is dragged by hand.
+            e.prevent_default();
+            c.section_drag.set(Some(SectionDrag {
+                section: id.clone(),
+                from: (e.client_x() as f64, e.client_y() as f64),
+                active: false,
+                target: None,
+                dropped: false,
+            }));
+        }
+    };
     // Section conversations after the sidebar filter and sorting.
     let chats = {
         let id = section.id.clone();
@@ -494,7 +544,7 @@ fn SidebarSection(section: Section) -> impl IntoView {
             })
         })
     };
-    let always = section_id == "channels" || section_id == "dms" || folders::is_folder(&section_id);
+    let always = section_id == "channels" || section_id == "dms" || folder;
     // An empty section, or one whose chats are elsewhere in the list, takes a dragged chat whole.
     let drop_into = {
         let id = section_id.clone();
@@ -545,7 +595,9 @@ fn SidebarSection(section: Section) -> impl IntoView {
         shown.get().then(|| {
         let section_id = section_id.clone();
         view! {
-            <div class="sb-section" class:drop-into=move || drop_into.get() data-section=section_id.clone()>
+            <div class="sb-section" class:drop-into=move || drop_into.get()
+                class:dragging=move || dragged.get() class:drop-before=move || drop_before.get()
+                class:drop-after=move || drop_after.get() data-section=section_id.clone()>
                 <div class="sb-section-head" class:menu-open={
                     let id = section_id.clone();
                     move || c.ctx_menu.with(|m| matches!(m, Some(CtxMenu { target: CtxTarget::Section(s), .. }) if *s == id))
@@ -554,7 +606,7 @@ fn SidebarSection(section: Section) -> impl IntoView {
                 // (or left of an icon-less title) and turns down over an expanded section.
                 <button class="sb-section-title" class:with-icon=move || has_icon.get()
                     aria-expanded=move || if collapsed.get() { "false" } else { "true" }
-                    on:click=toggle.clone() on:contextmenu={
+                    on:mousedown=hold.clone() on:click=toggle.clone() on:contextmenu={
                     let id = section.id.clone();
                     move |e: ev::MouseEvent| {
                         e.prevent_default();
@@ -730,14 +782,7 @@ pub(super) fn chat_drag_to(c: Ctx, e: &ev::MouseEvent) {
     if !d.active && (x - d.from.0).hypot(y - d.from.1) < 5.0 {
         return;
     }
-    if let Some(el) = document().query_selector(".sb-scroll").ok().flatten() {
-        let r = el.get_bounding_client_rect();
-        if y < r.top() + 24.0 {
-            el.set_scroll_top(el.scroll_top() - 12);
-        } else if y > r.bottom() - 24.0 {
-            el.set_scroll_top(el.scroll_top() + 12);
-        }
-    }
+    scroll_sidebar(y);
     let target = drop_target(c, &d, y);
     if !d.active || d.target != target {
         c.chat_drag.set(Some(ChatDrag {
@@ -746,6 +791,108 @@ pub(super) fn chat_drag_to(c: Ctx, e: &ev::MouseEvent) {
             ..d
         }));
     }
+}
+
+/// Scrolls the sidebar when the pointer is close to its top or bottom edge during a drag.
+fn scroll_sidebar(y: f64) {
+    if let Some(el) = document().query_selector(".sb-scroll").ok().flatten() {
+        let r = el.get_bounding_client_rect();
+        if y < r.top() + 24.0 {
+            el.set_scroll_top(el.scroll_top() - 12);
+        } else if y > r.bottom() - 24.0 {
+            el.set_scroll_top(el.scroll_top() + 12);
+        }
+    }
+}
+
+/// Where a dragged section would land: before or after the folder section under the pointer's half
+/// of the list. Over its own section it stays put.
+fn section_drop_target(d: &SectionDrag, y: f64) -> Option<SectionDrop> {
+    let as_element = |n: web_sys::Node| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(n).ok();
+    let sections = document()
+        .query_selector_all(".sb-scroll .sb-section[data-section]")
+        .ok()?;
+    let mut anchor = None;
+    for i in 0..sections.length() {
+        let Some(el) = sections.item(i).and_then(as_element) else {
+            continue;
+        };
+        let Some(id) = el.get_attribute("data-section") else {
+            continue;
+        };
+        if !folders::is_folder(&id) {
+            continue;
+        }
+        let r = el.get_bounding_client_rect();
+        if id == d.section {
+            if y >= r.top() && y < r.bottom() {
+                return None;
+            }
+            continue;
+        }
+        if y < r.top() + r.height() / 2.0 {
+            return Some(SectionDrop {
+                section: id,
+                after: false,
+            });
+        }
+        anchor = Some(SectionDrop {
+            section: id,
+            after: true,
+        });
+    }
+    anchor
+}
+
+/// Pointer move with a sidebar section held: starts the drag after a few pixels, then tracks the
+/// drop place and scrolls the sidebar near its edges.
+pub(super) fn section_drag_to(c: Ctx, e: &ev::MouseEvent) {
+    let Some(d) = c.section_drag.get_untracked() else {
+        return;
+    };
+    if d.dropped {
+        return;
+    }
+    // The button was released outside the window.
+    if e.buttons() & 1 == 0 {
+        return c.section_drag.set(None);
+    }
+    let (x, y) = (e.client_x() as f64, e.client_y() as f64);
+    if !d.active && (x - d.from.0).hypot(y - d.from.1) < 5.0 {
+        return;
+    }
+    scroll_sidebar(y);
+    let target = section_drop_target(&d, y);
+    if !d.active || d.target != target {
+        c.section_drag.set(Some(SectionDrag {
+            active: true,
+            target,
+            ..d
+        }));
+    }
+}
+
+/// Button released: puts the dragged section in its new place.
+pub(super) fn section_drop(c: Ctx) {
+    let Some(d) = c.section_drag.get_untracked() else {
+        return;
+    };
+    if !d.active {
+        return c.section_drag.set(None);
+    }
+    if d.dropped {
+        return;
+    }
+    c.section_drag.set(Some(SectionDrag {
+        dropped: true,
+        target: None,
+        ..d.clone()
+    }));
+    set_timeout(move || c.section_drag.set(None), Duration::ZERO);
+    let Some(target) = d.target else { return };
+    ops::change_folders(c, move |list| {
+        folders::move_folder(list, &d.section, &target.section, target.after)
+    });
 }
 
 /// Button released: puts the dragged chat in its new place and switches the sidebar to the custom order.

@@ -98,16 +98,22 @@ pub fn reply_index(s: &Snapshot, chat: &ChatId) -> HashMap<Timestamp, Vec<Reply>
 /// pane has them all over this connection (`whole`); else with those a page `found`, which tells
 /// for the replies it covered: one loaded there but not on the page is gone (deleted while offline,
 /// say). Then the participants known without a time, unless the page held the whole thread as it
-/// is; not one whose loaded replies the page all refuted.
+/// is; not one whose loaded replies the page all refuted. Once the page has the last reply there is by
+/// the summary, one loaded after it is gone too: with the last reply deleted the summary goes back. It says
+/// nothing of the replies before the page, which its author may have.
 pub fn faces(t: &ThreadSummary, loaded: &[Reply], found: Option<&FoundFaces>, whole: bool) -> Vec<UserId> {
     let found = found.filter(|_| !whole);
     let on_page: HashSet<Timestamp> = found.map_or_else(HashSet::new, |f| f.replies.iter().map(|r| r.1).collect());
     let refuted = |ts: Timestamp| found.is_some_and(|f| f.covers(ts) && !on_page.contains(&ts));
+    let past_last = |ts: Timestamp| found.is_some_and(|f| f.last >= t.last_reply_ts && ts > f.last);
     let mut latest: HashMap<&UserId, Timestamp> = HashMap::new();
     let mut gone: HashSet<&UserId> = HashSet::new();
     for (a, ts) in loaded {
         if refuted(*ts) {
             gone.insert(a);
+            continue;
+        }
+        if past_last(*ts) {
             continue;
         }
         let at = latest.entry(a).or_insert(*ts);
@@ -711,6 +717,40 @@ mod tests {
         // A page from 25 on: it says nothing of the reply of 20.
         let partial = found_of(40, 25, &[("c", 30), ("d", 40)]);
         assert_eq!(faces(&t, &loaded, Some(&partial), false), ids(&["d", "c", "b", "a"]));
+    }
+
+    /// The last reply deleted while offline, the only one of its author: the summary goes back to the reply
+    /// before, and so does the page, but the deleted one is loaded still. One come since the page stays.
+    #[test]
+    fn the_last_reply_deleted_while_offline_takes_its_face() {
+        let loaded = at(&[("me", 20), ("anna", 30)]);
+        let page = found_of(20, 0, &[("me", 20)]);
+        assert_eq!(
+            faces(&summary_of(1, 20, &["anna", "me"]), &loaded, Some(&page), false),
+            ids(&["me"])
+        );
+        assert_eq!(
+            faces(&summary_of(2, 30, &[]), &loaded, Some(&page), false),
+            ids(&["anna", "me"])
+        );
+        // Telemost's summary may stay as it was: the page tells all the same.
+        let page = found_of(30, 0, &[("me", 20)]);
+        assert_eq!(
+            faces(&summary_of(1, 30, &["anna", "me"]), &loaded, Some(&page), false),
+            ids(&["me"])
+        );
+    }
+
+    /// The last reply deleted while offline, on a page of only the latest replies: its author may have replied
+    /// before the page, and stays by the participants, after those known to have replied.
+    #[test]
+    fn the_last_reply_deleted_leaves_an_author_with_replies_before_the_page() {
+        let loaded = at(&[("me", 45), ("anna", 50)]);
+        let page = found_of(45, 30, &[("boris", 40), ("me", 45)]);
+        assert_eq!(
+            faces(&summary_of(12, 45, &["anna", "me"]), &loaded, Some(&page), false),
+            ids(&["me", "boris", "anna"])
+        );
     }
 
     /// Many replies of many people: each author once, by a map, not by going through the list.

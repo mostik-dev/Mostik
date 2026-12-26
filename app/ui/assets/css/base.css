@@ -30,6 +30,8 @@
   --accent-orange: #e8912d;
   /* Orange words and signs: darker in light mode, to be read on white. */
   --orange-text: var(--accent-orange);
+  /* Words of an error on the red box of the sign-in: darker in light mode too. */
+  --red-text: #f4a3bb;
   /* The highlighted item of a menu or list (white text on it) and the selected option. */
   --highlight: #1264a3;
   /* Unread counts, and red for danger: leave, delete, errors. */

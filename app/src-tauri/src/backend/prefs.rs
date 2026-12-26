@@ -45,15 +45,18 @@ pub fn set_preferences(
         tray_icon,
         spell_check,
         close_to_tray,
+        titlebar,
     } = args;
+    let titlebar = crate::window_frame::effective(titlebar);
     let english = lang == "en";
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::spell_check(&main, spell_check);
     }
-    let (mut restyle, mut other_language) = (false, false);
+    let (mut restyle, mut other_language, mut titlebar_changed) = (false, false, false);
     if let Ok(mut p) = state.prefs.lock() {
         restyle = p.tray_icon != tray_icon;
         other_language = p.english != english;
+        titlebar_changed = p.titlebar != titlebar;
         *p = Prefs {
             notify,
             preview,
@@ -61,7 +64,15 @@ pub fn set_preferences(
             sound,
             tray_icon,
             close_to_tray,
+            titlebar,
         };
+    }
+    if titlebar_changed {
+        crate::window_frame::save(&app, titlebar);
+        // GTK cannot safely replace decorations/titlebar on an already visible Wayland window
+        // (it leaves a black surface and warns). Restart so the new mode is applied while the
+        // main window is created, as it is on a normal launch.
+        crate::update::restart_for_titlebar(&app);
     }
     if restyle {
         let _ = crate::badge::restyle(&app);

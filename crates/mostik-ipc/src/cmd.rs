@@ -743,6 +743,20 @@ pub struct PrefsArgs {
     /// macOS always hides it).
     #[serde(default)]
     pub close_to_tray: bool,
+    /// How the main window is framed on Linux; other systems keep the native title bar.
+    #[serde(default)]
+    pub titlebar: Titlebar,
+}
+
+/// How the main window is framed on Linux, from "Preferences".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Titlebar {
+    /// The desktop's native title bar/frame.
+    #[default]
+    System,
+    /// The native frame is removed; the Leptos UI draws the title bar.
+    Custom,
 }
 
 /// The tray icon from "Preferences".
@@ -1396,12 +1410,19 @@ mod tests {
             tray_icon: TrayIcon::App,
             spell_check: true,
             close_to_tray: true,
+            titlebar: Titlebar::Custom,
         };
         pinned(
             args,
             json!({ "notify": "direct", "preview": true, "lang": "en", "sound": "bell", "trayIcon": "app", "spellCheck": true,
-                    "closeToTray": true }),
+                    "closeToTray": true, "titlebar": "custom" }),
         );
+        let old: PrefsArgs = serde_json::from_value(json!({
+            "notify": "all", "preview": true, "lang": "ru", "sound": "bell",
+            "trayIcon": "white", "spellCheck": true, "closeToTray": false,
+        }))
+        .unwrap();
+        assert_eq!(old.titlebar, Titlebar::System);
         let args = ThreadReadArgs {
             chat_id: ChatId("c1".into()),
             parent: 1,

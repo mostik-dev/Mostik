@@ -312,7 +312,7 @@ fn attachment_url(route: &str, id: &str, size: Option<&str>) -> String {
 
 /// Passes to the backend what affects notifications and the tray.
 pub async fn set_preferences(s: &crate::settings::Settings) -> Result<(), String> {
-    use crate::settings::{NotifyMode, TrayIcon};
+    use crate::settings::{NotifyMode, Titlebar, TrayIcon};
     let notify = match s.notify {
         NotifyMode::All => cmd::NotifyMode::All,
         NotifyMode::DirectAndMentions => cmd::NotifyMode::Direct,
@@ -329,8 +329,46 @@ pub async fn set_preferences(s: &crate::settings::Settings) -> Result<(), String
         },
         spell_check: s.spell_check,
         close_to_tray: s.close_to_tray,
+        titlebar: match s.titlebar {
+            Titlebar::System => cmd::Titlebar::System,
+            Titlebar::Custom => cmd::Titlebar::Custom,
+        },
     };
     call::<cmd::SetPreferences>(args).await
+}
+
+async fn window_command(cmd: &str) -> Result<(), String> {
+    if !available() {
+        return Err(format!("{cmd}: no Tauri backend"));
+    }
+    let args = js_sys::Object::new();
+    tauri_invoke(cmd, args.into())
+        .await
+        .map(|_| ())
+        .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+}
+
+pub async fn window_minimize() -> Result<(), String> {
+    window_command("plugin:window|minimize").await
+}
+
+pub async fn window_toggle_maximize() -> Result<(), String> {
+    window_command("plugin:window|toggle_maximize").await
+}
+
+pub async fn window_close() -> Result<(), String> {
+    window_command("plugin:window|close").await
+}
+
+pub async fn window_is_maximized() -> Result<bool, String> {
+    if !available() {
+        return Err("is_maximized: no Tauri backend".into());
+    }
+    let args = js_sys::Object::new();
+    let value = tauri_invoke("plugin:window|is_maximized", args.into())
+        .await
+        .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
+    value.as_bool().ok_or_else(|| "is_maximized: not a boolean".into())
 }
 
 /// Who read own message `m` and who reacted to it.
@@ -1138,12 +1176,16 @@ mod tests {
     use mostik_ipc::cmd;
 
     /// Public functions here that are not the wrapper of a JSON command, and why.
-    const NOT_WRAPPERS: [(&str, &str); 2] = [
+    const NOT_WRAPPERS: [(&str, &str); 6] = [
         ("listen", "subscribes to an event, calls no command"),
         (
             "keep_file",
             "sends raw bytes with cmd::KeepFile::NAME, not call::<cmd::KeepFile>",
         ),
+        ("window_minimize", "calls the core window plugin directly"),
+        ("window_toggle_maximize", "calls the core window plugin directly"),
+        ("window_close", "calls the core window plugin directly"),
+        ("window_is_maximized", "calls the core window plugin directly"),
     ];
 
     fn snake(ty: &str) -> String {

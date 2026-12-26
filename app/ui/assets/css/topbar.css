@@ -13,6 +13,31 @@
 .topbar-nav { display: flex; justify-content: flex-end; gap: 4px; }
 .topbar-right { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 
+/* In-app title bar (Linux): window controls in the top bar or on the start screens. */
+.window-controls { display: flex; align-items: center; flex: none; margin-left: 2px; }
+.wc-btn {
+  width: 30px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: rgba(var(--chrome-ink), 0.8);
+}
+.wc-btn:hover { background: rgba(var(--chrome-ink), 0.12); color: var(--chrome-strong); }
+.wc-btn.close:hover { background: #c42b1c; color: #fff; }
+.titlebar-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--topbar-h);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 8px;
+}
+
 .tb-btn {
   width: 28px;
   height: 28px;

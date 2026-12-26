@@ -19,6 +19,7 @@ use super::dialogs::profile_face;
 use super::org::org_name;
 use super::scoped_window_listener;
 use super::state::ctx;
+use super::titlebar::{WindowControls, is_custom};
 
 /// How many messages the results show at most.
 const MESSAGES_SHOWN: usize = 10;
@@ -235,7 +236,7 @@ pub(super) fn TopBar() -> impl IntoView {
     let can_back = move || c.nav_back.with(|v| !v.is_empty());
     let can_forward = move || c.nav_forward.with(|v| !v.is_empty());
     view! {
-        <header class="topbar">
+        <header class="topbar" data-tauri-drag-region=move || if is_custom(c) { "deep" } else { "false" }>
             <div class="topbar-nav">
                 <button class="tb-btn" title=hint(tr().back, Action::Back) disabled=move || !can_back() on:click=move |_| ops::navigate(c, true)><Icon icon=I::ArrowLeft/></button>
                 <button class="tb-btn" title=hint(tr().forward, Action::Forward) disabled=move || !can_forward() on:click=move |_| ops::navigate(c, false)><Icon icon=I::ArrowRight/></button>
@@ -269,6 +270,9 @@ pub(super) fn TopBar() -> impl IntoView {
                 <button class="tb-btn" title=tr().about on:click=move |_| c.about.set(true)>
                     <Icon icon=I::Help/>
                 </button>
+                <Show when=move || is_custom(c)>
+                    <WindowControls/>
+                </Show>
             </div>
         </header>
     }

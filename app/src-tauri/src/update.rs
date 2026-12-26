@@ -490,6 +490,26 @@ pub fn relaunch_after_crash(app: &AppHandle, allowed: impl FnOnce() -> bool) -> 
     true
 }
 
+/// Restarts Mostik to apply a changed title bar mode. The same clean handover as after an update
+/// or a crash: the instance is released, an AppImage starts from its own file, the rest requests
+/// a normal restart with its exit cleanup.
+pub fn restart_for_titlebar(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|p| !p.is_empty()) {
+        crate::instance::release();
+        match relaunch_appimage(&appimage) {
+            Ok(()) => {
+                app.exit(0);
+                return;
+            }
+            Err(e) => eprintln!("relaunch failed, restarting as is: {e}"),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+    app.request_restart();
+}
+
 /// Starts the updated AppImage. `AppHandle::restart` would pass on what the old AppImage set up
 /// for itself: its keepalive pipe (the old runtime and mount then live as long as the new app),
 /// its mount as the working directory and in `PATH`, `LD_LIBRARY_PATH` and the other search

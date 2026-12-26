@@ -72,6 +72,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .icon { flex: none; display: block; }
 
 .window {
+  position: relative;
   height: 100vh;
   display: flex;
   flex-direction: column;

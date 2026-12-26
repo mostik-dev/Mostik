@@ -21,6 +21,7 @@ mod spelling;
 mod update;
 mod voice;
 mod webview;
+mod window_frame;
 mod window_size;
 
 use mostik_app::store;
@@ -230,6 +231,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     };
     let min = (config.min_width.unwrap_or(0.0), config.min_height.unwrap_or(0.0));
     let saved = window_size::load(app, min);
+    let saved_titlebar = window_frame::effective(window_frame::load(app));
     let mut builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(debug_assertions)]
     if let Some(origin) = mostik_yandex::endpoints::stand_origin() {
@@ -237,6 +239,10 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     }
     if let Some(size) = saved {
         builder = builder.inner_size(size.width, size.height);
+    }
+    #[cfg(target_os = "linux")]
+    if saved_titlebar == mostik_ipc::cmd::Titlebar::Custom {
+        builder = builder.decorations(false).visible(false);
     }
     let window = builder
         .on_navigation(|url| {
@@ -256,6 +262,13 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
+    if let Ok(mut prefs) = app.state::<backend::AppState>().prefs.lock() {
+        prefs.titlebar = saved_titlebar;
+    }
+    #[cfg(target_os = "linux")]
+    if saved_titlebar == mostik_ipc::cmd::Titlebar::Custom {
+        let _ = window.show();
+    }
     // Maximized as it was closed, or when the saved size does not fit this screen any more.
     let too_big = || {
         let monitor = window.current_monitor().ok().flatten()?;
@@ -707,7 +720,17 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert_eq!(
             capability["permissions"],
-            serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten", "app-commands"])
+            serde_json::json!([
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:window:allow-close",
+                "core:window:allow-internal-toggle-maximize",
+                "core:window:allow-is-maximized",
+                "core:window:allow-minimize",
+                "core:window:allow-start-dragging",
+                "core:window:allow-toggle-maximize",
+                "app-commands"
+            ])
         );
     }
 

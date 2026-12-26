@@ -100,6 +100,10 @@ pub enum I {
     Film,
     Image,
     FileCode,
+    /// Window controls of the in-app title bar.
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
 }
 
 fn paths(i: I) -> &'static str {
@@ -293,6 +297,9 @@ fn paths(i: I) -> &'static str {
         I::FileCode => {
             r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>"#
         }
+        I::WindowMinimize => r#"<path d="M5 12h14"/>"#,
+        I::WindowMaximize => r#"<rect width="18" height="18" x="3" y="3" rx="1"/>"#,
+        I::WindowRestore => r#"<rect width="13" height="13" x="8" y="8" rx="1"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/>"#,
     }
 }
 

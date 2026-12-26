@@ -10,7 +10,8 @@ use crate::icons::{I, Icon};
 use crate::keys::{self, Action};
 use crate::modal::Modal;
 use crate::settings::{
-    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_mac,
+    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, Titlebar, TrayIcon, on_linux,
+    on_mac,
 };
 use crate::{bridge, ops};
 
@@ -249,6 +250,14 @@ fn PrefAppearance() -> impl IntoView {
                 }).collect_view()}
             </div>
             {checkbox(c, tr().p_close_to_tray, |s| s.close_to_tray, |s, v| s.close_to_tray = v)}
+        })}
+        {move || (c.live && on_linux()).then(|| view! {
+            <h3 class="pref-h">{tr().p_titlebar}</h3>
+            <div class="pref-row">
+                {radio(c, "titlebar", tr().titlebar_system, Titlebar::System, |s| s.titlebar, |s, v| s.titlebar = v)}
+                {radio(c, "titlebar", tr().titlebar_custom, Titlebar::Custom, |s| s.titlebar, |s, v| s.titlebar = v)}
+            </div>
+            <p class="pref-hint">{tr().p_titlebar_hint}</p>
         })}
     }
 }

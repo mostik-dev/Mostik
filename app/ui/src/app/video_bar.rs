@@ -86,9 +86,15 @@ impl Shown {
     }
 }
 
-/// Whether the player is to play and says it has nothing to go on with.
+/// Whether the player has nothing to go on with, or to show.
 fn short_of_bytes(el: &web_sys::HtmlVideoElement) -> bool {
-    el.ready_state() < 3 && !el.ended() && plays(el)
+    waits(el.ready_state(), el.seeking(), plays(el)) && !el.ended()
+}
+
+/// Whether a player that is `ready` this far waits for bytes: one that is to play, and one that seeks, paused
+/// too and whatever it says, for WebKitGTK 2.54 says it has enough till the storage answers.
+fn waits(ready: u16, seeking: bool, plays: bool) -> bool {
+    seeking || plays && ready < 3
 }
 
 /// Whether a video short of bytes loads: before it has begun, or once it stands still.
@@ -588,6 +594,17 @@ mod tests {
         assert!(loads(false, 0.0));
         assert!(!loads(true, 200.0));
         assert!(loads(true, STILL_MS));
+    }
+
+    #[test]
+    fn a_seek_waits_for_bytes_whatever_the_player_says() {
+        assert!(waits(4, true, true));
+        assert!(waits(4, true, false));
+        assert!(waits(2, false, true));
+        assert!(!waits(2, false, false));
+        assert!(!waits(3, false, true));
+        // A seek within what is loaded is over before the wheel comes.
+        assert!(!loads(true, 200.0));
     }
 
     #[test]

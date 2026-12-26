@@ -800,6 +800,8 @@ pub struct Tr {
     pub plugin_chats: &'static str,
     pub err_plugin_command: &'static str,
     pub err_plugin_action: &'static str,
+    pub link_to_ip: &'static str,
+    pub link_to_own_network: &'static str,
     pub plugins_not_known: &'static str,
     pub plugin_settings_hint: &'static str,
     pub plugin_settings_gone: &'static str,
@@ -1613,6 +1615,8 @@ pub static RU: Tr = Tr {
     plugin_chats: "Чаты плагинов",
     err_plugin_command: "Команда не выполнена",
     err_plugin_action: "Действие плагина не выполнено",
+    link_to_ip: "ссылка ведёт на IP-адрес, такие Мостик не открывает",
+    link_to_own_network: "ссылка ведёт на этот компьютер или в его сеть, такие Мостик не открывает",
     plugins_not_known: "Плагины ещё не загрузились, текст не отправлен. Повторите через секунду или начните текст с //, чтобы отправить его как есть.",
     plugin_settings_hint: "Меняют работу плагина, но не дают ему новых прав.",
     plugin_settings_gone: "Плагин выключен или удалён: его настроек сейчас нет.",
@@ -2425,6 +2429,8 @@ pub static EN: Tr = Tr {
     plugin_chats: "Plugin chats",
     err_plugin_command: "The command failed",
     err_plugin_action: "The plugin action failed",
+    link_to_ip: "the link leads to an IP address, Mostik does not open those",
+    link_to_own_network: "the link leads to this computer or its network, Mostik does not open those",
     plugins_not_known: "Plugins have not loaded yet, so the text was not sent. Try again in a moment, or start it with // to send it as is.",
     plugin_settings_hint: "They change how the plugin works but grant no new permissions.",
     plugin_settings_gone: "The plugin is off or removed, so it has no settings now.",
@@ -3706,6 +3712,29 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("ИИ-агенты не могут подключиться к Мостику: {why}"),
             Lang::En => format!("AI agents cannot connect to Mostik: {why}"),
+        }
+    }
+
+    /// More than `most` characters after a plugin's command.
+    pub fn command_too_long(&self, most: &str) -> String {
+        match self.lang {
+            Lang::Ru => format!("после команды больше {most} знаков"),
+            Lang::En => format!("more than {most} characters after the command"),
+        }
+    }
+
+    /// Plugins and agents may make no request to Telemost for `seconds`.
+    pub fn plugin_requests_over(&self, seconds: u64) -> String {
+        let (n, minutes) = if seconds < 120 {
+            (seconds, false)
+        } else {
+            (seconds.div_ceil(60), true)
+        };
+        match (self.lang, minutes) {
+            (Lang::Ru, false) => format!("плагины исчерпали лимит запросов к Телемосту, подождите {n} с"),
+            (Lang::Ru, true) => format!("плагины исчерпали лимит запросов к Телемосту, подождите {n} мин"),
+            (Lang::En, false) => format!("plugins reached the limit of requests to Telemost, wait {n} s"),
+            (Lang::En, true) => format!("plugins reached the limit of requests to Telemost, wait {n} min"),
         }
     }
 

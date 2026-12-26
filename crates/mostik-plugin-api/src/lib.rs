@@ -51,6 +51,11 @@ use text::{name_problem, own_row_name};
 use tools::tool_name_ok;
 pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes};
 
+/// A link a plugin asked to open refused, for its address: an IP address, or a name of this machine or its
+/// network. Mostik's interface says it in its own words.
+pub const LINK_TO_IP: &str = "a link to an IP address";
+pub const LINK_TO_OWN_NETWORK: &str = "a link to this machine or its network";
+
 /// The version of this contract. A plugin built for one from [`MIN_API_VERSION`] to this one runs; one
 /// built for another is refused, with whether it needs a newer Mostik or a rebuild.
 ///

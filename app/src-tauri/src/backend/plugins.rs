@@ -5482,7 +5482,7 @@ pub async fn run_plugin_command(
         return Err("not a command".into());
     };
     if rest.chars().count() > MAX_ARGS {
-        return Err(format!("the arguments are over {MAX_ARGS} characters"));
+        return Err(format!("{}{MAX_ARGS}", cmd::COMMAND_TOO_LONG));
     }
     let owner = {
         let inner = lock(&state.plugins.inner);

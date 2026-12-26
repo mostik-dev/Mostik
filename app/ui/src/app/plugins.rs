@@ -53,7 +53,7 @@ pub(super) fn act(
                 ops::set_plugins(c, state);
             }
             Err(e) => {
-                error.try_set(Some(e));
+                error.try_set(Some(ops::in_own_words(&e)));
             }
         }
         busy.try_set(false);

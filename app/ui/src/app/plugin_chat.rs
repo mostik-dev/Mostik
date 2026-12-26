@@ -140,7 +140,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 }
                 Err(_) if old => {}
                 Err(e) => {
-                    unread.try_set(Some(e));
+                    unread.try_set(Some(ops::in_own_words(&e)));
                 }
             }
         });
@@ -318,7 +318,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                 }
                 Err(e) => {
                     c.plugin_drafts.update(|d| d.put_back(&place, &key, &text));
-                    error.try_set(Some(e));
+                    error.try_set(Some(ops::in_own_words(&e)));
                 }
             }
             sending.try_set(false);
@@ -353,7 +353,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                         take_chat(chat, tab, (order, ticket), got);
                     }
                     Err(e) => {
-                        failed.try_set(Some((n, e)));
+                        failed.try_set(Some((n, ops::in_own_words(&e))));
                         // The message may have changed or gone: as it is now.
                         let ticket = order.ask();
                         if let Ok(got) = bridge::plugin_chat(&id).await
@@ -389,7 +389,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
             match bridge::plugin_chat_stop(&id, &key).await {
                 Ok(got) => take_chat(chat, tab, (order, ticket), got),
                 Err(e) => {
-                    error.try_set(Some(e));
+                    error.try_set(Some(ops::in_own_words(&e)));
                 }
             }
         });
@@ -456,7 +456,7 @@ pub(super) fn PluginChatView() -> impl IntoView {
                             match bridge::plugin_chat_model(&id, &key, model).await {
                                 Ok(got) => take_chat(chat, tab, (order, ticket), got),
                                 Err(e) => {
-                                    error.try_set(Some(e));
+                                    error.try_set(Some(ops::in_own_words(&e)));
                                 }
                             }
                         });
@@ -914,7 +914,7 @@ fn Thread(
                 }
                 Err(e) => {
                     c.plugin_drafts.update(|d| d.put_back(&place, &field, &text));
-                    error.try_set(Some((at, e)));
+                    error.try_set(Some((at, ops::in_own_words(&e))));
                 }
             }
             sending.try_set(false);
@@ -930,7 +930,7 @@ fn Thread(
             match bridge::plugin_chat_stop(&id, &key).await {
                 Ok(got) => take_chat(chat, tab, (order, ticket), got),
                 Err(e) => {
-                    error.try_set(Some((at, e)));
+                    error.try_set(Some((at, ops::in_own_words(&e))));
                 }
             }
         });

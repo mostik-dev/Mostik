@@ -531,6 +531,26 @@ pub const CALL_CLOSED: &str = "the call window was closed";
 /// rather than show a failed download.
 pub const DOWNLOADS_BUSY: &str = "several files are downloading already";
 
+/// A plugin's command refused: more was typed after it than this many characters, which follow. The UI says it
+/// in its own words, as with the ones below.
+pub const COMMAND_TOO_LONG: &str = "the arguments of the command are too long, characters at most: ";
+
+/// Plugins and agents have made all the requests to Telemost they may for now: [`plugin_requests_over`].
+const PLUGIN_REQUESTS_OVER: &str = "Mostik's Telemost request limit reached: wait ";
+const PLUGIN_REQUESTS_OR: &str = " s, or ask for less";
+
+/// The refusal of a request of a plugin or an agent for `seconds`, for the agent to read too.
+pub fn plugin_requests_over(seconds: u64) -> String {
+    format!("{PLUGIN_REQUESTS_OVER}{seconds}{PLUGIN_REQUESTS_OR}")
+}
+
+/// What is before the refusal of [`plugin_requests_over`] in `why`, its seconds, and what is after it.
+pub fn split_requests_over(why: &str) -> Option<(&str, u64, &str)> {
+    let (before, rest) = why.split_once(PLUGIN_REQUESTS_OVER)?;
+    let (seconds, after) = rest.split_once(PLUGIN_REQUESTS_OR)?;
+    Some((before, seconds.parse().ok()?, after))
+}
+
 /// Errors and sign-out reasons that the UI displays in its own language.
 pub const SESSION_STORE_UNAVAILABLE: &str = "the password store is unavailable";
 pub const SESSION_DELETE_FAILED: &str = "could not delete the saved session";

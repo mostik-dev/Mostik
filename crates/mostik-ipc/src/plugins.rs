@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use mostik_core::{ChatId, Timestamp};
-pub use mostik_plugin_api::{ActionDecl, CommandDecl, Permission, PostAuthor, Writes, cleaned, slug_ok};
+pub use mostik_plugin_api::{
+    ActionDecl, CommandDecl, LINK_TO_IP, LINK_TO_OWN_NETWORK, Permission, PostAuthor, Writes, cleaned, slug_ok,
+};
 
 /// The installed plugins, for Preferences → Plugins, the composer's commands and the message menu.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -130,6 +130,22 @@ pub fn in_own_words(why: &str) -> String {
         };
         return format!("{prefix}{}{of}", crate::i18n::tr().bad_answer);
     }
+    if let Some(most) = why.strip_prefix(mostik_ipc::cmd::COMMAND_TOO_LONG) {
+        return crate::i18n::tr().command_too_long(most);
+    }
+    // After the plugin's name, or what Mostik was doing.
+    if let Some((before, seconds, after)) = mostik_ipc::cmd::split_requests_over(why) {
+        return format!("{before}{}{after}", crate::i18n::tr().plugin_requests_over(seconds));
+    }
+    if let Some((before, link)) = why.split_once("bad link: ") {
+        match link {
+            mostik_ipc::plugins::LINK_TO_IP => return format!("{before}{}", crate::i18n::tr().link_to_ip),
+            mostik_ipc::plugins::LINK_TO_OWN_NETWORK => {
+                return format!("{before}{}", crate::i18n::tr().link_to_own_network);
+            }
+            _ => {}
+        }
+    }
     if why.starts_with(mostik_ipc::cmd::NO_ANSWER) {
         return crate::i18n::tr().no_answer.to_owned();
     }
@@ -256,6 +272,33 @@ mod tests {
         ] {
             assert_eq!(in_own_words(why), told);
         }
+    }
+
+    #[test]
+    fn refusals_of_plugins_are_in_the_words_of_the_interface() {
+        use mostik_ipc::{cmd, plugins};
+        let tr = crate::i18n::tr();
+        assert_eq!(
+            in_own_words(&format!("{}2000", cmd::COMMAND_TOO_LONG)),
+            tr.command_too_long("2000")
+        );
+        assert_eq!(
+            in_own_words(&format!("plugin X: bad link: {}", plugins::LINK_TO_IP)),
+            format!("plugin X: {}", tr.link_to_ip)
+        );
+        assert_eq!(
+            in_own_words(&format!("bad link: {}", plugins::LINK_TO_OWN_NETWORK)),
+            tr.link_to_own_network
+        );
+        assert_eq!(
+            in_own_words(&format!("Not sent: {}.", cmd::plugin_requests_over(69))),
+            format!("Not sent: {}.", tr.plugin_requests_over(69))
+        );
+        // Any other as it came.
+        assert_eq!(
+            in_own_words("bad link: a link without a host"),
+            "bad link: a link without a host"
+        );
     }
 
     #[test]

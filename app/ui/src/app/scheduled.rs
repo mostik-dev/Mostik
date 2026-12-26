@@ -2,9 +2,11 @@
 //! chat with scheduled messages, "Scheduled" in "Drafts & sent", and the dialogs of a custom time,
 //! a new text and deleting. Telemost keeps the messages (`ops::scheduled`).
 
-use leptos::ev;
+use std::time::Duration;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos::{ev, html};
 use mostik_core::scheduled::{self as sched, Day, ScheduledId, ScheduledMessage};
 use mostik_core::*;
 
@@ -479,10 +481,25 @@ pub(super) fn ScheduledTextDialog(msg: ScheduledMessage) -> impl IntoView {
             }
         });
     };
+    // The field gets focus right away, the caret after the text.
+    let field = NodeRef::<html::Textarea>::new();
+    Effect::new(move |_| {
+        if let Some(el) = field.get() {
+            // Once the value is in.
+            set_timeout(
+                move || {
+                    let _ = el.focus();
+                    let end = el.text_length();
+                    let _ = el.set_selection_range(end, end);
+                },
+                Duration::ZERO,
+            );
+        }
+    });
     view! {
         <Modal class="scheduled-text" on_close=Callback::new(move |_| close())>
             <header><h2>{tr().edit_scheduled_title}</h2></header>
-            <textarea class="text-input area scheduled-input" rows="6" prop:value=move || text.get()
+            <textarea class="text-input area scheduled-input" rows="6" node_ref=field prop:value=move || text.get()
                 disabled=move || saving.get()
                 on:input=move |e| text.set(event_target_value(&e))></textarea>
             <p class="schedule-problem">{move || problem.get()}</p>

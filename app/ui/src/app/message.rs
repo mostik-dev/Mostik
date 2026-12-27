@@ -405,6 +405,9 @@ pub(super) fn MessageRow(
                     cls.push_str(" has-caption");
                 }
             }
+            if media.with(|m| matches!(m, Some(Media::Sticker(_)))) {
+                cls.push_str(" has-sticker");
+            }
             if grouped.get() { cls.push_str(" grouped"); }
             if separated && chained.get() { cls.push_str(" chained"); }
             if separated && chain_end.get() { cls.push_str(" chain-end"); }

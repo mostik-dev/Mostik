@@ -781,7 +781,7 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 :root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-content > .msg-head .msg-author {
   color: var(--link);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.personal) .msg-content > .msg-head .msg-author {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker):not(.personal) .msg-content > .msg-head .msg-author {
   color: var(--bubble-out-ink);
 }
 :root[data-msg-style="separated"] .msg.chat-msg .msg-caption > .msg-text {
@@ -802,103 +802,103 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
   clip-path: path("M0 10H6V0C5.827 1.671 5.213 3.392 4.157 5.166C3.345 6.534 1.959 7.804 0 8.978V10Z");
   pointer-events: none;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content {
   border-radius: 14px 14px 0 14px;
   background: var(--bubble-out);
   color: var(--bubble-out-ink);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content::after {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content::after {
   left: auto;
   right: -6px;
   background: var(--bubble-out);
   clip-path: path("M6 10H0V0C.173 1.671 .787 3.392 1.843 5.166C2.655 6.534 4.041 7.804 6 8.978V10Z");
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-meta,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-time {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .msg-meta,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .msg-time {
   color: var(--bubble-out-muted);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-mark {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .msg-mark {
   color: var(--bubble-out-muted);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-mark.read {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .msg-mark.read {
   color: var(--bubble-out-check);
 }
 /* Text, replies, links and attachments on the coloured own bubble. */
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-text b {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .msg-text b {
   color: inherit;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-link {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .msg-link {
   color: #fff;
   text-decoration: underline;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-text code,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .code-block {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .msg-text code,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .code-block {
   border-color: rgba(255, 255, 255, 0.22);
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .mention {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .mention {
   background: rgba(255, 255, 255, 0.2);
   color: #fff;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .mention.me {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .mention.me {
   background: rgba(255, 255, 255, 0.3);
   color: #fff;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-ref {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .reply-ref {
   background: rgba(255, 255, 255, 0.13);
   border-left-color: rgba(255, 255, 255, 0.65);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-ref:hover {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .reply-ref:hover {
   background: rgba(255, 255, 255, 0.19);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-author {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .reply-author {
   color: #fff;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-line {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .reply-line {
   color: rgba(255, 255, 255, 0.78);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .fwd {
   border-left-color: rgba(255, 255, 255, 0.35);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd-head b,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd-footer,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd-footer .link,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .edited {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .fwd-head b,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .fwd-footer,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .fwd-footer .link,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .edited {
   color: rgba(255, 255, 255, 0.78);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-card,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .voice-player {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .file-card,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .voice-player {
   border-color: rgba(255, 255, 255, 0.2);
   background: rgba(255, 255, 255, 0.12);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-card:hover {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .file-card:hover {
   background: rgba(255, 255, 255, 0.19);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-name {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .file-name {
   color: #fff;
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-size,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .voice-time {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .file-size,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .voice-time {
   color: rgba(255, 255, 255, 0.72);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reaction {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .reaction {
   background: rgba(255, 255, 255, 0.15);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reaction.mine {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .reaction.mine {
   border-color: rgba(255, 255, 255, 0.45);
   background: rgba(255, 255, 255, 0.25);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-summary:hover {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .thread-summary:hover {
   border-color: rgba(255, 255, 255, 0.18);
   background: rgba(255, 255, 255, 0.12);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-last,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-open,
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-summary .icon {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .thread-last,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .thread-open,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .thread-summary .icon {
   color: rgba(255, 255, 255, 0.75);
 }
-:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-count {
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content .thread-count {
   color: #fff;
 }
 /* Labels above a bubble line up with the bubble, not with the Slack gutter. */
@@ -958,10 +958,10 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
   :root[data-msg-style="separated"] .msg.chat-msg .msg-gutter .face-btn {
     border-radius: 6px;
   }
-  :root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content {
+  :root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content {
     border-radius: 14px 14px 14px 0;
   }
-  :root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content::after {
+  :root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.has-sticker) .msg-content::after {
     left: -6px;
     right: auto;
     background: var(--bubble-out);
@@ -1182,7 +1182,7 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 /* A chain of consecutive messages by one author: only its last bubble carries the tail and the
    square tail-side corner, as in Telegram. The bubbles above it stay evenly rounded and their
    author's face sits at the bottom of the last one. */
-:root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end):not(.has-images) .msg-content,
+:root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end):not(.has-images):not(.has-sticker) .msg-content,
 :root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end).has-images.has-caption .msg-caption {
   border-radius: 14px;
 }
@@ -1193,4 +1193,67 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 :root[data-msg-style="separated"] .msg.chat-msg.chain-end .msg-gutter {
   align-self: flex-end;
   padding-top: 0;
+}
+
+/* A sticker in separated messages stands on the chat itself, without a bubble, as pictures do:
+   the sender's name above it and the time below. */
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content {
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  column-gap: 0;
+  row-gap: 2px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > *,
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-caption > * {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content::after {
+  display: none;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .msg-head {
+  order: 0;
+  margin-bottom: 4px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .reply-ref {
+  order: 1;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .sticker {
+  order: 2;
+  margin: 0;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-caption > .msg-text {
+  order: 3;
+  max-width: min(420px, 100%);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .voice {
+  order: 4;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .fwd {
+  order: 5;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .file-card,
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .image-link,
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .video-card {
+  order: 6;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .reactions {
+  order: 7;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-content > .thread-summary {
+  order: 8;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-sticker .msg-caption > .msg-meta {
+  order: 10;
+  align-self: stretch;
+  justify-content: flex-end;
+  margin-left: 0;
+  color: var(--text-muted);
 }

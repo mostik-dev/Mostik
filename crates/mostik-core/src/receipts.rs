@@ -32,14 +32,29 @@ impl ReadStatus {
 /// receipts: others' messages, notes, thread replies, "Notes", channels, and group messages
 /// Telemost sent without counters.
 pub fn read_status(chat: &Chat, me: &UserId, m: &Message) -> Option<ReadStatus> {
-    if &m.author != me || m.is_note() || m.thread_parent.is_some() || m.chat_id != chat.id {
+    if m.chat_id != chat.id {
         return None;
     }
-    match chat.kind {
+    read_status_of(&chat.kind, chat.peer_seen_ts, chat.member_count, me, m)
+}
+
+/// [`read_status`] from the chat facts that change it, for views that follow those alone rather
+/// than the whole chat (an inline read tick).
+pub fn read_status_of(
+    kind: &ChatKind,
+    peer_seen_ts: Timestamp,
+    member_count: u32,
+    me: &UserId,
+    m: &Message,
+) -> Option<ReadStatus> {
+    if &m.author != me || m.is_note() || m.thread_parent.is_some() {
+        return None;
+    }
+    match kind {
         ChatKind::Direct { .. } => {
             let reads = m.reads.as_ref();
             // The peer's position says it, and so do counters of the message itself.
-            let seen = m.ts <= chat.peer_seen_ts || reads.is_some_and(|r| r.count > 0 || r.peer_seen.is_some());
+            let seen = m.ts <= peer_seen_ts || reads.is_some_and(|r| r.count > 0 || r.peer_seen.is_some());
             Some(ReadStatus::Seen {
                 seen,
                 at: reads.and_then(|r| r.peer_seen).filter(|_| seen),
@@ -48,7 +63,7 @@ pub fn read_status(chat: &Chat, me: &UserId, m: &Message) -> Option<ReadStatus> 
         ChatKind::Group { .. } => m.reads.as_ref().map(|r| ReadStatus::Read {
             count: r.count,
             recent: r.recent.clone(),
-            everyone: chat.member_count > 1 && r.count.saturating_add(1) >= chat.member_count,
+            everyone: member_count > 1 && r.count.saturating_add(1) >= member_count,
         }),
         ChatKind::Notes | ChatKind::Broadcast => None,
     }

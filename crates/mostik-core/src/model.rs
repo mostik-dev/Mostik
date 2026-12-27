@@ -1658,15 +1658,22 @@ pub fn chat_title(snapshot: &Snapshot, chat: &Chat) -> String {
 /// Slack shows consecutive messages from one author within 5 minutes without an avatar.
 const GROUPING_WINDOW_MCS: Timestamp = 5 * 60 * 1_000_000;
 
-/// Whether `next` continues the visual group started by `prev`.
-/// Notes of calls and chat changes stand apart and never join a group.
-pub fn continues_group(prev: Option<&Message>, next: &Message) -> bool {
+/// Whether `next` continues a run of consecutive messages by one author.
+/// Notes of calls and chat changes stand apart and never join a run. The Separated style
+/// groups by author alone; Slack ([`continues_group`]) also wants a short gap.
+pub fn continues_chain(prev: Option<&Message>, next: &Message) -> bool {
     match prev {
         Some(_) if next.is_note() => false,
         Some(p) if p.is_note() => false,
-        Some(p) => p.author == next.author && next.ts.saturating_sub(p.ts) < GROUPING_WINDOW_MCS,
+        Some(p) => p.author == next.author,
         None => false,
     }
+}
+
+/// Whether `next` continues the visual group started by `prev`.
+/// Notes of calls and chat changes stand apart and never join a group.
+pub fn continues_group(prev: Option<&Message>, next: &Message) -> bool {
+    continues_chain(prev, next) && prev.is_some_and(|p| next.ts.saturating_sub(p.ts) < GROUPING_WINDOW_MCS)
 }
 
 #[cfg(test)]
@@ -2835,6 +2842,22 @@ mod tests {
         assert!(!continues_group(Some(&a), &msg("u2", 10)));
         assert!(!continues_group(Some(&a), &msg("u1", GROUPING_WINDOW_MCS)));
         assert!(!continues_group(None, &a));
+    }
+
+    #[test]
+    fn a_chain_needs_only_the_same_author_in_a_row() {
+        let a = msg("u1", 0);
+        let later = msg("u1", 30 * 60 * 1_000_000);
+        assert!(continues_chain(Some(&a), &later));
+        assert!(!continues_group(Some(&a), &later));
+        assert!(!continues_chain(Some(&a), &msg("u2", 10)));
+        assert!(!continues_chain(None, &a));
+        let note = Message {
+            call: Some(CallNote::Ringing { url: String::new() }),
+            ..a.clone()
+        };
+        assert!(!continues_chain(Some(&a), &note));
+        assert!(!continues_chain(Some(&note), &later));
     }
 
     #[test]

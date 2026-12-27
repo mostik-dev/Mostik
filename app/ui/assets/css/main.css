@@ -6,6 +6,7 @@
   display: flex;
   flex-direction: column;
   background: var(--bg);
+  container-type: inline-size;
 }
 
 /* Files dragged over the chat or the thread pane will be attached to the message. */
@@ -219,10 +220,13 @@
 .msg.grouped .msg-gutter { padding-top: 0; }
 
 .msg-hover-time {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
   width: 40px;
-  text-align: right;
-  padding-right: 4px;
+  white-space: nowrap;
+  padding-right: 2px;
   font-size: 12px;
   line-height: 22px;
   color: var(--text-muted);
@@ -230,14 +234,26 @@
 }
 .msg[data-hover] .msg-hover-time { visibility: visible; }
 .msg-hover-time:hover, .msg-time:hover { text-decoration: underline; }
+/* A read tick stays in sight on a grouped own message; the time shows on hover, as before. */
+.msg-hover-time .msg-mark { visibility: visible; }
+.msg-hover-time .msg-mark .icon { width: 12px; height: 12px; }
 
 .msg-content { flex: 1; min-width: 0; }
+/* The caption wrapper has no box of its own unless pictures with a caption give it a bubble. */
+.msg-caption { display: contents; }
 .msg-head { display: flex; align-items: baseline; gap: 8px; }
+.msg-head-time { display: inline-flex; align-items: center; gap: 3px; }
 .msg-author { color: var(--text-strong); font-weight: 900; }
 .msg-author:hover { text-decoration: underline; cursor: pointer; }
 /* Names that open a profile or the details of a channel. */
 .person-link:hover { text-decoration: underline; }
 .msg-time { font-size: 12px; color: var(--text-muted); }
+/* Read ticks in a message: one while sent, two when read (as in Telegram). */
+.msg-mark { display: inline-flex; flex: none; align-items: center; color: var(--text-muted); vertical-align: middle; }
+.msg-mark.read { color: var(--link); }
+.msg-mark .icon { display: block; }
+/* The time and the tick in the bubble; hidden in the classic style. */
+.msg-meta { display: none; }
 .app-tag {
   padding: 0 3px;
   border-radius: 2px;
@@ -448,6 +464,7 @@
   flex-direction: column;
   background: var(--bg);
   border-left: 1px solid var(--border-soft);
+  container-type: inline-size;
 }
 .tp-header {
   height: 49px;
@@ -640,3 +657,540 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
 .runner-program .btn { flex: none; min-width: 108px; }
 .answer-state { display: flex; gap: 8px; align-items: baseline; }
 .answer-stop { font-size: 12px; }
+
+/* ── Separated messages (Telegram-like) ─────────────────────────── */
+
+/* The choice in Preferences → Appearance: the root carries `data-msg-style="separated"` for
+   bubbles and `"classic"` for the Slack-like rows above. Messages outside a real feed (call and
+   chat notes, a plugin's own chat) keep the classic look. */
+
+:root[data-msg-style="separated"] .msg.chat-msg {
+  padding: 4px 16px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.grouped {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+/* A chain of one author's messages sits tighter: half the gap of separate messages. */
+:root[data-msg-style="separated"] .msg.chat-msg.chained {
+  padding-top: 2px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end) {
+  padding-bottom: 2px;
+}
+/* Narrow: no avatars, own messages on the right; wide (below): avatars and all on the left. */
+:root[data-msg-style="separated"] .msg.chat-msg .msg-row {
+  width: fit-content;
+  max-width: min(560px, 78%);
+  margin-right: auto;
+  align-items: flex-start;
+  gap: 8px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own .msg-row {
+  margin-left: auto;
+  margin-right: 0;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.personal) .msg-row {
+  flex-direction: row-reverse;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-gutter {
+  display: none;
+}
+/* In a group, channel or meeting chat the avatar column stays even in a narrow chat; only the
+   last message of a chain puts a face in it. */
+:root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-gutter {
+  display: block;
+  width: 28px;
+  padding-top: 3px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.grouped:not(.personal) .msg-gutter {
+  padding-top: 3px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-gutter .avatar,
+:root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-gutter .avatar .avatar-img {
+  border-radius: 6px !important;
+}
+:root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-gutter .avatar.unknown {
+  width: 28px;
+  height: 28px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-gutter .face-btn {
+  border-radius: 6px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-content {
+  position: relative;
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 11px 6px 12px;
+  border-radius: 14px 14px 14px 0;
+  background: var(--bubble-in);
+  color: var(--bubble-in-ink);
+  overflow-wrap: anywhere;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-content > *,
+:root[data-msg-style="separated"] .msg.chat-msg .msg-caption > * {
+  flex: 0 0 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-caption > .msg-text {
+  flex: 0 1 auto;
+  width: auto;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-caption > .msg-meta {
+  order: 10;
+  flex: none;
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding-bottom: 1px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-caption > .msg-meta .msg-time {
+  font-size: 11px;
+  line-height: 14px;
+  color: inherit;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-caption > .msg-meta .msg-mark .icon {
+  width: 14px;
+  height: 14px;
+}
+/* In personal chats the author line is replaced by the avatar (wide) or the bubble's side (narrow);
+   in other chats the sender's name is shown on the first message of a chain, and the time still
+   sits in the bubble. */
+:root[data-msg-style="separated"] .msg.chat-msg.personal:not(.outgoing) .msg-content > .msg-head {
+  display: none;
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-content > .msg-head .msg-head-time {
+  display: none;
+}
+:root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-content > .msg-head {
+  gap: 6px;
+  margin-bottom: 1px;
+  font-size: 13px;
+  line-height: 16px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg:not(.personal) .msg-content > .msg-head .msg-author {
+  color: var(--link);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images):not(.personal) .msg-content > .msg-head .msg-author {
+  color: var(--bubble-out-ink);
+}
+:root[data-msg-style="separated"] .msg.chat-msg .msg-caption > .msg-text {
+  line-height: 22px;
+}
+/* The bubble's tail: a short 6×10 swoosh that hugs the bubble's side and flicks out only at the
+   bottom, as in Telegram. The side's bottom corner is square so the tail joins it flush; the
+   other corners stay rounded. */
+:root[data-msg-style="separated"] .msg.chat-msg .msg-content::after,
+:root[data-msg-style="separated"] .msg.chat-msg.has-images.has-caption .msg-caption::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: -6px;
+  width: 6px;
+  height: 10px;
+  background: var(--bubble-in);
+  clip-path: path("M0 10H6V0C5.827 1.671 5.213 3.392 4.157 5.166C3.345 6.534 1.959 7.804 0 8.978V10Z");
+  pointer-events: none;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content {
+  border-radius: 14px 14px 0 14px;
+  background: var(--bubble-out);
+  color: var(--bubble-out-ink);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content::after {
+  left: auto;
+  right: -6px;
+  background: var(--bubble-out);
+  clip-path: path("M6 10H0V0C.173 1.671 .787 3.392 1.843 5.166C2.655 6.534 4.041 7.804 6 8.978V10Z");
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-meta,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-time {
+  color: var(--bubble-out-muted);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-mark {
+  color: var(--bubble-out-muted);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-mark.read {
+  color: var(--bubble-out-check);
+}
+/* Text, replies, links and attachments on the coloured own bubble. */
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-text b {
+  color: inherit;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-link {
+  color: #fff;
+  text-decoration: underline;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .msg-text code,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .code-block {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .mention {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .mention.me {
+  background: rgba(255, 255, 255, 0.3);
+  color: #fff;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-ref {
+  background: rgba(255, 255, 255, 0.13);
+  border-left-color: rgba(255, 255, 255, 0.65);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-ref:hover {
+  background: rgba(255, 255, 255, 0.19);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-author {
+  color: #fff;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reply-line {
+  color: rgba(255, 255, 255, 0.78);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd {
+  border-left-color: rgba(255, 255, 255, 0.35);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd-head b,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd-footer,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .fwd-footer .link,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .edited {
+  color: rgba(255, 255, 255, 0.78);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-card,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .voice-player {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.12);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-card:hover {
+  background: rgba(255, 255, 255, 0.19);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-name {
+  color: #fff;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .file-size,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .voice-time {
+  color: rgba(255, 255, 255, 0.72);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reaction {
+  background: rgba(255, 255, 255, 0.15);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .reaction.mine {
+  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.25);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-summary:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.12);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-last,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-open,
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-summary .icon {
+  color: rgba(255, 255, 255, 0.75);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content .thread-count {
+  color: #fff;
+}
+/* Labels above a bubble line up with the bubble, not with the Slack gutter. */
+:root[data-msg-style="separated"] .important-label {
+  margin-left: 0;
+}
+/* The day pill is a filled pill as in Telegram, without the full-width rule. */
+:root[data-msg-style="separated"] .day-divider {
+  margin: 10px 0 6px;
+}
+:root[data-msg-style="separated"] .day-divider::before {
+  display: none;
+}
+:root[data-msg-style="separated"] .day-pill {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--bubble-day);
+  color: var(--text-strong);
+  font-size: 12px;
+}
+:root[data-msg-style="separated"] .day-pill .icon {
+  display: none;
+}
+:root[data-msg-style="separated"] .day-pill:hover,
+:root[data-msg-style="separated"] .day-pill.open {
+  background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bubble-day);
+}
+/* A wide chat: every message on the left with a rounded-square avatar, as in the classic rows. */
+@container (min-width: 900px) {
+  :root[data-msg-style="separated"] .msg.chat-msg .msg-row {
+    max-width: min(560px, 68%);
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg.own .msg-row,
+  :root[data-msg-style="separated"] .msg.chat-msg.own:not(.personal) .msg-row {
+    margin-left: 0;
+    margin-right: auto;
+    flex-direction: row;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg .msg-gutter {
+    display: block;
+    width: 28px;
+    padding-top: 3px;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg.grouped .msg-gutter {
+    padding-top: 3px;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg .msg-gutter .avatar,
+  :root[data-msg-style="separated"] .msg.chat-msg .msg-gutter .avatar .avatar-img {
+    border-radius: 6px !important;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg .msg-gutter .avatar.unknown {
+    width: 28px;
+    height: 28px;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg .msg-gutter .face-btn {
+    border-radius: 6px;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content {
+    border-radius: 14px 14px 14px 0;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg.own:not(.has-images) .msg-content::after {
+    left: -6px;
+    right: auto;
+    background: var(--bubble-out);
+    clip-path: path("M0 10H6V0C5.827 1.671 5.213 3.392 4.157 5.166C3.345 6.534 1.959 7.804 0 8.978V10Z");
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption {
+    border-radius: 14px 14px 14px 0;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption::after {
+    left: -6px;
+    right: auto;
+    clip-path: path("M0 10H6V0C5.827 1.671 5.213 3.392 4.157 5.166C3.345 6.534 1.959 7.804 0 8.978V10Z");
+  }
+  :root[data-msg-style="separated"] .important-label {
+    margin-left: 36px;
+  }
+}
+
+/* ── Pictures in separated messages ─────────────────────────────── */
+
+/* A message with pictures shown in the feed (not files) has no bubble around it: the pictures
+   stand on the chat itself, with the sender's name above and the time below, as in Telegram. */
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content {
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  column-gap: 0;
+  row-gap: 2px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > *,
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-caption > * {
+  flex: none;
+  width: auto;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content::after {
+  display: none;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .msg-head {
+  order: 0;
+  margin-bottom: 4px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .reply-ref {
+  order: 1;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .images {
+  order: 2;
+  flex: none;
+  margin-top: 0;
+  max-width: 100%;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-caption > .msg-text {
+  order: 3;
+  max-width: min(420px, 100%);
+  margin-top: 2px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images.has-caption .msg-caption > .msg-text {
+  margin-top: 0;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .voice,
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .sticker {
+  order: 4;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .fwd {
+  order: 5;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .file-card,
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .image-link,
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .video-card {
+  order: 6;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .reactions {
+  order: 7;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-content > .thread-summary {
+  order: 8;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .msg-caption > .msg-meta {
+  order: 10;
+  align-self: stretch;
+  justify-content: flex-end;
+  margin-left: 0;
+  color: var(--text-muted);
+}
+/* A message with pictures and a caption gets a bubble around the caption and its time below
+   the grid, as albums do in Telegram. */
+:root[data-msg-style="separated"] .msg.chat-msg.has-images.has-caption .msg-caption {
+  position: relative;
+  order: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 7px;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 1px;
+  padding: 7px 11px 6px 12px;
+  border-radius: 14px 14px 14px 0;
+  background: var(--bubble-in);
+  color: var(--bubble-in-ink);
+  overflow-wrap: anywhere;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images.has-caption .msg-caption > .msg-text {
+  flex: 0 1 auto;
+  width: auto;
+  line-height: 22px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images.has-caption .msg-caption > .msg-meta {
+  align-self: flex-end;
+  justify-content: flex-start;
+  margin-left: auto;
+  color: var(--text-muted);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption {
+  border-radius: 14px 14px 0 14px;
+  background: var(--bubble-out);
+  color: var(--bubble-out-ink);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption::after {
+  left: auto;
+  right: -6px;
+  background: var(--bubble-out);
+  clip-path: path("M6 10H0V0C.173 1.671 .787 3.392 1.843 5.166C2.655 6.534 4.041 7.804 6 8.978V10Z");
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .msg-meta,
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .msg-time {
+  color: var(--bubble-out-muted);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .msg-mark {
+  color: var(--bubble-out-muted);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .msg-mark.read {
+  color: var(--bubble-out-check);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .msg-text b {
+  color: inherit;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .msg-link {
+  color: #fff;
+  text-decoration: underline;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .msg-text code,
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .code-block {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .mention {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption .mention.me {
+  background: rgba(255, 255, 255, 0.3);
+  color: #fff;
+}
+/* One picture keeps its proportions; several make a neat, filled grid of equal rows. */
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images:not(.grid) {
+  display: block;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images:not(.grid) .image {
+  max-width: 100%;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bg-block);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images.grid {
+  display: grid;
+  gap: 2px;
+  max-width: 100%;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images.grid-2 {
+  --grid-w: min(320px, 58cqw);
+  width: var(--grid-w);
+  grid-template-columns: repeat(2, 1fr);
+  grid-auto-rows: calc(var(--grid-w) / 2);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images.grid-3 {
+  --grid-w: min(420px, 68cqw);
+  width: var(--grid-w);
+  grid-template-columns: repeat(6, 1fr);
+  grid-auto-rows: calc(var(--grid-w) / 3);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images.grid > .image {
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-block);
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images.grid-3 > .image {
+  grid-column: span 2;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images.grid-3.grid-last-1 > .image:last-child {
+  grid-column: span 6;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.has-images .images.grid-3.grid-last-2 > .image:nth-last-child(-n + 2) {
+  grid-column: span 3;
+}
+
+/* In a wide chat an own album's caption sits on the left with the pictures, so its tail is on
+   the left too. */
+@container (min-width: 900px) {
+  :root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption {
+    border-radius: 14px 14px 14px 0;
+  }
+  :root[data-msg-style="separated"] .msg.chat-msg.own.has-caption .msg-caption::after {
+    left: -6px;
+    right: auto;
+    background: var(--bubble-out);
+    clip-path: path("M0 10H6V0C5.827 1.671 5.213 3.392 4.157 5.166C3.345 6.534 1.959 7.804 0 8.978V10Z");
+  }
+}
+
+/* A chain of consecutive messages by one author: only its last bubble carries the tail and the
+   square tail-side corner, as in Telegram. The bubbles above it stay evenly rounded and their
+   author's face sits at the bottom of the last one. */
+:root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end):not(.has-images) .msg-content,
+:root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end).has-images.has-caption .msg-caption {
+  border-radius: 14px;
+}
+:root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end) .msg-content::after,
+:root[data-msg-style="separated"] .msg.chat-msg:not(.chain-end).has-images.has-caption .msg-caption::after {
+  display: none;
+}
+:root[data-msg-style="separated"] .msg.chat-msg.chain-end .msg-gutter {
+  align-self: flex-end;
+  padding-top: 0;
+}

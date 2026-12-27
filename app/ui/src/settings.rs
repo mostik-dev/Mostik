@@ -54,6 +54,27 @@ impl SidebarSort {
     pub const ALL: [Self; 3] = [Self::Alphabetical, Self::Recency, Self::Custom];
 }
 
+/// The look of messages in a chat: Slack-like rows or Telegram-like separate bubbles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MessageStyle {
+    #[default]
+    Classic,
+    Separated,
+}
+
+impl MessageStyle {
+    /// The choices in the order Preferences list them.
+    pub const ALL: [Self; 2] = [Self::Classic, Self::Separated];
+
+    /// The value of the root's `data-msg-style` attribute.
+    pub fn attr(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Separated => "separated",
+        }
+    }
+}
+
 /// Sidebar themes in the picker's order: Mostik's own first (the first one is the default), then the classic ones.
 /// Own colours and names, not copies of Slack themes.
 pub const THEMES: [&str; 7] = ["dusk", "moss", "twilight", "midnight", "forest", "ocean", "sunset"];
@@ -66,6 +87,8 @@ pub struct Settings {
     pub lang: Lang,
     pub color_mode: ColorMode,
     pub theme: String,
+    /// Messages as rows (classic) or as separate bubbles (Telegram-like).
+    pub message_style: MessageStyle,
     pub notify: NotifyMode,
     pub notify_preview: bool,
     /// Notification sound, one of [`mostik_core::NOTIFICATION_SOUNDS`].
@@ -155,6 +178,7 @@ impl Default for Settings {
             lang: Lang::system(),
             color_mode: ColorMode::Dark,
             theme: THEMES[0].to_owned(),
+            message_style: MessageStyle::Classic,
             notify: NotifyMode::All,
             notify_preview: true,
             sound: "marimba".to_owned(),

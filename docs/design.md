@@ -89,10 +89,30 @@ until then Noto Sans is used.
   loads older pages above and newer ones below as it is scrolled and joins the latest messages when
   it reaches them; until then "Jump to recent messages" floats over it, with the count of new messages,
   and sending a message goes back to the latest ones too.
-- Read receipts, in the spirit of Slack: the time of a message underlines on hover and a second
-  later its tip gives the date and time, "Nov 10th at 10:26:52 PM", with "(read)" after it for an
-  own message someone has read (when and by how many is left out). None in "Notes", channels and
-  threads. Mostik sends no `ReadMarker`: Telemost counts reads from `SeenMarker`.
+- Read receipts: every own message carries a tick next to its time in the message itself, as in
+  Telegram (one check while sent, two when read), in both message styles. The time also underlines
+  on hover and a second later its tip gives the date and time, "Nov 10th at 10:26:52 PM", with
+  "(read)" after it (when and by how many is left out). None in "Notes", channels and threads.
+  Mostik sends no `ReadMarker`: Telemost counts reads from `SeenMarker`.
+- Preferences → Appearance → "Message style" chooses the classic Slack-like rows or the separated
+  Telegram-like bubbles. In the separated style a narrow chat (under 900px of the chat column)
+  hides avatars in a personal chat and puts own messages on the right; a wide chat shows a
+  rounded-square avatar and puts all messages on the left. The time and read tick sit at the
+  bottom right of the bubble, the day separator is a filled pill, and the bubble colours follow
+  the chosen theme
+  (the own bubble takes the theme's accent, darkened for contrast). Consecutive messages by one
+  author on the same day form a chain (no time gap limit, unlike Slack's groups), as in Telegram:
+  only its first message names the sender, and only its last message carries the sender's avatar
+  at the bottom and the bubble's tail; in personal chats the name is left out and the avatar
+  follows the width rule above. In non-personal chats the avatar column stays reserved in a
+  narrow chat too. Pictures shown inline (not files) have no bubble around them; several
+  pictures make a neat filled grid of equal rows (2 columns for 2 or 4, otherwise 3 with the
+  last row stretched), with the sender's name above and the time below. A picture message with a
+  caption gets a bubble around the caption and its time under the grid, as albums do in Telegram.
+  Bubbles have a short 6×10 tail that hugs the side and flicks out at the bottom corner (left for
+  incoming and in a wide chat, right for own messages in a narrow chat), leaving that corner
+  square; the bubbles above the last one of a chain are evenly rounded without a tail, and a
+  chain's messages sit closer together than separate messages.
 - Changes of a chat are muted lines in its feed, like a call line: who created it, added or removed
   people, joined or left (Telemost's `ChatCreatedInfo`, `ParticipantsChangedDiff`, `UserAction`).
 - A collapsed sidebar section still shows chats with unread messages; the open chat hides with the rest.

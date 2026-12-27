@@ -9,11 +9,12 @@ use mostik_core::*;
 
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
+use crate::settings::MessageStyle;
 use crate::{bridge, ops, time};
 
 use super::avatar::{Avatar, display_title, status_badge};
 use super::composer::InlineEditor;
-use super::feed::{Touch, feed_names, feed_person, feed_role, touch_of};
+use super::feed::{Touch, feed_names, feed_person, feed_receipts, feed_role, touch_of};
 use super::file_kind::FileIcon;
 use super::state::{Ctx, CtxMenu, CtxTarget, close_menus, ctx, selected_in_message, wants_native_menu};
 use super::text::render_text;
@@ -28,6 +29,12 @@ const MAX_THREAD_FACES: usize = 5;
 pub(super) fn MessageRow(
     #[prop(into)] msg: Signal<Message>,
     #[prop(into)] grouped: Signal<bool>,
+    /// Continues the chain of consecutive messages by one author (the "Separated" style).
+    #[prop(into)]
+    chained: Signal<bool>,
+    /// Ends that chain: the "Separated" style shows the avatar and the bubble's tail here.
+    #[prop(into)]
+    chain_end: Signal<bool>,
     #[prop(optional)] in_thread: bool,
     /// A copy outside the loaded history (an old pinned message): it is only shown. What changes a
     /// message (reactions, the menu, its thread) works on the loaded ones, so it is not offered.
@@ -49,12 +56,33 @@ pub(super) fn MessageRow(
         )
     });
     let mine = author_id == me_id;
+    // Direct chats and the chat with oneself are personal; all other chats show who wrote.
+    let personal = c.snap.with_untracked(|s| {
+        s.chat(&chat_id)
+            .is_some_and(|ch| matches!(ch.kind, ChatKind::Direct { .. } | ChatKind::Notes))
+    });
     let key = (chat_id.clone(), ts);
     // Who sent the attachments and when: the image viewer's header.
     let from = (author_id.clone(), ts);
     // Only what the line shows of the author: their presence changes as they write, and the
     // avatar would be built again and blink.
     let author = feed_person(c, &author_id);
+    // The read tick in the message itself, as in Telegram: two checks when read, one while not
+    // yet read, for the user's own messages where Telemost tells reads.
+    let read_mark = {
+        let me_id = me_id.clone();
+        let chat = feed_receipts(c, &chat_id);
+        Memo::new(move |_| {
+            if !mine || !c.settings.with(|s| s.show_read_receipts) {
+                return None;
+            }
+            let chat = chat.get()?;
+            msg.with(|m| {
+                receipts::read_status_of(&chat.kind, chat.peer_seen_ts, chat.member_count, &me_id, m)
+                    .map(|status| status.is_read())
+            })
+        })
+    };
     let text = Memo::new(move |_| msg.with(|m| (m.text.clone(), m.edited)));
     let important = Memo::new(move |_| msg.with(|m| m.important));
     // A reply shows the original above its text; forwarded messages go below it.
@@ -66,6 +94,13 @@ pub(super) fn MessageRow(
         })
     });
     let attachments = Memo::new(move |_| msg.with(|m| m.attachments.clone()));
+    // Pictures shown in the feed (not files, and not links when inline media is off).
+    let inline_images = Memo::new(move |_| {
+        c.settings.with(|s| s.inline_media) && attachments.with(|a| a.iter().any(|x| x.kind == AttachmentKind::Image))
+    });
+    // Pictures with a caption: the caption (and the time) gets a bubble below the grid, as in Telegram.
+    let has_caption =
+        Memo::new(move |_| inline_images.get() && text.with(|(t, edited)| !t.trim().is_empty() || *edited));
     let media = Memo::new(move |_| msg.with(|m| m.media.clone()));
     let reactions = Memo::new(move |_| msg.with(|m| m.reactions.clone()));
     // What the user may do in the chat, as far as known: a channel they only read takes no
@@ -126,17 +161,36 @@ pub(super) fn MessageRow(
     let gutter = {
         let (show_profile, user_ctx) = (show_profile.clone(), user_ctx.clone());
         move || {
-            if grouped.get() {
-                return view! { <span class="msg-hover-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span> }.into_any();
+            let separated = c.settings.with(|s| s.message_style == MessageStyle::Separated);
+            if !separated && grouped.get() {
+                return view! {
+                    <span class="msg-hover-time" data-tip-delay="500" on:mouseover=time_tip>
+                        <span class="msg-hover-hm">{time::hm(ts)}</span>
+                        <ReadMark read=read_mark size=12/>
+                    </span>
+                }
+                .into_any();
             }
+            // In the "Separated" style only the last message of a chain shows its author's face.
+            if separated && !chain_end.get() {
+                return ().into_any();
+            }
+            let size = if separated { 28 } else { 36 };
             match author.get() {
-                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=36 status=true/></button> }.into_any(),
+                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=size status=!separated/></button> }.into_any(),
                 None => view! { <span class="avatar unknown"></span> }.into_any(),
             }
         }
     };
     let header = move || {
-        (!grouped.get()).then(|| {
+        let separated = c.settings.with(|s| s.message_style == MessageStyle::Separated);
+        // In the "Separated" style only the first message of a chain names its sender.
+        let show = if separated {
+            !personal && !chained.get()
+        } else {
+            !grouped.get()
+        };
+        show.then(|| {
             let author = author.get();
             let name = author
                 .as_ref()
@@ -147,7 +201,10 @@ pub(super) fn MessageRow(
                     <button class="msg-author" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()>{name}</button>
                     {author.as_ref().and_then(status_badge)}
                     {robot.then(|| view! { <span class="app-tag">{tr().bot}</span> })}
-                    <span class="msg-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span>
+                    <span class="msg-head-time">
+                        <span class="msg-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span>
+                        <ReadMark read=read_mark/>
+                    </span>
                 </div>
             }
         })
@@ -305,6 +362,15 @@ pub(super) fn MessageRow(
             })
         }
     };
+    // In the "Separated" style the time and the read tick sit in the bubble itself, after its text.
+    let meta = move || {
+        view! {
+            <div class="msg-meta">
+                <span class="msg-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span>
+                <ReadMark read=read_mark/>
+            </div>
+        }
+    };
     // A right click on a message opens the same menu as "More", but at the cursor, as in Slack.
     // Selected text of the message keeps this menu: it offers to quote or copy the selection.
     let on_ctx = move |e: ev::MouseEvent| {
@@ -328,9 +394,20 @@ pub(super) fn MessageRow(
 
     view! {
         <div class=move || {
-            let mut cls = String::from("msg");
+            let mut cls = String::from("msg chat-msg");
             let touch = touch.get();
+            let separated = c.settings.with(|s| s.message_style == MessageStyle::Separated);
+            if mine { cls.push_str(" own"); }
+            if personal { cls.push_str(" personal"); }
+            if inline_images.get() && !touch.editing {
+                cls.push_str(" has-images");
+                if has_caption.get() {
+                    cls.push_str(" has-caption");
+                }
+            }
             if grouped.get() { cls.push_str(" grouped"); }
+            if separated && chained.get() { cls.push_str(" chained"); }
+            if separated && chain_end.get() { cls.push_str(" chain-end"); }
             if mentions_me.get() { cls.push_str(" mention-me"); }
             if important.get() { cls.push_str(" important"); }
             if touch.editing { cls.push_str(" editing"); }
@@ -346,12 +423,15 @@ pub(super) fn MessageRow(
                 <div class="msg-content">
                     {header}
                     {reply_block}
-                    // The editor depends on `editing` only: changes of the message do not rebuild it.
-                    {move || if editing.get() {
-                        view! { <InlineEditor msg=msg.get_untracked()/> }.into_any()
-                    } else {
-                        body.clone().into_any()
-                    }}
+                    <div class="msg-caption">
+                        // The editor depends on `editing` only: changes of the message do not rebuild it.
+                        {move || if editing.get() {
+                            view! { <InlineEditor msg=msg.get_untracked()/> }.into_any()
+                        } else {
+                            body.clone().into_any()
+                        }}
+                        {meta}
+                    </div>
                     {move || media.get().map(|m| view! { <MediaView media=m/> })}
                     {forwarded_blocks}
                     {move || view! { <Attachments list=attachments.get() from=from.clone()/> }}
@@ -364,6 +444,22 @@ pub(super) fn MessageRow(
                 <ReactionPicker msg=msg/>
             </Show>
         </div>
+    }
+}
+
+/// The read tick of an own message, as in Telegram: one check while it is not read yet, two when
+/// someone has read it. Nothing when there are no receipts (another's message, a channel, notes).
+#[component]
+fn ReadMark(#[prop(into)] read: Signal<Option<bool>>, #[prop(default = 14)] size: u32) -> impl IntoView {
+    move || {
+        read.get().map(|is_read| {
+            let (icon, class) = if is_read {
+                (I::CheckCheck, "msg-mark read")
+            } else {
+                (I::Check, "msg-mark")
+            };
+            view! { <span class=class><Icon icon=icon size=size/></span> }
+        })
     }
 }
 
@@ -801,9 +897,19 @@ fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoVie
         let (images, files): (Vec<_>, Vec<_>) = list
             .into_iter()
             .partition(|a| a.kind == AttachmentKind::Image && inline);
-        let single = images.len() == 1;
+        let image_count = images.len();
+        let single = image_count == 1;
+        // A neat, filled grid in the "Separated" style: 2 columns for 2 and 4 pictures, 3 for
+        // the rest, with the last row stretched to fill it (as albums do in Telegram).
+        let grid = match image_count {
+            0 | 1 => String::new(),
+            2 | 4 => " grid grid-2".to_owned(),
+            n if n % 3 == 1 => " grid grid-3 grid-last-1".to_owned(),
+            n if n % 3 == 2 => " grid grid-3 grid-last-2".to_owned(),
+            _ => " grid grid-3".to_owned(),
+        };
         view! {
-            <div class="images">
+            <div class=format!("images{grid}")>
                 {images.into_iter().map(|a| {
                     let (n, open) = (next_picture(), open.clone());
                     // Original proportions, at most 360×240 (a single image) or 160×160 (a gallery).
@@ -1240,10 +1346,22 @@ fn OutgoingRow(id: String) -> impl IntoView {
     let c = ctx();
     let me = c.snap.with_untracked(|s| s.user(&s.me).cloned());
     let name = me.as_ref().map(|u| u.display_name.clone()).unwrap_or_default();
-    let face = me.map(|u| view! { <Avatar user=u size=36/> });
+    let personal = c.snap.with_untracked(|s| {
+        s.chat(&c.current.get_untracked())
+            .is_some_and(|ch| matches!(ch.kind, ChatKind::Direct { .. } | ChatKind::Notes))
+    });
+    let face = move || {
+        let size = if c.settings.with(|s| s.message_style == MessageStyle::Separated) {
+            28
+        } else {
+            36
+        };
+        me.clone().map(|u| view! { <Avatar user=u size=size/> })
+    };
     let row = outgoing_row(c.outbox, id);
     view! {
-        <div class="msg outgoing">
+        // A pending message stands alone until sent: its bubble carries its own tail.
+        <div class=if personal { "msg chat-msg outgoing own personal chain-end" } else { "msg chat-msg outgoing own chain-end" }>
             <div class="msg-row">
                 <div class="msg-gutter">{face}</div>
                 {move || row.get().map(|out| outgoing_content(c, out, &name))}

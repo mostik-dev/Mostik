@@ -1317,7 +1317,7 @@ pub(super) fn PinsView() -> impl IntoView {
     let card = move |id: ChatId, ts: Timestamp, m: Message, detached: bool| {
         view! {
             <div class="pin-card">
-                <MessageRow msg=m grouped=false detached=detached/>
+                <MessageRow msg=m grouped=false chained=false chain_end=true detached=detached/>
                 <button class="link" on:click=move |_| { c.chat_tab.set(ChatTab::Messages); ops::jump_to_message(c, id.clone(), ts, None); }>{tr().view_in_chat}</button>
             </div>
         }
@@ -1436,6 +1436,16 @@ struct FeedCtx {
     people: StoredValue<HashMap<UserId, ArcMemo<Option<User>>>>,
     /// What the user may do in the chat, as far as known.
     roles: StoredValue<HashMap<ChatId, ArcMemo<Option<MyRole>>>>,
+    /// The chat facts an inline read mark follows, shared by its lines.
+    receipts: StoredValue<HashMap<ChatId, ArcMemo<Option<ChatReceipts>>>>,
+}
+
+/// What an inline read mark needs of a chat; changes only when a read may change.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ChatReceipts {
+    pub(super) kind: ChatKind,
+    pub(super) peer_seen_ts: Timestamp,
+    pub(super) member_count: u32,
 }
 
 /// Mention names for a message line: those of its feed; a line outside a feed (a pinned message,
@@ -1482,6 +1492,22 @@ pub(super) fn feed_role(c: Ctx, id: &ChatId) -> Memo<Option<MyRole>> {
     shared_memo(use_context::<FeedCtx>().map(|f| f.roles), id, || {
         let id = id.clone();
         ArcMemo::new(move |_| c.snap.with(|s| s.chat(&id).and_then(|ch| ch.role)))
+    })
+}
+
+/// The chat facts an inline read mark follows, one for all the lines of a feed.
+pub(super) fn feed_receipts(c: Ctx, id: &ChatId) -> Memo<Option<ChatReceipts>> {
+    shared_memo(use_context::<FeedCtx>().map(|f| f.receipts), id, || {
+        let id = id.clone();
+        ArcMemo::new(move |_| {
+            c.snap.with(|s| {
+                s.chat(&id).map(|ch| ChatReceipts {
+                    kind: ch.kind.clone(),
+                    peer_seen_ts: ch.peer_seen_ts,
+                    member_count: ch.member_count,
+                })
+            })
+        })
     })
 }
 
@@ -1650,6 +1676,7 @@ pub(super) fn Feed(
         names: Memo::new(move |_| c.snap.with(Snapshot::mention_names)),
         people: StoredValue::default(),
         roles: StoredValue::default(),
+        receipts: StoredValue::default(),
     };
     let days = Memo::new(move |_| messages.with(|list| feed::layout(list, time::day_key)));
     // A message shown as part of another line (the end of a call) has the next one marked.
@@ -1740,7 +1767,9 @@ fn FeedRow(row: RowState, in_thread: bool) -> impl IntoView {
     }
     let msg = Memo::new(move |_| row.line.with(|l| l.msg.clone()));
     let grouped = Memo::new(move |_| row.line.with(|l| l.grouped));
-    view! { <MessageRow msg=msg grouped=grouped in_thread=in_thread touch=row.touch/> }.into_any()
+    let chained = Memo::new(move |_| row.line.with(|l| l.chained));
+    let chain_end = Memo::new(move |_| row.line.with(|l| l.chain_end));
+    view! { <MessageRow msg=msg grouped=grouped chained=chained chain_end=chain_end in_thread=in_thread touch=row.touch/> }.into_any()
 }
 
 /// What a call line says, and whether it is a missed call. `anchor` is the note the line stands
@@ -2031,9 +2060,10 @@ mod tests {
             // Another chat has a message of the same time: not this one.
             touched.update(|t| t.menu = Some((ChatId("dev".into()), 3_000_000)));
             assert_eq!(told(), 1);
-            // A line on its way out keeps its last message.
+            // A line on its way out keeps its last message; the last remaining line now ends its chain.
             messages.update(|list| list.truncate(10));
-            assert_eq!(told(), 0);
+            assert_eq!(told(), 1);
+            assert!(rows[9].line.with_untracked(|l| l.chain_end));
             assert_eq!(rows[20].line.with_untracked(|l| l.msg.ts), 21_000_000);
         });
     }

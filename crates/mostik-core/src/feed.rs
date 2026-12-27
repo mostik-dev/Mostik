@@ -10,6 +10,12 @@ pub struct FeedLine {
     /// The line continues the group above it (same author, a few minutes apart, same day):
     /// it shows no avatar and name.
     pub grouped: bool,
+    /// The line continues the chain of consecutive messages by one author on the same day,
+    /// regardless of the gap, as the "Separated" style groups them.
+    pub chained: bool,
+    /// The line ends its chain: the next line does not continue it, or there is none. The
+    /// "Separated" style shows the avatar and the bubble's tail only on such a line.
+    pub chain_end: bool,
     /// A call line: the note of the call's end once it ended. A paired end note has no line.
     pub call_end: Option<Message>,
     /// A call line of the latest call in the feed, the only one that may offer "Join".
@@ -58,6 +64,7 @@ pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D) -> V
         let d = day(m.ts);
         let new_day = out.last().is_none_or(|last| last.day != d);
         let grouped = !new_day && continues_group(prev, m);
+        let chained = !new_day && continues_chain(prev, m);
         let (call_end, live_call) = match &m.call {
             Some(CallNote::Ended { .. }) => (Some(m.clone()), false),
             Some(_) => {
@@ -70,6 +77,8 @@ pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D) -> V
         let line = FeedLine {
             msg: m.clone(),
             grouped,
+            chained,
+            chain_end: false,
             call_end,
             live_call,
         };
@@ -81,6 +90,13 @@ pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D) -> V
             }),
         }
         prev = Some(m);
+    }
+    for day in &mut out {
+        let mut next_chained = false;
+        for line in day.lines.iter_mut().rev() {
+            line.chain_end = !next_chained;
+            next_chained = line.chained;
+        }
     }
     out
 }
@@ -149,6 +165,13 @@ mod tests {
             .collect()
     }
 
+    /// `(ts, chained, chain_end)` of every line, day by day.
+    fn chains(days: &[FeedDay<Timestamp>]) -> Vec<Vec<(Timestamp, bool, bool)>> {
+        days.iter()
+            .map(|d| d.lines.iter().map(|l| (l.msg.ts, l.chained, l.chain_end)).collect())
+            .collect()
+    }
+
     #[test]
     fn days_split_the_feed_and_break_groups() {
         let list = [
@@ -177,6 +200,42 @@ mod tests {
     }
 
     #[test]
+    fn chains_of_one_author_span_gaps_and_end_at_the_author_or_day() {
+        let list = [
+            msg("u1", DAY),
+            msg("u1", DAY + MIN),
+            // Longer than Slack's grouping window, still the same chain.
+            msg("u1", DAY + 30 * MIN),
+            msg("u2", DAY + 31 * MIN),
+            msg("u2", DAY + 32 * MIN),
+            msg("u1", DAY + 33 * MIN),
+            // The same author on the next day starts a new chain.
+            msg("u1", 2 * DAY),
+            msg("u1", 2 * DAY + MIN),
+        ];
+        let days = layout(&list, by_day);
+        assert_eq!(
+            chains(&days),
+            [
+                vec![
+                    (DAY, false, false),
+                    (DAY + MIN, true, false),
+                    (DAY + 30 * MIN, true, true),
+                    (DAY + 31 * MIN, false, false),
+                    (DAY + 32 * MIN, true, true),
+                    (DAY + 33 * MIN, false, true),
+                ],
+                vec![(2 * DAY, false, false), (2 * DAY + MIN, true, true)],
+            ]
+        );
+        // Slack's narrower group still breaks at the five-minute gap.
+        assert_eq!(
+            shape(&days)[0].iter().map(|&(_, grouped)| grouped).collect::<Vec<_>>(),
+            [false, true, false, false, true, false]
+        );
+    }
+
+    #[test]
     fn a_call_is_one_line_with_its_end() {
         let list = [
             call(DAY, "a", true),
@@ -200,6 +259,11 @@ mod tests {
         // A message after a call starts its own group, and so does the call.
         assert!(!lines[1].grouped);
         assert!(!lines[3].grouped);
+        // Calls and system notes break chains too and carry no chain of their own.
+        for l in lines {
+            assert!(!l.chained);
+            assert!(l.chain_end);
+        }
     }
 
     #[test]

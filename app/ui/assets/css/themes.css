@@ -11,6 +11,15 @@
   --chrome-ink: 255, 255, 255;
   --chrome-strong: #fff;
   --chrome-panel: rgba(0, 0, 0, 0.28);
+  /* Message bubbles in the "Separated" style: the other side's, the user's (taken from the
+     theme's own accent below) and the day pill. */
+  --bubble-in: #2b303b;
+  --bubble-in-ink: var(--text);
+  --bubble-out: #3f5f96;
+  --bubble-out-ink: #fff;
+  --bubble-out-muted: rgba(255, 255, 255, 0.72);
+  --bubble-out-check: #a8d4ff;
+  --bubble-day: #2a303c;
 }
 
 /* Mostik's own. Dusk is the default: its frame, rail and sidebar apply to `:root` without a known theme. */
@@ -42,6 +51,7 @@
   --sidebar-top: #2f3422; --sidebar-bottom: #24281a;
   --sidebar-selected: #5e7230; --sidebar-text: #d4d9c3;
 }
+:root[data-theme="moss"] { --bubble-out: #4f6327; --bubble-out-check: #d4e8a8; }
 /* The classic ones. Twilight took Aubergine's place. */
 :root[data-theme="twilight"], .swatch[data-theme="twilight"] {
   --frame-a: #53388a; --frame-b: #35245c; --frame-c: #22183f;
@@ -49,30 +59,35 @@
   --sidebar-top: #362460; --sidebar-bottom: #271a47;
   --sidebar-selected: #7750d3; --sidebar-text: #d8d0f1;
 }
+:root[data-theme="twilight"] { --bubble-out: #5f3fb8; --bubble-out-check: #d9c8ff; }
 :root[data-theme="midnight"], .swatch[data-theme="midnight"] {
   --frame-a: #2a2d33; --frame-b: #1d1f23; --frame-c: #16181b;
   --rail-bottom: #191b1f;
   --sidebar-top: #1d1f23; --sidebar-bottom: #17191c;
   --sidebar-selected: #1164a3; --sidebar-text: #c9cacc;
 }
+:root[data-theme="midnight"] { --bubble-out: #165e96; --bubble-out-check: #a8d4ff; }
 :root[data-theme="forest"], .swatch[data-theme="forest"] {
   --frame-a: #1d5a40; --frame-b: #12392a; --frame-c: #0c281d;
   --rail-bottom: #0f3123;
   --sidebar-top: #133b2b; --sidebar-bottom: #0e2a1f;
   --sidebar-selected: #2bac76; --sidebar-text: #c3d9cf;
 }
+:root[data-theme="forest"] { --bubble-out: #1f7d56; --bubble-out-check: #c1f2dc; }
 :root[data-theme="ocean"], .swatch[data-theme="ocean"] {
   --frame-a: #1b4a78; --frame-b: #102e4c; --frame-c: #0b2038;
   --rail-bottom: #0e2944;
   --sidebar-top: #112f4e; --sidebar-bottom: #0c2238;
   --sidebar-selected: #2d8fd5; --sidebar-text: #c2d4e6;
 }
+:root[data-theme="ocean"] { --bubble-out: #1f6fa8; --bubble-out-check: #c2e2ff; }
 :root[data-theme="sunset"], .swatch[data-theme="sunset"] {
   --frame-a: #7a3417; --frame-b: #4a1d12; --frame-c: #33130c;
   --rail-bottom: #401a10;
   --sidebar-top: #4a1f13; --sidebar-bottom: #34150d;
   --sidebar-selected: #e8912d; --sidebar-text: #e6cfc4;
 }
+:root[data-theme="sunset"] { --bubble-out: #b25c12; --bubble-out-check: #ffe2bd; }
 
 /* ── Light mode: main column, dialogs, menus ────────────────────── */
 
@@ -96,6 +111,8 @@
   --mention-chip: rgba(29, 155, 209, 0.1);
   --mention-chip-me: rgba(242, 199, 68, 0.4);
   --important-bg: #f2fbf6;
+  --bubble-in: #f0f1f4;
+  --bubble-day: #eaecf0;
 }
 /* Dusk is made for the dark: its pale green, red and code are lost on white. Text pairs: 5.8, 7.4, 4.9. */
 :root[data-theme="dusk"][data-mode="light"] {

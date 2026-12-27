@@ -398,7 +398,7 @@ pub(super) fn ThreadPane() -> impl IntoView {
                     let newer = Memo::new(move |_| pages.with(|p| p.loading(ops::End::Newer)));
                     let at_latest = Memo::new(move |_| pages.with(ops::ThreadPages::at_latest));
                     Some(view! {
-                        <MessageRow msg=msg grouped=false in_thread=true/>
+                        <MessageRow msg=msg grouped=false chained=false chain_end=true in_thread=true/>
                         // No "0 replies" once the last reply is deleted, as in Slack.
                         {move || (n.get() > 0).then(|| view! { <div class="tp-divider"><span>{tr().replies(n.get())}</span></div> })}
                         {move || older.get().map(|loading| view! {

@@ -570,6 +570,7 @@ pub(super) fn apply_settings(st: &Settings) {
         let _ = root.set_attribute("lang", st.lang.code());
         let _ = root.set_attribute("data-mode", if st.dark() { "dark" } else { "light" });
         let _ = root.set_attribute("data-theme", &st.theme);
+        let _ = root.set_attribute("data-msg-style", st.message_style.attr());
     }
     // Zoom: in the app it is the webview zoom (mouse coordinates stay correct), in the demo it is CSS zoom.
     let zoom = st.zoom;

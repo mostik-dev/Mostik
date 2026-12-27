@@ -10,7 +10,7 @@ use crate::icons::{I, Icon};
 use crate::keys::{self, Action};
 use crate::modal::Modal;
 use crate::settings::{
-    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_mac,
+    ColorMode, MessageStyle, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_mac,
 };
 use crate::{bridge, ops};
 
@@ -223,12 +223,24 @@ fn PrefAppearance() -> impl IntoView {
     let c = ctx();
     let m = |s: &Settings| s.color_mode;
     let set_m = |s: &mut Settings, v| s.color_mode = v;
+    let ms = |s: &Settings| s.message_style;
+    let set_ms = |s: &mut Settings, v| s.message_style = v;
     view! {
         <h3>{tr().p_color_mode}</h3>
         <div class="pref-row">
             {radio(c, "mode", tr().p_mode_light, ColorMode::Light, m, set_m)}
             {radio(c, "mode", tr().p_mode_dark, ColorMode::Dark, m, set_m)}
             {radio(c, "mode", tr().p_mode_system, ColorMode::System, m, set_m)}
+        </div>
+        <h3 class="pref-h">{tr().p_message_style}</h3>
+        <div class="pref-row">
+            {MessageStyle::ALL.into_iter().map(|style| {
+                let label = match style {
+                    MessageStyle::Classic => tr().p_style_classic,
+                    MessageStyle::Separated => tr().p_style_separated,
+                };
+                radio(c, "msg-style", label, style, ms, set_ms)
+            }).collect_view()}
         </div>
         <h3 class="pref-h">{tr().p_themes}</h3>
         <div class="theme-group">{tr().themes_own}</div>

@@ -3204,6 +3204,7 @@ dependencies = [
  "mostik-plugin-api",
  "mostik-plugin-host",
  "mostik-yandex",
+ "notify-rust",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",
@@ -3220,7 +3221,6 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
- "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
@@ -6098,26 +6098,6 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.1+spec-1.1.0",
  "url",
-]
-
-[[package]]
-name = "tauri-plugin-notification"
-version = "2.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14a226bfb8189ec4ab2c1936e66330ad06c44d9f6c54a674338208491dee177f"
-dependencies = [
- "log",
- "notify-rust",
- "rand 0.10.3",
- "serde",
- "serde_json",
- "serde_repr",
- "tauri",
- "tauri-plugin",
- "thiserror 2.0.21",
- "time",
- "url",
- "zbus 5.19.0",
 ]
 
 [[package]]

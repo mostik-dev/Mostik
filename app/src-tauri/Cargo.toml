@@ -70,11 +70,12 @@ hmac = "0.12"
 # The catalog of plugins: read with the TLS setup of mostik-yandex (`net::http_tls`), its signature
 # checked as a plugin's is (already in the tree through mostik-plugin-host).
 minisign-verify = "0.3"
+# Desktop notifications with sender photos: image_path and wait_for_response on every system.
+notify-rust = "4.19"
 reqwest = "0.13"
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
 # No TLS feature of its own: its `rustls-tls` adds the ring provider next to reqwest's aws-lc-rs,
 # and rustls then panics without a process default. reqwest is shared with mostik-yandex, so the
 # updater uses the same rustls setup.

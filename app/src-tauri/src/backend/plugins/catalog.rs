@@ -1203,7 +1203,8 @@ mod tests {
 
     /// A key made here, and a signer of bytes by it with a trusted comment, as mostik-catalog signs.
     fn signer() -> (String, impl Fn(&[u8], &str) -> String) {
-        let minisign::KeyPair { pk, sk } = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let minisign::KeyPair { pk, sk } =
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
         let sign = move |bytes: &[u8], comment: &str| {
             minisign::sign(None, &sk, std::io::Cursor::new(bytes), Some(comment), None)
                 .unwrap()

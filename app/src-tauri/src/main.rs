@@ -940,7 +940,10 @@ mod tests {
         rust_files(&ui.join("src"), &mut files);
         assert!(files.len() > 50, "the sources of the UI");
         for file in files {
-            let src = std::fs::read_to_string(&file).expect("source file");
+            // The checkout may have CRLF line ends (`core.autocrlf`).
+            let src = std::fs::read_to_string(&file)
+                .expect("source file")
+                .replace("\r\n", "\n");
             // The tests of a file come last and are not in the page.
             let views = src.split("#[cfg(test)]\nmod tests {").next().unwrap_or_default();
             let found = style_attributes(views);

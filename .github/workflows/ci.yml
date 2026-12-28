@@ -124,7 +124,8 @@ jobs:
             --log-opts="--full-history --all --diff-filter=tuxdb --diff-merges=first-parent"
 
   test:
-    name: Test
+    # The rules of main require this check by its name: rename it there too.
+    name: Test (linux)
     needs: version
     runs-on: ubuntu-24.04
     steps:
@@ -206,9 +207,9 @@ jobs:
           fi
           echo "::warning::cargo-deny has something on the dependencies (see the log of this step): update them, or give the reason in deny.toml"
 
-  # The Windows and macOS code (password store, call window, menus) is tested here only: the Test job runs on
-  # Linux. Two jobs, not a matrix: the release asks for the result of each. Without a cache: they end before
-  # the bundles do, and theirs would take the room of the bundles' ones.
+  # The Windows and macOS code (password store, call window, menus) is tested here only. Two jobs, not a
+  # matrix: the release asks for the result of each. Without a cache: they end before the bundles do, and
+  # theirs would take the room of the bundles' ones.
   test-windows:
     name: Test (windows)
     needs: version
@@ -655,12 +656,16 @@ jobs:
   # and Windows should not wait for it. Re-running the failed bundle job later runs this job again,
   # which adds the missing bundle to the same release and rewrites latest.json.
   # Nothing goes out before the tests: with `!cancelled()` GitHub no longer asks for their success by itself.
+  # The bot is macos-again.yml, after a release without macOS: until that is ready there is nothing to add, and
+  # latest.json and the package repositories are not written anew at each try.
   release:
     name: Release
     needs: [version, test, test-windows, test-macos, bundle, sbom]
     if: >-
       ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.test.result == 'success'
-      && needs.test-windows.result == 'success' && needs.bundle.result != 'skipped' }}
+      && needs.test-windows.result == 'success' && needs.bundle.result != 'skipped'
+      && (github.triggering_actor != 'github-actions[bot]'
+      || (needs.test-macos.result == 'success' && needs.bundle.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

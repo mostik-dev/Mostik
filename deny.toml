@@ -1,5 +1,5 @@
 # What the dependencies may be: `cargo deny check` (https://github.com/EmbarkStudios/cargo-deny), run by
-# the Test job of .github/workflows/ci.yml, which says there what fails it and what only warns.
+# the Test (linux) job of .github/workflows/ci.yml, which says there what fails it and what only warns.
 
 # The platforms Mostik is built for, and the wasm of its page: what only others need is not looked at.
 [graph]

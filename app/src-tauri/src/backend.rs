@@ -45,7 +45,7 @@ pub(crate) use calls::open_call;
 pub(crate) use connection::{probing, write_probe};
 pub(crate) use files::open_external;
 pub use files::{allow_files, serve_file, served_type};
-pub use presence::clear_meeting_status_later;
+pub use presence::{clear_meeting_status_later, window_focused};
 
 /// Live event for the UI.
 pub const EVENT: &str = "mostik://event";
@@ -383,6 +383,8 @@ pub struct AppState {
     session: Session,
     reconnecting: AtomicBool,
     heartbeat_running: AtomicBool,
+    /// The main window got the focus (see [`presence::window_focused`]).
+    window_focused: tokio::sync::Notify,
     diag_events: Arc<AtomicUsize>,
     pub service: service::State,
     /// What the connection that went down had seen, until a new one is up (see [`notify::Gap`]).

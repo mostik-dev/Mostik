@@ -198,7 +198,7 @@ pub(super) fn PrefPluginPage(id: String) -> impl IntoView {
     };
     let shape = Memo::new(move |_| info.with(|p| p.as_ref().filter(|p| has_page(p)).map(Shape::of)));
     move || match shape.get() {
-        None => view! { <p class="pref-hint flush">{tr().plugin_settings_gone}</p> }.into_any(),
+        None => view! { <p class="pref-hint">{tr().plugin_settings_gone}</p> }.into_any(),
         Some(shape) => whole(page, shape).into_any(),
     }
 }
@@ -222,7 +222,7 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
             .collect_view();
         view! {
             <h3 class="pref-h">{tr().plugin_switches}</h3>
-            <p class="pref-hint flush">{tr().plugin_settings_hint}</p>
+            <p class="pref-hint">{tr().plugin_settings_hint}</p>
             {rows}
         }
     });
@@ -281,10 +281,10 @@ fn runner(page: Page) -> impl IntoView {
                     false => r.command.clone(),
                 };
                 view! {
-                    <p class="pref-hint flush">{tr().runner_hint}</p>
-                    <p class="pref-hint flush">{tr().runner_start}</p>
+                    <p class="pref-hint">{tr().runner_hint}</p>
+                    <p class="pref-hint">{tr().runner_start}</p>
                     {command(line.clone())}
-                    <p class="pref-hint flush">{tr().runner_autostart}</p>
+                    <p class="pref-hint">{tr().runner_autostart}</p>
                     {command(format!("{line} --autostart on"))}
                 }
             });
@@ -294,7 +294,7 @@ fn runner(page: Page) -> impl IntoView {
                     (Some(v), None) => format!("{} {v}", a.title),
                     (None, None) => a.title.clone(),
                 };
-                view! { <p class="pref-hint flush">{line}</p> }
+                view! { <p class="pref-hint">{line}</p> }
             }).collect_view();
             let programs = r.remembered.clone();
             let remembered = (!programs.is_empty()).then(|| {
@@ -312,9 +312,9 @@ fn runner(page: Page) -> impl IntoView {
                         </div>
                     }
                 }).collect_view();
-                view! { <p class="pref-hint flush">{tr().runner_let_in}</p>{rows} }
+                view! { <p class="pref-hint">{tr().runner_let_in}</p>{rows} }
             });
-            view! { <p class="pref-hint flush">{status}</p>{start}{agents}{remembered} }
+            view! { <p class="pref-hint">{status}</p>{start}{agents}{remembered} }
         })}
         <div class="pref-grid">{agent_defaults(page)}{keep(page)}</div>
     }
@@ -416,7 +416,7 @@ fn agent_defaults(page: Page) -> impl IntoView {
         let model_row =
             (!models.0.is_empty()).then(|| select(tr().agent_model, models, |c| &c.1, |c, m| (c.0.clone(), m)));
         let later = (profile_row.is_none() && model_row.is_none() && !lists.with(|l| l.0))
-            .then(|| view! { <p class="pref-hint flush pref-grid-wide">{tr().agent_lists_later}</p> });
+            .then(|| view! { <p class="pref-hint pref-grid-wide">{tr().agent_lists_later}</p> });
         view! { {later}{profile_row}{model_row} }
     }
 }
@@ -539,7 +539,7 @@ fn choice_row(page: Page, s: Setting) -> impl IntoView {
             <span>{title}</span>
             <select class="pref-select" on:change=pick>{options}</select>
         </label>
-        {(!description.is_empty()).then(|| view! { <p class="pref-hint flush">{description}</p> })}
+        {(!description.is_empty()).then(|| view! { <p class="pref-hint">{description}</p> })}
     }
 }
 
@@ -560,7 +560,7 @@ fn tool_list(page: Page, title: &'static str, hint: &'static str, list: Vec<Plug
     };
     view! {
         <h3 class="pref-h">{title}</h3>
-        <p class="pref-hint flush">{hint}</p>
+        <p class="pref-hint">{hint}</p>
         <div class="tools-all">
             <span>{move || tr().tools_count(on.get(), total)}</span>
             <button class="btn small" disabled=move || page.busy.get() || on.get() == total on:click=all(true)>
@@ -682,7 +682,7 @@ fn agents_now(page: Page) -> impl IntoView {
         let now = c.now.get();
         let list: Vec<_> = agents.get().into_iter().filter(|a| a.until_ms as f64 > now).collect();
         if list.is_empty() {
-            return view! { <p class="pref-hint flush">{tr().agents_none}</p> }.into_any();
+            return view! { <p class="pref-hint">{tr().agents_none}</p> }.into_any();
         }
         view! {
             <ul class="plugin-lines">
@@ -759,7 +759,7 @@ fn connecting(page: Page) -> impl IntoView {
     let lines = move || match program.get() {
         // What keeps them from connecting is said above.
         None if problem.with(Option::is_some) => ().into_any(),
-        None => view! { <p class="pref-hint flush">{tr().agents_not_here}</p> }.into_any(),
+        None => view! { <p class="pref-hint">{tr().agents_not_here}</p> }.into_any(),
         Some(program) => {
             let windows = on_windows(&program);
             let rows = connect_lines(&program).into_iter().map(|l| row(windows, l));
@@ -768,7 +768,7 @@ fn connecting(page: Page) -> impl IntoView {
     };
     view! {
         <h3 class="pref-h">{tr().agents_connect}</h3>
-        <p class="pref-hint flush">{tr().agents_hint}</p>
+        <p class="pref-hint">{tr().agents_hint}</p>
         {move || problem.get().map(|why| view! { <p class="plugin-banner">{tr().agents_problem(&why)}</p> })}
         {lines}
     }

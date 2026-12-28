@@ -88,7 +88,7 @@ use rail::Rail;
 use sidebar::{Sidebar, chat_drag_to, chat_drop, section_drag_to, section_drop};
 use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
-    pane_layout, set_locale, store_width, stored_width,
+    follow_system_mode, pane_layout, set_locale, store_width, stored_width,
 };
 use topbar::TopBar;
 pub(crate) use views::on_resize;
@@ -275,6 +275,7 @@ pub fn App() -> impl IntoView {
     let c = new_ctx(live, window_width(), js_sys::Date::now());
     provide_context(c);
     apply_settings(&c.settings.get_untracked());
+    follow_system_mode(c.settings);
     // Preferences: save, apply the language, time format and theme, and pass them to the backend.
     Effect::new(move |_| {
         let st = c.settings.get();

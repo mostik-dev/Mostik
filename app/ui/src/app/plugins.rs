@@ -132,7 +132,7 @@ pub(super) fn PrefPlugins(open: Callback<String>) -> impl IntoView {
     let changed_outside = move || c.plugins.with(|s| s.changed_outside);
     view! {
         <h3>{tr().p_plugins}</h3>
-        <p class="pref-hint flush">{tr().plugins_hint}</p>
+        <p class="pref-hint">{tr().plugins_hint}</p>
         {move || safe_mode().then(|| view! { <p class="plugin-banner">{tr().plugins_safe_mode}</p> })}
         {move || changed_outside().then(|| view! {
             <div class="plugin-banner">
@@ -159,7 +159,7 @@ pub(super) fn PrefPlugins(open: Callback<String>) -> impl IntoView {
         {move || c.plugins.with(|s| s.agent_problem.clone()).map(|why| view! {
             <p class="plugin-banner">{tr().agents_problem(&why)}</p>
         })}
-        {move || ids.with(Vec::is_empty).then(|| view! { <p class="pref-hint flush">{tr().no_plugins}</p> })}
+        {move || ids.with(Vec::is_empty).then(|| view! { <p class="pref-hint">{tr().no_plugins}</p> })}
         <For each=move || ids.get() key=|id| id.clone() children=move |id| view! { <PluginCard id busy error open/> }/>
         <PluginCatalog busy error/>
         <PluginRequests busy error/>
@@ -240,9 +240,9 @@ fn PluginCatalog(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl 
     };
     view! {
         <h3 class="pref-h">{tr().catalog_title}</h3>
-        <p class="pref-hint flush">{tr().catalog_hint}</p>
+        <p class="pref-hint">{tr().catalog_hint}</p>
         <div class="catalog-state">
-            <p class="pref-hint flush">{status}</p>
+            <p class="pref-hint">{status}</p>
             <button class="btn small" disabled=move || busy.get() || catalog.with(|k| k.checking) on:click=check>
                 {tr().catalog_check}
             </button>
@@ -250,7 +250,7 @@ fn PluginCatalog(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl 
         {move || catalog.with(|k| k.problem.clone()).map(|why| view! { <p class="plugin-banner">{why}</p> })}
         {move || catalog.with(|k| k.expired).then(|| view! { <p class="plugin-banner">{tr().catalog_expired}</p> })}
         {move || catalog.with(|k| k.signed_ms.is_some() && k.plugins.is_empty()).then(|| view! {
-            <p class="pref-hint flush">{tr().catalog_empty}</p>
+            <p class="pref-hint">{tr().catalog_empty}</p>
         })}
         <For each=move || ids.get() key=|id| id.clone() children=move |id| view! { <CatalogItem id busy error/> }/>
     }
@@ -424,7 +424,7 @@ fn PluginRequests(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl
         let r = requests.get();
         let closed = r.closed_until_ms.filter(|&until| until as f64 > c.now.get());
         view! {
-            <p class="pref-hint flush">{tr().plugin_requests(&r)}</p>
+            <p class="pref-hint">{tr().plugin_requests(&r)}</p>
             {closed.map(|until| view! {
                 <p class="plugin-banner">{tr().plugin_requests_closed(&time::ahead(until.saturating_mul(1000)))}</p>
             })}
@@ -432,7 +432,7 @@ fn PluginRequests(busy: RwSignal<bool>, error: RwSignal<Option<String>>) -> impl
     };
     view! {
         <h3 class="pref-h">{tr().requests_title}</h3>
-        <p class="pref-hint flush">{tr().requests_hint}</p>
+        <p class="pref-hint">{tr().requests_hint}</p>
         <select class="pref-select" disabled=move || busy.get() on:change=choose>
             {RequestsLimit::ALL.into_iter().enumerate().map(|(n, limit)| view! {
                 <option value=n.to_string() selected=move || requests.with(|r| r.limit == limit)>
@@ -764,11 +764,11 @@ fn PluginLog() -> impl IntoView {
             </button>
         </h3>
         <Show when=move || open.get()>
-            <p class="pref-hint flush">{tr().plugin_log_hint}</p>
+            <p class="pref-hint">{tr().plugin_log_hint}</p>
             {move || match entries.get() {
                 None => None,
                 Some(Err(e)) => Some(view! { <p class="pref-error">{e}</p> }.into_any()),
-                Some(Ok(list)) if list.is_empty() => Some(view! { <p class="pref-hint flush">{tr().plugin_log_empty}</p> }.into_any()),
+                Some(Ok(list)) if list.is_empty() => Some(view! { <p class="pref-hint">{tr().plugin_log_empty}</p> }.into_any()),
                 Some(Ok(list)) => Some(view! {
                     <div class="plugin-log-wrap">
                         <table class="plugin-log">

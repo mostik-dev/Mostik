@@ -3,11 +3,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use leptos::__reexports::send_wrapper::SendWrapper;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::scheduled::ScheduledMessage;
 use mostik_core::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use crate::i18n::Lang;
 #[cfg(feature = "demo")]
@@ -448,7 +451,6 @@ pub(super) fn wants_native_menu(e: &ev::MouseEvent) -> bool {
 /// Text selected within the text of message `ts` (one message, not a forwarded one inside it):
 /// what "Quote selection" quotes.
 pub(super) fn selected_in_message(ts: Timestamp) -> Option<String> {
-    use wasm_bindgen::JsCast;
     let sel = window().get_selection().ok().flatten()?;
     if sel.is_collapsed() {
         return None;
@@ -562,15 +564,40 @@ pub(super) fn set_locale(lang: Lang, clock24: bool) {
     time::configure(lang, clock24);
 }
 
+/// The colour mode goes onto the document root.
+fn apply_mode(st: &Settings) {
+    if let Some(root) = document().document_element() {
+        let _ = root.set_attribute("data-mode", if st.dark() { "dark" } else { "light" });
+    }
+}
+
+/// With "same as system" the colour mode follows the system's as it changes, while the owner lives.
+pub(super) fn follow_system_mode(settings: RwSignal<Settings>) {
+    let Some(system) = crate::settings::system_dark() else {
+        return;
+    };
+    let changed = Closure::<dyn Fn()>::new(move || settings.with_untracked(apply_mode));
+    if system
+        .add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())
+        .is_ok()
+    {
+        let listener = SendWrapper::new((system, changed));
+        on_cleanup(move || {
+            let (system, changed) = listener.take();
+            let _ = system.remove_event_listener_with_callback("change", changed.as_ref().unchecked_ref());
+        });
+    }
+}
+
 /// Language, time format, theme and colour mode go onto the document root.
 pub(super) fn apply_settings(st: &Settings) {
     set_locale(st.lang, st.clock24);
     crate::keys::set_custom(&st.shortcuts);
     if let Some(root) = document().document_element() {
         let _ = root.set_attribute("lang", st.lang.code());
-        let _ = root.set_attribute("data-mode", if st.dark() { "dark" } else { "light" });
         let _ = root.set_attribute("data-theme", &st.theme);
     }
+    apply_mode(st);
     // Zoom: in the app it is the webview zoom (mouse coordinates stay correct), in the demo it is CSS zoom.
     let zoom = st.zoom;
     if bridge::available() {

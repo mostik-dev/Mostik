@@ -478,6 +478,11 @@ fn main() {
             {
                 window_size::resized(window);
             }
+            if let tauri::WindowEvent::Focused(true) = event
+                && window.label() == "main"
+            {
+                backend::window_focused(window.app_handle());
+            }
             // Files dropped onto the chat, as in Slack, are attached to the message. The page
             // learns where the drag is, to highlight the chat and to decide where the files go.
             // The other windows (the call and sign-in windows) take no files.

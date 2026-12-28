@@ -1134,7 +1134,7 @@ fn List(a: Access) -> impl IntoView {
                 (false, false) if a.filter.get() == Filter::Given => tr().plugin_no_grants,
                 _ => tr().grant_no_chats,
             };
-            view! { <p class="pref-hint flush">{text}</p> }
+            view! { <p class="pref-hint">{text}</p> }
         })
     };
     view! {
@@ -1172,7 +1172,7 @@ pub(super) fn PluginAccess(
     });
     view! {
         <h3 class="pref-h">{tr().plugin_chat_access}</h3>
-        <p class="pref-hint flush">{tr().access_hint}</p>
+        <p class="pref-hint">{tr().access_hint}</p>
         <div class="access" class:busy=move || busy.get() node_ref=top>
             <List a=a/>
             {move || (!a.held.with(Held::is_empty)).then(|| view! {
@@ -1272,7 +1272,7 @@ fn Prefix(a: Access) -> impl IntoView {
     let sent = move || a.c.plugins.with(|s| tr().sends_made(&s.requests));
     view! {
         <h3 class="pref-h">{tr().prefix_title}</h3>
-        <p class="pref-hint flush">{tr().prefix_hint}</p>
+        <p class="pref-hint">{tr().prefix_hint}</p>
         <div class="access-prefix">
             <input class="text-input" aria-label=tr().prefix_label maxlength=MAX_PREFIX.to_string() spellcheck="false"
                 prop:value=move || typed.get()
@@ -1282,8 +1282,8 @@ fn Prefix(a: Access) -> impl IntoView {
         </div>
         {move || refused.get().map(|e| view! { <p class="pref-error" role="alert">{e}</p> })}
         <div class="access-sample" role="note" aria-label=tr().prefix_as><b>{before}</b>" "<i>{tr().prefix_sample}</i></div>
-        {move || typed.with(|t| t.trim().is_empty()).then(|| view! { <p class="pref-hint flush">{tr().prefix_empty}</p> })}
-        <p class="pref-hint flush">{sent}</p>
+        {move || typed.with(|t| t.trim().is_empty()).then(|| view! { <p class="pref-hint">{tr().prefix_empty}</p> })}
+        <p class="pref-hint">{sent}</p>
     }
 }
 

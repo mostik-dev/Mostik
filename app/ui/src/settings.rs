@@ -214,9 +214,12 @@ impl Settings {
         match self.color_mode {
             ColorMode::Dark => true,
             ColorMode::Light => false,
-            ColorMode::System => web_sys::window()
-                .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
-                .is_none_or(|m| m.matches()),
+            ColorMode::System => system_dark().is_none_or(|m| m.matches()),
         }
     }
+}
+
+/// Whether the system is in the dark mode: `matches` now, `change` when it goes to the other one.
+pub fn system_dark() -> Option<web_sys::MediaQueryList> {
+    web_sys::window()?.match_media("(prefers-color-scheme: dark)").ok()?
 }

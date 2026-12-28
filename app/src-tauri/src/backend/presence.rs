@@ -11,6 +11,8 @@ use mostik_yandex::wire::request_id;
 use mostik_yandex::{clock, convert};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
+use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use super::{AppState, Live, live, push};
 use crate::call;
@@ -34,7 +36,7 @@ async fn subscribe_body(live: &Live, extra: Value) -> Result<Value, String> {
 }
 
 /// Presence and statuses of people. The subscription also enables pushes of their changes for 10 minutes:
-/// all changes of the status, but of the heartbeats only those of a focused window (see [`start_heartbeat`]).
+/// all changes of the status, but of the heartbeats only the "active" ones (see [`start_heartbeat`]).
 #[tauri::command]
 pub async fn presence(
     state: tauri::State<'_, AppState>,
@@ -224,9 +226,11 @@ const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 /// How soon the heartbeat is tried again while there is no connection.
 const HEARTBEAT_RETRY: Duration = Duration::from_secs(5);
 
-/// Tells Telemost that you are online: "active" if the window is focused, otherwise "background".
-/// Telemost pushes only the "active" ones to other people (checked on 2026-12-16): the
-/// "background" ones they find when they ask, see [`presence`].
+/// Tells Telemost that you are online: "active" while the window is on the screen, focused or not,
+/// otherwise (minimized, hidden to the tray) "background", as the web client tells them apart. Only the
+/// "active" ones make a person online: a "background" one is neither pushed to other people nor told
+/// when they ask (checked on 2026-12-28, #174). A window that gets the focus is told of at once, see
+/// [`window_focused`].
 pub(super) fn start_heartbeat(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.heartbeat_running.swap(true, Ordering::SeqCst) {
@@ -236,21 +240,44 @@ pub(super) fn start_heartbeat(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             let state = app.state::<AppState>();
-            let pause = if let Ok(live) = live(&state).await {
-                let focused = app
-                    .get_webview_window("main")
-                    .and_then(|w| w.is_focused().ok())
-                    .unwrap_or(false);
-                if let Err(e) = push(&live, json!({ "Heartbeat": { "Type": if focused { 2 } else { 1 } } })).await {
+            let (pause, online) = if let Ok(live) = live(&state).await {
+                let on_screen = on_screen(&app);
+                let sent = push(&live, json!({ "Heartbeat": { "Type": if on_screen { 2 } else { 1 } } })).await;
+                if let Err(e) = &sent {
                     eprintln!("heartbeat: {e}");
                 }
-                HEARTBEAT_EVERY
+                (HEARTBEAT_EVERY, on_screen && sent.is_ok())
             } else {
-                HEARTBEAT_RETRY
+                (HEARTBEAT_RETRY, false)
             };
-            tokio::time::sleep(pause).await;
+            next_heartbeat(&state.window_focused, pause, online).await;
         }
     });
+}
+
+/// Whether the main window is on the screen. A focused one is, though it may still be known as minimized:
+/// the focus can be told of before the end of the minimized state.
+fn on_screen(app: &AppHandle) -> bool {
+    app.get_webview_window("main").is_some_and(|w| {
+        w.is_visible().unwrap_or(false) && (w.is_focused().unwrap_or(false) || !w.is_minimized().unwrap_or(false))
+    })
+}
+
+/// The main window got the focus: if the last heartbeat did not make you online, the next one goes at once,
+/// as the web client's does. Else a short visit from the tray would pass between two of them.
+pub fn window_focused(app: &AppHandle) {
+    app.state::<AppState>().window_focused.notify_one();
+}
+
+/// Waits for the time of the next heartbeat: `pause`, or less if the window gets the focus while the last
+/// one did not make you `online`.
+async fn next_heartbeat(focused: &Notify, pause: Duration, online: bool) {
+    let at = Instant::now() + pause;
+    while tokio::time::timeout_at(at, focused.notified()).await.is_ok() {
+        if !online {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -306,6 +333,31 @@ mod tests {
             (None, mostik_core::Availability::Away, true)
         );
         assert!(!of("anna").heartbeat_unknown && !boris.heartbeat_unknown);
+    }
+
+    /// The focus brings the next heartbeat forward only when the last one did not make you online: going
+    /// from window to window sends no more of them.
+    #[tokio::test(start_paused = true)]
+    async fn the_focus_hastens_a_heartbeat_only_when_not_online() {
+        let focused = Notify::new();
+        for (focus, online, waits) in [
+            (true, false, Duration::ZERO),
+            (false, false, HEARTBEAT_EVERY),
+            (true, true, HEARTBEAT_EVERY),
+            (false, true, HEARTBEAT_EVERY),
+        ] {
+            if focus {
+                focused.notify_one();
+            }
+            let from = Instant::now();
+            next_heartbeat(&focused, HEARTBEAT_EVERY, online).await;
+            let waited = from.elapsed();
+            // The timer of tokio ticks in milliseconds.
+            assert!(
+                waited >= waits && waited < waits + Duration::from_millis(5),
+                "focus {focus}, online {online}: {waited:?}"
+            );
+        }
     }
 
     /// An error answer to `subscribe` is no answer: its statuses and heartbeat are not known. One that

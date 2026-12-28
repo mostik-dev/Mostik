@@ -417,7 +417,7 @@ pub(super) fn UpdateActions(#[prop(optional)] login: bool) -> impl IntoView {
         };
         match status {
             bridge::UpdateStatus::Unsupported if login => ().into_any(),
-            bridge::UpdateStatus::Unsupported => view! { <p class="pref-hint flush">{tr().update_unsupported}</p> }.into_any(),
+            bridge::UpdateStatus::Unsupported => view! { <p class="pref-hint">{tr().update_unsupported}</p> }.into_any(),
             bridge::UpdateStatus::Available { version } => view! {
                 <p>{tr().update_available(&version)}</p>
                 <div class="pref-actions">
@@ -533,12 +533,12 @@ fn PrefEmoji() -> impl IntoView {
                 }
                 .into_any()
             }
-            _ => view! { <p class="pref-hint flush">{tr().no_custom_emoji}</p> }.into_any(),
+            _ => view! { <p class="pref-hint">{tr().no_custom_emoji}</p> }.into_any(),
         }
     };
     view! {
         <h3>{tr().custom_emoji}</h3>
-        <p class="pref-hint flush">{tr().custom_emoji_hint}</p>
+        <p class="pref-hint">{tr().custom_emoji_hint}</p>
         {(!c.live).then(|| view! { <p class="pref-error">{tr().emoji_offline}</p> })}
         <div class="pref-actions">
             <button class="btn primary small" disabled=!c.live on:click=move |_| c.adding_emoji.set(true)>{tr().add_emoji}</button>
@@ -711,7 +711,7 @@ fn PrefAdvanced() -> impl IntoView {
         {radio(c, "enter", tr().p_enter_send, true, g, set)}
         {radio(c, "enter", tr().enter_newline(&keys::label("Ctrl+Enter")), false, g, set)}
         <h3 class="pref-h">{tr().p_shortcuts}</h3>
-        <p class="pref-hint flush">{tr().sc_change_hint}</p>
+        <p class="pref-hint">{tr().sc_change_hint}</p>
         <div class="shortcut-group">{tr().sc_general}</div>
         {shortcut_list(general(), recording, refused)}
         <div class="shortcut-group">{tr().sc_message_field}</div>

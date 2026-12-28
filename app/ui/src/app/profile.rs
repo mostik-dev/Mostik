@@ -918,9 +918,9 @@ pub(super) fn StatusDialog() -> impl IntoView {
                         })/>
                 </Show>
             </Show>
-            {move || blocked().map(|why| view! { <div class="pref-hint flush">{why}</div> })}
-            {move || refused.get().map(|why| view! { <div class="pref-hint flush">{why}</div> })}
-            {move || paused.get().then(|| view! { <div class="pref-hint flush">{tr().status_pause_timer}</div> })}
+            {move || blocked().map(|why| view! { <div class="pref-hint">{why}</div> })}
+            {move || refused.get().map(|why| view! { <div class="pref-hint">{why}</div> })}
+            {move || paused.get().then(|| view! { <div class="pref-hint">{tr().status_pause_timer}</div> })}
             <div class="modal-actions">
                 <button class="btn" on:click=move |_| close()>{tr().cancel}</button>
                 <button class="btn primary" disabled=move || sending.get() || blocked().is_some() on:click=move |_| save()>{tr().save}</button>

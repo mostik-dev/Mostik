@@ -87,9 +87,9 @@ pub(super) fn add_direct_chat(c: Ctx, dm: mostik_ipc::DirectChat) -> ChatId {
 /// a minute, so a short window would make the dot blink.
 const ONLINE_WINDOW_MS: f64 = 10.0 * 60.0 * 1000.0;
 
-/// How often the presence of the people in view is asked for. Telemost pushes only the heartbeats of a
-/// focused window: someone working in another window is known online from these polls alone, so two
-/// of them fit into [`ONLINE_WINDOW_MS`], should one fail. The subscription they renew lives 10 minutes.
+/// How often the presence of the people in view is asked for. Between the pushes the last heartbeat is
+/// known from these polls alone, so two of them fit into [`ONLINE_WINDOW_MS`], should one fail. The
+/// subscription they renew, without which no heartbeats are pushed, lives 10 minutes.
 pub const PRESENCE_EVERY: std::time::Duration = std::time::Duration::from_secs(4 * 60);
 
 thread_local! {
@@ -2566,8 +2566,7 @@ mod tests {
         });
     }
 
-    /// Someone working in another window sends heartbeats that only a poll finds: they stay online
-    /// though the last push (from when their window had the focus) is long past.
+    /// Someone whose heartbeats only a poll finds stays online though the last push is long past.
     #[test]
     fn a_polled_heartbeat_keeps_a_person_online_as_a_pushed_one_does() {
         let user = UserId("anna".into());

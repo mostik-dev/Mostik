@@ -843,7 +843,7 @@ pub(super) fn ChannelDetailsDialog() -> impl IntoView {
                                 <label class="field-label">{tr().channel_description}</label>
                                 <textarea class="text-input area" placeholder=tr().no_description prop:value=move || description.get() disabled=move || !admin.get()
                                     on:input=move |e| description.set(event_target_value(&e))></textarea>
-                                {move || (!admin.get()).then(|| view! { <p class="pref-hint flush">{tr().only_admins_edit}</p> })}
+                                {move || (!admin.get()).then(|| view! { <p class="pref-hint">{tr().only_admins_edit}</p> })}
                                 <Show when=move || admin.get()>
                                     <div class="modal-actions"><button class="btn primary" on:click={let save = save.clone(); move |_| save()}>{tr().save}</button></div>
                                 </Show>

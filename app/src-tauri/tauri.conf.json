@@ -88,7 +88,21 @@
     },
     "macOS": {
       "signingIdentity": "-",
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "files": {
+        "Resources/marimba.wav": "sounds/marimba.wav",
+        "Resources/chime.wav": "sounds/chime.wav",
+        "Resources/drop.wav": "sounds/drop.wav",
+        "Resources/knock.wav": "sounds/knock.wav",
+        "Resources/glass.wav": "sounds/glass.wav",
+        "Resources/electric_piano.wav": "sounds/electric_piano.wav",
+        "Resources/retro.wav": "sounds/retro.wav"
+      }
+    },
+    "windows": {
+      "nsis": {
+        "compression": "zlib"
+      }
     }
   },
   "plugins": {

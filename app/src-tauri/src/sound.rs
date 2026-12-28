@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// The sound files, by the ids of [`mostik_core::NOTIFICATION_SOUNDS`]; `none` has none.
+/// The sound files, by the ids of [`mostik_core::NOTIFICATION_SOUNDS`]; `none` and `system` have none.
 const FILES: &[(&str, &[u8])] = &[
     ("marimba", include_bytes!("../sounds/marimba.wav")),
     ("chime", include_bytes!("../sounds/chime.wav")),
@@ -60,18 +60,45 @@ const MIN_GAP: Duration = Duration::from_millis(700);
 
 static LAST_PLAYED_MS: AtomicU64 = AtomicU64::new(0);
 
-/// Plays sound `id` on a thread of its own; an unknown id or `none` is silence.
-pub fn play(id: &str) {
-    let Some(&(name, wav)) = FILES.iter().find(|(name, _)| *name == id) else {
-        return;
-    };
+/// Whether a sound may start now, whoever plays it; the next one has to wait for its turn then.
+pub fn due() -> bool {
     let now = mostik_yandex::clock::now_ms();
     let last = LAST_PLAYED_MS.swap(now, Ordering::SeqCst);
-    if now.saturating_sub(last) < MIN_GAP.as_millis() as u64 {
-        return;
-    }
+    now.saturating_sub(last) >= MIN_GAP.as_millis() as u64
+}
+
+/// Sound `id` as its name and file; an unknown id, `none` and `system` have none.
+fn file(id: &str) -> Option<(&'static str, &'static [u8])> {
+    FILES.iter().find(|(name, _)| *name == id).copied()
+}
+
+/// The name of the file of sound `id` in the app's bundle on macOS (`tauri.conf.json`). None if Mostik does not run
+/// from its bundle, as in development.
+pub fn bundled(id: &str) -> Option<String> {
+    let name = bundle_name(file(id)?.0);
+    let resources = std::env::current_exe().ok()?.parent()?.with_file_name("Resources");
+    resources.join(&name).is_file().then_some(name)
+}
+
+/// With the extension: `Glass` is a sound of macOS too.
+fn bundle_name(id: &str) -> String {
+    format!("{id}.wav")
+}
+
+/// Lets the next sound start whatever has just been heard: the user asks for it.
+pub fn let_next() {
+    LAST_PLAYED_MS.store(0, Ordering::SeqCst);
+}
+
+/// Plays sound `id` of a notification on a thread of its own: silence while the system keeps notifications back.
+/// Whose turn it is comes after that question: answers that come late come together.
+pub fn play(id: &str) {
+    let Some((name, wav)) = file(id) else { return };
     std::thread::spawn(move || {
-        if let Err(e) = play_blocking(wav) {
+        if !crate::dnd::on()
+            && due()
+            && let Err(e) = play_blocking(wav)
+        {
             eprintln!("sound {name}: {e}");
         }
     });
@@ -91,17 +118,44 @@ fn play_blocking(wav: &'static [u8]) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use mostik_core::NOTIFICATION_SOUNDS;
+    use mostik_core::{NOTIFICATION_SOUNDS, SYSTEM_SOUND};
 
     use super::*;
 
     #[test]
     fn every_offered_sound_has_a_file() {
-        for id in NOTIFICATION_SOUNDS.iter().filter(|id| **id != "none") {
+        let own = || {
+            NOTIFICATION_SOUNDS
+                .iter()
+                .filter(|id| !["none", SYSTEM_SOUND].contains(id))
+        };
+        for id in own() {
             let wav = FILES.iter().find(|(name, _)| name == id).map(|(_, wav)| wav);
             assert!(wav.is_some_and(|w| w.starts_with(b"RIFF")), "no WAV for sound {id}");
         }
-        assert_eq!(FILES.len() + 1, NOTIFICATION_SOUNDS.len());
+        assert_eq!(FILES.len(), own().count());
         assert!(RINGTONE.starts_with(b"RIFF"));
+    }
+
+    #[test]
+    fn a_burst_gives_one_sound_and_a_choice_another() {
+        assert!(due());
+        assert!(!due());
+        let_next();
+        assert!(due());
+    }
+
+    /// macOS looks for a notification's sound at the top of the bundle's `Resources`, and plays one of its own
+    /// for a name it does not find.
+    #[test]
+    fn the_macos_bundle_has_every_sound() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).expect("the config");
+        let bundled: std::collections::BTreeMap<String, String> =
+            serde_json::from_value(conf["bundle"]["macOS"]["files"].clone()).expect("the files");
+        let expected = FILES.iter().map(|(id, _)| {
+            let name = bundle_name(id);
+            (format!("Resources/{name}"), format!("sounds/{name}"))
+        });
+        assert_eq!(bundled, expected.collect());
     }
 }

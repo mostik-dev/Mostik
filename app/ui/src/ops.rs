@@ -22,11 +22,9 @@ mod threads;
 mod unread;
 
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use mostik_core::*;
 
 use crate::app::Ctx;
-use crate::bridge;
 
 pub use calls::{call_request, call_user, focus_call, invite_to_call, leave_call, start_call};
 pub use chats::{
@@ -219,19 +217,11 @@ pub fn random_u64() -> u64 {
     (half() << 32) | half()
 }
 
-/// Plays a notification sound; the demo in a browser stays silent.
-pub fn play_sound(c: Ctx, id: String) {
-    if c.live {
-        spawn_local(async move {
-            let _ = bridge::play_sound(&id).await;
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::chats::{older_page_before, page_start};
     use super::*;
+    use crate::bridge;
     use mostik_core::apply::add_new;
 
     #[test]

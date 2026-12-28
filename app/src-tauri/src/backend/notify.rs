@@ -9,9 +9,78 @@ use mostik_core::{Chat, ChatId, Message, NotifyLevel, Timestamp, User, UserId};
 use mostik_ipc::cmd::{self, Args, Out, SoundArgs};
 use mostik_yandex::clock;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{NotificationBuilder, NotificationExt};
 
 use super::{AppState, NotifyMode, Shared, text};
+
+/// The sound of a new message in the system, by the name its notifications know it by.
+const SYSTEM_SOUND_NAME: &str = if cfg!(target_os = "windows") {
+    "Default"
+} else if cfg!(target_os = "macos") {
+    "NSUserNotificationDefaultSoundName"
+} else {
+    // Of the freedesktop sound naming specification: each sound theme has its own.
+    "message-new-instant"
+};
+
+/// Sound `id` of the preferences by the name the system knows it by, if the system is the one to play it, or not
+/// to, as in "Do not disturb": its own sound, and on macOS Mostik's too, from the app's bundle.
+fn system_plays(id: &str) -> Option<String> {
+    match id {
+        mostik_core::SYSTEM_SOUND => Some(SYSTEM_SOUND_NAME.to_owned()),
+        _ if cfg!(target_os = "macos") => crate::sound::bundled(id),
+        _ => None,
+    }
+}
+
+/// Shows a notification with the sound `id` of the preferences. What the system does not play, Mostik does.
+fn show<R: tauri::Runtime>(
+    mut builder: NotificationBuilder<R>,
+    id: &str,
+) -> Result<(), tauri_plugin_notification::Error> {
+    let named = system_plays(id);
+    let own = named.is_none();
+    if let Some(name) = named.filter(|_| crate::sound::due()) {
+        builder = builder.sound(name);
+    }
+    #[cfg(target_os = "macos")]
+    show_in_front();
+    let shown = builder.show();
+    if own {
+        crate::sound::play(id);
+    }
+    shown
+}
+
+/// macOS keeps back the notifications of the app in front, unless its delegate says to show them. The one of
+/// `mac-notification-sys` says nothing: it gets the answer here. Mostik itself sends none while its window is in
+/// focus, only the example of the preferences.
+#[cfg(target_os = "macos")]
+fn show_in_front() {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+
+    extern "C-unwind" fn yes(_: &AnyObject, _: Sel, _center: &AnyObject, _notification: &AnyObject) -> Bool {
+        Bool::YES
+    }
+    type Answer = extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, &AnyObject) -> Bool;
+
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(class) = AnyClass::get(c"NotificationCenterDelegate") else {
+            return eprintln!("notifications: no delegate, none shown while Mostik is in front");
+        };
+        // SAFETY: `yes` takes what the selector passes, two objects after the receiver, and gives a BOOL, as the
+        // types say. A class that already has the method keeps its own.
+        unsafe {
+            objc2::ffi::class_addMethod(
+                std::ptr::from_ref(class).cast_mut(),
+                objc2::sel!(userNotificationCenter:shouldPresentNotification:),
+                std::mem::transmute::<Answer, Imp>(yes),
+                c"B@:@@".as_ptr(),
+            );
+        }
+    });
+}
 
 /// Runs `f` with the people, public chats and ids `@` can point at.
 pub(super) fn with_names<R>(sh: &Shared, f: impl FnOnce(&mostik_core::markup::Mentionable) -> R) -> R {
@@ -250,11 +319,9 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
     if let Some(parent) = m.thread_parent {
         builder = builder.extra("thread", parent);
     }
-    if let Err(e) = builder.show() {
+    let sound = if alert == Alert::Quiet { "none" } else { &prefs.sound };
+    if let Err(e) = show(builder, sound) {
         eprintln!("notification not shown: {e}");
-    }
-    if alert != Alert::Quiet {
-        crate::sound::play(&prefs.sound);
     }
 }
 
@@ -303,11 +370,10 @@ pub(super) fn notify_plugin<Held>(
         builder = builder.icon(icon);
     }
     let Some(held) = still() else { return };
-    if let Err(e) = builder.show() {
+    if let Err(e) = show(builder, &prefs.sound) {
         eprintln!("notification not shown: {e}");
     }
     drop(held);
-    crate::sound::play(&prefs.sound);
 }
 
 /// `body` shown as written. A Linux notification server reads a body as markup: KDE draws `<a href>` in a message as
@@ -318,13 +384,6 @@ fn as_text(body: String) -> String {
     } else {
         body
     }
-}
-
-/// Plays a notification sound: the preview in the preferences.
-#[tauri::command]
-pub fn play_sound(args: Args<cmd::PlaySound>) -> Out<cmd::PlaySound> {
-    let SoundArgs { id } = args;
-    crate::sound::play(&id);
 }
 
 /// Icon of the notifications, as a file path. Without one the notification plugin gives the name
@@ -353,9 +412,14 @@ fn notification_icon(app: &AppHandle) -> Option<String> {
     }
 }
 
-/// "Show an example" in the notification preferences.
+/// Shows an example of a notification with the sound just chosen in the preferences.
 #[tauri::command]
-pub fn test_notification(app: AppHandle) -> Result<Out<cmd::TestNotification>, String> {
+pub fn test_notification(
+    app: AppHandle,
+    args: Args<cmd::TestNotification>,
+) -> Result<Out<cmd::TestNotification>, String> {
+    let SoundArgs { id } = args;
+    crate::sound::let_next();
     let mut builder = app
         .notification()
         .builder()
@@ -368,7 +432,7 @@ pub fn test_notification(app: AppHandle) -> Result<Out<cmd::TestNotification>, S
     if let Some(icon) = notification_icon(&app) {
         builder = builder.icon(icon);
     }
-    builder.show().map_err(|e| {
+    show(builder, &id).map_err(|e| {
         format!(
             "{}: {e}",
             text(

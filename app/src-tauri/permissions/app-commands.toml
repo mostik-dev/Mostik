@@ -73,7 +73,6 @@ permissions = [
   "allow-answer-ring",
   "allow-set-preferences",
   "allow-test-notification",
-  "allow-play-sound",
   "allow-set-window-title",
   "allow-set-unread-badge",
   "allow-set-zoom",

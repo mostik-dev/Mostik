@@ -105,14 +105,17 @@ windows-core = "0.62"
 # ShellExecuteW for links and saved files: `cmd /C start` would parse `&` in a link as a command separator.
 # The registry for the Windows version in a bug report. The clipboard for the call link (see clipboard.rs).
 # The pipe agents' bridges connect to, and whose processes they are (see mcp/pipe.rs); the time zone of
-# plugins' calls. The job object that bounds the voice decoder (see voice.rs).
+# plugins' calls. The job object that bounds the voice decoder (see voice.rs). Whether "Do not disturb" is on
+# (see dnd.rs).
 windows = { version = "0.62", features = [
+    "UI_Notifications",
     "Win32_Foundation",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Registry",

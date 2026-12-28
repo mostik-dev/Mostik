@@ -1365,9 +1365,12 @@ impl ThreadSummary {
     }
 }
 
-/// Notification sounds the preferences offer, in their order there; `none` is silence.
-/// The desktop app has a file for each of the others (rendered by `scripts/sounds.py`).
-pub const NOTIFICATION_SOUNDS: [&str; 8] = [
+/// The notification sound the system plays itself, by its own settings: silent in its "Do not disturb".
+pub const SYSTEM_SOUND: &str = "system";
+
+/// Notification sounds the preferences offer, in their order there; `none` is silence, for [`SYSTEM_SOUND`]
+/// the system is asked. The desktop app has a file for each of the others (rendered by `scripts/sounds.py`).
+pub const NOTIFICATION_SOUNDS: [&str; 9] = [
     "marimba",
     "chime",
     "drop",
@@ -1375,6 +1378,7 @@ pub const NOTIFICATION_SOUNDS: [&str; 8] = [
     "glass",
     "electric_piano",
     "retro",
+    SYSTEM_SOUND,
     "none",
 ];
 

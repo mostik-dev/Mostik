@@ -66,7 +66,8 @@ pub fn open_target(extra: &std::collections::HashMap<String, Value>) -> Option<O
         thread_parent: extra.get("thread").and_then(Value::as_u64),
     })
 }
-/// Fresh snapshot after a reconnect, as [`Boot::Ready`].
+/// Fresh snapshot after a reconnect, as [`Boot::Ready`], or why the last attempt failed, as
+/// [`Boot::Connecting`].
 pub const SNAPSHOT_EVENT: &str = "mostik://snapshot";
 /// The session is no longer valid: the UI shows the login screen with this reason.
 pub const SIGNED_OUT_EVENT: &str = "mostik://signed_out";
@@ -382,6 +383,8 @@ pub struct AppState {
     live: Mutex<Option<Arc<Live>>>,
     session: Session,
     reconnecting: AtomicBool,
+    /// The user does not wait for the pause between the attempts to connect.
+    connect_now: tokio::sync::Notify,
     heartbeat_running: AtomicBool,
     /// The main window got the focus (see [`presence::window_focused`]).
     window_focused: tokio::sync::Notify,
@@ -493,12 +496,17 @@ fn target_chat(chat_id: &str, thread: Option<Timestamp>) -> Result<String, Strin
 }
 
 async fn push(live: &Live, client_message: Value) -> Result<Value, String> {
+    push_as(live, &live.user_agent, client_message).await
+}
+
+/// [`push`] with `user_agent` in the body of the request.
+async fn push_as(live: &Live, user_agent: &str, client_message: Value) -> Result<Value, String> {
     let sub = live
         .xiva
         .wait_subscription(Duration::from_secs(5))
         .await
         .ok_or("Telemost has not issued a subscription yet, try again in a couple of seconds")?;
-    let req = PushRequest::new(&sub, &live.user_agent, client_message).with_origin(live.service_id.as_deref());
+    let req = PushRequest::new(&sub, user_agent, client_message).with_origin(live.service_id.as_deref());
     let resp = live.xiva.call("push", &req, 20).await.map_err(|e| e.to_string())?;
     rejection(&resp).map_or(Ok(resp), Err)
 }

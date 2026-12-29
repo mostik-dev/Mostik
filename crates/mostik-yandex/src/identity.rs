@@ -26,9 +26,27 @@ pub fn user_agent(webview_ua: &str) -> String {
     }
 }
 
+/// The name of Telemost's web client in the `UserAgent` of its requests.
+const WEB_CLIENT: &str = "telemost-web/3.12.6";
+
+/// `UserAgent` in the body of a heartbeat: [`user_agent`] with the name of the web client before it. Telemost
+/// takes heartbeats from anyone, but counts as online only those with that name and a version, any one
+/// (checked on 2026-12-29, #174). The answer is the same for both. Mostik is still named.
+pub fn heartbeat_user_agent(user_agent: &str) -> String {
+    format!("{WEB_CLIENT} {user_agent}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heartbeat_names_both_the_web_client_and_mostik() {
+        assert_eq!(
+            heartbeat_user_agent(&user_agent("Mozilla/5.0 (X11; Linux x86_64)")),
+            format!("telemost-web/3.12.6 Mozilla/5.0 (X11; Linux x86_64) Mostik/{CLIENT_VERSION}")
+        );
+    }
 
     #[test]
     fn always_names_mostik() {

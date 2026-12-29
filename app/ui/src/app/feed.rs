@@ -210,6 +210,17 @@ pub(super) fn MessageList() -> impl IntoView {
     // The list has been cut short for a jump (see `lost_place`): it is not where the user is till the jump
     // scrolls it, or turns out not to (see `settle`).
     let adrift = StoredValue::new(false);
+    // The size of the list the resize observer has put it in place for. In another width the lines wrap anew
+    // and every row has another height: where the browser puts the list then (it cuts one that got shorter) is
+    // no scroll of the user's.
+    let height = StoredValue::new(None::<i32>);
+    let width = StoredValue::new(None::<i32>);
+    let rewrapped = move |el: &web_sys::Element| {
+        width
+            .try_get_value()
+            .flatten()
+            .is_some_and(|was| was != el.client_width())
+    };
     // The list goes to the place left as it has it: its message, or the next one if it was deleted.
     // One older than the history loaded again is opened with a page from it on, as for a date.
     let place_of = move |id: &ChatId, spot: (Timestamp, f64)| {
@@ -345,6 +356,8 @@ pub(super) fn MessageList() -> impl IntoView {
             let end = stretch.try_get_untracked() == Some(false) && below(el) < 2;
             if end && stick.try_get_untracked() == Some(false) {
                 stick.set(true);
+                // Or the next change would take it back to the place left.
+                resuming.try_set_value(None);
             }
             let spot = (stick.try_get_untracked() == Some(false))
                 .then(|| keep.try_get_value().flatten())
@@ -375,8 +388,9 @@ pub(super) fn MessageList() -> impl IntoView {
         let Some(el) = list_ref.try_get_untracked().flatten() else {
             return;
         };
-        // Where the browser has put a list cut after a reconnection is not where the user scrolled.
-        if renewing.try_update_value(std::mem::take) == Some(true) {
+        // Where the browser has put a list cut after a reconnection, or in another width, is not where the
+        // user scrolled.
+        if renewing.try_update_value(std::mem::take) == Some(true) || rewrapped(&el) {
             last_top.try_set_value(Some(el.scroll_top()));
         }
         // A hidden list (the thread pane over the whole window) has no place: it gets one as it
@@ -802,8 +816,8 @@ pub(super) fn MessageList() -> impl IntoView {
     // The list gets shorter or taller without changing (the "No connection" banner above it, the
     // composer below it growing, the window resized): its bottom edge stays where it was, the
     // space comes off or goes to the top, as in Slack. Otherwise the messages move down by the
-    // banner and the last ones go under the composer.
-    let height = StoredValue::new(None::<i32>);
+    // banner and the last ones go under the composer. In another width (a thread opened or closed, its
+    // edge dragged) the message kept in place stays, or the bottom.
     // The list has been hidden since its last height (see `restore`).
     let hidden = StoredValue::new(false);
     // Where the resize observer has put the list: the scroll event of that is not the user's
@@ -836,15 +850,32 @@ pub(super) fn MessageList() -> impl IntoView {
             }
             let Some(before) = height.try_get_value() else { return };
             height.try_set_value(Some(now));
-            // Shown again, or for the first time: it goes where it would have gone meanwhile, and
-            // loads what it did not while hidden, as the effect that fills it would: older messages
-            // when short or at its top, newer ones of a stretch of history when short or at its
-            // bottom.
-            if hidden.try_update_value(std::mem::take) == Some(true) || before.is_none() {
+            let rewrapped = rewrapped(&list);
+            width.try_set_value(Some(list.client_width()));
+            // Shown again, or for the first time, or its lines wrapped anew: it goes where it would have
+            // gone meanwhile, and loads what it did not while hidden, as the effect that fills it would:
+            // older messages when short or at its top, newer ones of a stretch of history when short or at
+            // its bottom.
+            if hidden.try_update_value(std::mem::take) == Some(true) || before.is_none() || rewrapped {
                 // Nobody scrolled the hidden list: where the browser puts it now (cut to a shorter
-                // list) is not a scroll of the user's.
-                last_top.try_set_value(Some(list.scroll_top()));
+                // list) is not a scroll of the user's. But for a jump that has brought it here just now, as
+                // the thread over it closed: it stays there.
+                let top = list.scroll_top();
+                let moved = last_top.try_get_value().flatten() != Some(top);
+                let jumps =
+                    holds_here.try_get_untracked() == Some(true) && ops::jump_pending(&c.current.get_untracked());
+                if moved && jumps {
+                    before_jump.try_set_value(None);
+                    resuming.try_set_value(None);
+                    waiting.try_set_value(false);
+                    adrift.try_set_value(false);
+                    // `restore` may have taken the list to its bottom just before the jump.
+                    stick.try_set(false);
+                    keep.try_set_value(top_here(&list));
+                }
+                last_top.try_set_value(Some(top));
                 restore();
+                placed.try_set_value(Some(list.scroll_top()));
                 if ops::history_loaded(&c.current.get_untracked()) {
                     let short = short(&list);
                     let at_top = list.scroll_top() < NEAR_TOP && stick.try_get_untracked() == Some(false);
@@ -889,7 +920,12 @@ pub(super) fn MessageList() -> impl IntoView {
                     keep.try_set_value(Some((ts, offset - f64::from(moved))));
                 }
             } else {
-                keep.try_set_value(top_here(&list));
+                let kept = top_here(&list);
+                keep.try_set_value(kept);
+                // The place left moves with the list: the next change would take it back there.
+                if waiting.try_get_value() == Some(false) && resuming.try_get_value().flatten().is_some() {
+                    resuming.try_set_value(kept);
+                }
                 remember(&list);
             }
             // Taken up to the top, or no longer filled, the list loads older messages, as when the
@@ -911,9 +947,9 @@ pub(super) fn MessageList() -> impl IntoView {
     let on_scroll = move |_| {
         let Some(el) = list_ref.get_untracked() else { return };
         new.moved.notify();
-        // The browser has moved a list that changed its height, before the resize observer ran:
+        // The browser has moved a list that changed its size, or shows again, before the resize observer ran:
         // the observer puts it in place from where it was.
-        if height.get_value().is_some_and(|h| h != el.client_height()) {
+        if hidden.get_value() || height.get_value().is_some_and(|h| h != el.client_height()) || rewrapped(&el) {
             return;
         }
         let top = el.scroll_top();

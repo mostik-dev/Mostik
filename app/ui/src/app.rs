@@ -41,7 +41,7 @@ mod typing;
 mod unread;
 mod video;
 mod video_bar;
-mod viewer;
+pub(crate) mod viewer;
 mod views;
 mod voice;
 
@@ -709,12 +709,7 @@ pub fn App() -> impl IntoView {
     // The open chat is read once its messages are on screen, and its thread once that shows; back
     // from a page of the Home view, the chat is visited anew.
     Effect::new(move |was: Option<ops::Front>| {
-        c.current.track();
-        c.view.track();
-        c.chat_tab.track();
-        c.pane_full.track();
-        c.pane_under.track();
-        c.panes.track();
+        ops::track_front(c);
         let now = ops::front(c);
         ops::front_changed(c, was.as_ref(), &now);
         now
@@ -744,16 +739,21 @@ pub fn App() -> impl IntoView {
     // Only these two settings rebuild the whole view; the others are read where they apply.
     let lang_clock = Memo::new(move |_| c.settings.with(|s| (s.lang, s.clock24)));
     let lang = Memo::new(move |_| c.settings.with(|s| s.lang));
+    // The screen of a start with no connection follows its reason itself: an update check on it goes on.
+    let phase = Memo::new_with_compare(
+        move |_| c.phase.get(),
+        |was, now| !matches!((was, now), (Some(Phase::Offline { .. }), Some(Phase::Offline { .. }))),
+    );
     view! {
         {move || {
             // Language and time format before building the view: effects run only after rendering.
             let (lang, clock24) = lang_clock.get();
             set_locale(lang, clock24);
-            let phase = c.phase.get();
-            match phase {
+            match phase.get() {
             Phase::Ready => view! { <Workspace/> }.into_any(),
             Phase::Loading(text) => view! { <Splash text=text/> }.into_any(),
             Phase::Login { reason, retry } => view! { <LoginScreen reason=reason can_retry=retry.is_some()/> }.into_any(),
+            Phase::Offline { .. } => view! { <OfflineScreen/> }.into_any(),
             }
         }}
         <HoverTip/>
@@ -884,13 +884,59 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
                 <p class="login-note">
                     {tr().login_note_unofficial}
                 </p>
-                // Sign-in may break after a change on the Telemost side, while the fix is already
-                // out: the update does not need a session (#47).
-                <div class="login-update">
-                    <p>{tr().version(env!("CARGO_PKG_VERSION"))}</p>
-                    <UpdateActions login=true/>
-                </div>
+                <LoginUpdate/>
             </div>
+        </div>
+    }
+}
+
+/// The start has not connected, though there is a session: the backend goes on connecting, and the chats
+/// open by themselves (#182).
+#[component]
+fn OfflineScreen() -> impl IntoView {
+    let c = ctx();
+    let reason = move || {
+        c.phase.with(|p| match p {
+            Phase::Offline { reason } => reason.clone(),
+            _ => String::new(),
+        })
+    };
+    // Till the attempt fails, which tells the reason again.
+    let trying = RwSignal::new(false);
+    Effect::new(move |_| {
+        c.phase.track();
+        trying.set(false);
+    });
+    view! {
+        <div class="window center">
+            <div class="login-card">
+                <img class="login-logo" src="app-icon.png" alt=""/>
+                <h1>{tr().app_name}</h1>
+                <p class="login-sub" role="status">{tr().login_offline}</p>
+                <p class="login-error">{reason}</p>
+                <button class="login-btn login-retry" on:click=move |_| {
+                    trying.set(true);
+                    ops::connect_now(c);
+                }>{move || if trying.get() { tr().connecting } else { tr().login_try_now }}</button>
+                <button class="btn" on:click=move |_| {
+                    if matches!(c.phase.get_untracked(), Phase::Offline { .. }) {
+                        ops::login(c);
+                    }
+                }>{tr().login_anew}</button>
+                <LoginUpdate/>
+            </div>
+        </div>
+    }
+}
+
+/// Signing in or connecting may break after a change on the Telemost side, while the fix is already out: the
+/// update does not need a session (#47).
+#[component]
+fn LoginUpdate() -> impl IntoView {
+    view! {
+        <div class="login-update">
+            <p>{tr().version(env!("CARGO_PKG_VERSION"))}</p>
+            <UpdateActions login=true/>
         </div>
     }
 }

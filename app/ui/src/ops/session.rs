@@ -32,7 +32,7 @@ pub fn bootstrap(c: Ctx, auto_retry: bool) {
     }
     connecting(c, tr().connecting);
     spawn_local(async move {
-        apply_boot_result(c, bridge::bootstrap().await, auto_retry);
+        apply_bootstrap(c, bridge::bootstrap().await, auto_retry);
         if waiting_to_retry(&c.phase.get_untracked()) {
             set_timeout(
                 move || {
@@ -58,6 +58,10 @@ fn waiting_to_retry(phase: &Phase) -> bool {
 
 /// "Sign in": the Yandex ID window, then the account signed in to there.
 pub fn login(c: Ctx) {
+    OFFLINE.set(match c.phase.get_untracked() {
+        Phase::Offline { reason } => Some(reason),
+        _ => None,
+    });
     connecting(c, tr().finish_login);
     SIGNING_IN.set(Some(false));
     MEANWHILE.set(None);
@@ -69,7 +73,16 @@ pub fn login(c: Ctx) {
 /// depends on how far the sign-in got.
 fn sign_in_ended(c: Ctx, boot: Result<bridge::Boot, String>) {
     let connected = SIGNING_IN.take() == Some(true);
-    let failed = boot.is_err();
+    let boot = match (boot, OFFLINE.take()) {
+        // The session there was is still in force, and the backend goes on connecting by it. With the store
+        // refused the new one had taken its place already.
+        (Err(e), Some(reason)) if e != mostik_ipc::cmd::SESSION_STORE_UNAVAILABLE => {
+            c.error.set(Some(session_note(e)));
+            Ok(bridge::Boot::Connecting { reason })
+        }
+        (boot, _) => boot,
+    };
+    let failed = matches!(boot, Err(_) | Ok(bridge::Boot::Connecting { .. }));
     // The connection of the sign-in was lost before its answer came, and the backend has connected again.
     let boot = match (boot, MEANWHILE.take()) {
         (Ok(bridge::Boot::Ready { connection, .. }), Some(newer @ bridge::Boot::Ready { connection: since, .. }))
@@ -82,7 +95,7 @@ fn sign_in_ended(c: Ctx, boot: Result<bridge::Boot, String>) {
     apply_boot_result(c, boot, false);
     if connected && failed {
         connecting(c, tr().connecting);
-        spawn_local(async move { apply_boot_result(c, bridge::bootstrap().await, false) });
+        spawn_local(async move { apply_bootstrap(c, bridge::bootstrap().await, false) });
     }
 }
 
@@ -103,13 +116,31 @@ thread_local! {
     static SIGNING_IN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// The snapshot of that connection, the last one: it counts if it is newer than that of the sign-in.
     static MEANWHILE: std::cell::Cell<Option<bridge::Boot>> = const { std::cell::Cell::new(None) };
+    /// The sign-in began with a session there that had not connected yet, for this reason: where the user is
+    /// back if it does not work out ([`Phase::Offline`]).
+    static OFFLINE: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
 }
 
-/// The backend has connected again by itself. Not only while the chats are shown: when a start does not
-/// connect, or loses its connection, the login screen comes, but the backend goes on connecting, and the
-/// chats open once it has.
+/// "Try now" of a start with no connection: the backend is connecting, and makes its next attempt at once.
+pub fn connect_now(c: Ctx) {
+    spawn_local(async move {
+        if let Err(e) = bridge::connect_now().await {
+            c.error.set(Some(super::in_own_words(&e)));
+        }
+    });
+}
+
+/// The backend has connected again by itself, or has not this time (`boot` says why). Not only while the chats are shown: when a start does not
+/// connect the backend goes on connecting, and the chats open once it has.
 fn connected_again(c: Ctx, boot: bridge::Boot) {
     if LEAVING.get() {
+        return;
+    }
+    if let bridge::Boot::Connecting { reason } = boot {
+        // The chats have a banner of their own, and a sign-in goes on.
+        if matches!(c.phase.get_untracked(), Phase::Offline { .. }) {
+            c.phase.set(offline(reason));
+        }
         return;
     }
     if SIGNING_IN.get().is_some() {
@@ -138,8 +169,17 @@ fn overtaken(c: Ctx, boot: &Result<bridge::Boot, String>) -> bool {
         && match boot {
             Ok(bridge::Boot::Ready { connection, .. }) => *connection <= CONNECTED.get(),
             Ok(bridge::Boot::NeedLogin { .. }) => false,
-            Err(_) => true,
+            Ok(bridge::Boot::Connecting { .. }) | Err(_) => true,
         }
+}
+
+/// [`apply_boot_result`] of a start with the session saved. One that has not connected is nothing new if that
+/// session has ended meanwhile: the login screen says so.
+fn apply_bootstrap(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: bool) {
+    let waits = matches!(c.phase.get_untracked(), Phase::Loading(_));
+    if waits || !matches!(boot, Ok(bridge::Boot::Connecting { .. })) {
+        apply_boot_result(c, boot, auto_retry);
+    }
 }
 
 fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: bool) {
@@ -220,6 +260,7 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
             // The backend may have opened the chats before this answer came.
             session_ended(c, reason);
         }
+        Ok(bridge::Boot::Connecting { reason }) => c.phase.set(offline(reason)),
         Err(e) => {
             let store_unavailable = e == mostik_ipc::cmd::SESSION_STORE_UNAVAILABLE;
             c.phase.set(failed_boot(
@@ -229,6 +270,12 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
                 auto_retry,
             ));
         }
+    }
+}
+
+fn offline(reason: String) -> Phase {
+    Phase::Offline {
+        reason: session_note(reason),
     }
 }
 
@@ -458,6 +505,7 @@ fn session_ended(c: Ctx, reason: Option<String>) {
     if LEAVING.get() {
         return;
     }
+    OFFLINE.set(None);
     let login = {
         let reason = reason.clone();
         move || {
@@ -1107,7 +1155,7 @@ mod tests {
         }
         // "Try again" without a connection decides nothing.
         let c = page();
-        apply_boot_result(c, Err("Network error.".into()), false);
+        apply_boot_result(c, Ok(no_network()), false);
         assert!(sign_out_problem(true).is_some());
         // No saved session any more.
         apply_boot_result(c, Ok(bridge::Boot::NeedLogin { reason: None }), false);
@@ -1118,15 +1166,65 @@ mod tests {
         assert!(sign_out_problem(true).is_none());
     }
 
-    /// A start with no network says so in the user's language; the backend goes on trying, not the page.
+    fn no_network() -> bridge::Boot {
+        bridge::Boot::Connecting {
+            reason: format!("{}no route", mostik_ipc::cmd::NETWORK),
+        }
+    }
+
+    fn is_offline(c: Ctx) -> bool {
+        matches!(c.phase.get_untracked(), Phase::Offline { reason } if reason == tr().network_failed)
+    }
+
+    /// A start with no network says so in the user's language, and is no sign-out (#182); the backend goes on
+    /// trying, not the page.
     #[test]
     fn a_start_with_no_network_says_so() {
         storage::forget_account();
         sign_out_problem(false);
         let c = page();
-        apply_boot_result(c, Err(format!("{}no route", mostik_ipc::cmd::NETWORK)), true);
-        let phase = c.phase.get_untracked();
-        assert!(matches!(phase, Phase::Login { reason: Some(text), retry: None } if text == tr().network_failed));
+        connecting(c, "Connecting");
+        apply_bootstrap(c, Ok(no_network()), true);
+        assert!(is_offline(c));
+        assert!(!waiting_to_retry(&c.phase.get_untracked()));
+        // The next attempt fails for a reason of its own.
+        let locked = || bridge::Boot::Connecting {
+            reason: mostik_ipc::cmd::SESSION_STORE_UNAVAILABLE.into(),
+        };
+        connected_again(c, locked());
+        assert!(
+            matches!(c.phase.get_untracked(), Phase::Offline { reason } if reason == tr().session_store_unavailable)
+        );
+        // The session turned out to be refused: what comes of the attempts later changes nothing.
+        session_ended(c, Some("Session expired".into()));
+        connected_again(c, no_network());
+        apply_bootstrap(c, Ok(no_network()), false);
+        assert!(matches!(c.phase.get_untracked(), Phase::Login { reason: Some(r), .. } if r == "Session expired"));
+    }
+
+    /// A sign-in called off with a session there that has not connected yet: that one goes on connecting. Not
+    /// if it has ended meanwhile, or the new one took its place and was not saved.
+    #[test]
+    fn a_sign_in_called_off_offline_leaves_the_session_connecting() {
+        storage::forget_account();
+        let c = page();
+        let sign_in = || {
+            c.error.set(None);
+            OFFLINE.set(Some(tr().network_failed.to_owned()));
+            connecting(c, "Finish signing in");
+            SIGNING_IN.set(Some(false));
+        };
+        sign_in();
+        sign_in_ended(c, Err("Sign-in cancelled".into()));
+        assert!(is_offline(c));
+        assert_eq!(c.error.get_untracked().as_deref(), Some("Sign-in cancelled"));
+        sign_in();
+        session_ended(c, Some("Session expired".into()));
+        sign_in_ended(c, Err("Sign-in cancelled".into()));
+        assert!(matches!(c.phase.get_untracked(), Phase::Login { retry: None, .. }));
+        sign_in();
+        sign_in_ended(c, Err(mostik_ipc::cmd::SESSION_STORE_UNAVAILABLE.into()));
+        assert!(matches!(c.phase.get_untracked(), Phase::Login { retry: Some(_), .. }));
     }
 
     /// A session that expires before the chats are there, or while the user signs in, only brings the login
@@ -1213,6 +1311,7 @@ mod tests {
         c.phase.set(Phase::Ready);
         assert!(overtaken(c, &Ok(ready(1))));
         assert!(overtaken(c, &Err("Sign-in cancelled".into())));
+        assert!(overtaken(c, &Ok(no_network())));
         assert!(!overtaken(c, &Ok(ready(3))));
         assert!(!overtaken(c, &Ok(bridge::Boot::NeedLogin { reason: None })));
         apply_boot_result(c, Err("Sign-in cancelled".into()), false);

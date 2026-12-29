@@ -820,14 +820,13 @@ fn awaited(thread: &Thread) -> Option<Timestamp> {
     AWAITED.with_borrow(|a| a.as_ref().filter(|(of, _)| of == thread).map(|(_, ts)| *ts))
 }
 
-/// The thread in front of the user, shown again (back in its chat or window, a profile or the
-/// details over it closed) or come to its latest replies, is read as its chat is, if it has unread
-/// ones.
+/// The thread in front of the user, shown again (back in its chat or window, a profile, the
+/// details or the image viewer over it closed) or come to its latest replies, is read as its chat
+/// is, if it has unread ones.
 pub(super) fn read_shown(c: Ctx) {
-    let Some(parent) = super::nav::visible_thread(c) else {
+    let Some((id, parent)) = in_front(c) else {
         return;
     };
-    let id = c.current.get_untracked();
     let unread = c.threads.with_untracked(|l| {
         l.iter()
             .any(|t| t.parent.chat_id == id && t.parent.ts == parent && t.unread > 0)
@@ -845,8 +844,7 @@ pub(super) fn read_shown(c: Ctx) {
 /// The same once the user is at the bottom of the thread, or while it has not been read since they opened
 /// it: what comes while they are further up stays unread till they get to it.
 pub(super) fn read_shown_end(c: Ctx) {
-    let thread = super::nav::visible_thread(c).map(|parent| (c.current.get_untracked(), parent));
-    if thread.is_some_and(|thread| super::nav::thread_at_bottom(&thread.0, thread.1)) {
+    if in_front(c).is_some_and(|thread| super::nav::thread_at_bottom(&thread.0, thread.1)) {
         read_shown(c);
     }
 }
@@ -954,9 +952,15 @@ pub fn follows_thread(c: Ctx, chat: &ChatId, parent: Timestamp) -> bool {
             .with_untracked(|list| list.iter().any(|t| t.parent.chat_id == *chat && t.parent.ts == parent))
 }
 
-/// Whether the right pane shows the thread of message `parent` of chat `id`.
+/// The thread in the right pane, if the user sees it: with nothing over it ([`super::chats::front`]).
+fn in_front(c: Ctx) -> Option<Thread> {
+    let front = super::chats::front(c);
+    front.thread.map(|parent| (front.chat, parent))
+}
+
+/// Whether the right pane shows the user the thread of message `parent` of chat `id`.
 fn shows(c: Ctx, id: &ChatId, parent: Timestamp) -> bool {
-    c.current.with_untracked(|cur| cur == id) && super::nav::visible_thread(c) == Some(parent)
+    in_front(c).is_some_and(|(chat, ts)| chat == *id && ts == parent)
 }
 
 /// Whether thread `thread` is the one open, shown or with a profile or the details over it.
@@ -1491,9 +1495,8 @@ fn read_listed(c: Ctx) {
     if !in_sight() || AWAITED.with_borrow(Option::is_some) {
         return;
     }
-    let shown = super::nav::visible_thread(c).map(|parent| (c.current.get_untracked(), parent));
     // The list may be ahead of the replies shown: the one on its way reads the thread as it comes.
-    if !shown.is_some_and(|thread| lists_newer(c, &thread)) {
+    if !in_front(c).is_some_and(|thread| lists_newer(c, &thread)) {
         read_shown_end(c);
     }
 }

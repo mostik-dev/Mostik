@@ -551,6 +551,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             backend::connection::bootstrap,
+            backend::connection::connect_now,
             backend::connection::login,
             backend::connection::logout,
             backend::messages::history,

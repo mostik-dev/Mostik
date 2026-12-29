@@ -15,12 +15,17 @@ use serde::{Deserialize, Serialize};
 use mostik_core::event::LiveEvent;
 use mostik_core::{Chat, ChatId, FollowedThread, Message, Snapshot, Timestamp, User};
 
-/// Result of `bootstrap` and `login`: either the login screen or a ready snapshot.
+/// Result of `bootstrap` and `login`: the login screen, a ready snapshot, or no connection yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Boot {
     NeedLogin {
         reason: Option<String>,
+    },
+    /// The session is there, but it did not connect for `reason`: the backend goes on connecting by itself.
+    /// The snapshot comes as an event then, and so does this for each attempt that fails.
+    Connecting {
+        reason: String,
     },
     /// `connection` is the number of the connection the snapshot is of, as in [`Pushed`].
     Ready {
@@ -402,6 +407,12 @@ mod tests {
         pinned(
             Boot::NeedLogin { reason: None },
             json!({ "state": "need_login", "reason": null }),
+        );
+        pinned(
+            Boot::Connecting {
+                reason: "no route".into(),
+            },
+            json!({ "state": "connecting", "reason": "no route" }),
         );
         pinned(
             UpdateStatus::Installing {

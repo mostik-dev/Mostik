@@ -82,7 +82,8 @@ pub async fn listen<T: DeserializeOwned + 'static>(event: &str, mut handler: imp
 }
 
 pub const EVENT: &str = "mostik://event";
-/// The backend has connected again by itself: [`Boot::Ready`] with the fresh snapshot.
+/// The backend has connected again by itself: [`Boot::Ready`] with the fresh snapshot. Or it has not, this
+/// time: [`Boot::Connecting`].
 pub const SNAPSHOT_EVENT: &str = "mostik://snapshot";
 /// The session expired while the app was running: show the login screen with this reason.
 pub const SIGNED_OUT_EVENT: &str = "mostik://signed_out";
@@ -102,6 +103,10 @@ pub const DOWNLOAD_EVENT: &str = "mostik://download";
 
 pub async fn bootstrap() -> Result<Boot, String> {
     call::<cmd::Bootstrap>(()).await
+}
+
+pub async fn connect_now() -> Result<(), String> {
+    call::<cmd::ConnectNow>(()).await
 }
 
 pub async fn login() -> Result<Boot, String> {

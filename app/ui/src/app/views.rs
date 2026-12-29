@@ -76,6 +76,15 @@ pub(super) fn ThreadPane() -> impl IntoView {
     // The thread has just changed and is not placed yet: the scroll events till then are of the
     // pane changing, not the user's.
     let settling = StoredValue::new(true);
+    // The width of the pane it was last put in place for: in another one the lines wrap anew, and where the
+    // browser puts a pane that got shorter is not where the user has scrolled it.
+    let width = StoredValue::new(None::<i32>);
+    let rewrapped = move |el: &web_sys::Element| {
+        width
+            .try_get_value()
+            .flatten()
+            .is_some_and(|was| was != el.client_width())
+    };
     // The end of the thread is in view though no scroll of the user's has said to follow it.
     let end_shown = StoredValue::new(false);
     let follows = move || pages.try_with_untracked(ops::ThreadPages::at_latest) == Some(true);
@@ -132,6 +141,10 @@ pub(super) fn ThreadPane() -> impl IntoView {
             return;
         }
         let top = el.scroll_top();
+        if rewrapped(&el) {
+            last_top.try_set_value(Some(top));
+        }
+        width.try_set_value(Some(el.client_width()));
         // A scroll whose event has not come yet is the user's, and is not to be undone.
         let unseen = last_top.try_get_value().flatten().map_or(0, |last| top - last);
         let parent = open.try_get_untracked().flatten().map(|(_, parent)| parent);
@@ -373,6 +386,10 @@ pub(super) fn ThreadPane() -> impl IntoView {
                 // Where the pane has put itself, or before it is placed or put in place: not where
                 // the user has scrolled it (`restore` takes what they have by then into account).
                 if settling.get_value() || restoring.get_value() || last_top.get_value() == Some(el.scroll_top()) {
+                    return;
+                }
+                // Nor where the browser has put it in another width: the observer puts it in place.
+                if rewrapped(&el) {
                     return;
                 }
                 note(&el);

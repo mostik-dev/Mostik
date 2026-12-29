@@ -259,6 +259,9 @@ pub struct ScheduleArgs {
     /// time gone by, it may have been sent already, and it is not asked for again.
     #[serde(default)]
     pub taken_for: Option<Timestamp>,
+    /// The user has changed the message since that attempt: one found is not this message.
+    #[serde(default)]
+    pub changed: bool,
 }
 
 /// One scheduled message of a chat.
@@ -297,6 +300,9 @@ pub struct AttemptArgs {
     pub options: SendOptions,
     /// The earliest time it was for.
     pub first_at: Timestamp,
+    /// The user has changed the field since that attempt: one found is not what it has now.
+    #[serde(default)]
+    pub changed: bool,
 }
 
 /// What became of such an attempt.
@@ -335,6 +341,10 @@ pub const SCHEDULE_MAYBE_SENT: &str = "the message may have been sent already";
 
 /// How scheduling fails when an earlier attempt was found with another text: it was changed since.
 pub const SCHEDULE_CHANGED: &str = "the scheduled message was changed";
+
+/// How scheduling a message changed since its earlier attempt fails when Telemost never had that attempt:
+/// what goes now goes as a new one, under an id of its own.
+pub const SCHEDULE_NEVER_TAKEN: &str = "the earlier attempt was never scheduled";
 
 /// How a scheduling command fails when the connection is of another account than the UI's.
 pub const SCHEDULE_OTHER_ACCOUNT: &str = "the connection is of another account";
@@ -1204,6 +1214,8 @@ macro_rules! commands {
 commands! {
     // Session.
     Bootstrap = "bootstrap", () => Boot;
+    /// The backend is connecting by itself: the next attempt is now, not after its pause.
+    ConnectNow = "connect_now", () => ();
     Login = "login", () => Boot;
     Logout = "logout", () => ();
 

@@ -1394,8 +1394,9 @@ fn read_feed(c: Ctx) {
 
 /// What of the open chat is in front of the user, as far as the layout goes: which chat it is,
 /// whether a page of the Home view ("Threads", "Drafts & sent", a plugin's chat) covers it, whether
-/// its messages show (not "Files" or "Pinned", not under a pane taking the whole column or the
-/// details dialog), and the thread that shows, if any (nothing over it, see [`super::nav`]).
+/// its messages show (not "Files" or "Pinned", not under a pane taking the whole column, the
+/// details dialog or the image viewer), and the thread that shows, if any (nothing over it, see
+/// [`super::nav`]).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Front {
     pub chat: ChatId,
@@ -1436,14 +1437,28 @@ impl Front {
 
 /// What of the open chat is in front now (read without tracking).
 pub fn front(c: Ctx) -> Front {
+    // The image viewer lies over the whole window.
+    let viewer = c.lightbox.with_untracked(Option::is_some);
     Front {
         chat: c.current.get_untracked(),
         covered: c.view.get_untracked().is_home_page(),
         feed: c.chat_tab.get_untracked() == ChatTab::Messages
+            && !viewer
             && !c.pane_full.get_untracked()
             && !super::nav::details_on_top(c),
-        thread: super::nav::visible_thread(c),
+        thread: super::nav::visible_thread(c).filter(|_| !viewer),
     }
+}
+
+/// Has what follows [`front`] run again as the layout changes.
+pub fn track_front(c: Ctx) {
+    c.current.track();
+    c.view.track();
+    c.chat_tab.track();
+    c.pane_full.track();
+    c.pane_under.track();
+    c.panes.track();
+    c.lightbox.track();
 }
 
 /// Whether the user sees what is in view in the feed of chat `chat`, or in its thread `thread`: the window is
@@ -1455,11 +1470,7 @@ pub fn in_view(c: Ctx, chat: &ChatId, thread: Option<Timestamp>) -> bool {
 /// Whether nothing is over the messages of the open chat, or over its open thread (`thread`): tracked, for
 /// looking at what is in view there again once they are uncovered.
 pub fn uncovered(c: Ctx, thread: bool) -> bool {
-    c.view.track();
-    c.chat_tab.track();
-    c.pane_full.track();
-    c.pane_under.track();
-    c.panes.track();
+    track_front(c);
     let front = front(c);
     if thread { front.thread.is_some() } else { front.shown() }
 }

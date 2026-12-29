@@ -754,6 +754,11 @@ jobs:
               echo "::error::$file is in the release without an entry in latest.json, and this run built another one" >&3
               exit 1
             fi
+            # Without its signature installed copies refuse the update, and the release would look whole.
+            if ! grep -q '[^[:space:]]' "dist/$file.sig"; then
+              echo "::error::$file has no signature: dist/$file.sig is missing or empty" >&3
+              exit 1
+            fi
             jq -n --arg key "$1" --arg url "https://github.com/$GH_REPO/releases/download/v$VERSION/$file" \
               --arg sig "$(cat "dist/$file.sig")" '{($key): {signature: $sig, url: $url}}'
           }

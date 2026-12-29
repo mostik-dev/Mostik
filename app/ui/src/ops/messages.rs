@@ -688,6 +688,7 @@ impl Outgoing {
             picked: self.picked,
             schedule_retry: None,
             schedule_at: None,
+            schedule_was: None,
         }
     }
 

@@ -1838,8 +1838,9 @@ mod tests {
     }
 
     /// A request looks for the transfer of its video going on to be parked a moment, not while
-    /// nothing else of the video is answered, nor once it has decided.
-    #[tokio::test]
+    /// nothing else of the video is answered, nor once it has decided. The clock is tokio's own, stopped:
+    /// a slow machine does not count.
+    #[tokio::test(start_paused = true)]
     async fn a_request_waits_a_moment_for_the_transfer_left_to_be_parked() {
         let start = tokio::time::Instant::now();
         let mut looks = 0;

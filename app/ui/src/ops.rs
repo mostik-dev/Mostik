@@ -30,7 +30,8 @@ pub use calls::{call_request, call_user, focus_call, invite_to_call, leave_call,
 pub use chats::{
     Front, drop_resume, front, front_changed, history_loaded, history_start, in_history, in_view, jump_pending,
     jump_placed, jump_thread, jump_to_message, last_jump, leave_chat, load_older, mark_chat_read, navigate, open_chat,
-    pinned_message, read_end, recount_soon, resume_feed, saw_first_new, stop_older, take_renewed, uncovered,
+    pinned_message, read_end, recount_soon, resume_feed, saw_first_new, stop_older, take_renewed, track_front,
+    uncovered,
 };
 pub use dates::{jump_to_date, jump_to_recent, load_newer};
 pub use links::{JoinOffer, join_offered, joining_link, message_link, open_release, open_url};
@@ -56,7 +57,7 @@ pub use plugins::{
     Offer, OfferAnswer, Piece, Slash, drop_offer, is_command, load_plugins, run_action, set_plugins, slash,
     slash_escapes, take_outgoing, with_offer,
 };
-pub use session::{bootstrap, install_update, login, sign_out, subscribe};
+pub use session::{bootstrap, connect_now, install_update, login, sign_out, subscribe};
 pub(crate) use sidebar::FolderEdits;
 pub use sidebar::{
     add_joined_channel, change_folders, hide_chat, is_starred, keep_in_sidebar, migrate_folders, set_notify_level,
@@ -696,6 +697,19 @@ mod tests {
         // Where they started stays marked.
         let new = |thread| untrack(|| new_mark(c, &(general.clone(), thread))).map(|m| (m.seq, m.count, m.read));
         assert_eq!((new(None), new(Some(500))), (Some((6, 1, true)), Some((1, 1, true))));
+        // Under the image viewer the user sees neither (#180): what comes waits for it to close.
+        let shown = front(c);
+        c.lightbox.set(Some(crate::app::viewer::Gallery::new(vec![], 0)));
+        let under = front(c);
+        front_changed(c, Some(&shown), &under);
+        come(800, 8, None);
+        come(810, 3, Some(500));
+        read_end(c);
+        assert_eq!(unread(), (1, 1));
+        assert!(!in_view(c, &general, None) && !in_view(c, &general, Some(500)));
+        c.lightbox.set(None);
+        front_changed(c, Some(&under), &front(c));
+        assert_eq!(unread(), (0, 0));
     }
 
     /// Back in a chat left further up, what is below the place left stays unread, in the feed and in its

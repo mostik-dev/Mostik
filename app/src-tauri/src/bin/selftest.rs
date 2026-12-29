@@ -11,6 +11,8 @@
 //! `-- --listen` prints every raw push as JSON until stopped (read-only; includes message texts).
 //! `-- --dump [list | threads | <chat id>]` prints the raw chat list, the list of followed threads or
 //! the latest page of a chat (read-only).
+//! `-- --heartbeat` sends the heartbeat of a window on the screen, as Mostik does, and checks that
+//! Telemost counts it: the answer to it is the same when it does not.
 //! `-- --buckets` prints the synced settings, `get_buckets` (read-only).
 //! `-- --search <query>` runs the global message search (no `chat_id`) in a few forms and prints
 //! how many messages each found in how many chats, and the shape of the answer, not the texts
@@ -70,6 +72,39 @@ impl Ctx {
             .await?
             .into_iter()
             .find(|m| m.pointer("/ServerMessageInfo/Timestamp").and_then(Value::as_u64) == Some(ts)))
+    }
+}
+
+/// Sends a heartbeat and asks for the last one of the user, as other people's clients do.
+async fn heartbeat(xiva: &XivaClient, sub: &str, ua: &str, origin: Option<&str>) -> Res<()> {
+    let call = async |method, body: Value| xiva.call(method, &body, 20).await.map_err(|e| e.to_string());
+    let who = call("whoami", json!({ "RequestId": request_id() })).await?;
+    let me = who.pointer("/UserInfo/Guid").and_then(Value::as_str).ok_or("no GUID")?;
+    let message = json!({ "Heartbeat": { "Type": 2 } });
+    let request = PushRequest::new(sub, &identity::heartbeat_user_agent(ua), message).with_origin(origin);
+    let sent = sent_ts(&call("push", serde_json::to_value(&request).map_err(|e| e.to_string())?).await?)?;
+    tokio::time::sleep(SETTLE * 2).await;
+    let last = json!({
+        "RequestId": request_id(),
+        "ClientTransportId": { "XivaSubscriptionId": sub },
+        "UserAgent": ua,
+        "TtlMcs": 60_000_000u64,
+        "ToGuid": me,
+        "MessageBodyType": 2,
+    });
+    let last = call("subscribe", last).await?;
+    let counted = last
+        .pointer("/LastMessage/ServerMessageInfo/Timestamp")
+        .and_then(Value::as_u64);
+    let ok = step(
+        "heartbeat counted",
+        counted >= Some(sent),
+        format!("sent {sent}, last {counted:?}"),
+    );
+    if ok {
+        Ok(())
+    } else {
+        Err("other people see you offline".into())
     }
 }
 
@@ -324,6 +359,9 @@ async fn run() -> Res<()> {
     }
     if std::env::args().any(|a| a == "--threads") {
         return threads(&xiva).await;
+    }
+    if std::env::args().any(|a| a == "--heartbeat") {
+        return heartbeat(&xiva, &sub, &ua, page.service_id.as_deref()).await;
     }
 
     let list = xiva

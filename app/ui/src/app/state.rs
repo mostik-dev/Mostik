@@ -713,6 +713,10 @@ pub enum Phase {
         reason: Option<String>,
         retry: Option<BootRetry>,
     },
+    /// There is a session, but no connection yet, for `reason`: the backend goes on connecting.
+    Offline {
+        reason: String,
+    },
     Ready,
 }
 

@@ -255,6 +255,13 @@ pub async fn bootstrap(app: AppHandle, state: tauri::State<'_, AppState>) -> Res
     }
 }
 
+/// The user does not wait for the next attempt of [`reconnect`]. One under way is not disturbed.
+#[tauri::command]
+pub async fn connect_now(state: tauri::State<'_, AppState>) -> Result<Out<cmd::ConnectNow>, String> {
+    state.connect_now.notify_waiters();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn login(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Out<cmd::Login>, String> {
     let rx = login::open(&app)?;
@@ -460,7 +467,7 @@ async fn connect(
         }
         Err(ConnectError::Other(e)) => {
             tauri::async_runtime::spawn(go_on_connecting(app.clone(), generation, before));
-            Err(e)
+            Ok(Boot::Connecting { reason: e })
         }
     }
 }
@@ -553,9 +560,18 @@ pub(super) async fn reconnect_loop(app: AppHandle, mut generation: u64, mut afte
 /// connection there was: a later one has given the page its chats, this one may not have.
 async fn reconnect(app: &AppHandle, state: &AppState, generation: u64, after: u64) -> bool {
     let mut attempt = 0;
+    // A start that has not connected waits for the chats on the screen: it is told why there are none yet.
+    // Not of a session another one has taken the place of meanwhile.
+    let failed = |reason: String| {
+        if state.session.is_current(generation) {
+            let _ = app.emit(SNAPSHOT_EVENT, &Boot::Connecting { reason });
+        }
+    };
     loop {
-        tokio::time::sleep(reconnect_pause(attempt, random())).await;
-        attempt = attempt.saturating_add(1);
+        tokio::select! {
+            () = tokio::time::sleep(reconnect_pause(attempt, random())) => attempt = attempt.saturating_add(1),
+            () = state.connect_now.notified() => attempt = 0,
+        }
         // Signed out meanwhile: nothing to restore.
         if !state.session.is_current(generation) {
             return false;
@@ -574,11 +590,17 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64, after: u6
                 reconnect_ended(app, state, generation, reason).await;
                 return false;
             }
-            ReconnectWith::Retry => continue,
+            ReconnectWith::Retry => {
+                failed(cmd::SESSION_STORE_UNAVAILABLE.into());
+                continue;
+            }
         };
         match connect_probed(app, state, jar, generation).await {
             // Its close went to a reconnection that this loop turned away: try again.
-            Ok((_, live)) if live.xiva.is_closed() => eprintln!("reconnect: the new connection closed at once"),
+            Ok((_, live)) if live.xiva.is_closed() => {
+                eprintln!("reconnect: the new connection closed at once");
+                failed(cmd::CONNECTION_CLOSED.into());
+            }
             Ok((snapshot, live)) => {
                 let shared = live.shared.clone();
                 match install(app, state, generation, live, &snapshot.messages).await {
@@ -605,7 +627,10 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64, after: u6
                 reconnect_ended(app, state, generation, session_expired(app)).await;
                 return false;
             }
-            Err(ConnectError::Other(e)) => eprintln!("reconnect failed: {e}"),
+            Err(ConnectError::Other(e)) => {
+                eprintln!("reconnect failed: {e}");
+                failed(e);
+            }
         }
     }
 }

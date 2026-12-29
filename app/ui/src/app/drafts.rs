@@ -67,14 +67,29 @@ pub struct Draft {
     /// Whom its `@Name` mentions are of.
     #[serde(default, skip_serializing_if = "Picks::is_empty")]
     pub picked: Picks,
-    /// This text has gone to be scheduled and Telemost may have it: the payload id it went with,
-    /// looked for before it is scheduled again, until the user edits the text.
+    /// This draft has gone to be scheduled and Telemost may have it: the payload id it went with,
+    /// looked for before it is scheduled again or sent, until the field is cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_retry: Option<TextSend>,
     /// The earliest time an attempt with [`Self::schedule_retry`] was for: once it has gone by, an
     /// attempt not in the list may have been sent already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_at: Option<Timestamp>,
+    /// What went to be scheduled with [`Self::schedule_retry`], while the draft is another by the
+    /// user's hand: what Telemost may have is not what the field has now (#177).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_was: Option<Wanted>,
+}
+
+/// What of a draft makes the message scheduled from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wanted {
+    /// With the ids of the people the user picked for its mentions.
+    text: String,
+    /// The message replied to and the fragment of it.
+    reply: Option<(Timestamp, Option<String>)>,
+    silent: bool,
+    important: bool,
 }
 
 /// The original wire text of each unconfirmed part, including mention ids and code fences.
@@ -101,11 +116,37 @@ fn default_options(options: &SendOptions) -> bool {
 }
 
 impl Draft {
+    fn wanted(&self) -> Wanted {
+        let picked = self.picked.iter().map(|(name, user)| (name.clone(), user.0.clone()));
+        Wanted {
+            text: mostik_core::markup::names_to_ids(self.text.trim(), &picked.collect::<Vec<_>>()),
+            reply: self.reply.as_ref().map(|r| (r.msg.ts, r.quote.clone())),
+            silent: self.options.silent,
+            important: self.options.important,
+        }
+    }
+
+    /// The user changes the draft with `change`. An attempt to schedule it stays: Telemost may have it whatever
+    /// becomes of the field, and the draft changed back is the one that went.
+    fn change(&mut self, change: impl FnOnce(&mut Self)) {
+        if self.schedule_retry.is_none() {
+            return change(self);
+        }
+        let went = self.schedule_was.take().unwrap_or_else(|| self.wanted());
+        change(self);
+        self.schedule_was = Some(went).filter(|went| self.schedule_retry.is_some() && *went != self.wanted());
+    }
+
     fn edited(&mut self) {
         self.retry = None;
+        self.options.follows = false;
+    }
+
+    /// The attempt to schedule the draft is looked for no more.
+    pub fn forget_attempt(&mut self) {
         self.schedule_retry = None;
         self.schedule_at = None;
-        self.options.follows = false;
+        self.schedule_was = None;
     }
 
     /// The user types `text`. Another text is another message, but the failed one typed back is itself again:
@@ -114,10 +155,9 @@ impl Draft {
     fn retype(&mut self, text: &str) {
         if text.trim().is_empty() {
             self.edited();
+            self.forget_attempt();
         }
         let same = |was: &Unedited| was.text.trim() == text.trim();
-        self.schedule_retry = None;
-        self.schedule_at = None;
         let before = self.retry.as_mut().map(|retry| {
             retry.before.take().unwrap_or_else(|| Unedited {
                 text: std::mem::take(&mut self.text),
@@ -183,7 +223,7 @@ pub fn set_text(c: Ctx, key: &DraftKey, text: &str, caret: Option<u32>) {
     if !same {
         update(c, key, |d| {
             if d.text != text {
-                d.retype(text);
+                d.change(|d| d.retype(text));
             }
             d.caret = caret;
         });
@@ -193,7 +233,7 @@ pub fn set_text(c: Ctx, key: &DraftKey, text: &str, caret: Option<u32>) {
 /// `user` was picked from the suggestions for field `key`, which has `@name` in its text now.
 pub fn pick(c: Ctx, key: &DraftKey, name: String, user: UserId) {
     update(c, key, |d| {
-        d.picked.insert(name, user);
+        d.change(|d| _ = d.picked.insert(name, user));
     });
 }
 
@@ -203,7 +243,7 @@ pub fn pick_everyone(c: Ctx, key: &DraftKey) {
     if c.drafts
         .with_untracked(|d| d.get(key).is_some_and(|d| d.picked.keys().any(is_all)))
     {
-        update(c, key, |d| d.picked.retain(|name, _| !is_all(name)));
+        update(c, key, |d| d.change(|d| d.picked.retain(|name, _| !is_all(name))));
     }
 }
 
@@ -213,8 +253,10 @@ pub fn set_reply(c: Ctx, key: &DraftKey, reply: Option<ReplyTarget>) {
         .with_untracked(|d| d.get(key).and_then(|d| d.reply.as_ref()) != reply.as_ref())
     {
         update(c, key, |d| {
-            d.edited();
-            d.reply = reply;
+            d.change(|d| {
+                d.edited();
+                d.reply = reply;
+            });
         });
     }
 }
@@ -222,11 +264,7 @@ pub fn set_reply(c: Ctx, key: &DraftKey, reply: Option<ReplyTarget>) {
 /// The switches belong to this field, including while its composer is unmounted. A failed text is the same
 /// message with other switches: it may have come, and keeps its ids (#145).
 pub fn change_options(c: Ctx, key: &DraftKey, change: impl FnOnce(&mut SendOptions)) {
-    update(c, key, |d| {
-        d.schedule_retry = None;
-        d.schedule_at = None;
-        change(&mut d.options);
-    });
+    update(c, key, |d| d.change(|d| change(&mut d.options)));
 }
 
 /// Esc: ends the reply of the field in focus; with the focus outside both fields, of the open
@@ -339,8 +377,10 @@ pub fn forget_message(c: Ctx, chat: &ChatId, ts: Timestamp) {
                     .as_ref()
                     .is_some_and(|r| &r.msg.chat_id == chat && r.msg.ts == ts)
                 {
-                    v.edited();
-                    v.reply = None;
+                    v.change(|v| {
+                        v.edited();
+                        v.reply = None;
+                    });
                 }
             }
             d.retain(|_, v| !v.is_empty());
@@ -645,6 +685,83 @@ mod tests {
             }),
         );
         assert_eq!(same(), None);
+    }
+
+    /// Telemost may have the attempt to schedule a draft whatever the user does to the field: it is kept, and
+    /// the draft changed back is the one that went (#177).
+    #[test]
+    fn an_attempt_to_schedule_outlives_the_changes_of_its_draft() {
+        let c = crate::ops::test_ctx();
+        let key = DraftKey::Chat(ChatId("c".into()));
+        let went = Draft {
+            text: "later".into(),
+            schedule_retry: Some(TextSend {
+                id: "up-1".into(),
+                part: 0,
+            }),
+            schedule_at: Some(50),
+            ..Draft::default()
+        };
+        put(c, &key, went.clone());
+        let kept = || {
+            let draft = get(c, &key);
+            assert_eq!(
+                (draft.schedule_retry, draft.schedule_at),
+                (went.schedule_retry.clone(), Some(50))
+            );
+            draft.schedule_was.is_none()
+        };
+        let reply = ReplyTarget {
+            msg: mostik_core::mock::demo(1_794_300_000_000_000).messages.remove(0),
+            quote: None,
+        };
+        change_options(c, &key, |o| o.silent = true);
+        assert!(!kept());
+        set_reply(c, &key, Some(reply.clone()));
+        set_text(c, &key, "later!", None);
+        assert!(!kept());
+        // Between runs too.
+        let saved = serde_json::to_string(&get(c, &key)).unwrap();
+        put(c, &key, serde_json::from_str(&saved).unwrap());
+        // Back one by one: the same message only once all are.
+        change_options(c, &key, |o| o.silent = false);
+        assert!(!kept());
+        set_text(c, &key, "later", None);
+        assert!(!kept());
+        set_reply(c, &key, None);
+        assert!(kept());
+        assert_eq!(get(c, &key), went);
+        // Another person of the same name is mentioned; one picked for a name not in the text is not.
+        let mention = Draft {
+            text: "later @Ann".into(),
+            picked: [("Ann".to_owned(), UserId("ann-1".into()))].into(),
+            ..went.clone()
+        };
+        put(c, &key, mention);
+        for name in ["Bob", "An"] {
+            pick(c, &key, name.into(), UserId("other".into()));
+            assert!(kept());
+        }
+        pick(c, &key, "Ann".into(), UserId("ann-2".into()));
+        assert!(!kept());
+        // The message replied to is deleted: it went as a reply.
+        let replied = Draft {
+            reply: Some(reply.clone()),
+            ..went.clone()
+        };
+        put(c, &key, replied);
+        forget_message(c, &reply.msg.chat_id, reply.msg.ts);
+        assert!(!kept());
+        // Cleared, the field begins anew.
+        put(c, &key, went.clone());
+        change_options(c, &key, |o| o.silent = true);
+        set_text(c, &key, "", None);
+        set_text(c, &key, "later", None);
+        let anew = get(c, &key);
+        assert_eq!(
+            (anew.schedule_retry, anew.schedule_at, anew.schedule_was),
+            (None, None, None)
+        );
     }
 
     /// Two people of one name picked in two drafts stay apart, between runs too; the text emptied

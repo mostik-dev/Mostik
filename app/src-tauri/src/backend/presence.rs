@@ -8,13 +8,13 @@ use std::time::Duration;
 use mostik_core::UserId;
 use mostik_ipc::cmd::{self, Args, GuidsArgs, Out, StatusArgs};
 use mostik_yandex::wire::request_id;
-use mostik_yandex::{clock, convert};
+use mostik_yandex::{clock, convert, identity};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::{AppState, Live, live, push};
+use super::{AppState, Live, live, push, push_as};
 use crate::call;
 
 async fn subscribe_body(live: &Live, extra: Value) -> Result<Value, String> {
@@ -229,8 +229,8 @@ const HEARTBEAT_RETRY: Duration = Duration::from_secs(5);
 /// Tells Telemost that you are online: "active" while the window is on the screen, focused or not,
 /// otherwise (minimized, hidden to the tray) "background", as the web client tells them apart. Only the
 /// "active" ones make a person online: a "background" one is neither pushed to other people nor told
-/// when they ask (checked on 2026-12-28, #174). A window that gets the focus is told of at once, see
-/// [`window_focused`].
+/// when they ask (checked on 2026-12-28, #174), and only from a client Telemost knows, see
+/// [`identity::heartbeat_user_agent`]. A window that gets the focus is told of at once, see [`window_focused`].
 pub(super) fn start_heartbeat(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.heartbeat_running.swap(true, Ordering::SeqCst) {
@@ -242,7 +242,9 @@ pub(super) fn start_heartbeat(app: &AppHandle) {
             let state = app.state::<AppState>();
             let (pause, online) = if let Ok(live) = live(&state).await {
                 let on_screen = on_screen(&app);
-                let sent = push(&live, json!({ "Heartbeat": { "Type": if on_screen { 2 } else { 1 } } })).await;
+                let ua = identity::heartbeat_user_agent(&live.user_agent);
+                let heartbeat = json!({ "Heartbeat": { "Type": if on_screen { 2 } else { 1 } } });
+                let sent = push_as(&live, &ua, heartbeat).await;
                 if let Err(e) = &sent {
                     eprintln!("heartbeat: {e}");
                 }

@@ -544,6 +544,15 @@ fn in_own_words(why: &str) -> String {
     }
 }
 
+/// [`failed`] of a field with an attempt kept, `draft`. One changed since says what to do: Telemost has the
+/// message as it was.
+fn attempt_failed(c: Ctx, what: &str, why: &str, draft: &Draft) {
+    if why == cmd::SCHEDULE_CHANGED && draft.schedule_was.is_some() {
+        return report(c, tr().earlier_scheduled.to_owned());
+    }
+    failed(c, what, why);
+}
+
 fn failed(c: Ctx, what: &str, why: &str) {
     if why == cmd::SCHEDULING_OFF {
         c.scheduled.update(Scheduled::turn_off);
@@ -639,6 +648,7 @@ fn field_args(
         options: allowed(c, chat, draft.options),
         // A draft of before the time was kept: as if it had gone by.
         taken_for: draft.schedule_retry.as_ref().map(|_| draft.schedule_at.unwrap_or(0)),
+        changed: draft.schedule_was.is_some(),
     };
     Ok(Some((args, draft)))
 }
@@ -657,6 +667,8 @@ fn allowed(c: Ctx, chat: &ChatId, mut options: bridge::SendOptions) -> bridge::S
 fn unchanged(now: &Draft, asked: &Draft) -> bool {
     let bare = |d: &Draft| Draft {
         caret: None,
+        // Whether an earlier send of another text came is not of this one.
+        retry: None,
         ..d.clone()
     };
     bare(now) == bare(asked)
@@ -703,6 +715,7 @@ pub fn send_field(c: Ctx, chat: ChatId, send: impl FnOnce(bool) + 'static) {
         options: allowed(c, &chat, asked.options),
         // An attempt kept without its time: as if it had gone by.
         first_at: asked.schedule_at.unwrap_or(0),
+        changed: asked.schedule_was.is_some(),
     };
     // The app may quit before the answer, with the text sent: not found the next time, it is then
     // not taken for one Telemost never had.
@@ -776,10 +789,10 @@ fn attempt_told(
     };
     if let Some(text) = gone {
         // The files sent with the text go after it.
-        if same && !files.is_empty() && sent_text(c, draft).trim() == text.trim() {
+        if same && !files.is_empty() && draft.schedule_was.is_none() && sent_text(c, draft).trim() == text.trim() {
             send(false);
         } else if let Some(attempt) = &draft.schedule_retry {
-            settle(c, chat, &attempt.payload(0), &text);
+            settle_told(c, chat, &attempt.payload(0), &text, draft);
         }
         return;
     }
@@ -791,10 +804,11 @@ fn attempt_told(
             // Changed meanwhile, it is not what the user has sent.
             if same {
                 // Under the id of the attempt: sent early from another device with no echo here, it is
-                // the same message to Telemost.
+                // the same message to Telemost. Changed since, it is another one.
                 let now = drafts::get(c, &key);
+                let attempt = draft.schedule_retry.clone().filter(|_| draft.schedule_was.is_none());
                 let retry = now.same_retry().cloned().or_else(|| {
-                    let send = draft.schedule_retry.clone()?;
+                    let send = attempt?;
                     Some(drafts::TextRetry {
                         send,
                         parts: Default::default(),
@@ -816,7 +830,7 @@ fn attempt_told(
                 let schedule_at = *was;
                 drafts::put(c, &key, Draft { schedule_at, ..now });
             }
-            failed(c, tr().err_send_now, &why);
+            attempt_failed(c, tr().err_send_now, &why, draft);
         }
     }
 }
@@ -863,15 +877,27 @@ pub fn schedule_field(c: Ctx, chat: ChatId, at: Timestamp) {
         };
         match (result, told) {
             // Sent from "Scheduled" meanwhile.
-            (Err(_), Some(text)) => settle(c, &chat, &payload_id, &text),
+            (Err(_), Some(text)) => settle_told(c, &chat, &payload_id, &text, &asked),
             (Ok(m), _) => {
                 if unchanged(&drafts::get(c, &key), &asked) {
                     drafts::drop_draft(c, &key);
+                } else {
+                    // Changed meanwhile, it is a message of its own.
+                    forget_attempt(c, &key, &asked);
                 }
                 c.notice
                     .set(Some(tr().will_be_sent(&crate::time::when_ahead(m.send_at))));
                 apply(c, session, |s| s.apply_item(m));
                 changed(c, chat);
+            }
+            (Err(why), None) if why == cmd::SCHEDULE_NEVER_TAKEN => {
+                let same = unchanged(&drafts::get(c, &key), &asked);
+                forget_attempt(c, &key, &asked);
+                if same {
+                    schedule_field(c, chat, at);
+                } else {
+                    report(c, tr().changed_not_sent.to_owned());
+                }
             }
             (Err(why), None) => {
                 // The attempt is not to be found again, or was refused: the text is a new message.
@@ -879,7 +905,7 @@ pub fn schedule_field(c: Ctx, chat: ChatId, at: Timestamp) {
                 if refused || why == cmd::SCHEDULE_CHANGED || why == cmd::SCHEDULE_MAYBE_SENT {
                     forget_attempt(c, &key, &asked);
                 }
-                failed(c, tr().err_schedule, &why);
+                attempt_failed(c, tr().err_schedule, &why, &asked);
             }
         }
     });
@@ -890,15 +916,17 @@ pub fn schedule_field(c: Ctx, chat: ChatId, at: Timestamp) {
 fn first_time(draft: &Draft, at: Timestamp) -> Option<Timestamp> {
     match (&draft.schedule_retry, draft.schedule_at) {
         (None, _) => Some(at),
+        // Changed since, it is only looked for, and goes at no other time.
+        (Some(_), Some(was)) if draft.schedule_was.is_some() => Some(was),
         (Some(_), Some(was)) => Some(was.min(at)),
         (Some(_), None) => None,
     }
 }
 
 /// Telemost has the attempt with `payload_id` of the field of `chat`, with `text`: listed, moved,
-/// sent now or at its time (its echo). If the field still has that text, it has gone where it was
-/// meant to, and the draft goes, as a send confirmed late; with a text changed in "Scheduled"
-/// since, what the field has is a message of its own. A field being scheduled or sent
+/// sent now or at its time (its echo). If the field still has that message, it has gone where it was
+/// meant to, and the draft goes, as a send confirmed late; with one changed since, there or in
+/// "Scheduled", what the field has is a message of its own. A field being scheduled or sent
 /// ([`send_field`]) settles with its answer.
 pub fn settle(c: Ctx, chat: &ChatId, payload_id: &str, text: &str) {
     let key = DraftKey::Chat(chat.clone());
@@ -914,37 +942,68 @@ pub fn settle(c: Ctx, chat: &ChatId, payload_id: &str, text: &str) {
         c.scheduled.update(|s| _ = s.told.insert(chat.clone(), text.to_owned()));
         return;
     }
-    if sent_text(c, &draft).trim() == text.trim() {
+    if draft.schedule_was.is_none() && sent_text(c, &draft).trim() == text.trim() {
         drafts::drop_draft(c, &key);
     } else {
         forget_attempt(c, &key, &draft);
     }
 }
 
+/// [`settle`] for the field sent or scheduled as `asked`, once its answer is in. Changed since the attempt,
+/// it has not gone: only the message as it was has, and the user is told so.
+fn settle_told(c: Ctx, chat: &ChatId, payload_id: &str, text: &str, asked: &Draft) {
+    settle(c, chat, payload_id, text);
+    if asked.schedule_was.is_some() {
+        report(c, tr().earlier_sent.to_owned());
+    }
+}
+
+/// The message with `payload_id` of `chat` was deleted before its time: the field it is of, changed since,
+/// goes as any other.
+fn deleted(c: Ctx, chat: &ChatId, payload_id: &str) {
+    let key = DraftKey::Chat(chat.clone());
+    let draft = drafts::get(c, &key);
+    if draft
+        .schedule_retry
+        .as_ref()
+        .is_some_and(|attempt| attempt.payload(0) == payload_id)
+    {
+        forget_attempt(c, &key, &draft);
+    }
+}
+
 /// [`settle`] for the messages Telemost lists or answers with. Not for a field being sent: listed,
-/// its message has not gone yet.
+/// its message has not gone yet. Nor for one changed since: it goes besides the message listed, and
+/// the user is told so as they send it.
 fn settle_all(c: Ctx, list: &[ScheduledMessage]) {
     for m in list {
         let waits = c.scheduled.with_untracked(|s| s.pending.contains(&m.chat_id));
-        if let Some(payload_id) = m.payload_id.as_ref().filter(|_| !waits) {
+        let Some(payload_id) = m.payload_id.as_ref().filter(|_| !waits) else {
+            continue;
+        };
+        let key = DraftKey::Chat(m.chat_id.clone());
+        let draft = drafts::get(c, &key);
+        if draft.schedule_was.is_none() {
             settle(c, &m.chat_id, payload_id, &m.text);
+        } else if draft
+            .schedule_retry
+            .as_ref()
+            .is_some_and(|a| a.payload(0) == *payload_id)
+            && draft.schedule_at.is_some_and(|at| m.send_at < at)
+        {
+            // Moved to an earlier time in "Scheduled": gone from the list after it, it may have been sent.
+            let schedule_at = Some(m.send_at);
+            drafts::put(c, &key, Draft { schedule_at, ..draft });
         }
     }
 }
 
-/// The field of `key` no longer looks for its earlier attempt, if it still has the text of `asked`.
+/// The field of `key` no longer looks for the attempt of `asked`, if it still does.
 fn forget_attempt(c: Ctx, key: &DraftKey, asked: &Draft) {
-    let now = drafts::get(c, key);
-    if now.text == asked.text && now.schedule_retry.is_some() {
-        drafts::put(
-            c,
-            key,
-            Draft {
-                schedule_retry: None,
-                schedule_at: None,
-                ..now
-            },
-        );
+    let mut now = drafts::get(c, key);
+    if now.schedule_retry.is_some() && now.schedule_retry == asked.schedule_retry {
+        now.forget_attempt();
+        drafts::put(c, key, now);
     }
 }
 
@@ -994,6 +1053,9 @@ fn act(c: Ctx, m: ScheduledMessage, change: Change) {
             Change::Delete => (
                 tr().err_delete_scheduled,
                 bridge::delete_scheduled(&owner, &m).await.map(|()| {
+                    if let Some(payload_id) = m.payload_id.as_ref().filter(|_| same(c, session)) {
+                        deleted(c, &m.chat_id, payload_id);
+                    }
                     apply(c, session, |s| s.apply_gone(&m.chat_id, &m.id));
                 }),
             ),
@@ -1421,10 +1483,17 @@ mod tests {
             },
         );
         let (args, _) = field_args(c, &chat, NOW + 60_000_000, NOW).unwrap().unwrap();
-        assert_eq!((args.send, args.taken_for), (Some(attempt), Some(0)));
+        assert_eq!(
+            (args.send, args.taken_for, args.changed),
+            (Some(attempt.clone()), Some(0), false)
+        );
+        // Changed since, it is still looked for: Telemost may have it as it was.
         drafts::set_text(c, &key, "later, changed", None);
         let (args, _) = field_args(c, &chat, NOW + 60_000_000, NOW).unwrap().unwrap();
-        assert_eq!((args.send, args.taken_for), (None, None));
+        assert_eq!(
+            (args.send, args.taken_for, args.changed),
+            (Some(attempt), Some(0), true)
+        );
         drafts::drop_draft(c, &key);
         assert_eq!(field_args(c, &chat, NOW + 60_000_000, NOW), Ok(None));
     }
@@ -1591,6 +1660,95 @@ mod tests {
             c.scheduled.with_untracked(|s| s.told.get(&id).cloned()).as_deref(),
             Some("later")
         );
+    }
+
+    /// A field changed since its attempt is a message of its own, and the user is told of the earlier one
+    /// before it goes (#177).
+    #[test]
+    fn a_field_changed_since_its_attempt_goes_once_the_user_knows() {
+        const NOW: Timestamp = 1_794_300_000_000_000;
+        let c = crate::ops::test_ctx();
+        let id = chat("a");
+        let key = DraftKey::Chat(id.clone());
+        let attempt = TextSend {
+            id: "up-1".into(),
+            part: 0,
+        };
+        let went = Draft {
+            text: "later".into(),
+            schedule_retry: Some(attempt.clone()),
+            schedule_at: Some(NOW),
+            ..Draft::default()
+        };
+        let changed = || {
+            drafts::put(c, &key, went.clone());
+            drafts::change_options(c, &key, |o| o.important = true);
+            c.error.set(None);
+            drafts::get(c, &key)
+        };
+        let left = || {
+            let draft = drafts::get(c, &key);
+            (draft.text, draft.options.important, draft.schedule_retry.is_some())
+        };
+        let mut listed = message("a", "a1", NOW);
+        (listed.payload_id, listed.text) = (Some(attempt.payload(0)), "later".into());
+        // Listed, it takes neither the draft nor the attempt away, though the text is the same.
+        changed();
+        settle_all(c, std::slice::from_ref(&listed));
+        assert_eq!(left(), ("later".into(), true, true));
+        // Moved to an earlier time, it is looked for as of that time.
+        let at = || drafts::get(c, &key).schedule_at;
+        let moved = |send_at| ScheduledMessage {
+            send_at,
+            ..listed.clone()
+        };
+        settle_all(c, &[moved(NOW + 1)]);
+        assert_eq!(at(), Some(NOW));
+        settle_all(c, &[moved(NOW - 1)]);
+        assert_eq!(at(), Some(NOW - 1));
+        assert_eq!(first_time(&drafts::get(c, &key), NOW - 2), Some(NOW - 1));
+        // Sent at its time, it leaves the field a message of its own.
+        settle(c, &id, &attempt.payload(0), "later");
+        assert_eq!(left(), ("later".into(), true, false));
+        let tell = |result| {
+            let sent = std::cell::Cell::new(false);
+            let asked = SentField {
+                draft: changed(),
+                was: Some(NOW),
+                files: vec![],
+            };
+            attempt_told(c, &id, &asked, None, result, |_| sent.set(true));
+            (sent.get(), left().2, c.error.get_untracked())
+        };
+        // Telemost has it: nothing goes, and the next time the field does.
+        let told = Some(tr().earlier_scheduled.to_owned());
+        assert_eq!(tell(Err(cmd::SCHEDULE_CHANGED.to_owned())), (false, false, told));
+        // Sent at its time meanwhile, it is not what the field has: that has not gone.
+        c.error.set(None);
+        let asked = SentField {
+            draft: changed(),
+            was: Some(NOW),
+            files: vec![],
+        };
+        let never = |_| panic!("sent");
+        let echo = Some("later".to_owned());
+        attempt_told(c, &id, &asked, echo, Err(cmd::SCHEDULE_MAYBE_SENT.to_owned()), never);
+        assert_eq!(left(), ("later".into(), true, false));
+        assert_eq!(c.error.get_untracked().as_deref(), Some(tr().earlier_sent));
+        // Deleted in "Scheduled", it is looked for no more; another message deleted changes nothing.
+        changed();
+        deleted(c, &id, "another");
+        assert_eq!(left(), ("later".into(), true, true));
+        deleted(c, &id, &attempt.payload(0));
+        assert_eq!(left(), ("later".into(), true, false));
+        // Telemost never had it: the field goes, under an id of its own.
+        assert_eq!(tell(Ok(cmd::AttemptNow::Missing)), (true, false, None));
+        assert_eq!(drafts::get(c, &key).retry, None);
+        // Changed back, it is the message listed.
+        changed();
+        drafts::change_options(c, &key, |o| o.important = false);
+        settle_all(c, std::slice::from_ref(&listed));
+        assert!(drafts::get(c, &key).is_empty());
     }
 
     /// While "Scheduled" sends the message of the attempt, the field is not sent.

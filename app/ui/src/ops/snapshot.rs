@@ -25,7 +25,7 @@ pub fn upsert_pushed(c: Ctx, m: Message, author: Option<User>, changed: bool) {
     if change {
         super::chats::note_change(&m);
     }
-    let open_thread = super::nav::visible_thread(c);
+    let open_thread = super::chats::front(c).thread;
     // Further up the feed the user does not see it come: it is unread till they are at the bottom, if
     // that reads it, or till they mark it read with "Mark as read on open" off.
     let read_on_open = c.settings.with_untracked(|s| s.mark_read_on_open);
@@ -141,7 +141,7 @@ fn is_loaded(c: Ctx, chat: &ChatId, ts: Timestamp) -> bool {
 
 /// Whether chat `id` is in front of the user, so what comes in it is read: it is open and its
 /// messages are on screen ([`super::chats::Front`]: no page of the Home view over it, not "Files" or
-/// "Pinned", no thread or profile over the whole column), the user has not marked it unread while in
+/// "Pinned", no thread or profile over the whole column, no image viewer), the user has not marked it unread while in
 /// it, its feed shows the latest messages rather than a date jumped to, no jump to a message takes it
 /// elsewhere, and the window is in sight ([`in_sight`]).
 pub(super) fn reading(c: Ctx, id: &ChatId) -> bool {

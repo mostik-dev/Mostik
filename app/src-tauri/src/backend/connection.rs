@@ -430,6 +430,7 @@ async fn connect(
             match install(app, state, generation, live, &snapshot.messages).await {
                 // The UI starts afresh with this chat list: nothing in it is news to notify of.
                 Installed::Yes => {
+                    super::notify::sync_read_chats(app, &snapshot.chats);
                     if let Ok(mut gap) = state.gap.lock() {
                         *gap = None;
                     }
@@ -610,6 +611,7 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64, after: u6
                     Installed::Overtaken => return true,
                     Installed::Ended => return false,
                 }
+                super::notify::sync_read_chats(app, &snapshot.chats);
                 let connection = number_of(&shared);
                 emit_live(app, connection, LiveEvent::Connection { online: true });
                 let read = read_up_to(&snapshot);

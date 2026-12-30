@@ -28,6 +28,10 @@ struct PendingNotice {
     sound: String,
     /// Data delivered back on notification activation (`chat`, `ts`, `thread`, `plugin`).
     extra: serde_json::Map<String, serde_json::Value>,
+    /// Grouping key of the conversation on Linux (`chat:…`, `thread:…`, `plugin:…`, `test`).
+    key: String,
+    /// Message time and number shown, for closing the notification once read.
+    marker: Option<(Timestamp, u64)>,
 }
 
 /// The sound of a new message in the system, by the name its notifications know it by.
@@ -151,7 +155,10 @@ fn send_notice(app: &AppHandle, notice: PendingNotice, image_path: Option<String
         avatar: _,
         sound,
         extra,
+        key,
+        marker,
     } = notice;
+    let _ = (&key, marker);
     let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("mostik-notification".into())
@@ -207,6 +214,69 @@ fn send_notice(app: &AppHandle, notice: PendingNotice, image_path: Option<String
     if let Err(e) = spawned {
         eprintln!("notification: {e}");
     }
+}
+
+/// Closes the Linux notification of chat `chat_id` if it is not newer than the read marker
+/// `(ts, seq)` (the user read the chat here or on another device).
+pub(super) fn dismiss_read_chat(app: &AppHandle, chat_id: &str, ts: Timestamp, seq: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        linux::dismiss(format!("chat:{chat_id}"), ts, seq);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, chat_id, ts, seq);
+}
+
+/// Closes the Linux notification of the thread of `parent` in `chat_id` if it is not newer than
+/// the read marker `(ts, seq)`.
+pub(super) fn dismiss_read_thread(app: &AppHandle, chat_id: &str, parent: Timestamp, ts: Timestamp, seq: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        linux::dismiss(format!("thread:{chat_id}:{parent}"), ts, seq);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, chat_id, parent, ts, seq);
+}
+
+/// After a snapshot comes in, closes notifications of chats already read there (they may have
+/// been read on another device while the connection was down).
+pub(super) fn sync_read_chats(app: &AppHandle, chats: &[Chat]) {
+    #[cfg(target_os = "linux")]
+    for chat in chats {
+        let marker = if chat.unread == 0 {
+            (chat.last_ts, chat.last_seq)
+        } else if let Some(seq) = chat.seen_seq.filter(|&seq| seq > 0) {
+            (chat.seen_ts, seq)
+        } else {
+            continue;
+        };
+        if marker.0 > 0 || marker.1 > 0 {
+            dismiss_read_chat(app, &chat.id.0, marker.0, marker.1);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, chats);
+}
+
+/// After the followed threads list comes in, closes notifications of threads already read there.
+pub(super) fn sync_read_threads(app: &AppHandle, threads: &[mostik_core::FollowedThread]) {
+    #[cfg(target_os = "linux")]
+    for thread in threads {
+        let marker = if let Some(seq) = thread.seen_seq.filter(|&seq| seq > 0 || thread.seen_ts > 0) {
+            (thread.seen_ts, seq)
+        } else if thread.unread == 0 {
+            (thread.last_ts, thread.last_seq)
+        } else {
+            continue;
+        };
+        if marker.0 > 0 || marker.1 > 0 {
+            dismiss_read_thread(app, &thread.parent.chat_id.0, thread.parent.ts, marker.0, marker.1);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, threads);
 }
 
 /// macOS keeps back the notifications of the app in front, unless its delegate says to show them. The one of
@@ -483,6 +553,10 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
     } else {
         prefs.sound.clone()
     };
+    let key = match m.thread_parent {
+        Some(parent) => format!("thread:{}:{parent}", m.chat_id.0),
+        None => format!("chat:{}", m.chat_id.0),
+    };
     let notice = PendingNotice {
         title,
         body: as_text(body),
@@ -490,6 +564,8 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
         avatar,
         sound,
         extra,
+        key,
+        marker: Some((m.ts, m.seq_no)),
     };
     drop(sh);
     if let Err(e) = show_notice(app, notice) {
@@ -541,6 +617,8 @@ pub(super) fn notify_plugin<Held>(
         avatar: None,
         sound: prefs.sound.clone(),
         extra,
+        key: format!("plugin:{plugin}"),
+        marker: None,
     };
     let Some(held) = still() else { return };
     if let Err(e) = show_notice(app, notice) {
@@ -605,6 +683,8 @@ pub fn test_notification(
         avatar: None,
         sound: id,
         extra: serde_json::Map::new(),
+        key: "test".to_owned(),
+        marker: None,
     };
     show_notice(&app, notice).map_err(|e| {
         format!(

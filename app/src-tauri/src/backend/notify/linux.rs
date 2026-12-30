@@ -87,7 +87,9 @@ fn start(app: AppHandle) -> Option<tokio::sync::mpsc::UnboundedSender<Request>> 
                     tokio::select! {
                         message = signals.next() => {
                             match message {
-                                Some(Ok(message)) => on_signal(&app, &message, &mut shown),
+                                Some(Ok(message)) => on_signal(&message, &mut shown, |extra| {
+                                    crate::notification_tapped(&app, extra);
+                                }),
                                 Some(Err(e)) => {
                                     eprintln!("notifications: {e}");
                                     break;
@@ -117,9 +119,9 @@ fn start(app: AppHandle) -> Option<tokio::sync::mpsc::UnboundedSender<Request>> 
 }
 
 fn on_signal(
-    app: &AppHandle,
     message: &zbus::Message,
     shown: &mut HashMap<u32, serde_json::Map<String, serde_json::Value>>,
+    mut clicked: impl FnMut(&serde_json::Map<String, serde_json::Value>),
 ) {
     let header = message.header();
     match header.member().map(|member| member.as_str()) {
@@ -130,10 +132,9 @@ fn on_signal(
             if action != "default" {
                 return;
             }
-            let Some(extra) = shown.get(&server_id).cloned() else {
-                return;
-            };
-            crate::notification_tapped(app, &extra);
+            if let Some(extra) = shown.get(&server_id) {
+                clicked(extra);
+            }
         }
         Some("NotificationClosed") => {
             let Ok((server_id, _reason)) = message.body().deserialize::<(u32, u32)>() else {
@@ -222,5 +223,34 @@ mod tests {
         assert_eq!(rule.msg_type(), Some(zbus::message::Type::Signal));
         assert_eq!(rule.interface().map(|i| i.as_str()), Some(INTERFACE));
         assert!(rule.path_spec().is_some());
+    }
+
+    fn signal(member: &str) -> zbus::message::Builder<'_> {
+        zbus::Message::signal(OBJECT_PATH, INTERFACE, member)
+    }
+
+    #[test]
+    fn a_click_and_a_close_act_on_the_right_notification() {
+        let mut shown = HashMap::new();
+        let extra = serde_json::json!({ "chat": "c", "ts": 42 })
+            .as_object()
+            .unwrap()
+            .clone();
+        shown.insert(7, extra.clone());
+
+        let click = signal("ActionInvoked").build(&(7u32, "default")).unwrap();
+        let mut tapped = Vec::new();
+        on_signal(&click, &mut shown, |extra| tapped.push(extra.clone()));
+        assert_eq!(tapped, [extra]);
+
+        let other = signal("ActionInvoked").build(&(7u32, "other")).unwrap();
+        on_signal(&other, &mut shown, |_| panic!("another action must not open the chat"));
+        let unknown = signal("ActionInvoked").build(&(99u32, "default")).unwrap();
+        on_signal(&unknown, &mut shown, |_| panic!("an unknown id must not open anything"));
+        assert!(shown.contains_key(&7));
+
+        let closed = signal("NotificationClosed").build(&(7u32, 2u32)).unwrap();
+        on_signal(&closed, &mut shown, |_| panic!("closing is not a click"));
+        assert!(!shown.contains_key(&7));
     }
 }

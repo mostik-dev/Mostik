@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use reqwest::Client;
+use reqwest::{Client, Url};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
@@ -20,19 +20,28 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// photo makes it exceed this.
 const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
-fn plain_id(id: &str) -> bool {
-    let plain = |s: &str| {
-        !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    };
-    id.len() <= 256 && id.split('/').all(plain)
-}
+/// The only host avatars may be loaded from, including after redirects.
+const PHOTO_HOST: &str = "files.messenger.yandex.net";
 
 fn avatar_url(id: &str) -> Option<String> {
-    if !plain_id(id) {
-        return None;
-    }
-    let url = format!("https://files.messenger.yandex.net/{id}?size=small");
+    let url = mostik_core::photo_url(id, "small")?;
     Some(mostik_yandex::endpoints::service_url(&url).into_owned())
+}
+
+/// Whether `url` is an avatar address on the public file host, or the debug stand.
+fn photo_allowed(url: &Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    #[cfg(debug_assertions)]
+    if mostik_yandex::endpoints::is_stand_url(url) {
+        return true;
+    }
+    url.scheme() == "https" && url.port().is_none() && url.host_str() == Some(PHOTO_HOST)
+}
+
+fn redirect_allowed(url: &Url, previous: usize) -> bool {
+    previous < 3 && photo_allowed(url)
 }
 
 fn cache_path(app: &AppHandle, id: &str) -> Option<std::path::PathBuf> {
@@ -59,7 +68,14 @@ fn client() -> Option<Client> {
         .get_or_init(|| {
             let builder = Client::builder()
                 .tls_backend_preconfigured(mostik_yandex::net::http_tls().ok()?)
-                .redirect(reqwest::redirect::Policy::limited(3))
+                .https_only(!cfg!(debug_assertions))
+                .redirect(reqwest::redirect::Policy::custom(|hop| {
+                    if redirect_allowed(hop.url(), hop.previous().len()) {
+                        hop.follow()
+                    } else {
+                        hop.error("unapproved avatar redirect")
+                    }
+                }))
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(10));
             #[cfg(debug_assertions)]
@@ -91,15 +107,12 @@ pub(super) async fn path(app: &AppHandle, id: &str) -> Option<String> {
     if path.is_file() {
         return Some(path.to_string_lossy().into_owned());
     }
-    let url = avatar_url(id)?;
+    let url = Url::parse(&avatar_url(id)?).ok()?;
+    if !photo_allowed(&url) {
+        return None;
+    }
     let response = client()?.get(url).send().await.ok()?;
-    if !response.status().is_success() || response.content_length().is_some_and(|len| len > MAX_BYTES) {
-        return None;
-    }
-    let bytes = response.bytes().await.ok()?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES || image::guess_format(&bytes).is_err() {
-        return None;
-    }
+    let bytes = read_image(response, MAX_BYTES).await?;
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, &bytes).ok()?;
     if std::fs::rename(&tmp, &path).is_err() {
@@ -110,6 +123,31 @@ pub(super) async fn path(app: &AppHandle, id: &str) -> Option<String> {
         prune_cache(dir, &path, MAX_CACHE_BYTES);
     }
     Some(path.to_string_lossy().into_owned())
+}
+
+/// Reads an avatar response, stopping as soon as it is over `max` bytes or is not an image.
+async fn read_image(mut response: reqwest::Response, max: u64) -> Option<Vec<u8>> {
+    if !response.status().is_success() || response.content_length().is_some_and(|len| len > max) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() as u64 + chunk.len() as u64 > max {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() || image::guess_format(&bytes).is_err() {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Deletes cached sender photos on sign-out: they are pictures of other people.
+pub(super) fn forget(app: &AppHandle) {
+    if let Ok(cache) = app.path().app_cache_dir() {
+        let _ = std::fs::remove_dir_all(cache.join("avatars"));
+    }
 }
 
 /// Deletes the oldest cached avatars until `dir` fits into `max_bytes`, never deleting `keep`.
@@ -162,6 +200,72 @@ mod tests {
         assert_eq!(avatar_url("../secret"), None);
         assert_eq!(avatar_url(""), None);
         assert_eq!(avatar_url("1//abc"), None);
+    }
+
+    #[test]
+    fn avatars_only_load_from_the_public_host() {
+        let ok = Url::parse("https://files.messenger.yandex.net/1/abc?size=small").unwrap();
+        assert!(photo_allowed(&ok));
+        assert!(redirect_allowed(&ok, 0));
+        assert!(!redirect_allowed(&ok, 3));
+        for bad in [
+            "http://files.messenger.yandex.net/1/abc",
+            "https://evil.example/1/abc",
+            "https://files.messenger.yandex.net.evil/1/abc",
+            "https://user@files.messenger.yandex.net/1/abc",
+            "https://files.messenger.yandex.net:444/1/abc",
+        ] {
+            let url = Url::parse(bad).unwrap();
+            assert!(!photo_allowed(&url), "{bad}");
+            assert!(!redirect_allowed(&url, 0), "{bad}");
+        }
+    }
+
+    async fn serve(response: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(&response).await;
+            let _ = socket.shutdown().await;
+        });
+        (format!("http://{addr}/photo"), task)
+    }
+
+    #[tokio::test]
+    async fn an_oversized_photo_is_refused_while_reading() {
+        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        response.extend(std::iter::repeat_n(b'x', 64));
+        let (url, task) = serve(response).await;
+        let response = Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap();
+        assert!(read_image(response, 16).await.is_none());
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_response_that_is_not_an_image_is_refused() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec();
+        let (url, task) = serve(response).await;
+        let response = Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap();
+        assert!(read_image(response, 100).await.is_none());
+        task.await.unwrap();
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! icon and sound.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex as StdMutex;
+use std::future::Future;
+use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use mostik_core::event::Alert;
@@ -49,36 +50,74 @@ fn system_plays(id: &str) -> Option<String> {
     }
 }
 
+/// How long a notification waits for its sender photo before showing with the app icon instead.
+const FETCH_WAIT: Duration = Duration::from_millis(1200);
+
+type NoticeJob = (AppHandle, PendingNotice);
+
+static QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<NoticeJob>> = OnceLock::new();
+
 fn show_notice(app: &AppHandle, notice: PendingNotice) -> Result<(), String> {
-    if let Some(avatar) = notice.avatar.clone() {
-        // A cached photo goes at once. The first fetch waits only briefly, then the
-        // notification goes out with the app icon while the download finishes in the
-        // background for the next message from this sender.
-        if let Some(path) = crate::backend::avatars::cached_path(app, &avatar) {
-            send_notice(app, notice, Some(path));
-            return Ok(());
-        }
-        const FETCH_WAIT: Duration = Duration::from_millis(1200);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let fetch_app = app.clone();
-        let fetch_avatar = avatar;
+    // One worker drains notifications in the order they arrived: while one waits for its photo,
+    // the next does not overtake it.
+    let sender = QUEUE.get_or_init(|| {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<NoticeJob>();
         tauri::async_runtime::spawn(async move {
-            let path = crate::backend::avatars::path(&fetch_app, &fetch_avatar).await;
-            let _ = tx.send(path);
+            while let Some((app, notice)) = receiver.recv().await {
+                deliver_notice(&app, notice).await;
+            }
         });
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let image_path = match tokio::time::timeout(FETCH_WAIT, rx).await {
-                Ok(Ok(path)) => path,
-                _ => None,
-            };
-            send_notice(&app, notice, image_path);
-        });
-        Ok(())
+        sender
+    });
+    sender
+        .send((app.clone(), notice))
+        .map_err(|_| "notification queue closed".to_owned())
+}
+
+async fn deliver_notice(app: &AppHandle, notice: PendingNotice) {
+    let image_path = if let Some(avatar) = notice.avatar.clone() {
+        let cached = crate::backend::avatars::cached_path(app, &avatar);
+        pick_photo(cached, crate::backend::avatars::path(app, &avatar), FETCH_WAIT).await
     } else {
-        send_notice(app, notice, None);
-        Ok(())
+        None
+    };
+    if still_wanted(app, &notice) {
+        send_notice(app, notice, image_path);
     }
+}
+
+/// Chooses the cached photo, or waits for the download at most `wait`. A slow download leaves the
+/// notification to go out without a photo.
+async fn pick_photo(
+    cached: Option<String>,
+    fetch: impl Future<Output = Option<String>>,
+    wait: Duration,
+) -> Option<String> {
+    if cached.is_some() {
+        return cached;
+    }
+    tokio::time::timeout(wait, fetch).await.ok().flatten()
+}
+
+/// Before showing a message or plugin notification, checks that it is still wanted after waiting
+/// for its photo: notifications remain off and the window has not come to the front meanwhile.
+fn still_wanted(app: &AppHandle, notice: &PendingNotice) -> bool {
+    let timely = notice.extra.contains_key("chat") || notice.extra.contains_key("plugin");
+    if !timely {
+        return true;
+    }
+    let prefs = app
+        .state::<AppState>()
+        .prefs
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
+    if prefs.notify == NotifyMode::Nothing {
+        return false;
+    }
+    !app.get_webview_window("main")
+        .and_then(|window| window.is_focused().ok())
+        .unwrap_or(false)
 }
 
 /// Applies the sound `id` of the preferences to a notification; returns whether Mostik plays it itself.
@@ -363,6 +402,14 @@ fn quiet(sh: &Shared, m: &Message, alert: Alert) -> bool {
         || paused(sh)
 }
 
+/// The sender's photo: from the message's author when pushed with one, else the one remembered
+/// for that person on this connection.
+fn sender_avatar(shared: &Shared, author: Option<&User>, author_id: &UserId) -> Option<String> {
+    author
+        .and_then(|a| a.avatar.clone())
+        .or_else(|| shared.avatars.get(&author_id.0).cloned())
+}
+
 /// Notifies of message `m`, unless something says not to; with a sound unless its sender asked for
 /// none (`alert`).
 pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, author: Option<&User>, alert: Alert) {
@@ -430,9 +477,7 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
     if let Some(parent) = m.thread_parent {
         extra.insert("thread".into(), serde_json::Value::from(parent));
     }
-    let avatar = author
-        .and_then(|a| a.avatar.clone())
-        .or_else(|| sh.avatars.get(&m.author.0).cloned());
+    let avatar = sender_avatar(&sh, author, &m.author);
     let sound = if alert == Alert::Quiet {
         "none".to_owned()
     } else {
@@ -587,6 +632,43 @@ pub(crate) mod tests {
             as_text("<a href=\"https://x\">a & b</a>".into()),
             "&lt;a href=\"https://x\"&gt;a &amp; b&lt;/a&gt;"
         );
+    }
+
+    /// The author's fresh photo wins, then the one remembered for them on this connection.
+    #[test]
+    fn the_author_photo_wins_over_the_remembered_one() {
+        let mut sh = Shared::default();
+        sh.avatars.insert("anna".into(), "remembered".into());
+        let mut fresh = User::named(UserId("anna".into()), "Anna");
+        fresh.avatar = Some("fresh".into());
+        assert_eq!(sender_avatar(&sh, Some(&fresh), &fresh.id).as_deref(), Some("fresh"));
+        let without = User::named(UserId("anna".into()), "Anna");
+        assert_eq!(
+            sender_avatar(&sh, Some(&without), &without.id).as_deref(),
+            Some("remembered")
+        );
+        assert_eq!(sender_avatar(&sh, None, &without.id).as_deref(), Some("remembered"));
+        let stranger = UserId("boris".into());
+        assert_eq!(sender_avatar(&sh, None, &stranger), None);
+    }
+
+    /// A photo download slower than the wait leaves the notification without a photo.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_photo_leaves_the_notification_without_one() {
+        let slow = pick_photo(
+            None,
+            std::future::pending::<Option<String>>(),
+            Duration::from_millis(1200),
+        );
+        assert_eq!(slow.await, None);
+        let cached = pick_photo(
+            Some("cached".into()),
+            std::future::pending::<Option<String>>(),
+            Duration::from_millis(1200),
+        );
+        assert_eq!(cached.await.as_deref(), Some("cached"));
+        let ready = pick_photo(None, async { Some("photo".into()) }, Duration::from_millis(1200));
+        assert_eq!(ready.await.as_deref(), Some("photo"));
     }
 
     fn chat(id: &str, unread: u32) -> Chat {

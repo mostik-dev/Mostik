@@ -388,6 +388,7 @@ async fn forget_local_data(app: &AppHandle, generation: u64) {
     // Only while the sign-out's session is the current one: an account that signed in meanwhile
     // keeps its plugins' data.
     super::plugins::forget_account(app, Some(generation)).await;
+    super::avatars::forget(app);
 }
 
 fn err_json(e: impl ToString) -> Value {

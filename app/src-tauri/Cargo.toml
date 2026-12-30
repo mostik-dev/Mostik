@@ -70,8 +70,6 @@ hmac = "0.12"
 # The catalog of plugins: read with the TLS setup of mostik-yandex (`net::http_tls`), its signature
 # checked as a plugin's is (already in the tree through mostik-plugin-host).
 minisign-verify = "0.3"
-# Desktop notifications with sender photos: image_path and wait_for_response on every system.
-notify-rust = "4.19"
 reqwest = "0.13"
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"] }
@@ -96,6 +94,8 @@ tokio = { version = "1", features = ["test-util"] }
 # GTK's (see window.rs).
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+# Desktop notifications with sender photos: image_path and wait_for_response on Windows and macOS.
+notify-rust = "4.19"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # A second start shows the window of the running Mostik and exits (see instance.rs).
@@ -178,6 +178,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# One session-bus connection and signal listener for all Linux notifications.
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
 # Same version as wry uses: needed to customise the WebKitGTK context menu.
 webkit2gtk = "=2.0.2"
 # Same version as tao uses: the clipboard for the call link (see clipboard.rs).

@@ -13,6 +13,9 @@ use tauri::{AppHandle, Manager};
 
 use super::{AppState, NotifyMode, Shared, text};
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 struct PendingNotice {
     title: String,
     body: String,
@@ -79,6 +82,7 @@ fn show_notice(app: &AppHandle, notice: PendingNotice) -> Result<(), String> {
 }
 
 /// Applies the sound `id` of the preferences to a notification; returns whether Mostik plays it itself.
+#[cfg(not(target_os = "linux"))]
 fn apply_sound(notification: &mut notify_rust::Notification, id: &str) -> bool {
     let named = system_plays(id);
     let own = named.is_none();
@@ -88,6 +92,12 @@ fn apply_sound(notification: &mut notify_rust::Notification, id: &str) -> bool {
     own
 }
 
+#[cfg(target_os = "linux")]
+fn send_notice(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) {
+    linux::show(app, notice, image_path);
+}
+
+#[cfg(not(target_os = "linux"))]
 fn send_notice(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) {
     #[cfg(target_os = "macos")]
     let _ = notify_rust::set_application(if tauri::is_dev() {
@@ -118,13 +128,6 @@ fn send_notice(app: &AppHandle, notice: PendingNotice, image_path: Option<String
                 notification.image_path(&path);
             }
             let own_sound = apply_sound(&mut notification, &sound);
-            #[cfg(target_os = "linux")]
-            {
-                notification.appname("Mostik");
-                notification.hint(notify_rust::Hint::DesktopEntry("Mostik".into()));
-                // The freedesktop specification reports a click on the body as the `default` action.
-                notification.action("default", "");
-            }
             #[cfg(target_os = "windows")]
             {
                 let exe_dir = tauri::utils::platform::current_exe()

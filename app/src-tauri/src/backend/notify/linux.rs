@@ -1,0 +1,226 @@
+//! Linux notifications over one shared session-bus connection and one signal listener.
+//!
+//! Every notification shown through the same connection, and the listener dispatches clicks and
+//! forgets closed notifications by the server-assigned id. There is no thread or connection per
+//! active notification, unlike `notify-rust`'s blocking `wait_for_response`.
+
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+
+use futures_util::StreamExt;
+use tauri::AppHandle;
+use zbus::Variant;
+
+use super::{PendingNotice, system_plays};
+
+const BUS_NAME: &str = "org.freedesktop.Notifications";
+const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
+const INTERFACE: &str = "org.freedesktop.Notifications";
+
+struct Request {
+    title: String,
+    body: String,
+    app_icon: Option<String>,
+    image_path: Option<String>,
+    sound: String,
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+static CHANNEL: StdMutex<Option<tokio::sync::mpsc::UnboundedSender<Request>>> = StdMutex::new(None);
+
+/// Shows a notification with the sound `id` of the preferences, downloading the avatar already
+/// done. The notification request is handled by the one worker of the process.
+pub(super) fn show(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) {
+    let PendingNotice {
+        title,
+        body,
+        app_icon,
+        avatar: _,
+        sound,
+        extra,
+    } = notice;
+    let request = Request {
+        title,
+        body,
+        app_icon,
+        image_path,
+        sound,
+        extra,
+    };
+    let mut slot = CHANNEL.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = start(app.clone());
+    }
+    let Some(sender) = slot.clone() else {
+        eprintln!("notifications: could not start the Linux notification worker");
+        return;
+    };
+    if let Err(error) = sender.send(request) {
+        // The previous worker stopped (for example, the session bus restarted). Start another
+        // one and try this notification once more.
+        *slot = start(app.clone());
+        if let Some(sender) = slot.as_ref() {
+            if sender.send(error.0).is_err() {
+                eprintln!("notifications: could not send the notification");
+            }
+        } else {
+            eprintln!("notifications: could not start the Linux notification worker");
+        }
+    }
+}
+
+fn start(app: AppHandle) -> Option<tokio::sync::mpsc::UnboundedSender<Request>> {
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Request>();
+    let spawned = std::thread::Builder::new()
+        .name("notifications-linux".into())
+        .spawn(move || {
+            let result = zbus::block_on(async move {
+                let connection = zbus::Connection::session().await?;
+                let rule = zbus::MatchRule::builder()
+                    .msg_type(zbus::message::Type::Signal)
+                    .path(OBJECT_PATH)
+                    .interface(INTERFACE)
+                    .build()?;
+                let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+                let mut shown: HashMap<u32, serde_json::Map<String, serde_json::Value>> = HashMap::new();
+                loop {
+                    tokio::select! {
+                        message = signals.next() => {
+                            match message {
+                                Some(Ok(message)) => on_signal(&app, &message, &mut shown),
+                                Some(Err(e)) => {
+                                    eprintln!("notifications: {e}");
+                                    break;
+                                }
+                                None => break,
+                            }
+                        }
+                        request = receiver.recv() => {
+                            let Some(request) = request else { break };
+                            send_request(&connection, request, &mut shown).await;
+                        }
+                    }
+                }
+                Ok::<(), zbus::Error>(())
+            });
+            if let Err(e) = result {
+                eprintln!("notifications: {e}");
+            }
+        });
+    match spawned {
+        Ok(_) => Some(sender),
+        Err(e) => {
+            eprintln!("notifications: {e}");
+            None
+        }
+    }
+}
+
+fn on_signal(
+    app: &AppHandle,
+    message: &zbus::Message,
+    shown: &mut HashMap<u32, serde_json::Map<String, serde_json::Value>>,
+) {
+    let header = message.header();
+    match header.member().map(|member| member.as_str()) {
+        Some("ActionInvoked") => {
+            let Ok((server_id, action)) = message.body().deserialize::<(u32, String)>() else {
+                return;
+            };
+            if action != "default" {
+                return;
+            }
+            let Some(extra) = shown.get(&server_id).cloned() else {
+                return;
+            };
+            crate::notification_tapped(app, &extra);
+        }
+        Some("NotificationClosed") => {
+            let Ok((server_id, _reason)) = message.body().deserialize::<(u32, u32)>() else {
+                return;
+            };
+            shown.remove(&server_id);
+        }
+        _ => {}
+    }
+}
+
+async fn send_request(
+    connection: &zbus::Connection,
+    request: Request,
+    shown: &mut HashMap<u32, serde_json::Map<String, serde_json::Value>>,
+) {
+    match notify(connection, &request).await {
+        Ok((server_id, own_sound)) => {
+            let Request { sound, extra, .. } = request;
+            shown.insert(server_id, extra);
+            if own_sound {
+                crate::sound::play(&sound);
+            }
+        }
+        Err(e) => eprintln!("notification not shown: {e}"),
+    }
+}
+
+async fn notify(connection: &zbus::Connection, request: &Request) -> zbus::Result<(u32, bool)> {
+    let named = system_plays(&request.sound);
+    let own_sound = named.is_none();
+    let sound_name = named.filter(|_| crate::sound::due());
+    let mut hints: HashMap<&'static str, Variant<'static>> = HashMap::new();
+    hints.insert("desktop-entry", Variant::from("Mostik"));
+    if let Some(name) = sound_name {
+        hints.insert("sound-name", Variant::from(name));
+    }
+    if let Some(path) = &request.image_path {
+        hints.insert("image-path", Variant::from(path.clone()));
+    }
+    let app_icon = request.app_icon.clone().unwrap_or_else(default_icon);
+    // The freedesktop specification reports a click on the body as the `default` action.
+    let actions = vec!["default".to_owned(), String::new()];
+    let reply = connection
+        .call_method(
+            Some(BUS_NAME),
+            OBJECT_PATH,
+            Some(INTERFACE),
+            "Notify",
+            &(
+                "Mostik",
+                0u32,
+                app_icon.as_str(),
+                request.title.as_str(),
+                request.body.as_str(),
+                &actions,
+                &hints,
+                -1i32,
+            ),
+        )
+        .await?;
+    let server_id = reply.body().deserialize::<u32>()?;
+    Ok((server_id, own_sound))
+}
+
+/// What `notify-rust`'s `auto_icon` does when no icon path is given.
+fn default_icon() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_rule_listens_to_the_notification_server() {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .path(OBJECT_PATH)
+            .interface(INTERFACE)
+            .build()
+            .unwrap();
+        assert_eq!(rule.msg_type(), Some(zbus::message::Type::Signal));
+        assert_eq!(rule.interface().map(|i| i.as_str()), Some(INTERFACE));
+        assert!(rule.path_spec().is_some());
+    }
+}

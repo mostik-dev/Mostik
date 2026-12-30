@@ -23,10 +23,6 @@ ignore = [
     # Linux, stays at 0.18. Neither Mostik nor any crate of its tree walks a variant with it: only
     # `Variant::array_iter_str` makes one, and nothing calls that.
     { id = "RUSTSEC-2024-0429", reason = "nothing in the tree calls Variant::array_iter_str" },
-    # A message with a header field it does not know cuts zbus off from D-Bus: Mostik then shows no notifications
-    # until it starts anew. Fixed in 6.9, which notify-rust has; the notification plugin of Tauri asks for 5, which
-    # got no fix. On the session bus only the user's own programs can send such a message.
-    { id = "RUSTSEC-2026-0724", reason = "tauri-plugin-notification needs zbus 5; only the user's own programs reach it" },
 ]
 
 [licenses]

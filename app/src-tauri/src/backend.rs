@@ -302,7 +302,7 @@ impl Live {
     }
 }
 
-pub use mostik_ipc::cmd::{NotifyMode, Titlebar, TrayIcon};
+pub use mostik_ipc::cmd::{NotifyMode, TrayIcon};
 
 /// UI settings the backend needs (from "Preferences" in the UI).
 #[derive(Clone)]
@@ -316,8 +316,6 @@ pub struct Prefs {
     pub tray_icon: TrayIcon,
     /// Closing the main window hides it to the tray (Linux and Windows).
     pub close_to_tray: bool,
-    /// How the running main window is framed.
-    pub titlebar: Titlebar,
 }
 
 impl Default for Prefs {
@@ -336,7 +334,6 @@ impl Default for Prefs {
                 TrayIcon::App
             },
             close_to_tray: false,
-            titlebar: Titlebar::System,
         }
     }
 }

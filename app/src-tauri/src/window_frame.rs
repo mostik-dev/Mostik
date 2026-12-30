@@ -5,12 +5,49 @@
 //! read in [`crate::create_main_window`]. Changes take effect on the next start.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use mostik_ipc::cmd::Titlebar;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
 const FILE: &str = "window-frame.json";
+
+/// The frame the running main window was created with.
+#[derive(Default)]
+pub struct Applied(Mutex<Titlebar>);
+
+impl Applied {
+    pub fn get(&self) -> Titlebar {
+        self.0.lock().map(|mode| *mode).unwrap_or_default()
+    }
+
+    pub fn set(&self, titlebar: Titlebar) {
+        if let Ok(mut mode) = self.0.lock() {
+            *mode = titlebar;
+        }
+    }
+}
+
+/// The frame the running main window was created with.
+pub fn applied<R: Runtime>(app: &AppHandle<R>) -> Titlebar {
+    app.try_state::<Applied>()
+        .map(|applied| applied.get())
+        .unwrap_or_default()
+}
+
+/// Records the frame the running main window was created with.
+pub fn set_applied<R: Runtime>(app: &AppHandle<R>, titlebar: Titlebar) {
+    if let Some(applied) = app.try_state::<Applied>() {
+        applied.set(titlebar);
+    }
+}
+
+/// What the running window keeps and what is saved for the next start after a preference change:
+/// the running window keeps the frame it was created with, and only a changed choice is written.
+pub fn on_preference_change(running: Titlebar, saved: Titlebar, requested: Titlebar) -> (Titlebar, Option<Titlebar>) {
+    (running, (saved != requested).then_some(requested))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Stored {
@@ -83,5 +120,26 @@ mod tests {
         assert_eq!(load_path(&path), Titlebar::System);
         std::fs::write(&path, r#"{"titlebar":"something-else"}"#).unwrap();
         assert_eq!(load_path(&path), Titlebar::System);
+    }
+
+    /// A changed preference is saved for the next start, while the running window keeps its frame.
+    #[test]
+    fn the_running_frame_keeps_the_mode_it_was_created_with() {
+        assert_eq!(
+            on_preference_change(Titlebar::Custom, Titlebar::Custom, Titlebar::System),
+            (Titlebar::Custom, Some(Titlebar::System))
+        );
+        assert_eq!(
+            on_preference_change(Titlebar::System, Titlebar::Custom, Titlebar::Custom),
+            (Titlebar::System, None)
+        );
+    }
+
+    #[test]
+    fn applied_state_keeps_the_created_frame() {
+        let applied = Applied::default();
+        assert_eq!(applied.get(), Titlebar::System);
+        applied.set(Titlebar::Custom);
+        assert_eq!(applied.get(), Titlebar::Custom);
     }
 }

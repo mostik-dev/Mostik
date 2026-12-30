@@ -598,6 +598,11 @@ pub(super) fn apply_settings(st: &Settings) {
     if let Some(root) = document().document_element() {
         let _ = root.set_attribute("lang", st.lang.code());
         let _ = root.set_attribute("data-theme", &st.theme);
+        let style = wasm_bindgen::JsCast::unchecked_ref::<web_sys::HtmlElement>(&root).style();
+        let _ = style.set_property(
+            "--traffic-lights-left",
+            &format!("{:.1}px", super::titlebar::traffic_lights_left(st.zoom)),
+        );
     }
     apply_mode(st);
     // Zoom: in the app it is the webview zoom (mouse coordinates stay correct), in the demo it is CSS zoom.

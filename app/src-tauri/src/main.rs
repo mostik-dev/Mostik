@@ -274,9 +274,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
-    if let Ok(mut prefs) = app.state::<backend::AppState>().prefs.lock() {
-        prefs.titlebar = saved_titlebar;
-    }
+    window_frame::set_applied(app, saved_titlebar);
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if saved_titlebar == mostik_ipc::cmd::Titlebar::Custom {
         let _ = window.show();
@@ -407,6 +405,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(backend::AppState::default())
+        .manage(window_frame::Applied::default())
         .manage(call::CallState::default())
         .manage(ring::RingState::default())
         .manage(update::UpdateState::default())

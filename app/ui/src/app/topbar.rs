@@ -17,9 +17,9 @@ use crate::{bridge, ops, time, word_forms};
 use super::avatar::{Avatar, Mark, chat_face, display_title, kind_icon};
 use super::dialogs::profile_face;
 use super::org::org_name;
-use super::scoped_window_listener;
 use super::state::ctx;
 use super::titlebar::{WindowControls, draws_controls, is_custom};
+use super::{scoped_window_listener, scoped_window_listener_capture};
 
 /// How many messages the results show at most.
 const MESSAGES_SHOWN: usize = 10;
@@ -146,8 +146,9 @@ pub(super) fn TopBar() -> impl IntoView {
             history_open.set(false);
         }
     });
-    // A click outside the search and history closes their drop-downs.
-    scoped_window_listener(ev::mousedown, move |e| {
+    // A click outside the search and history closes their drop-downs. Capture phase: the drag
+    // region of the in-app title bar stops clicks before they bubble.
+    scoped_window_listener_capture(ev::mousedown, move |e| {
         let inside = |sel: &str| {
             e.target()
                 .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
@@ -339,7 +340,7 @@ fn HistoryMenu(on_close: Callback<()>) -> impl IntoView {
         })
     };
     view! {
-        <div class="popover menu history-menu">
+        <div class="popover menu history-menu" data-tauri-drag-region="false">
             <div class="sr-title">{tr().recent_chats}</div>
             {move || {
                 let list = rows();
@@ -782,7 +783,7 @@ fn SearchResults(
         .into_any()
     };
     view! {
-        <div class="search-results" node_ref=results on:scroll=move |_| {
+        <div class="search-results" data-tauri-drag-region="false" node_ref=results on:scroll=move |_| {
             if let Some(el) = results.get_untracked() {
                 top.set_value(el.scroll_top());
                 at.set_value(top_of(&el));

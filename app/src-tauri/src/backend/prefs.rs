@@ -32,8 +32,8 @@ pub fn set_zoom(app: AppHandle, args: Args<cmd::SetZoom>) -> Result<Out<cmd::Set
 
 /// The title bar mode the running main window was created with.
 #[tauri::command]
-pub fn window_frame(state: tauri::State<'_, AppState>) -> Out<cmd::WindowFrame> {
-    state.prefs.lock().map(|p| p.titlebar).unwrap_or_default()
+pub fn window_frame(app: AppHandle) -> Out<cmd::WindowFrame> {
+    crate::window_frame::applied(&app)
 }
 
 /// Settings from the UI that the backend needs: notifications, previews and language.
@@ -59,14 +59,18 @@ pub fn set_preferences(
     }
     // The running window keeps the frame it was created with; the chosen mode is applied on the
     // next start.
-    if crate::window_frame::load(&app) != titlebar {
+    let (_, save) = crate::window_frame::on_preference_change(
+        crate::window_frame::applied(&app),
+        crate::window_frame::load(&app),
+        titlebar,
+    );
+    if let Some(titlebar) = save {
         crate::window_frame::save(&app, titlebar);
     }
     let (mut restyle, mut other_language) = (false, false);
     if let Ok(mut p) = state.prefs.lock() {
         restyle = p.tray_icon != tray_icon;
         other_language = p.english != english;
-        let applied_titlebar = p.titlebar;
         *p = Prefs {
             notify,
             preview,
@@ -74,7 +78,6 @@ pub fn set_preferences(
             sound,
             tray_icon,
             close_to_tray,
-            titlebar: applied_titlebar,
         };
     }
     if restyle {

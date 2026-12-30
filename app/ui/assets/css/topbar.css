@@ -9,13 +9,34 @@
   gap: 12px;
   padding: 0 12px;
 }
-/* macOS keeps the native traffic lights over the top bar; leave room for them on the left. */
-:root[data-titlebar="overlay"] .topbar { padding-left: 86px; }
+/* macOS keeps the native traffic lights over the top bar; the padding stays physical with zoom. */
+:root[data-titlebar="overlay"] .topbar { padding-left: var(--traffic-lights-left, 86px); }
+/* The in-app frame has extra controls on the right: let the search shrink instead of pushing them out. */
+:root[data-titlebar="custom"] .topbar,
+:root[data-titlebar="overlay"] .topbar {
+  display: flex;
+  align-items: center;
+}
+:root[data-titlebar="custom"] .topbar-nav,
+:root[data-titlebar="overlay"] .topbar-nav,
+:root[data-titlebar="custom"] .topbar-right,
+:root[data-titlebar="overlay"] .topbar-right { flex: none; }
+:root[data-titlebar="custom"] .search-wrap,
+:root[data-titlebar="overlay"] .search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 732px;
+  margin: 0 auto;
+}
+/* A dialog or the image viewer leaves only the window controls and the drag area of the bar active. */
+:root[data-overlay] .topbar-nav > :not(.window-controls),
+:root[data-overlay] .search-wrap,
+:root[data-overlay] .topbar-right > :not(.window-controls) { pointer-events: none; }
 
 .topbar-nav { display: flex; justify-content: flex-end; gap: 4px; }
 .topbar-right { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 
-/* In-app title bar (Linux): window controls in the top bar or on the start screens. */
+/* In-app title bar: window controls in the top bar or on the start screens. */
 .window-controls { display: flex; align-items: center; flex: none; margin-left: 2px; }
 .wc-btn {
   width: 30px;

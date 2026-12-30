@@ -690,7 +690,8 @@ pub fn App() -> impl IntoView {
     });
 
     // The right-click menu closes on a click outside it, on scroll and when the window loses focus.
-    scoped_window_listener(ev::mousedown, move |e| {
+    // Capture phase: the drag region of the in-app title bar stops clicks before they bubble.
+    scoped_window_listener_capture(ev::mousedown, move |e| {
         let inside = |sel: &str| {
             e.target()
                 .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
@@ -927,6 +928,9 @@ fn OfflineScreen() -> impl IntoView {
     });
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>
@@ -1050,4 +1054,30 @@ where
 {
     let handle = leptos::__reexports::send_wrapper::SendWrapper::new(window_event_listener(event, cb));
     on_cleanup(move || handle.take().remove());
+}
+
+/// A window event listener in the capture phase: it sees presses before the drag region stops them.
+pub(crate) fn scoped_window_listener_capture<E: ev::EventDescriptor + 'static>(
+    event: E,
+    cb: impl Fn(E::EventType) + 'static,
+) where
+    E::EventType: wasm_bindgen::JsCast,
+{
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast as _;
+        let name = event.name().to_string();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            cb(event.unchecked_into::<E::EventType>());
+        });
+        let _ = window().add_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        let handle = leptos::__reexports::send_wrapper::SendWrapper::new((closure, name));
+        on_cleanup(move || {
+            let (closure, name) = handle.take();
+            let _ =
+                window().remove_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (event, cb);
 }

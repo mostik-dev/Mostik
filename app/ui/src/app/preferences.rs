@@ -19,6 +19,7 @@ use super::org::current_org;
 use super::plugin_page::PrefPluginPage;
 use super::plugins::{PrefPlugins, has_page, icon_of};
 use super::state::{Ctx, ctx};
+use super::titlebar::restart_note;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum PrefTab {
@@ -264,7 +265,7 @@ fn PrefAppearance() -> impl IntoView {
                 {radio(c, "titlebar", tr().titlebar_system, Titlebar::System, |s| s.titlebar, |s, v| s.titlebar = v)}
                 {radio(c, "titlebar", tr().titlebar_custom, Titlebar::Custom, |s| s.titlebar, |s, v| s.titlebar = v)}
             </div>
-            <Show when=move || c.window_frame.with(|applied| applied.is_some_and(|applied| c.settings.with(|s| s.titlebar != applied)))>
+            <Show when=move || restart_note(c.window_frame.get(), c.settings.with(|s| s.titlebar))>
                 <p class="pref-hint">{tr().titlebar_restart}</p>
             </Show>
         })}

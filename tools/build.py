@@ -573,7 +573,7 @@ def home(p):
     site_ld = {"@context": "https://schema.org", "@type": "WebSite", "name": t("Мостик", "Mostik"), "url": p.url(""), "inLanguage": p.lang}
     return document(
         p,
-        t("Мостик: чаты Яндекс Телемоста в приложении для Linux, Windows и macOS", "Mostik: Yandex Telemost chats in an app for Linux, Windows and macOS"),
+        t("Мостик: чат Яндекс Телемост, клиент для Linux, Windows и macOS", "Mostik: Yandex Telemost chat client for Linux, Windows and macOS"),
         t("Бесплатный клиент чатов Яндекс Телемоста для Linux, Windows и macOS: каналы, треды, поиск по формам слов, отложенная отправка, уведомления, созвоны и плагины для ИИ-агентов. Открытый код, MIT.",
           "A free desktop client for Yandex Telemost chats on Linux, Windows and macOS: channels, threads, search by word forms, scheduled messages, notifications, calls and plugins for AI agents. Open source, MIT."),
         hero, main, ld=[app_ld, site_ld])

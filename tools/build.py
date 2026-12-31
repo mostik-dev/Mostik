@@ -346,8 +346,8 @@ def home(p):
     f = p.href("features/")
     hero = f'''<div class="band home"><div class="hero wrap">
     <p class="eyebrow">{t("Неофициальный клиент · открытый код · бесплатно", "Unofficial client · open source · free")}</p>
-    <h1>{t("Чаты Яндекс Телемоста в отдельном приложении для Linux, Windows и macOS",
-           "Yandex Telemost chats in a desktop app for Linux, Windows and macOS")}</h1>
+    <h1>{t("Мостик: чаты Яндекс Телемоста в&nbsp;красивом приложении <span>для Linux, Windows и macOS</span>",
+           "Mostik: Yandex Telemost chats in a beautiful app <span>for Linux, Windows and macOS</span>")}</h1>
     <p class="lead">{t("Мостик открывает каналы, личные сообщения, треды и чаты встреч Телемоста в своём окне. Современный продуманный интерфейс, в котором приятно работать весь день: разделы слева, тред сбоку, семь тем и живые фоны.",
                        "Mostik opens Telemost channels, direct messages, threads and meeting chats in a window of its own. A modern, carefully made interface that is a pleasure to work in all day: sections on the left, the thread beside the chat, seven themes and living backdrops.")}</p>
     {downloads(p)}
@@ -573,7 +573,7 @@ def home(p):
     site_ld = {"@context": "https://schema.org", "@type": "WebSite", "name": t("Мостик", "Mostik"), "url": p.url(""), "inLanguage": p.lang}
     return document(
         p,
-        t("Мостик: клиент Яндекс Телемоста для Linux, Windows и macOS", "Mostik: a Yandex Telemost desktop client for Linux, Windows and macOS"),
+        t("Мостик: чаты Яндекс Телемоста в приложении для Linux, Windows и macOS", "Mostik: Yandex Telemost chats in an app for Linux, Windows and macOS"),
         t("Бесплатный клиент чатов Яндекс Телемоста для Linux, Windows и macOS: каналы, треды, поиск по формам слов, отложенная отправка, уведомления, созвоны и плагины для ИИ-агентов. Открытый код, MIT.",
           "A free desktop client for Yandex Telemost chats on Linux, Windows and macOS: channels, threads, search by word forms, scheduled messages, notifications, calls and plugins for AI agents. Open source, MIT."),
         hero, main, ld=[app_ld, site_ld])
@@ -583,7 +583,7 @@ def home(p):
 
 def features(p):
     t = p.t
-    hero = page_hero(p, t("Возможности Мостика", "What Mostik can do"),
+    hero = page_hero(p, t("Возможности Мостика, клиента Яндекс Телемоста", "What Mostik, a Yandex Telemost client, can do"),
                      t("Всё для ежедневной работы в чатах Телемоста: треды, поиск, файлы, голосовые, статусы, уведомления и созвоны. Ниже по разделам, со скриншотами.",
                        "Everything for daily work in Telemost chats: threads, search, files, voice, statuses, notifications and calls. Section by section, with screenshots."))
 
@@ -708,7 +708,7 @@ def features(p):
 
 def why(p):
     t = p.t
-    hero = page_hero(p, t("Мостик и Телемост в браузере", "Mostik and Telemost in a browser"),
+    hero = page_hero(p, t("Мостик и Яндекс Телемост в браузере: сравнение", "Mostik and Yandex Telemost in a browser compared"),
                      t("Мостик не заменяет Телемост: он открывает те же чаты того же аккаунта. Коллегам ничего ставить не нужно, а вы получаете приложение, удобное для работы весь день.",
                        "Mostik does not replace Telemost: it opens the same chats of the same account. Colleagues need not install anything, and you get an app made for working in all day."))
     reasons = cards(p, [
@@ -816,7 +816,7 @@ def why(p):
 
 def plugins(p):
     t = p.t
-    hero = page_hero(p, t("Плагины и ИИ-агенты", "Plugins and AI agents"),
+    hero = page_hero(p, t("Плагины Мостика и ИИ-агенты в чатах Телемоста", "Mostik plugins and AI agents in Telemost chats"),
                      t("Плагины добавляют в Мостик слэш-команды, фоны чатов, пункты меню сообщения, свой чат и инструменты для ИИ-агентов. Они работают в песочнице WebAssembly и получают только то, что вы разрешили.",
                        "Plugins add slash commands, chat backdrops, message menu items, a chat of their own and tools for AI agents to Mostik. They run in a WebAssembly sandbox and get only what you allow."))
     can = cards(p, [
@@ -935,9 +935,9 @@ cargo build --release --target wasm32-unknown-unknown</code></pre>
 
 def download(p):
     t = p.t
-    hero = page_hero(p, t("Скачать Мостик", "Download Mostik"),
-                     t("Бесплатно для Linux, Windows и macOS. Сборки лежат в релизах на GitHub, обновления ставятся из самого приложения.",
-                       "Free for Linux, Windows and macOS. Builds are in the GitHub releases; updates install from the app itself."))
+    hero = page_hero(p, t("Скачать Мостик для Linux, Windows и macOS", "Download Mostik for Linux, Windows and macOS"),
+                     t("Бесплатный клиент Яндекс Телемоста. Сборки лежат в релизах на GitHub, обновления ставятся из самого приложения.",
+                       "A free Yandex Telemost client. Builds are in the GitHub releases; updates install from the app itself."))
     hero = hero.replace("\n  </div></div>", f'''
     <p class="hero-note">{p.version()}<a href="{LATEST}">{t("Все файлы релиза", "All release files")}</a></p>
   </div></div>''', 1)
@@ -1021,7 +1021,7 @@ cargo tauri build --bundles app,dmg   # {t(".app и DMG на macOS", ".app and D
 
 def faq(p):
     t = p.t
-    hero = page_hero(p, t("Вопросы и ответы", "Questions and answers"),
+    hero = page_hero(p, t("Вопросы и ответы о Мостике", "Questions and answers about Mostik"),
                      t("Коротко о том, что такое Мостик, как он работает с Телемостом, где хранит данные и как работают плагины.",
                        "In short: what Mostik is, how it works with Telemost, where it keeps data and how plugins work."))
     groups = [

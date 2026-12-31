@@ -92,6 +92,8 @@ pub fn open_url(c: Ctx, url: String) {
         LinkTo::Invite(hash) => ChatLinkArgs::InviteHash(hash),
         LinkTo::Alias(alias) => ChatLinkArgs::Alias(alias),
     };
+    // It takes the place of a direct chat or a channel asked for before it.
+    super::calls::moved_on();
     let spot = Spot::now(id);
     let session = super::session::session();
     // Telemost knows whose the hash or the alias is, and what the user may see of the chat.
@@ -153,34 +155,73 @@ pub fn join_offered(c: Ctx, offer: JoinOffer) {
         session,
     } = offer;
     let chat_id = linked.chat.id.clone();
-    let left = super::threads::departures(&chat_id);
-    let moves = super::calls::moves();
+    let asked = Joining::new(chat_id.clone(), session);
     spawn_local(async move {
-        let joined = bridge::join_linked(chat_id.clone(), linked.invite_hash, linked.connection).await;
+        let answer = bridge::join_linked(chat_id, linked.invite_hash, linked.connection).await;
         JOINING.set(None);
         c.join_link.update(|offer| {
             if offer.as_ref().is_some_and(|o| o.id == id) {
                 *offer = None;
             }
         });
+        if let Some(id) = asked.answered(c, answer)
+            && !open_in_app(c, id.clone(), ts, reply)
+        {
+            open_chat(c, id);
+        }
+    });
+}
+
+/// Joins channel `id`, found by the user. Returns the chat to open: none when it failed, which is said, or when the
+/// user has gone elsewhere meanwhile.
+pub async fn join(c: Ctx, id: ChatId) -> Option<ChatId> {
+    let asked = Joining::new(id.clone(), super::session::session());
+    let answer = bridge::join_chat(&id.0).await;
+    asked.answered(c, answer.map(Some))
+}
+
+/// A request to join chat `id`: how things were when it was sent.
+struct Joining {
+    id: ChatId,
+    session: u64,
+    left: u64,
+    moves: u64,
+}
+
+impl Joining {
+    /// The chat takes the place of one asked for before it that has not opened yet.
+    fn new(id: ChatId, session: u64) -> Self {
+        super::calls::moved_on();
+        Joining {
+            left: super::threads::departures(&id),
+            moves: super::calls::moves(),
+            id,
+            session,
+        }
+    }
+
+    /// Takes the answer: the chat joined is among the user's from here on. Returns it if it is to open.
+    fn answered(self, c: Ctx, answer: Result<Option<Chat>, String>) -> Option<ChatId> {
         // Signed out meanwhile, even if signed in again: the answer is of the session before.
-        let ready = c.phase.with_untracked(|p| *p == Phase::Ready) && super::session::session() == session;
-        match joined {
+        if !super::session::goes_on_in(c, self.session) {
+            return None;
+        }
+        match answer {
             // Another connection by now: its snapshot says whether the user is in the chat.
-            Ok(None) => {}
+            Ok(None) => None,
             // Left again before the answer came (removed meanwhile): the answer is old.
-            Ok(Some(_)) if super::threads::departures(&chat_id) != left || !ready => {}
+            Ok(Some(_)) if super::threads::departures(&self.id) != self.left => None,
             Ok(Some(chat)) => {
                 let id = super::add_joined_channel(c.snap, c.kept, chat);
                 // Where the user is now, if they have gone elsewhere meanwhile, stays.
-                if super::calls::moves() == moves && !open_in_app(c, id.clone(), ts, reply) {
-                    open_chat(c, id);
-                }
+                (super::calls::moves() == self.moves).then_some(id)
             }
-            Err(e) if ready => failed(c, tr().err_join, e),
-            Err(_) => {}
+            Err(e) => {
+                failed(c, tr().err_join, e);
+                None
+            }
         }
-    });
+    }
 }
 
 /// Opens chat `chat` of a link, at its message `ts`, or at the `reply` in the thread of `ts`, if
@@ -367,6 +408,35 @@ mod tests {
         assert_eq!(find(60), None, "a followed thread's parent is itself too");
         assert_eq!(find(99), None, "unknown");
         assert_eq!(thread_of_reply(&s, &threads, &ChatId("0/0/y".into()), 12), None);
+    }
+
+    /// A channel joined opens unless the user has gone elsewhere or asked for another chat since, and one they were
+    /// removed from before the answer came does not come back.
+    #[test]
+    fn a_channel_joined_opens_only_where_it_was_asked_for() {
+        let c = crate::ops::test_ctx();
+        c.phase.set(Phase::Ready);
+        let mut chat = mostik_core::mock::demo(0).chats.remove(0);
+        chat.id = ChatId("0/0/new".into());
+        let id = &chat.id;
+        let ask = || Joining::new(id.clone(), super::super::session::session());
+        let known = || c.snap.with_untracked(|s| s.chat(id).is_some());
+        let answer = || Ok(Some(chat.clone()));
+        c.snap.update(|s| s.chats.retain(|ch| ch.id != *id));
+        // Removed meanwhile.
+        let asked = ask();
+        super::super::threads::forget_chat(c, id);
+        assert_eq!(asked.answered(c, answer()), None);
+        assert!(!known());
+        // Another asked for since: this one is joined, that one opens.
+        let (first, second) = (ask(), ask());
+        assert_eq!(first.answered(c, answer()), None);
+        assert!(known());
+        assert_eq!(second.answered(c, answer()).as_ref(), Some(id));
+        // Signed out meanwhile.
+        let asked = ask();
+        c.phase.set(Phase::Loading(""));
+        assert_eq!(asked.answered(c, answer()), None);
     }
 
     /// What the history brought is looked at only while the user is where the jump took them: a

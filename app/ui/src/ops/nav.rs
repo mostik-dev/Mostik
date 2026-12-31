@@ -94,19 +94,6 @@ impl Memory {
         self.0.iter().find(|(chat, _)| chat == id).map(|(_, view)| view)
     }
 
-    /// Has every place kept within a message at the start of it.
-    fn reset_offsets(&mut self) {
-        for (_, view) in &mut self.0 {
-            let threads = view.threads.iter_mut().filter_map(|(_, spot)| match spot {
-                Spot::At(_, offset) => Some(offset),
-                Spot::Bottom => None,
-            });
-            for offset in threads.chain(view.feed.as_mut().map(|(_, offset)| offset)) {
-                *offset = offset.max(0.0);
-            }
-        }
-    }
-
     /// What chat `id` keeps, the latest visited now: past [`KEPT`] chats, the one visited longest
     /// ago is forgotten.
     fn entry(&mut self, id: &ChatId) -> &mut ChatView {
@@ -430,12 +417,6 @@ pub fn keep_members(id: &ChatId, members: Option<(String, i32)>) {
     });
 }
 
-/// The rows of every list have got other heights: a place within a message is not the same in it, which begins at the top
-/// of the view then.
-pub fn rows_changed() {
-    MEMORY.with_borrow_mut(Memory::reset_offsets);
-}
-
 /// Where the feed of chat `id` was left: none at its bottom.
 pub fn feed_spot(id: &ChatId) -> Option<(Timestamp, f64)> {
     MEMORY.with_borrow(|m| m.get(id).and_then(|view| view.feed))
@@ -472,7 +453,7 @@ pub fn keep_short_of_end(id: &ChatId, short: bool) {
 
 /// Whether the feed of chat `id` is at its bottom: what comes shows at once, and what is there has been
 /// in view.
-pub(super) fn feed_at_end(id: &ChatId) -> bool {
+pub fn feed_at_end(id: &ChatId) -> bool {
     feed_spot(id).is_none() && SHORT_OF_END.with_borrow(|s| s.as_ref() != Some(id))
 }
 
@@ -536,21 +517,6 @@ mod tests {
 
     fn user(id: &str) -> Pane {
         Pane::Profile(UserId(id.into()))
-    }
-
-    /// With rows of other heights a chat left within a message is gone back to at its start.
-    #[test]
-    fn a_place_within_a_message_goes_to_its_start() {
-        let a = chat("rows");
-        keep_feed_spot(&a, Some((5, -200.0)));
-        keep_thread_spot(&a, 7, Spot::At(8, -30.0));
-        keep_thread_spot(&a, 9, Spot::At(10, 12.0));
-        rows_changed();
-        assert_eq!(feed_spot(&a), Some((5, 0.0)));
-        assert_eq!(
-            (thread_spot(&a, 7), thread_spot(&a, 9)),
-            (Some(Spot::At(8, 0.0)), Some(Spot::At(10, 12.0)))
-        );
     }
 
     /// Near the bottom the feed follows it, but what is below the view is not at its end yet.

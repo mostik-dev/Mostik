@@ -892,6 +892,20 @@ pub fn switched_on(when: Option<&str>, on: &BTreeMap<String, bool>) -> bool {
     when.is_none_or(|w| on.get(w).copied().unwrap_or(false))
 }
 
+impl Manifest {
+    /// Whether the command or the menu item that `call` is of is there under the switches `on`; any other call is.
+    pub fn offers(&self, call: &PluginCall, on: &BTreeMap<String, bool>) -> bool {
+        let when = match call {
+            PluginCall::Command { name, .. } => self.commands.iter().find(|c| c.name == *name).map(|c| &c.when),
+            PluginCall::MessageAction { action, .. } => {
+                self.message_actions.iter().find(|a| a.id == *action).map(|a| &a.when)
+            }
+            _ => return true,
+        };
+        when.is_some_and(|when| switched_on(when.as_deref(), on))
+    }
+}
+
 /// A command name or an action ID: 1 to 32 lowercase letters, digits and `-`, starting with a
 /// letter.
 pub fn slug_ok(s: &str) -> bool {
@@ -1936,6 +1950,21 @@ mod tests {
         assert!(!switched_on(m.commands[0].when.as_deref(), &on));
         assert!(switched_on(None, &on));
         assert!(!switched_on(Some("unknown"), &on));
+        // A call that waited for its turn is asked again before it runs.
+        let typed = |name: &str| PluginCall::Command {
+            name: name.into(),
+            args: String::new(),
+            chat: ChatView::default(),
+            thread: None,
+            quote: None,
+            now: Clock::default(),
+            lang: Lang::Ru,
+        };
+        let name = m.commands[0].name.clone();
+        assert!(!m.offers(&typed(&name), &on));
+        assert!(m.offers(&typed(&name), &m.settings_with(&BTreeMap::new())));
+        assert!(!m.offers(&typed("unknown"), &on));
+        assert!(m.offers(&PluginCall::Manifest { lang: Lang::Ru }, &on));
     }
 
     #[test]

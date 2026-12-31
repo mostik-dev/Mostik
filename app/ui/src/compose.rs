@@ -36,8 +36,11 @@ pub struct Field {
 
 /// The text of field `el` and where its caret is.
 fn state_of(el: &web_sys::HtmlElement) -> undo::State {
-    let text = editor::value(el);
-    let caret = selection(el).1.unwrap_or_else(|| utf16_len(&text));
+    state(editor::value(el), selection(el))
+}
+
+fn state(text: String, selected: editor::Selected) -> undo::State {
+    let caret = selected.1.unwrap_or_else(|| utf16_len(&text));
     undo::State { text, caret }
 }
 
@@ -60,9 +63,12 @@ impl Field {
 
     /// Records the change of field `el` from `before` to what it shows now.
     fn note(self, el: &web_sys::HtmlElement, before: undo::State, kind: Kind) {
-        let after = state_of(el);
+        self.record(before, &state_of(el), kind);
+    }
+
+    fn record(self, before: undo::State, after: &undo::State, kind: Kind) {
         self.history
-            .update_value(|h| h.record(before, &after, kind, js_sys::Date::now()));
+            .update_value(|h| h.record(before, after, kind, js_sys::Date::now()));
     }
 
     /// Ctrl+Z (`back`) or its redo: the field as it was before the last step, or after the step
@@ -414,7 +420,7 @@ pub fn FieldArea(
                     let text = editor::tidy(&el, &crate::custom::lookup(c));
                     set_spellable(&el, editor::spellable(&text));
                     if let Some((before, kind)) = field.pending.try_update_value(Option::take).flatten() {
-                        field.note(&el, before, kind);
+                        field.record(before, &state(text.clone(), selection(&el)), kind);
                     }
                     on_input.run(text);
                     crate::spelling::refresh(&el);
@@ -432,8 +438,8 @@ pub fn FieldArea(
                         return field.travel(kind == "historyUndo");
                     }
                     // Typing over a selection replaces it: a step of its own.
-                    let (start, end) = selection(&el);
-                    let kind = if start != end {
+                    let (text, selected) = (editor::value(&el), selection(&el));
+                    let kind = if selected.0 != selected.1 {
                         Kind::Other
                     } else if kind.starts_with("insertText") || kind == "insertCompositionText" {
                         Kind::Typing
@@ -442,12 +448,12 @@ pub fn FieldArea(
                     } else {
                         Kind::Other
                     };
-                    field.pending.set_value(Some((state_of(&el), kind)));
+                    field.pending.set_value(Some((state(text.clone(), selected), kind)));
                     // Before the browser puts the text in and checks the line it went into.
-                    if spellable.get_untracked() && !editor::spellable_after(&el, &e) {
+                    if spellable.get_untracked() && !editor::spellable_after(&text, &e) {
                         set_spellable(&el, false);
                     }
-                    editor::before_input(&el, &e, &crate::custom::lookup(c));
+                    editor::before_input(&el, &e, (&text, selected), &crate::custom::lookup(c));
                     // Made here, its `input` has come already; or nothing changed, only the caret
                     // moved. Either way no `input` is to come for it.
                     if e.default_prevented() {

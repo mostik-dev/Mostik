@@ -34,6 +34,8 @@ const MIN_PICTURE: f64 = 48.0;
 const MAX_FORM: f64 = 2.5;
 /// How large the mark is.
 const CHECK_SIZE: u16 = 14;
+/// How far down over a message its buttons come (`.msg-actions` in `main.css`).
+const BUTTONS_DOWN: u16 = 24;
 
 /// What a message is: all a look is told of one. Nothing else tells one from another: not who wrote it, nor what.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -753,12 +755,19 @@ impl Message {
             return false;
         }
         let At::Cell(cell) = l.at else { return true };
+        if u16::from(self.space[0]) + self.high(0..cell.down[0]) >= BUTTONS_DOWN {
+            return false;
+        }
         let end = self.side() == Some(Side::End);
+        // What takes the rest of the chat before the time takes it to the other side, under the buttons.
+        let pushed = self.columns[..usize::from(cell.across[0])]
+            .iter()
+            .any(|c| matches!(c, Column::Rest(_)));
         let beside = |p: &Place| {
             if end {
                 p.cell.across[1] <= cell.across[0]
             } else {
-                cell.across[1] <= p.cell.across[0]
+                !pushed && cell.across[1] <= p.cell.across[0]
             }
         };
         let content = || self.content(Content::Words).chain(self.content(Content::Other));

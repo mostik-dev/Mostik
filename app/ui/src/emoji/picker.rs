@@ -417,7 +417,7 @@ pub fn EmojiPicker(
                 }).collect_view()}
             </div>
             <div class="ep-body" node_ref=body on:mouseleave=move |_| hover.set(None)>{grid}</div>
-            <div class="ep-foot">
+            <div class="ep-foot" class:asks=move || deleting.with(Option::is_some)>
                 {move || match (deleting.get(), hover.get()) {
                     (Some(e), _) => {
                         let gone = e.clone();
@@ -431,7 +431,8 @@ pub fn EmojiPicker(
                     (None, Some((glyph, name))) => view! { <span class="ep-big">{glyph.view("ep-big-img")}</span><span class="ep-name">{format!(":{name}:")}</span> }.into_any(),
                     (None, None) => view! { <span class="ep-big">"🙂"</span><span class="ep-name muted">{tr().pick_emoji}</span> }.into_any(),
                 }}
-                {can_add.then(|| view! {
+                // Out of the way of the question and its buttons.
+                {move || (can_add && deleting.with(Option::is_none)).then(|| view! {
                     <button class="btn small ep-add" on:click=move |_| {
                         on_close.run(());
                         ctx.adding_emoji.set(true);

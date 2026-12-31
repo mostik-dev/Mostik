@@ -348,9 +348,7 @@ fn history_organizations(chat: &Value) -> Option<Vec<u64>> {
 
 /// Whether a `get_chats_info` chat gives the user the `change` right: they are its admin.
 fn may_change(c: &Value) -> bool {
-    c.get("rights")
-        .and_then(Value::as_array)
-        .is_some_and(|r| r.iter().any(|x| x == "change"))
+    convert::info_has_right(c, "change")
 }
 
 /// Whether a chat with the service name and marker that the cache does not know may be used as a
@@ -709,10 +707,7 @@ fn aliased_chat(v: &Value, org: u64) -> Option<AliasedChat> {
         id: c.get("chat_id")?.as_str()?.to_owned(),
         organizations: if orgs.is_empty() { vec![org] } else { orgs },
         invite: c.get("invite_hash").and_then(Value::as_str).map(str::to_owned),
-        joinable: c
-            .get("rights")
-            .and_then(Value::as_array)
-            .is_some_and(|r| r.iter().any(|x| x == "join")),
+        joinable: convert::info_has_right(c, "join"),
     })
 }
 
@@ -736,11 +731,7 @@ async fn name_own(
     let reply = web.rpc("get_chats_info", json!({ "chat_ids": [id] })).await;
     let Some((orgs, version)) = chat_lookup(reply, |v| {
         let (info, orgs) = matching_emoji_chat(v, &id, Some(org))?;
-        let may_change = info
-            .get("rights")
-            .and_then(Value::as_array)
-            .is_some_and(|r| r.iter().any(|x| x == "change"));
-        let version = info.get("version").and_then(Value::as_u64).filter(|_| may_change);
+        let version = info.get("version").and_then(Value::as_u64).filter(|_| may_change(info));
         Some((orgs, version))
     })?
     else {
@@ -801,20 +792,13 @@ async fn mark_read(app: &AppHandle, live: &Live, chat: &str, ts: Timestamp, seq:
 }
 
 /// Whether a `history` answer says the user is not in the chat (they left it or were removed).
-fn not_member(v: &Value) -> bool {
+pub(super) fn not_member(v: &Value) -> bool {
     v.get("ErrorInfos")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|e| e.get("Message").and_then(Value::as_str))
         .any(|m| m.contains("not in chat members"))
-}
-
-/// Whether a history answer is one with an error: it says nothing of the chat.
-pub(super) fn failed(v: &Value) -> bool {
-    v.get("ErrorInfos")
-        .and_then(Value::as_array)
-        .is_some_and(|e| !e.is_empty())
 }
 
 /// Drops a service chat the user is no longer in: its set and its alias mark go, and the alias is
@@ -871,14 +855,15 @@ async fn refresh(app: &AppHandle, live: &Arc<Live>, chat: &str, mut orgs: Vec<u6
             forget(app, chat);
             return Err("the user is not in the chat any more".to_owned());
         }
+        // Of any page: a set without the rest of the chat would be kept as the whole one.
+        if convert::reports_error(&body) {
+            return Err("Telemost did not return the service chat".to_owned());
+        }
         let c = &body["Chats"][0];
         if page == 0 {
             last_ts = c.get("LastTsMcs").and_then(Value::as_u64).unwrap_or(0);
             last_edit_ts = c.get("LastEditTsMcs").and_then(Value::as_u64).unwrap_or(0);
             last_seq = c.get("LastSeqNo").and_then(Value::as_u64).unwrap_or(0);
-            if failed(&body) {
-                return Err("Telemost did not return the service chat".to_owned());
-            }
             let history_orgs = history_organizations(c);
             let mut told = history_orgs.is_some();
             let mut o = history_orgs.unwrap_or_default();
@@ -1692,8 +1677,8 @@ mod tests {
             Some(vec![7])
         );
         // Nor does such an answer, or one with another error, say anything of the chat.
-        assert!(failed(&left) && failed(&json!({"ErrorInfos": [{"Message": "busy"}]})));
-        assert!(!failed(
+        assert!(convert::reports_error(&left));
+        assert!(!convert::reports_error(
             &json!({"Chats": [{"ChatId": "0/0/a", "Messages": []}], "ErrorInfos": []})
         ));
     }

@@ -818,6 +818,37 @@ fn a_hovered_time_is_clear_of_the_buttons() {
     assert!(of([2, 3], [0, 1], false).is_some_and(|p| p.contains("clear of the buttons")));
     // On the right they come at the left.
     assert_eq!(of([2, 3], [0, 1], true), None);
+    // Before the words, but taken to the right with them by what is before both.
+    let mut look = Look::new(&kinds(), |_| {
+        let mut m = Message::new([Column::Rest(0), Column::Px(40), Column::UpTo(400), Column::Px(24)]);
+        m.stack(&Part::ALL, [2, 3], 0);
+        m.lines = vec![
+            Line {
+                items: vec![Item::Name { ink: Ink::Author }],
+                at: At::Lead,
+                ..Line::default()
+            },
+            Line {
+                items: vec![Item::Time {
+                    ink: Ink::Of(theme().inks.muted),
+                    hover: true,
+                }],
+                at: At::Cell(Cell::of([1, 2], [0, 1])),
+                ..Line::default()
+            },
+        ];
+        m
+    });
+    look.names = vec![theme().inks.strong];
+    assert!(look.problem().is_some_and(|p| p.contains("clear of the buttons")));
+    // Low enough, it is under none of them on either side.
+    let lower = |by: u8| {
+        let mut look = look.clone();
+        look.messages.iter_mut().for_each(|m| m.space[0] = by);
+        look.problem()
+    };
+    assert!(lower(23).is_some_and(|p| p.contains("clear of the buttons")));
+    assert_eq!(lower(24), None);
 }
 
 /// An album is of pictures: no strips, none that the room between them leaves nothing of, and each to be seen in a narrow

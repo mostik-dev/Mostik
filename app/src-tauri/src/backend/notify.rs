@@ -96,13 +96,14 @@ pub(super) fn with_names<R>(sh: &Shared, f: impl FnOnce(&mostik_core::markup::Me
 
 /// Whether message `m` mentions the user: by id, by name or with `@all`.
 pub(super) fn mentions_me(sh: &Shared, m: &Message) -> bool {
-    sh.me.as_ref().is_some_and(|me| {
-        let me = mostik_core::markup::Me {
-            id: &me.0,
-            name: sh.names.get(&me.0).map_or("", String::as_str),
-        };
-        with_names(sh, |names| mostik_core::markup::mentions_me(&m.text, names, me))
-    })
+    m.text.contains('@')
+        && sh.me.as_ref().is_some_and(|me| {
+            let me = mostik_core::markup::Me {
+                id: &me.0,
+                name: sh.names.get(&me.0).map_or("", String::as_str),
+            };
+            with_names(sh, |names| mostik_core::markup::mentions_me(&m.text, names, me))
+        })
 }
 
 /// How long a connection may have been dead before Mostik noticed it: Xiva pings once a minute,
@@ -267,13 +268,6 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
         NotifyMode::Direct if !direct && !mentioned() => return,
         _ => {}
     }
-    let focused = app
-        .get_webview_window("main")
-        .and_then(|w| w.is_focused().ok())
-        .unwrap_or(false);
-    if focused {
-        return;
-    }
     let who = author
         .map(|a| a.display_name.clone())
         .or_else(|| sh.names.get(&m.author.0).cloned())
@@ -300,6 +294,15 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
     } else {
         text(app, "Новое сообщение", "New message").to_owned()
     };
+    // What is asked of the window and the system may take a while: the other pushes do not wait for it.
+    drop(sh);
+    let focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    if focused {
+        return;
+    }
     let body = if body.is_empty() && !m.attachments.is_empty() {
         text(app, "📎 Вложение", "📎 Attachment").to_owned()
     } else {

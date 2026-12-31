@@ -185,18 +185,19 @@ fn PrefNotifications() -> impl IntoView {
     let c = ctx();
     // The system hides the example in its "Do not disturb" without a word: the page says so for it.
     let sent = RwSignal::new(false);
+    let waiting = StoredValue::new(None::<TimeoutHandle>);
     // A sound is heard as it will be, with a notification.
     let choose = move |id: String| {
         c.settings.update(|s| s.sound.clone_from(&id));
         sent.set(false);
+        // The arrow keys pass other sounds on the way to the one wanted, and may come back to it.
+        if let Some(earlier) = waiting.try_update_value(Option::take).flatten() {
+            earlier.clear();
+        }
         if !c.live {
             return;
         }
         let example = move || {
-            // The arrow keys pass other sounds on the way to the one wanted.
-            if c.settings.with_untracked(|s| s.sound != id) {
-                return;
-            }
             spawn_local(async move {
                 match bridge::test_notification(&id).await {
                     Ok(()) => _ = sent.try_set(true),
@@ -204,7 +205,7 @@ fn PrefNotifications() -> impl IntoView {
                 }
             });
         };
-        set_timeout(example, std::time::Duration::from_millis(300));
+        waiting.set_value(set_timeout_with_handle(example, std::time::Duration::from_millis(300)).ok());
     };
     let n = |s: &Settings| s.notify;
     let set_n = |s: &mut Settings, v| s.notify = v;

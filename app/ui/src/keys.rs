@@ -575,6 +575,10 @@ fn check_on(
     if (command && !new.alt && edit_key) || mac_menu || fixed_key || alt_gr_letter || close_window {
         return Err(Refusal::System);
     }
+    // One of the standard keys brings all of them back ([`assign_on`]).
+    if action.standard(mac, linux).contains(new) {
+        check_restore_on(action, custom, mac, linux)?;
+    }
     let text_navigation = (new.ctrl && !new.alt || mac && (new.meta || new.alt))
         && matches!(
             new.code.as_str(),
@@ -864,6 +868,16 @@ mod tests {
         assert_eq!(
             check_restore_on(Action::Link, &custom, false, true),
             Err(Refusal::Taken(Action::Strike))
+        );
+        // One of them recorded brings all of them back, the taken one too.
+        assert_eq!(
+            check_on(&keys("Ctrl+Shift+KeyK"), Action::Link, &custom, false, true),
+            Err(Refusal::Taken(Action::Strike))
+        );
+        custom.remove(Action::Strike.id());
+        assert_eq!(
+            check_on(&keys("Ctrl+Shift+KeyK"), Action::Link, &custom, false, true),
+            Ok(())
         );
     }
 

@@ -388,9 +388,12 @@ struct Inner {
     account: Option<u64>,
     /// What the sidebar shows of the plugins' own chats, as read or last written (see `chat::info`).
     chats: BTreeMap<String, chat::Meta>,
-    /// The plugins to start by a wake run, and those to put their welcome in their chats: turned on or
-    /// updated since (see `chat::tick`).
-    starts: BTreeSet<String>,
+    /// The plugins to start by a wake run, each with the number of the ask, and those to put their welcome in
+    /// their chats: turned on or updated since (see `chat::tick`).
+    starts: BTreeMap<String, u64>,
+    starts_asked: u64,
+    /// The number of the ask the last start of a plugin was taken by.
+    starts_taken: BTreeMap<String, u64>,
     hellos: BTreeSet<String>,
 }
 
@@ -399,11 +402,17 @@ impl Inner {
     /// at the scheduler's next look, which is now ([`State::look`]).
     fn turned_on(&mut self, record: &Record) {
         if record.permissions.contains(&Permission::Wake) {
-            self.starts.insert(record.id.clone());
+            self.ask_start(&record.id);
         }
         if record.permissions.contains(&Permission::Chat) {
             self.hellos.insert(record.id.clone());
         }
+    }
+
+    /// Plugin `id` is to start: a new ask, whether or not one waits already.
+    fn ask_start(&mut self, id: &str) {
+        self.starts_asked += 1;
+        self.starts.insert(id.to_owned(), self.starts_asked);
     }
 }
 
@@ -610,6 +619,16 @@ fn link_like(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+/// Whether `meta` is of a link ([`link_like`]), or on Unix of a file that has another name: writing to it would write
+/// elsewhere.
+fn linked(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    if meta.is_file() && std::os::unix::fs::MetadataExt::nlink(meta) > 1 {
+        return true;
+    }
+    link_like(meta)
+}
+
 /// Opens `path` without waiting for a writer, should it be a pipe, and, unless `follow`, without
 /// following a link: the plugins' own files are files, never links put in their place.
 fn open_file(path: &Path, options: &mut std::fs::OpenOptions, follow: bool) -> std::io::Result<std::fs::File> {
@@ -627,18 +646,13 @@ fn open_file(path: &Path, options: &mut std::fs::OpenOptions, follow: bool) -> s
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         std::os::windows::fs::OpenOptionsExt::custom_flags(options, FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    if !follow && std::fs::symlink_metadata(path).is_ok_and(|m| link_like(&m)) {
-        return Err(std::io::Error::other("a link where a file of the plugins should be"));
+    let refused = || std::io::Error::other("a link where a file of the plugins should be");
+    if !follow && std::fs::symlink_metadata(path).is_ok_and(|m| linked(&m)) {
+        return Err(refused());
     }
     let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !follow && link_like(&meta) {
-        return Err(std::io::Error::other("a link where a file of the plugins should be"));
-    }
-    // Nor a hard link to a file elsewhere (Unix): writing to it would write there.
-    #[cfg(unix)]
-    if !follow && std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
-        return Err(std::io::Error::other("a link where a file of the plugins should be"));
+    if !follow && linked(&file.metadata()?) {
+        return Err(refused());
     }
     Ok(file)
 }
@@ -2416,20 +2430,11 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = match open_file(&path, &mut options, false) {
-        Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => Ok(f),
-        // Not the log's file (a link, a pipe, a directory put in its place): it goes, and the log
-        // starts anew.
-        _ => {
-            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-                let _ = std::fs::remove_dir_all(&path);
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
-            open_file(&path, &mut options, false)
-        }
+    clear_way(&path);
+    let file = open_file(&path, &mut options, false).ok();
+    let Some(mut file) = file.filter(|f| f.metadata().is_ok_and(|m| m.is_file())) else {
+        return;
     };
-    let Ok(mut file) = file else { return };
     // Past what is read back (its trimming failed: held open on Windows, say), nothing more is
     // added, so the log does not grow without end; it is trimmed again below, this line with it.
     if !file.metadata().is_ok_and(|m| m.len() > MAX_AUDIT_BYTES as u64) {
@@ -2440,12 +2445,24 @@ fn write_audit(app: &AppHandle, generation: Option<u64>, plugin: &str, event: &s
     drop(file);
     if long {
         // A log too large to read (put there, or grown where trimming failed) starts anew with
-        // this line rather than empty.
+        // this line rather than empty. One that does not read now stays for the next line.
+        let too_large = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_AUDIT_BYTES as u64);
         let trimmed = match read_bounded(&path, MAX_AUDIT_BYTES) {
             Ok(text) => trimmed_log(&String::from_utf8_lossy(&text)),
-            Err(_) => format!("{line}\n"),
+            Err(_) if too_large => format!("{line}\n"),
+            Err(_) => return,
         };
         let _ = write_atomic(&path, trimmed.as_bytes());
+    }
+}
+
+/// Removes what is at `path` when it is no file of its own ([`linked`], a pipe, a directory put in its place), which
+/// [`open_file`] would refuse. A file stays, also one that does not open now: what is in it is not lost for that.
+fn clear_way(path: &Path) {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => _ = std::fs::remove_dir_all(path),
+        Ok(m) if linked(&m) || !m.is_file() => _ = std::fs::remove_file(path),
+        _ => {}
     }
 }
 
@@ -4972,7 +4989,7 @@ pub async fn set_plugin_setting(
     let starts =
         saved.is_ok() && before != Some(on) && record.enabled && record.permissions.contains(&Permission::Wake);
     if starts {
-        inner.starts.insert(id.clone());
+        inner.ask_start(&id);
     }
     if saved.is_ok() {
         set(&mut inner, record);
@@ -5029,7 +5046,7 @@ pub async fn set_plugin_choice(
     if saved.is_ok() {
         // One that runs at times it picks picks again: what it does may have changed.
         if before.as_ref() != Some(&choice) && record.enabled && record.permissions.contains(&Permission::Wake) {
-            inner.starts.insert(id.clone());
+            inner.ask_start(&id);
             state.plugins.look.notify_one();
         }
         if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
@@ -5086,12 +5103,13 @@ pub async fn set_plugin_tools(
             record.tools_off.insert(key);
         }
     }
-    if record.tools_off == before {
+    // Turned off once more, it is written once more: the time before may not have been.
+    if on && record.tools_off == before {
         drop(inner);
         return Ok(snapshot(&app));
     }
     // Taking away takes effect now, whatever the disk says.
-    let off = record.tools_off.len() > before.len();
+    let off = !on;
     let set = |inner: &mut Inner, record: Record| {
         if let Some(e) = inner.plugins.iter_mut().find(|e| e.record.id == id) {
             e.record = record;
@@ -6315,21 +6333,22 @@ struct Settings {
 
 /// What a call of plugin `id` runs with, when it may run now: the session, the plugins and the
 /// plugin's approval are those it came under, and of a tool, the agent is let in and the tool there.
-fn ready(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option<&ForAgent>) -> Result<Ready, String> {
+fn ready(
+    app: &AppHandle,
+    id: &str,
+    install: u64,
+    generation: u64,
+    agent: Option<&ForAgent>,
+    call: &PluginCall,
+) -> Result<Ready, String> {
     let state = app.state::<AppState>();
-    if !state.session.is_current(generation) || !still_held(app) {
-        return Err("the session ended".into());
+    let held = still_held(app);
+    let mut inner = lock(&state.plugins.inner);
+    chat::take_start(&mut inner, id, install, call);
+    if !held {
+        return Err(NOT_HELD.into());
     }
-    let inner = lock(&state.plugins.inner);
-    let e = inner
-        .current(id, install)
-        .ok_or("the plugin was turned off, removed or changed")?;
-    if let Some(agent) = agent
-        && !(inner.call_goes_on(id, install, agent)
-            && state.plugins.agents.allowed(agent.number, id, install, generation))
-    {
-        return Err("the tool was turned off, or the agent no longer has access".into());
-    }
+    let e = going(&state, &inner, id, install, generation, agent)?;
     let plugin = e
         .plugin
         .clone()
@@ -6346,33 +6365,35 @@ fn ready(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option
 /// `agent` when it is a tool's, does not go on, when it does not.
 fn stopped(app: &AppHandle, id: &str, install: u64, generation: u64, agent: Option<&ForAgent>) -> Option<&'static str> {
     let state = app.state::<AppState>();
-    let why = stopped_by(&state, &lock(&state.plugins.inner), id, install, generation, agent);
+    let why = going(&state, &lock(&state.plugins.inner), id, install, generation, agent).err();
     // Nor when another Mostik may have the plugins now (the lock file was replaced).
-    why.or_else(|| (!still_held(app)).then_some("another Mostik may be using this data directory"))
+    why.or_else(|| (!still_held(app)).then_some(NOT_HELD))
 }
 
-/// [`stopped`], with the plugins at hand: without a look at the disk.
-fn stopped_by(
+const NOT_HELD: &str = "another Mostik may be using this data directory";
+
+/// The plugin a run is of, when it may begin or go on by what is at hand, without a look at the disk; or why not.
+fn going<'a>(
     state: &AppState,
-    inner: &Inner,
+    inner: &'a Inner,
     id: &str,
     install: u64,
     generation: u64,
     agent: Option<&ForAgent>,
-) -> Option<&'static str> {
+) -> Result<&'a Entry, &'static str> {
     if !state.session.is_current(generation) {
-        return Some("the session ended");
+        return Err("the session ended");
     }
-    if inner.current(id, install).is_none() {
-        return Some("the plugin was turned off, removed or changed");
-    }
+    let e = inner
+        .current(id, install)
+        .ok_or("the plugin was turned off, removed or changed")?;
     if agent.is_some_and(|a| !inner.call_goes_on(id, install, a)) {
-        return Some("the agent gave up on the call, or the tool was turned off");
+        return Err("the agent gave up on the call, or the tool was turned off");
     }
     if agent.is_some_and(|a| !state.plugins.agents.allowed(a.number, id, install, generation)) {
-        return Some("the agent no longer has access");
+        return Err("the agent no longer has access");
     }
-    None
+    Ok(e)
 }
 
 /// What the reads of a run of plugin `id` ask before each request (see [`reads::Budget::goes_on`]):
@@ -6457,11 +6478,19 @@ async fn execute(
         ));
     };
     // What it was before the wait may have changed: what it is now counts.
-    let (plugin, mut permissions, settings) = ready(app, id, install, generation, agent.as_ref())?;
+    let (plugin, mut permissions, settings) = ready(app, id, install, generation, agent.as_ref(), &call)?;
     // A look and a backdrop are of the time, the theme and the plugin's settings only, whatever else the plugin may do:
     // what it reads in the chats does not come to be drawn in them.
     if matches!(call, PluginCall::Look { .. } | PluginCall::Backdrop { .. }) {
         permissions.clear();
+    }
+    // Nor does what the user switched off while it waited.
+    if !plugin.manifest.offers(&call, &settings.switches) {
+        return Err(t(
+            app,
+            "Это выключено в настройках плагина".into(),
+            "This is off in the plugin's settings".into(),
+        ));
     }
     // A wake-up is taken now, under the turn: one cancelled or moved meanwhile does not run.
     if let PluginCall::Wake { tag, due, .. } = &call {
@@ -7332,12 +7361,11 @@ impl mostik_plugin_host::Host for PluginHost {
                     Ok(storage) => storage,
                     Err(why) => return self.denied(why),
                 };
-                let before = storage.get(&key).map(str::to_owned);
-                if let Err(e) = storage.set(&key, value.as_deref()) {
-                    return HostReply::Denied { reason: e };
-                }
                 // Only a change is written (and logged).
-                self.dirty |= before.as_deref() != value.as_deref();
+                match storage.set(&key, value.as_deref()) {
+                    Ok(changed) => self.dirty |= changed,
+                    Err(reason) => return HostReply::Denied { reason },
+                }
                 HostReply::Done
             }
             HostCall::ReadHistory {
@@ -8459,6 +8487,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A start is taken by its own run, of the approval it was asked for under: one asked for while that runs, as a
+    /// setting changes, is another, and the run before it still counts (see `chat::tick`).
+    #[test]
+    fn a_start_asked_for_again_is_another() {
+        let mut inner = Inner {
+            plugins: vec![Entry {
+                record: serde_json::from_str(
+                    r#"{"id": "a.b", "sha256": "00", "permissions": [], "enabled": true, "installedMs": 1, "install": 2}"#,
+                )
+                .unwrap(),
+                plugin: None,
+                problem: None,
+                icon: icon::Drawn::default(),
+            }],
+            ..Inner::default()
+        };
+        let call = |tag: &str| PluginCall::Wake {
+            tag: tag.into(),
+            due: 1,
+            now: Default::default(),
+            lang: Default::default(),
+        };
+        inner.ask_start("a.b");
+        let asked = inner.starts.get("a.b").copied();
+        chat::take_start(&mut inner, "a.b", 2, &call("mine"));
+        chat::take_start(&mut inner, "a.b", 1, &call(mostik_plugin_api::START));
+        assert_eq!(inner.starts.get("a.b").copied(), asked);
+        // Asked for again, but not begun.
+        inner.ask_start("a.b");
+        assert!(inner.starts_taken.get("a.b").copied() < asked);
+        chat::take_start(&mut inner, "a.b", 2, &call(mostik_plugin_api::START));
+        assert!(inner.starts.is_empty());
+        inner.ask_start("a.b");
+        assert!(inner.starts_taken.get("a.b").copied() >= asked && inner.starts.contains_key("a.b"));
+    }
+
     #[test]
     fn a_record_that_did_not_verify_sets_no_approval_number() {
         let entry = |id: &str, install: u64| Entry {
@@ -9031,6 +9095,37 @@ mod tests {
             assert_eq!(quota(&entry(event)), quota(&entry("grant")), "{event}");
         }
         assert_ne!(quota(&entry("setting")), quota(&entry("command")));
+    }
+
+    /// What is in the place of the log and is not a file goes; the log itself stays, also while it does not open.
+    #[test]
+    fn a_log_that_does_not_open_is_not_removed() {
+        let dir = std::env::temp_dir().join(format!("mostik-log-{}", new_chat_key()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(AUDIT);
+        clear_way(&path);
+        std::fs::write(&path, "line\n").unwrap();
+        clear_way(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "line\n");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(path.join("inside")).unwrap();
+        clear_way(&path);
+        assert!(missing(&path));
+        #[cfg(unix)]
+        {
+            let elsewhere = dir.join("elsewhere");
+            std::fs::write(&elsewhere, "kept").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+            clear_way(&path);
+            assert!(missing(&path) && elsewhere.exists());
+            // Nor is one with another name (a copy by hard links), as the log would not open.
+            std::fs::hard_link(&elsewhere, &path).unwrap();
+            assert!(open_file(&path, std::fs::OpenOptions::new().append(true), false).is_err());
+            clear_way(&path);
+            assert!(missing(&path));
+            assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "kept");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

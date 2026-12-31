@@ -6,7 +6,7 @@ use mostik_core::*;
 
 use super::state::ctx;
 use crate::bridge::PluginsState;
-use crate::text_edit::{insert_into, utf16_to_byte, wrap_text};
+use crate::text_edit::{insert_into, wrap_text};
 
 /// Selection of the message field as UTF-16 offsets of its text (see [`crate::editor`]).
 pub(crate) fn selection(area: &web_sys::HtmlElement) -> (Option<u32>, Option<u32>) {
@@ -19,9 +19,9 @@ pub(crate) fn place_caret(area: &web_sys::HtmlElement, value: &str, caret: u32) 
     crate::spelling::refresh(area);
 }
 
-/// `:code` that ends at UTF-16 offset `caret` (two characters or more), for emoji suggestions.
-fn emoji_code_before(value: &str, caret: u32) -> Option<String> {
-    let before = &value[..utf16_to_byte(value, Some(caret))];
+/// `:code` at the end of `before`, the text before the caret (two characters or more), for emoji suggestions,
+/// as in Slack.
+pub(super) fn emoji_query(before: &str) -> Option<String> {
     let colon = before.rfind(':')?;
     let code = &before[colon + 1..];
     let starts_word = before[..colon].chars().next_back().is_none_or(char::is_whitespace);
@@ -49,10 +49,15 @@ pub(super) fn insert_text(area: &web_sys::HtmlElement, text: &str, drop_before: 
     value
 }
 
-/// The name typed after `@` that ends at UTF-16 offset `caret`, for mention suggestions; may be empty.
-/// Names may contain spaces, so the query runs up to three words.
-fn mention_query_before(value: &str, caret: u32) -> Option<String> {
-    let before = &value[..utf16_to_byte(value, Some(caret))];
+/// The text of the field with a space in place of the selection and the `drop_before` characters before it.
+pub(super) fn text_without(area: &web_sys::HtmlElement, drop_before: usize) -> String {
+    let (start, end) = selection(area);
+    insert_into(&crate::editor::value(area), start, end, " ", drop_before).0
+}
+
+/// The name typed after `@` at the end of `before`, the text before the caret, for mention suggestions; may be
+/// empty. Names may contain spaces, so the query runs up to three words.
+pub(super) fn mention_query(before: &str) -> Option<String> {
     let at = before.rfind('@')?;
     let query = &before[at + 1..];
     let starts_word = before[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
@@ -65,27 +70,15 @@ fn mention_query_before(value: &str, caret: u32) -> Option<String> {
     .then(|| query.to_owned())
 }
 
-/// `@name` before the cursor, for mention suggestions.
-pub(super) fn mention_query(area: &web_sys::HtmlElement) -> Option<String> {
-    let caret = selection(area).0?;
-    mention_query_before(&crate::editor::value(area), caret)
-}
-
-/// The command name typed after the `/` that starts the field, while the cursor is in that first
-/// word, for the suggestions of plugin commands; may be empty. Lowercase, as command names are.
-fn command_query_before(value: &str, caret: u32) -> Option<String> {
-    let before = &value[..utf16_to_byte(value, Some(caret))];
+/// The command name typed after the `/` that starts the field, while the caret, which `before` is the text
+/// before, is in that first word, for the suggestions of plugin commands; may be empty. Lowercase, as command
+/// names are.
+pub(super) fn command_query(before: &str) -> Option<String> {
     let typed = before.trim_start().strip_prefix('/')?;
     typed
         .chars()
         .all(|c| c.is_alphanumeric() || c == '-')
         .then(|| typed.to_lowercase())
-}
-
-/// `/name` at the start of the field, with the cursor in it, for plugin command suggestions.
-pub(super) fn command_query(area: &web_sys::HtmlElement) -> Option<String> {
-    let caret = selection(area).0?;
-    command_query_before(&crate::editor::value(area), caret)
 }
 
 /// The commands of the enabled plugins that start with `query`, by name; none in safe mode.
@@ -187,44 +180,36 @@ pub(super) fn mention_suggestions(s: &Snapshot, chat: &ChatId, query: &str, limi
     out
 }
 
-/// `:code` before the cursor (two characters or more), for emoji suggestions, as in Slack.
-pub(super) fn emoji_query(area: &web_sys::HtmlElement) -> Option<String> {
-    let caret = selection(area).0?;
-    emoji_code_before(&crate::editor::value(area), caret)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn emoji_code_runs_to_the_cursor() {
-        assert_eq!(emoji_code_before("👍 :ok", 6).as_deref(), Some("ok"));
-        assert_eq!(emoji_code_before("a:ok", 4), None);
+        assert_eq!(emoji_query("👍 :ok").as_deref(), Some("ok"));
+        assert_eq!(emoji_query("a:ok"), None);
     }
 
     #[test]
     fn mention_query_runs_to_the_cursor() {
-        assert_eq!(mention_query_before("hi @", 4).as_deref(), Some(""));
-        assert_eq!(mention_query_before("hi @Ivan Pe", 11).as_deref(), Some("Ivan Pe"));
-        assert_eq!(mention_query_before("(@back", 6).as_deref(), Some("back"));
-        assert_eq!(mention_query_before("mail a@b", 8), None);
-        assert_eq!(mention_query_before("@one two three four", 19), None);
-        assert_eq!(mention_query_before("@a\nb", 4), None);
+        assert_eq!(mention_query("hi @").as_deref(), Some(""));
+        assert_eq!(mention_query("hi @Ivan Pe").as_deref(), Some("Ivan Pe"));
+        assert_eq!(mention_query("(@back").as_deref(), Some("back"));
+        assert_eq!(mention_query("mail a@b"), None);
+        assert_eq!(mention_query("@one two three four"), None);
+        assert_eq!(mention_query("@a\nb"), None);
     }
 
     #[test]
     fn command_query_is_the_first_word() {
-        assert_eq!(command_query_before("/", 1).as_deref(), Some(""));
-        assert_eq!(command_query_before("/Ech", 4).as_deref(), Some("ech"));
-        assert_eq!(command_query_before("  /echo", 7).as_deref(), Some("echo"));
-        // The cursor inside the word: what is before it.
-        assert_eq!(command_query_before("/echo hi", 3).as_deref(), Some("ec"));
+        assert_eq!(command_query("/").as_deref(), Some(""));
+        assert_eq!(command_query("/Ech").as_deref(), Some("ech"));
+        assert_eq!(command_query("  /echo").as_deref(), Some("echo"));
         // Past the first word, before the slash, `//` and a slash later in the text: none.
-        assert_eq!(command_query_before("/echo hi", 8), None);
-        assert_eq!(command_query_before("/echo", 0), None);
-        assert_eq!(command_query_before("//echo", 6), None);
-        assert_eq!(command_query_before("hi /echo", 8), None);
+        assert_eq!(command_query("/echo hi"), None);
+        assert_eq!(command_query(""), None);
+        assert_eq!(command_query("//echo"), None);
+        assert_eq!(command_query("hi /echo"), None);
     }
 
     #[test]

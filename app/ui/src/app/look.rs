@@ -45,8 +45,6 @@ pub(super) fn ask_as_it_changes(c: Ctx) {
         }
     };
     asked::ask_as_it_changes(c, wanted, c.look, ask, painted::paint);
-    // The chats left are gone back to with rows of other heights.
-    Heights::new(c).on_change(crate::ops::rows_changed);
 }
 
 /// What gives the rows of every feed their heights but the messages: whether pictures are shown in them, the look, and

@@ -129,8 +129,8 @@
 :root[data-mode="light"] .fmt:hover,
 :root[data-mode="light"] .cb:hover,
 :root[data-mode="light"] .msg-actions button:hover,
-:root[data-mode="light"] .btn:hover,
-:root[data-mode="light"] .huddle-btn:hover,
+:root[data-mode="light"] .btn:hover:not(.primary, .danger),
+:root[data-mode="light"] .huddle-btn:hover:not(.active),
 :root[data-mode="light"] .reaction { background: rgba(0, 0, 0, 0.05); }
 :root[data-mode="light"] .reaction:hover { border-color: rgba(0, 0, 0, 0.3); }
 :root[data-mode="light"] .reaction.mine { background: #e8f5fa; border-color: var(--accent-blue); }

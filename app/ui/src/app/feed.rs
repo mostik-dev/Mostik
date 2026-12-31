@@ -8,6 +8,7 @@ use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
+use mostik_ipc::plugins::limits::MAX_GROUP_MINUTES;
 
 use crate::i18n::{NotePart, tr};
 use crate::icons::{I, Icon};
@@ -152,6 +153,23 @@ pub(super) fn typing_line(c: Ctx, chat: &ChatId) -> Option<String> {
     tr().typing(&super::typing::typers(c.typing.shown, c.snap, chat))
 }
 
+/// The messages `list` finds in the snapshot. That changes with all that happens, in other chats too: they are copied
+/// only when they have changed.
+pub(super) fn messages_of(
+    c: Ctx,
+    list: impl for<'a> Fn(&'a Snapshot) -> Vec<&'a Message> + Send + Sync + 'static,
+) -> Memo<Vec<Message>> {
+    Memo::new_owning(move |was: Option<Vec<Message>>| {
+        c.snap.with(|s| {
+            let now = list(s);
+            match was {
+                Some(was) if was.iter().eq(now.iter().copied()) => (was, false),
+                _ => (now.into_iter().cloned().collect(), true),
+            }
+        })
+    })
+}
+
 #[component]
 pub(super) fn MessageList() -> impl IntoView {
     let c = ctx();
@@ -163,16 +181,14 @@ pub(super) fn MessageList() -> impl IntoView {
         c.detached.with(|d| d.as_ref().filter(|d| d.chat == id).map(|d| d.to))
     });
     let stretch = Memo::new(move |_| stretch_to.with(Option::is_some));
-    let messages = Memo::new(move |_| {
+    let messages = messages_of(c, move |s| {
         let id = c.current.get();
         let to = stretch_to.get();
         c.history_moved.track();
-        c.snap.with(|s| {
-            let mut list = s.channel_messages(&id);
-            // The parent of a thread open may be from long before what is loaded: it is in its thread only.
-            list.retain(|m| to.is_none_or(|to| m.ts <= to) && ops::in_history(&id, m.ts));
-            list
-        })
+        let mut list = s.channel_messages(&id);
+        // The parent of a thread open may be from long before what is loaded: it is in its thread only.
+        list.retain(|m| ops::in_feed(&id, m.ts, to));
+        list
     });
     let feed = Memo::new(move |_| Some((c.current.get(), None)));
     let new = NewMessages::new(feed, messages, move |(id, _)| ops::chat_part(c, id));
@@ -201,8 +217,6 @@ pub(super) fn MessageList() -> impl IntoView {
     // The latest page has taken the place of the history after a reconnection, the place in it kept:
     // till `restore` the browser cuts the list that got shorter, and that is no scroll of the user's.
     let renewing = StoredValue::new(false);
-    // The rows have got other heights (see `Heights`): the kept one may be too short now for where it was.
-    let lowered = StoredValue::new(false);
     let asked = StoredValue::new(false);
     // The stretch of history open is the one opened for the place left, not a date the user picked:
     // where they scroll in it is kept, for coming back to it the same way.
@@ -393,7 +407,8 @@ pub(super) fn MessageList() -> impl IntoView {
         };
         // Where the browser has put a list cut after a reconnection, or in another width, is not where the
         // user scrolled.
-        if renewing.try_update_value(std::mem::take) == Some(true) || rewrapped(&el) {
+        let rewrapped = rewrapped(&el);
+        if renewing.try_update_value(std::mem::take) == Some(true) || rewrapped {
             last_top.try_set_value(Some(el.scroll_top()));
         }
         // A hidden list (the thread pane over the whole window) has no place: it gets one as it
@@ -401,7 +416,6 @@ pub(super) fn MessageList() -> impl IntoView {
         if el.client_height() == 0 {
             return;
         }
-        let lowered = lowered.try_update_value(std::mem::take) == Some(true);
         let top = el.scroll_top();
         // A scroll whose event has not come yet (a wheel step just now) is the user's: the kept
         // message has moved by it in the view, and that is not to be undone. A step up lets go of
@@ -416,14 +430,15 @@ pub(super) fn MessageList() -> impl IntoView {
             keep.try_set_value(top_here(&el));
             unseen = 0;
         }
-        let target = if stick.try_get_untracked() == Some(true) && unseen >= 0 {
+        // Near its end, the last messages below the view, the list follows what comes; in another width nothing
+        // has come, and those are not to be taken for seen.
+        let short_of_end = rewrapped && !ops::feed_at_end(&c.current.get_untracked());
+        let target = if stick.try_get_untracked() == Some(true) && unseen >= 0 && !short_of_end {
             el.scroll_height() - el.client_height()
         } else if let Some(kept) = keep.try_get_value().flatten()
-            && let (ts, offset) = if lowered { kept_in_view(&el, kept) } else { kept }
-            && let Some(now) = row_from(&el, ts)
+            && let Some(now) = row_from(&el, kept.0)
         {
-            keep.try_set_value(Some((ts, offset)));
-            top + (now - (offset - f64::from(unseen))).round() as i32
+            top + (now - (kept_in_view(&el, kept) - f64::from(unseen))).round() as i32
         } else {
             top
         };
@@ -501,6 +516,9 @@ pub(super) fn MessageList() -> impl IntoView {
             waiting.set_value(false);
             placing.update_value(|n| *n += 1);
             stick.set(true);
+            // Till then it may move by itself: with the field empty for a moment, before a message refused at once
+            // comes back into it, the list is taller, and the browser moves it up. That is no step up of the user's.
+            last_top.set_value(None);
         }
         now
     });
@@ -548,7 +566,6 @@ pub(super) fn MessageList() -> impl IntoView {
     let heights = Heights::new(c);
     heights.on_change(move || {
         renewing.set_value(true);
-        lowered.set_value(true);
         restoring.set_value(true);
         request_animation_frame(restore);
     });
@@ -865,13 +882,11 @@ pub(super) fn MessageList() -> impl IntoView {
             }
             let Some(before) = height.try_get_value() else { return };
             height.try_set_value(Some(now));
-            let rewrapped = rewrapped(&list);
-            width.try_set_value(Some(list.client_width()));
             // Shown again, or for the first time, or its lines wrapped anew: it goes where it would have
             // gone meanwhile, and loads what it did not while hidden, as the effect that fills it would:
             // older messages when short or at its top, newer ones of a stretch of history when short or at
             // its bottom.
-            if hidden.try_update_value(std::mem::take) == Some(true) || before.is_none() || rewrapped {
+            if hidden.try_update_value(std::mem::take) == Some(true) || before.is_none() || rewrapped(&list) {
                 // Nobody scrolled the hidden list: where the browser puts it now (cut to a shorter
                 // list) is not a scroll of the user's. But for a jump that has brought it here just now, as
                 // the thread over it closed: it stays there.
@@ -890,6 +905,7 @@ pub(super) fn MessageList() -> impl IntoView {
                 }
                 last_top.try_set_value(Some(top));
                 restore();
+                width.try_set_value(Some(list.client_width()));
                 placed.try_set_value(Some(list.scroll_top()));
                 if ops::history_loaded(&c.current.get_untracked()) {
                     let short = short(&list);
@@ -1248,12 +1264,15 @@ pub(super) fn row_from(list: &web_sys::Element, ts: Timestamp) -> Option<f64> {
         })
 }
 
-/// Where message `ts` kept `offset` below the top of the view is to be once the rows have got other heights: one now
-/// too short to reach the view from there has its end in it.
-pub(super) fn kept_in_view(list: &web_sys::Element, (ts, offset): (Timestamp, f64)) -> (Timestamp, f64) {
-    let row = list.query_selector(&format!(".msg[data-ts=\"{ts}\"]")).ok().flatten();
-    let height = row.map(|row| row.get_bounding_client_rect().height());
-    (ts, height.map_or(offset, |height| reaching(offset, height)))
+/// How far below the top of the view message `ts`, kept `offset` below it, is to be. Its row may have got another
+/// height since (the window wider, pictures hidden, another look): one now too short to reach the view from there has
+/// its end in it. The one shown for a message that is gone ([`row_from`]) has its start in it.
+pub(super) fn kept_in_view(list: &web_sys::Element, (ts, offset): (Timestamp, f64)) -> f64 {
+    let row = list.query_selector(&format!(".msg[data-ts=\"{ts}\"], .msg[data-end=\"{ts}\"]"));
+    match row.ok().flatten() {
+        Some(row) => reaching(offset, row.get_bounding_client_rect().height()),
+        None => offset.max(0.0),
+    }
 }
 
 fn reaching(offset: f64, height: f64) -> f64 {
@@ -1586,7 +1605,10 @@ impl Touched {
                 let here = m.thread_parent.is_some() || c.editing_in_thread.get() == in_thread;
                 here.then(|| (m.chat_id.clone(), m.ts))
             }),
-            picker: c.picker.get(),
+            picker: c.picker.with(|p| {
+                let (chat, ts, pane) = p.as_ref()?;
+                (*pane == in_thread).then(|| (chat.clone(), *ts))
+            }),
             menu: c.ctx_menu.with(|m| m.as_ref()?.message()),
             highlight: c.highlight.get(),
             pinned: c
@@ -1650,6 +1672,7 @@ impl FeedLines {
             rows: StoredValue::default(),
         };
         Effect::new(move |_| lines.tell());
+        Effect::new(move |_| lines.tell_touch());
         lines
     }
 
@@ -1678,30 +1701,40 @@ impl FeedLines {
 
     /// Tells the rows what has changed in them. A line on its way out keeps its last message.
     fn tell(self) {
-        fn put<T: PartialEq + Send + Sync + 'static>(signal: RwSignal<T>, now: T) {
-            if signal.try_with_untracked(|was| *was != now) == Some(true) {
-                signal.try_set(now);
-            }
-        }
         // The layout is read first: an effect checks what it follows in the order of reading, and with the line
         // "New", which follows the layout itself, checked before it, a change of the layout alone is missed.
         self.days.with(|days| {
             let (new_from, drawing) = (self.new_from.get(), self.drawing.get());
-            self.touched.with(|touched| {
-                self.rows.with_value(|rows| {
-                    for ((chat, ts), row) in rows {
-                        if let Some(line) = feed::find_line(days, *ts).filter(|l| l.msg.chat_id == *chat) {
-                            if row.line.try_with_untracked(|was| was != line) == Some(true) {
-                                row.line.try_set(line.clone());
-                            }
-                            put(row.drawn, drawing.of(&line.msg));
+            self.rows.with_value(|rows| {
+                for ((chat, ts), row) in rows {
+                    if let Some(line) = feed::find_line(days, *ts).filter(|l| l.msg.chat_id == *chat) {
+                        if row.line.try_with_untracked(|was| was != line) == Some(true) {
+                            row.line.try_set(line.clone());
                         }
-                        put(row.new, new_from == Some(*ts));
-                        put(row.touch, touched.of(chat, *ts));
+                        put(row.drawn, drawing.of(&line.msg));
                     }
-                });
+                    put(row.new, new_from == Some(*ts));
+                }
             });
         });
+    }
+
+    /// Tells them which is touched. By itself: a menu opened or closed changes nothing else in them.
+    fn tell_touch(self) {
+        self.touched.with(|touched| {
+            self.rows.with_value(|rows| {
+                for ((chat, ts), row) in rows {
+                    put(row.touch, touched.of(chat, *ts));
+                }
+            });
+        });
+    }
+}
+
+/// Sets `signal` of a row that may be gone to `now`, if that is new.
+fn put<T: PartialEq + Send + Sync + 'static>(signal: RwSignal<T>, now: T) {
+    if signal.try_with_untracked(|was| *was != now) == Some(true) {
+        signal.try_set(now);
     }
 }
 
@@ -1728,7 +1761,11 @@ pub(super) fn Feed(
         roles: StoredValue::default(),
     };
     let window = Memo::new(move |_| {
-        let of_look = |minutes: u16| Timestamp::from(minutes) * 60_000_000;
+        // All of a day is however long the day is: 25 hours when the clocks go back.
+        let of_look = |minutes: u16| match minutes {
+            MAX_GROUP_MINUTES => Timestamp::MAX,
+            _ => Timestamp::from(minutes) * 60_000_000,
+        };
         let group = c.look.with(|l| l.now.as_ref().map(|l| of_look(l.group)));
         group.unwrap_or(GROUPING_WINDOW_MCS)
     });
@@ -2121,6 +2158,7 @@ mod tests {
             let told = || {
                 runs.set_value(0);
                 lines.tell();
+                lines.tell_touch();
                 seen.iter().for_each(|row| row.with(|_| ()));
                 runs.get_value()
             };

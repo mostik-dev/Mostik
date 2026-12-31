@@ -5,6 +5,7 @@
   z-index: 41;
   width: 352px;
   height: 420px;
+  max-height: calc(100vh - 16px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -34,6 +35,10 @@
 .ep-cell:hover { background: var(--bg-hover); }
 .ep-empty { padding: 24px 8px; color: var(--text-muted); text-align: center; }
 .ep-foot { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 14px; border-top: 1px solid var(--border-soft); }
+/* The question about deleting an emoji: whole, however long the name, the buttons under it if there is no room. */
+.ep-foot.asks { flex-wrap: wrap; height: auto; min-height: 52px; padding-block: 9px; }
+.ep-foot.asks .ep-name { max-width: calc(100% - 44px); white-space: normal; overflow-wrap: anywhere; }
+.ep-foot.asks .ep-name + .btn { margin-left: auto; }
 .ep-big { font-size: 28px; line-height: 1; }
 .ep-name { color: var(--text-strong); font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ep-name.muted { color: var(--text-muted); font-weight: 400; }

@@ -3,6 +3,8 @@
 //! at once, so where its new messages started is kept ([`Ctx::fresh`]) while it is open. What comes below
 //! while they are further up is unread till they get to its end.
 
+use std::borrow::Borrow;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
@@ -64,8 +66,8 @@ impl First {
 }
 
 /// The first new message of `list`, by time, by `mark`; `part` of the feed is loaded.
-pub fn first_new(list: &[Message], me: &UserId, mark: Mark, part: Part) -> First {
-    let loaded = || list.iter().filter(|m| m.ts >= part.start);
+pub fn first_new<M: Borrow<Message>>(list: &[M], me: &UserId, mark: Mark, part: Part) -> First {
+    let loaded = || list.iter().map(M::borrow).filter(|m| m.ts >= part.start);
     let new = || loaded().filter(|m| m.seq_no > mark.seq);
     if mark.read && new().any(|m| m.author == *me && m.seq_no > mark.upto) {
         return First::Gone;
@@ -485,9 +487,7 @@ async fn read_ts(c: Ctx, id: &ChatId, mark: Mark, token: u64) -> Option<Timestam
 /// latest messages waiting below it.
 fn first_in_chat(c: Ctx, id: &ChatId, mark: Mark) -> Option<Timestamp> {
     let part = untrack(|| chat_part(c, id));
-    let to = c
-        .detached
-        .with_untracked(|d| d.as_ref().filter(|d| d.chat == *id).map(|d| d.to));
+    let to = super::dates::stretch_of(c, id);
     c.snap
         .with_untracked(|s| {
             let mut list = s.channel_messages(id);

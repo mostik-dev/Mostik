@@ -96,8 +96,11 @@ fn kept_whole(text: &str, fences: &[Fence], who: &Mentionable) -> (Ranges, Range
             continue;
         }
         let rest = &text[i..];
-        let len = if rest.starts_with('@') && !prev.is_alphanumeric() {
-            who.find(&rest[1..]).map(|(_, len)| 1 + len)
+        let mention = (rest.starts_with('@') && !prev.is_alphanumeric())
+            .then(|| who.find(&rest[1..]))
+            .flatten();
+        let len = if let Some((_, len)) = mention {
+            Some(1 + len)
         } else if rest.starts_with('`') && !rest.starts_with("```") {
             let len = rest[1..].find('`').map(|j| j + 2);
             if let Some(n) = len {
@@ -114,7 +117,11 @@ fn kept_whole(text: &str, fences: &[Fence], who: &Mentionable) -> (Ranges, Range
         match len {
             Some(n) if n > 1 => {
                 out.push((i, i + n));
-                prev = rest[..n].chars().next_back().unwrap_or('\0');
+                // Another mention may follow one at once, as in `map_mentions`.
+                prev = match mention {
+                    Some(_) => '\0',
+                    None => rest[..n].chars().next_back().unwrap_or('\0'),
+                };
                 i += n;
             }
             _ => {
@@ -511,6 +518,19 @@ mod tests {
             assert!(all.contains(&format!("@{GUID}")), "{limit}: {parts:?}");
             assert!(all.contains(link), "{limit}: {parts:?}");
             assert!(all.contains("`a b c`"), "{limit}: {parts:?}");
+        }
+    }
+
+    /// Two mentions in a row are both kept whole, wherever the limit falls: a cut one names no one.
+    #[test]
+    fn mentions_in_a_row_are_not_cut() {
+        let other = GUID.replace('0', "7");
+        for pad in 3980..4096 {
+            let text = format!("{}(@{GUID}@{other})", "x".repeat(pad));
+            let parts = split(&text, 4096);
+            fits(&parts, 4096);
+            let named: Vec<_> = parts.iter().flat_map(|p| crate::markup::mentioned_ids(p)).collect();
+            assert_eq!(named, [GUID, other.as_str()], "{pad}: {parts:?}");
         }
     }
 

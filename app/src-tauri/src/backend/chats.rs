@@ -491,8 +491,11 @@ fn search_results(replies: Vec<Result<Value, String>>, me: &UserId) -> FoundMess
         let (m, u) = convert::search_messages(&v, Some(me));
         found.messages.extend(m);
         for x in u {
-            if !found.users.iter().any(|y| y.id == x.id) {
-                found.users.push(x);
+            match found.users.iter_mut().find(|y| y.id == x.id) {
+                Some(known) => {
+                    known.fill_gaps(x);
+                }
+                None => found.users.push(x),
             }
         }
     }
@@ -531,7 +534,8 @@ async fn drop_deleted(live: &Live, messages: &mut Vec<Message>) {
             )
             .await
             .ok()
-            .filter(|body| body.get("Chats").is_some())?;
+            // One with an error does not tell what is there: nothing is dropped by it.
+            .filter(|body| body.get("Chats").is_some() && !convert::reports_error(body))?;
         let records = page
             .pointer("/Chats/0/Messages")
             .and_then(Value::as_array)
@@ -684,14 +688,19 @@ pub async fn create_channel(
             .or_insert_with(|| mostik_core::group_label(&name));
     }
     // Description and visibility go through `set_chat_info`, as in the web client (field `public`).
+    // The channel is there whether they are taken or not: an error would have the user make another one.
+    let mut told_all = true;
     if !description.trim().is_empty() || public {
         let version = v.pointer("/data/version").and_then(Value::as_u64).unwrap_or(0);
-        rpc(
+        let set = rpc(
             &live,
             "set_chat_info",
             json!({ "chat_id": id, "version": version, "name": name, "description": description, "public": public }),
-        )
-        .await?;
+        );
+        if let Err(e) = set.await {
+            eprintln!("channel created, but its description and visibility were not saved: {e}");
+            told_all = false;
+        }
     }
     // Name and description as the server saved them.
     let info = chat_info_raw(&live, &id).await.unwrap_or(Value::Null);
@@ -703,13 +712,14 @@ pub async fn create_channel(
     let server_desc = info
         .get("description")
         .and_then(Value::as_str)
-        .unwrap_or(&description)
+        .unwrap_or(if told_all { &description } else { "" })
         .to_owned();
     let told = convert::info_public(&info);
     if let Some(open) = told {
         remember_visibility(&state, generation, &live.me, [(ChatId(id.clone()), open)]);
     }
-    let server_public = told.unwrap_or(false);
+    // With no answer now, what Telemost took is as it was asked for.
+    let server_public = told.unwrap_or(told_all && public);
     if public && !server_public {
         eprintln!("channel created, but Telemost did not make it public");
     }
@@ -784,7 +794,7 @@ pub async fn update_chat(
         .get("version")
         .and_then(Value::as_u64)
         .ok_or("could not get the chat version")?;
-    let public = current.get("public").and_then(Value::as_bool).unwrap_or(false);
+    let public = convert::info_public(&current).unwrap_or(false);
     rpc(
         &live,
         "set_chat_info",
@@ -1542,6 +1552,36 @@ mod tests {
         let found = search_results(vec![error, Ok(hit)], &me);
         assert_eq!(found.error.as_deref(), Some("offline"));
         assert_eq!(found.messages[0].text, "hello");
+    }
+
+    /// The first record of a person may have the id alone: the name comes from another, of the same answer or
+    /// of another chat's.
+    #[test]
+    fn a_search_names_a_person_by_any_of_the_records() {
+        let hit = |from: Value| {
+            json!({"data": {
+                "ServerMessageInfo": {"Timestamp": 100, "From": from},
+                "ClientMessage": {"Plain": {"ChatId": "c", "Text": {"MessageText": "hello"}}}
+            }})
+        };
+        let answer = |hits: Vec<Value>| Ok(json!({"data": {"messages": {"items": hits}}}));
+        let (id, full) = (
+            json!({"Guid": "u1"}),
+            json!({"Guid": "u1", "DisplayName": "Anna", "AvatarId": "a"}),
+        );
+        for replies in [
+            vec![answer(vec![hit(id.clone()), hit(full.clone())])],
+            vec![answer(vec![hit(id)]), answer(vec![hit(full)])],
+        ] {
+            let found = search_results(replies, &UserId("me".into()));
+            let [anna] = found.users.as_slice() else {
+                panic!("{:?}", found.users)
+            };
+            assert_eq!(
+                (anna.display_name.as_str(), anna.avatar.as_deref()),
+                ("Anna", Some("a"))
+            );
+        }
     }
 
     #[test]

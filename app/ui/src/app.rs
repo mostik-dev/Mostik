@@ -49,7 +49,7 @@ pub(crate) mod viewer;
 mod views;
 mod voice;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::ev;
@@ -171,7 +171,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         date_picker: RwSignal::new(None),
         editing: RwSignal::new(None),
         editing_in_thread: RwSignal::new(false),
-        saving_edits: RwSignal::new(HashSet::new()),
+        saving_edits: RwSignal::new(HashMap::new()),
         confirm_delete: RwSignal::new(None),
         confirm_leave: RwSignal::new(None),
         picker: RwSignal::new(None),
@@ -691,29 +691,24 @@ pub fn App() -> impl IntoView {
     });
 
     // The right-click menu closes on a click outside it, on scroll and when the window loses focus.
+    let inside = |e: &web_sys::Event, sel: &str| {
+        e.target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+            .and_then(|el| el.closest(sel).ok().flatten())
+            .is_some()
+    };
     scoped_window_listener(ev::mousedown, move |e| {
-        let inside = |sel: &str| {
-            e.target()
-                .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
-                .and_then(|el| el.closest(sel).ok().flatten())
-                .is_some()
-        };
-        if !inside(".ctx-menu") {
+        if !inside(&e, ".ctx-menu") {
             c.ctx_menu.set(None);
         }
         // The avatar menu too; its own button toggles it.
-        if c.me_menu.get_untracked() && !inside(".me-menu, .rail-me") {
+        if c.me_menu.get_untracked() && !inside(&e, ".me-menu, .rail-me") {
             c.me_menu.set(false);
         }
     });
     scoped_window_listener(ev::wheel, move |e| {
-        // Its part of plugins scrolls.
-        let target = e
-            .target()
-            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
-        if c.ctx_menu.with_untracked(Option::is_some)
-            && target.is_none_or(|t| t.closest(".plugin-items").ok().flatten().is_none())
-        {
+        // Itself it scrolls, when it is taller than the window.
+        if c.ctx_menu.with_untracked(Option::is_some) && !inside(&e, ".ctx-menu") {
             c.ctx_menu.set(None);
         }
     });
@@ -731,7 +726,10 @@ pub fn App() -> impl IntoView {
         ops::read_end(c);
         ops::recount_soon(c);
     });
-    scoped_window_listener(ev::resize, move |_| c.ctx_menu.set(None));
+    scoped_window_listener(ev::resize, move |_| {
+        c.ctx_menu.set(None);
+        c.me_menu.set(false);
+    });
     screen_hold::follow_window_size(c);
     crate::spelling::set_names(move || {
         let mut names = c.snap.with_untracked(|s| s.mention_names());

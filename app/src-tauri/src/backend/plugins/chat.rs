@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::{
-    AppState, Inner, PLUGINS_EVENT, Place, PluginStorage, STORAGE, account_known, changed, dir, lang, live, lock,
+    AppState, PLUGINS_EVENT, Place, PluginStorage, STORAGE, account_known, changed, dir, lang, live, lock,
     plugins_still_held, read_bounded, real_plugin_dir, refuse_in_safe_mode, run, t, write_atomic, write_together,
 };
 
@@ -1339,7 +1339,7 @@ pub(super) async fn notify(app: &AppHandle, (id, install, generation): (&str, u6
 
 /// Takes wake-up `tag` due at `due` off plugin `id`'s list, as its run begins under its turn: one cancelled or
 /// moved since it was found is not run. Taken before the run, so that one that fails does not come again and
-/// again. The start is not on the list.
+/// again. The start is not on the list ([`take_start`]).
 pub(super) fn take(
     app: &AppHandle,
     id: &str,
@@ -1359,6 +1359,18 @@ pub(super) fn take(
             false => Err("the wake-up was cancelled or moved".into()),
         }
     })
+}
+
+/// Takes the start of plugin `id` off [`super::Inner::starts`] as its run begins under its turn and reads the plugin's
+/// settings, under one lock: one changed after that asks for a start again. A start that found no place among the
+/// running plugins waits for the next look. Only of the approval `install`: a version turned on since has its own.
+pub(super) fn take_start(inner: &mut super::Inner, id: &str, install: u64, call: &PluginCall) {
+    if matches!(call, PluginCall::Wake { tag, .. } if tag == START)
+        && inner.current(id, install).is_some()
+        && let Some((id, asked)) = inner.starts.remove_entry(id)
+    {
+        inner.starts_taken.insert(id, asked);
+    }
 }
 
 /// What the scheduler keeps between its looks: the session it gave starts in, and the starts, the
@@ -1445,10 +1457,12 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
         // A session that begins starts them all, and has them all put their welcomes (again).
         if schedule.session != Some(generation) {
             schedule.session = Some(generation);
-            inner.starts.extend(on.iter().filter(|p| p.wakes).map(|p| p.id.clone()));
+            for p in on.iter().filter(|p| p.wakes) {
+                inner.ask_start(&p.id);
+            }
             inner.hellos.extend(on.iter().filter(|p| p.chat).map(|p| p.id.clone()));
         }
-        inner.starts.retain(|id| on.iter().any(|p| p.wakes && p.id == *id));
+        inner.starts.retain(|id, _| on.iter().any(|p| p.wakes && p.id == *id));
         inner.hellos.retain(|id| on.iter().any(|p| p.chat && p.id == *id));
         on
     };
@@ -1489,15 +1503,15 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
         if busy() {
             continue;
         }
-        // What waits for it is taken only of the approval this look found: a version turned on since (while
-        // the look ran another plugin) has its own, for the next look.
-        let take = |pending: fn(&mut Inner) -> &mut BTreeSet<String>| {
+        // Taken only of the approval this look found: a version turned on since (while the look ran another
+        // plugin) has its own, for the next look.
+        let welcome = || {
             let mut inner = lock(&state.plugins.inner);
-            inner.current(&id, install).is_some() && pending(&mut inner).remove(&id)
+            inner.current(&id, install).is_some() && inner.hellos.remove(&id)
         };
         // Its welcome before its start: what it writes there first is what it can do.
         let greeted = schedule.greeted.entry(id.clone()).or_default();
-        if room(greeted) && take(|i| &mut i.hellos) {
+        if room(greeted) && welcome() {
             greeted.push_back(Instant::now());
             let call = PluginCall::Hello {
                 now: Default::default(),
@@ -1518,20 +1532,19 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
         if !wakes {
             continue;
         }
-        let start = lock(&state.plugins.inner).starts.contains(&id);
-        let due = if start {
+        // The start or the wake-up is taken off its list by the run itself, under its turn (see [`take`]).
+        let start = lock(&state.plugins.inner).starts.get(&id).copied();
+        let due = if start.is_some() {
             let started = schedule.started.entry(id.clone()).or_default();
-            if !room(started) || !take(|i| &mut i.starts) {
+            if !room(started) {
                 continue;
             }
-            started.push_back(Instant::now());
             Some((START.to_owned(), now))
         } else {
             let woke = schedule.woke.entry(id.clone()).or_default();
             if !room_for(woke, limits::MAX_WAKE_RUNS) {
                 continue;
             }
-            // Taken off the list by the run itself, under its turn (see `take`).
             let (_, path) = match paths(app, &id) {
                 Ok(p) => p,
                 Err(_) => continue,
@@ -1548,7 +1561,7 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
                 .map(|w| (w.tag, w.at))
         };
         let Some((tag, due)) = due else { continue };
-        if !start {
+        if start.is_none() {
             schedule.woke.entry(id.clone()).or_default().push_back(Instant::now());
         }
         let call = PluginCall::Wake {
@@ -1557,7 +1570,16 @@ async fn tick(app: &AppHandle, schedule: &mut Schedule) {
             now: Default::default(),
             lang: lang(app),
         };
-        match run(app, &id, install, call, "wake", Place::Wake, generation).await {
+        let ran = run(app, &id, install, call, "wake", Place::Wake, generation).await;
+        // One that found no place has not started, and does not count.
+        if start.is_some() && lock(&state.plugins.inner).starts_taken.get(&id).copied() >= start {
+            schedule
+                .started
+                .entry(id.clone())
+                .or_default()
+                .push_back(Instant::now());
+        }
+        match ran {
             Ok(added) => notify(app, (&id, install, generation), &name, &added).await,
             Err(e) => log_failed(&id, "wake", &e),
         }

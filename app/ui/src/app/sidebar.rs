@@ -296,13 +296,9 @@ fn FoundElsewhere(found: Memo<(Vec<Chat>, Vec<User>)>) -> impl IntoView {
         }
         joining.set(Some(id.clone()));
         leptos::task::spawn_local(async move {
-            match bridge::join_chat(&id.0).await {
-                Ok(chat) => {
-                    let id = ops::add_joined_channel(c.snap, c.kept, chat);
-                    c.sb_query.set(String::new());
-                    ops::open_chat(c, id);
-                }
-                Err(e) => ops::failed(c, tr().err_join, e),
+            if let Some(id) = ops::join(c, id).await {
+                c.sb_query.set(String::new());
+                ops::open_chat(c, id);
             }
             joining.try_set(None);
         });
@@ -532,7 +528,9 @@ fn SidebarSection(section: Section) -> impl IntoView {
                                 filter,
                                 hide_muted,
                                 now,
-                                c.drafts.with(|d| super::drafts::chat_has_text(d, &ch.id)),
+                                // Only that filter asks: else each letter typed would sort the sections anew.
+                                filter == SidebarFilter::Active
+                                    && c.drafts.with(|d| super::drafts::chat_has_text(d, &ch.id)),
                                 c.kept.with(|k| k.contains(&ch.id)),
                             )
                     })

@@ -175,11 +175,14 @@ fn handle_event(c: Ctx, ev: LiveEvent) {
             seq_no,
             ts,
         } => {
+            let ts = c
+                .snap
+                .with_untracked(|s| s.read_through(&chat_id, Some(parent), seq_no, ts));
             c.threads.try_maybe_update(|list| {
                 let changed = list
                     .iter_mut()
                     .find(|t| t.parent.chat_id == chat_id && t.parent.ts == parent)
-                    .is_some_and(|t| t.read_to(seq_no, ts) | super::threads::leave_deleted(t));
+                    .is_some_and(|t| t.read_to(seq_no, ts) | super::threads::leave_out(t));
                 (changed, ())
             });
         }
@@ -340,6 +343,51 @@ mod tests {
         c.snap.set(s);
         c.phase.set(Phase::Ready);
         replay_held(c, 2);
+    }
+
+    /// A thread read on another device up to the reply before the last one, by a marker without a time: its
+    /// mention before that is read. The last reply stays unread, but not one seen here as it came.
+    #[test]
+    fn a_thread_marker_without_a_time_reads_the_mentions_up_to_it() {
+        let c = test_ctx();
+        let general = ChatId("general".into());
+        let s = mostik_core::mock::demo(1_794_300_000_000_000);
+        let parent = s.messages.iter().find(|m| m.chat_id == general).unwrap().clone();
+        let of = parent.ts;
+        let reply = |n: u64| Message {
+            ts: of + n as Timestamp,
+            seq_no: n,
+            thread_parent: Some(of),
+            ..parent.clone()
+        };
+        snapshot_in(c, s);
+        c.snap.update(|s| s.messages.extend([reply(6), reply(7)]));
+        let marked = |unread| {
+            c.threads.set(vec![FollowedThread {
+                parent: parent.clone(),
+                level: NotifyLevel::Mentions,
+                unread,
+                personal_mentions: [of + 6].into(),
+                last_ts: of + 7,
+                last_seq: 7,
+                seen_seq: Some(5),
+                seen_ts: of + 5,
+            }]);
+            push(
+                c,
+                LiveEvent::ThreadSeen {
+                    chat_id: general.clone(),
+                    parent: of,
+                    seq_no: 6,
+                    ts: 0,
+                },
+            );
+            c.threads
+                .with_untracked(|list| (list[0].unread, list[0].seen_seq, list[0].personal_mentions.len()))
+        };
+        assert_eq!(marked(2), (1, Some(6), 0));
+        crate::ops::threads::note_uncounted(&(general.clone(), of), 7);
+        assert_eq!(marked(1), (0, Some(6), 0));
     }
 
     /// A message that came after the history was fetched, before the snapshot was ready, shows and

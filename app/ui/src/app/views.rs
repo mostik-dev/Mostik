@@ -17,8 +17,8 @@ use super::avatar::{Avatar, Mark, chat_face, display_title, kind_icon, place_tit
 use super::composer::Composer;
 use super::drafts::{self, DraftKey};
 use super::feed::{
-    Feed, NEAR_TOP, calendar_label, call_title, chat_note_text, first_row_from, kept_in_view, row_from, row_offset,
-    top_row,
+    Feed, NEAR_TOP, calendar_label, call_title, chat_note_text, first_row_from, kept_in_view, messages_of, row_from,
+    row_offset, top_row,
 };
 use super::fit_name::FitName;
 use super::message::{MessageRow, Outbox, message_preview};
@@ -51,10 +51,10 @@ pub(super) fn ThreadPane() -> impl IntoView {
             .and_then(|thread| c.thread_pages.with(|all| all.get(&thread).cloned()))
             .unwrap_or_default()
     });
-    let replies = Memo::new(move |_| {
+    let replies = messages_of(c, move |s| {
         let mut list = open
             .get()
-            .map(|(id, parent)| c.snap.with(|s| s.thread_replies(&id, parent)))
+            .map(|(id, parent)| s.thread_replies(&id, parent))
             .unwrap_or_default();
         pages.with(|p| list.retain(|m| p.shows(m.ts)));
         list
@@ -71,8 +71,6 @@ pub(super) fn ThreadPane() -> impl IntoView {
     let hold = StoredValue::new(None::<(Timestamp, f64)>);
     // Where the pane was when last looked at: what it has moved by since is the user's scroll.
     let last_top = StoredValue::new(None::<i32>);
-    // The rows have got other heights: the one kept may be too short now for where it was.
-    let lowered = StoredValue::new(false);
     // The replies have changed and `restore` has not run yet: the scroll events till then are over
     // a pane that moved under the user.
     let restoring = StoredValue::new(false);
@@ -143,7 +141,6 @@ pub(super) fn ThreadPane() -> impl IntoView {
         if settling.try_get_value() != Some(false) || el.client_height() == 0 {
             return;
         }
-        let lowered = lowered.try_update_value(std::mem::take) == Some(true);
         let top = el.scroll_top();
         if rewrapped(&el) {
             last_top.try_set_value(Some(top));
@@ -161,12 +158,10 @@ pub(super) fn ThreadPane() -> impl IntoView {
             stick.try_set_value(follows());
         }
         if let Some(kept) = hold.try_get_value().flatten() {
-            let (ts, offset) = if lowered { kept_in_view(&el, kept) } else { kept };
-            let offset = offset - f64::from(unseen);
-            put(&el, ts, offset);
+            put(&el, kept.0, kept_in_view(&el, kept) - f64::from(unseen));
             // Scrolled by the user, it keeps what is at the top now: the one before may be out of the view.
             let scrolled = parent.filter(|_| unseen != 0).and_then(|parent| top_reply(&el, parent));
-            hold.try_set_value(scrolled.or(Some((ts, offset))));
+            hold.try_set_value(scrolled.or(Some((kept.0, kept.1 - f64::from(unseen)))));
         } else if stick.try_get_value() == Some(true) && unseen >= 0 {
             el.set_scroll_top(el.scroll_height());
         } else {
@@ -316,7 +311,6 @@ pub(super) fn ThreadPane() -> impl IntoView {
         (thread, newest)
     });
     super::look::Heights::new(c).on_change(move || {
-        lowered.set_value(true);
         last_top.set_value(None);
         restoring.set_value(true);
         request_animation_frame(restore);
@@ -676,6 +670,24 @@ enum ActivityKind {
     Reactions(Vec<String>),
 }
 
+/// How many events a tab of the feed shows.
+const ACTIVITY_MAX: usize = 100;
+
+/// Leaves of the events, the latest first, those a tab may show: so many of each kind, as each has a tab of its own.
+fn latest_of_each(events: &mut Vec<(Message, ActivityKind)>) {
+    let mut left = [ACTIVITY_MAX; 3];
+    events.retain(|(_, kind)| {
+        let left = &mut left[match kind {
+            ActivityKind::Mention => 0,
+            ActivityKind::Reply => 1,
+            ActivityKind::Reactions(_) => 2,
+        }];
+        let fits = *left > 0;
+        *left -= usize::from(fits);
+        fits
+    });
+}
+
 /// The threads of the loaded messages the user started or replied in.
 fn my_threads(s: &Snapshot) -> HashSet<(&ChatId, Timestamp)> {
     let mine = s.messages.iter().filter(|m| m.author == s.me);
@@ -751,12 +763,7 @@ pub(super) fn ActivityList() -> impl IntoView {
         let extra = found.get();
         c.snap.with(|s| {
             let me = s.me.clone();
-            let my_name = s.user(&me).map(|u| u.display_name.clone()).unwrap_or_default();
-            let names = s.mention_names();
-            let my = Me {
-                id: &me.0,
-                name: &my_name,
-            };
+            let mentions_me = s.mention_check();
             let mine = my_threads(s);
             let mut seen = HashSet::new();
             let mut out: Vec<(Message, ActivityKind)> = vec![];
@@ -764,7 +771,7 @@ pub(super) fn ActivityList() -> impl IntoView {
                 if !seen.insert((m.chat_id.clone(), m.ts)) {
                     continue;
                 }
-                if m.author != me && names.with(|who| mostik_core::markup::mentions_me(&m.text, who, my)) {
+                if m.author != me && mentions_me(&m.text) {
                     out.push((m.clone(), ActivityKind::Mention));
                 } else if let Some(parent) = m.thread_parent
                     && m.author != me
@@ -785,7 +792,7 @@ pub(super) fn ActivityList() -> impl IntoView {
                 }
             }
             out.sort_by_key(|(m, _)| std::cmp::Reverse(m.ts));
-            out.truncate(100);
+            latest_of_each(&mut out);
             out
         })
     });
@@ -816,7 +823,7 @@ pub(super) fn ActivityList() -> impl IntoView {
                     ActivityTab::Mentions => *k == ActivityKind::Mention,
                     ActivityTab::Threads => *k == ActivityKind::Reply,
                     ActivityTab::Reactions => matches!(k, ActivityKind::Reactions(_)),
-                }).collect();
+                }).take(ACTIVITY_MAX).collect();
                 if list.is_empty() {
                     let failed = move || error.with(|e| activity_error(t, e.as_deref()).is_some());
                     return view! {
@@ -861,6 +868,17 @@ pub(super) fn ActivityList() -> impl IntoView {
     }
 }
 
+/// The message a followed thread is under, as its chat has it once loaded; the thread's own count when that has none.
+fn fresher(s: &Snapshot, parent: &Message) -> Message {
+    let loaded = s
+        .messages
+        .iter()
+        .find(|m| m.chat_id == parent.chat_id && m.ts == parent.ts);
+    let mut m = loaded.unwrap_or(parent).clone();
+    m.thread = m.thread.or_else(|| parent.thread.clone());
+    m
+}
+
 /// Followed threads, like Slack's "Threads": the ones with new replies first, then by the last
 /// reply. A click opens the thread in the side pane.
 #[component]
@@ -885,29 +903,24 @@ pub(super) fn ThreadsView() -> impl IntoView {
                     }.into_any();
                 }
                 let open = c.thread.get().map(|p| (c.current.get(), p));
+                let (names, me_name, me_id) = c.snap.with(|s| (
+                    s.mention_names(),
+                    s.user(&s.me).map(|u| u.display_name.clone()).unwrap_or_default(),
+                    s.me.clone(),
+                ));
                 list.into_iter().map(|t| {
-                    let (author, title, names, me_name, me_id) = c.snap.with(|s| (
+                    // The parent loaded in its chat is the fresher copy: edited since, and deletions lower its count.
+                    let (author, title, parent) = c.snap.with(|s| (
                         s.user(&t.parent.author).cloned(),
                         s.chat(&t.parent.chat_id).map(|ch| place_title(s, ch)).unwrap_or_default(),
-                        s.mention_names(),
-                        s.user(&s.me).map(|u| u.display_name.clone()).unwrap_or_default(),
-                        s.me.clone(),
+                        fresher(s, &t.parent),
                     ));
                     let name = author.as_ref().map_or_else(|| tr().user.to_owned(), |u| u.display_name.clone());
-                    let text = names.with(|who| render_text(&t.parent.text, who, Me { id: &me_id.0, name: &me_name }, false));
-                    // The parent loaded in its chat is the fresher copy: deletions lower its count.
-                    let replies = c.snap.with(|s| {
-                        s.messages
-                            .iter()
-                            .find(|m| m.chat_id == t.parent.chat_id && m.ts == t.parent.ts)
-                            .and_then(|m| m.thread.as_ref())
-                            .or(t.parent.thread.as_ref())
-                            .map_or(0, |th| th.reply_count)
-                    });
+                    let text = names.with(|who| render_text(&parent.text, who, Me { id: &me_id.0, name: &me_name }, false));
+                    let replies = parent.thread.as_ref().map_or(0, |th| th.reply_count);
                     let selected = open.as_ref() == Some(&(t.parent.chat_id.clone(), t.parent.ts));
                     let unread = t.unread;
                     let has_unread = unread > 0;
-                    let parent = t.parent.clone();
                     view! {
                         <div class="draft-row thread-row" class:unread=has_unread class:selected=selected
                             on:click=move |_| ops::open_followed_thread(c, parent.clone())>
@@ -1092,6 +1105,33 @@ mod tests {
     fn a_pixel_of_rounding_does_not_fill_a_pane() {
         assert!(fits(300, 449) && fits(449, 449) && fits(450, 449));
         assert!(!fits(451, 449));
+    }
+
+    /// A reaction from before a hundred newer replies is in the tab of reactions.
+    #[test]
+    fn a_tab_of_the_activity_has_the_latest_of_its_kind() {
+        let m = mostik_core::mock::demo(0).messages.remove(0);
+        let mut events = vec![(m.clone(), ActivityKind::Reply); ACTIVITY_MAX + 5];
+        events.push((m, ActivityKind::Reactions(vec!["👍".into()])));
+        latest_of_each(&mut events);
+        assert_eq!(events.len(), ACTIVITY_MAX + 1);
+        assert!(matches!(events.last(), Some((_, ActivityKind::Reactions(_)))));
+    }
+
+    /// The list of threads tells of the message a thread is under as it is now, with the count of replies the thread
+    /// came with when the message has none.
+    #[test]
+    fn a_followed_thread_shows_its_message_as_it_is_now() {
+        let mut s = mostik_core::mock::demo(0);
+        let mut m = s.messages.iter().find(|m| m.thread.is_some()).unwrap().clone();
+        let followed = m.clone();
+        m.text = "edited".into();
+        m.thread = None;
+        s.messages = vec![m];
+        let now = fresher(&s, &followed);
+        assert_eq!((now.text.as_str(), &now.thread), ("edited", &followed.thread));
+        s.messages.clear();
+        assert_eq!(fresher(&s, &followed), followed);
     }
 
     #[test]

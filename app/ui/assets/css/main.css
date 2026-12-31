@@ -364,7 +364,7 @@
 .laid .images { max-width: 100%; }
 /* The grounds are close to the chat's own, so that text and code keep the colours of the theme. */
 .msg.laid { --link: var(--fill-link); --fail-text: var(--fill-fail); }
-.laid .app-tag, .laid .reply-ref:hover .reply-line { color: var(--text); }
+.laid .app-tag, .laid .reply-line { color: var(--text); }
 .laid .voice-more { color: var(--link); }
 .msg.laid.outgoing .msg-text { opacity: 1; }
 /* "Important" and "Pinned" read on any ground, by their icons in their own colour. */
@@ -372,10 +372,11 @@
 :is(.laid, :root.on-backdrop .chat-body) .important-label .icon { color: var(--online); }
 /* What the whole row tells is over the grounds of the look, which may be as wide as the chat: by its edges, for a tint
    would be over the text too. */
-.msg.laid:is(.highlight, .mention-me)::after { content: ""; position: absolute; inset: 0; pointer-events: none; }
+:is(.msg.laid:is(.highlight, .mention-me), :root.on-backdrop .chat-body .msg.highlight)::after { content: ""; position: absolute; inset: 0; pointer-events: none; }
 .msg.laid.mention-me::after { box-shadow: inset 2px 0 0 var(--mention-bar); }
 .msg.laid.highlight { background: none; }
-.msg.laid.highlight::after { box-shadow: inset 0 0 0 2px var(--mention-bar); }
+/* On a backdrop too: a mention and an important message have a ground of their own there. */
+:is(.msg.laid, :root.on-backdrop .chat-body .msg).highlight::after { box-shadow: inset 0 0 0 2px var(--mention-bar); }
 /* The buttons are off a message on the right: a short one would be under them. */
 .msg.at-end .msg-actions { right: auto; left: 18px; }
 

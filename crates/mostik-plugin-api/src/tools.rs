@@ -238,13 +238,7 @@ impl ParamDecl {
 
     fn checked(&self, value: Value) -> Result<Value, String> {
         let name = &self.name;
-        let text = |v: &Value| -> Result<String, String> {
-            let s = v.as_str().ok_or(format!("{name:?} must be a string"))?;
-            if s.chars().count() > MAX_ARGUMENT {
-                return Err(format!("{name:?} is over {MAX_ARGUMENT} characters"));
-            }
-            Ok(crate::cleaned(s, true, MAX_ARGUMENT))
-        };
+        let text = |v: &Value| text_argument(name, v);
         // Of choices, each once: counted once too.
         let list = |v: &Value, once: bool| -> Result<Vec<String>, String> {
             let mut items: Vec<String> = match v {
@@ -318,6 +312,16 @@ impl ParamDecl {
     }
 }
 
+/// The text given for parameter `name`: cleaned, and refused rather than cut when it is too long, or its end would
+/// be lost with no word of it.
+fn text_argument(name: &str, value: &Value) -> Result<String, String> {
+    let s = value.as_str().ok_or(format!("{name:?} must be a string"))?;
+    if s.chars().count() > MAX_ARGUMENT {
+        return Err(format!("{name:?} is over {MAX_ARGUMENT} characters"));
+    }
+    Ok(crate::cleaned(s, true, MAX_ARGUMENT))
+}
+
 impl PromptDecl {
     /// The prompt's text with what the user gave for its parameters.
     pub fn filled(&self, given: &Map<String, Value>) -> Result<String, String> {
@@ -327,8 +331,7 @@ impl PromptDecl {
         let value = |p: &PromptParam| -> Result<String, String> {
             let s = match given.get(&p.name) {
                 None | Some(Value::Null) => String::new(),
-                Some(Value::String(s)) => crate::cleaned(s, true, MAX_ARGUMENT),
-                Some(_) => return Err(format!("{:?} must be a string", p.name)),
+                Some(value) => text_argument(&p.name, value)?,
             };
             if p.required && s.trim().is_empty() {
                 return Err(format!("the parameter {:?} is required", p.name));
@@ -569,6 +572,13 @@ mod tests {
         assert!(prompt.filled(&args(json!({}))).is_err());
         assert!(prompt.filled(&args(json!({"task": "x", "other": "y"}))).is_err());
         assert!(prompt.filled(&args(json!({"task": 1}))).is_err());
+        // Too long, it is refused: cut, it would lose its end with no word of it.
+        assert!(prompt.filled(&args(json!({"task": "x".repeat(MAX_ARGUMENT)}))).is_ok());
+        assert!(
+            prompt
+                .filled(&args(json!({"task": "x".repeat(MAX_ARGUMENT + 1)})))
+                .is_err()
+        );
         // However often it names a parameter, what it gets to is bounded.
         let many = PromptDecl {
             text: "{task}".repeat(1000),

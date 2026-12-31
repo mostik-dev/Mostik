@@ -4,7 +4,7 @@
 //! [`merge_pushed`] and [`merge_page`]; a copy from the server lacks what this session knows
 //! (who read it, the thread, the call length), see [`keep_known`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::*;
 
@@ -91,9 +91,11 @@ pub fn merge_page(
 ) -> Vec<Message> {
     let gone = |m: &Message| deleted.iter().any(|(chat, ts)| *chat == m.chat_id && *ts == m.ts);
     let newest = newest.or_else(|| page.iter().map(|m| m.ts).max());
+    // A page may repeat a record.
+    let mut taken = HashSet::new();
     let mut out: Vec<Message> = page
         .into_iter()
-        .filter(|m| !gone(m))
+        .filter(|m| !gone(m) && taken.insert(m.ts))
         .map(|mut m| match (now.iter().find(|o| o.ts == m.ts), had.get(&m.ts)) {
             // Came by push meanwhile: as it came, with what a push may lack (an edit comes without
             // reactions or a sequence number) taken from the page, as `merge_pushed` does;
@@ -161,6 +163,13 @@ mod tests {
 
     fn m(ts: Timestamp, text: &str) -> Message {
         message("c", ts, 0, "u", text)
+    }
+
+    #[test]
+    fn a_record_repeated_in_a_page_comes_once() {
+        let page = vec![m(100, "a"), m(200, "b"), m(200, "b")];
+        let out = merge_page(page, None, vec![], &HashMap::new(), &VecDeque::new(), &[]);
+        assert_eq!(out, [m(100, "a"), m(200, "b")]);
     }
 
     fn reacted_one() -> Vec<Reaction> {

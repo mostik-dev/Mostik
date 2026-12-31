@@ -11,7 +11,7 @@ use mostik_ipc::cmd::{self, Args, HintArgs, Out};
 use mostik_ipc::plugins::{AccessHint, HintChat};
 use tauri::{AppHandle, Manager};
 
-use super::{ForAgent, changed, goes_on, lock, reads, still_held, stopped_by, unquoted};
+use super::{ForAgent, changed, goes_on, going, lock, reads, still_held, unquoted};
 use crate::backend::{AppState, live};
 
 /// How many chats a hint has, those with the most matches first.
@@ -207,7 +207,7 @@ async fn note(app: &AppHandle, by: &Searched, query: &str, mut found: BTreeMap<S
         return false;
     }
     let plugins = lock(&state.plugins.inner);
-    if stopped_by(&state, &plugins, &by.id, by.install, by.generation, Some(&by.agent)).is_some() {
+    if going(&state, &plugins, &by.id, by.install, by.generation, Some(&by.agent)).is_err() {
         return false;
     }
     plugins.not_to_hint(&by.id, by.generation, by.install, &mut found);

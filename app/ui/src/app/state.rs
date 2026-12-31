@@ -89,12 +89,14 @@ pub struct Ctx {
     /// Whether the edit was opened in the thread pane: a thread's parent shows both in the chat
     /// and on top of the pane, and only one of them opens the editor.
     pub editing_in_thread: RwSignal<bool>,
-    /// The messages whose edit is on its way ([`crate::ops::edit_saving`]).
-    pub saving_edits: RwSignal<HashSet<(ChatId, Timestamp)>>,
+    /// The messages whose edit is on its way, with the text it saves as the editor showed it: another editor of the
+    /// message opens with it ([`crate::ops::edit_text`]).
+    pub saving_edits: RwSignal<HashMap<(ChatId, Timestamp), String>>,
     pub confirm_delete: RwSignal<Option<Message>>,
     /// Channel the user is about to leave from the sidebar menu: waits for confirmation.
     pub confirm_leave: RwSignal<Option<ChatId>>,
-    pub picker: RwSignal<Option<(ChatId, Timestamp)>>,
+    /// The message whose reaction picker is open, and whether in the thread pane: a thread's parent is also in the feed.
+    pub picker: RwSignal<Option<(ChatId, Timestamp, bool)>>,
     /// Where to open the reaction picker: the top right corner of the clicked button.
     pub picker_at: RwSignal<(f64, f64)>,
     /// Right-click menu (as in Slack, at the cursor).

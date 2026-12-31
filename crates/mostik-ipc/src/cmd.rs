@@ -443,6 +443,10 @@ pub const NETWORK: &str = "network: ";
 /// method and what is wrong with the answer, follow.
 pub const BAD_RESPONSE: &str = "bad server response: ";
 
+/// The session ended while something was under way; the login screen comes next. After a file's name, as the
+/// others are, when it was being uploaded.
+pub const SESSION_EXPIRED: &str = "session expired: please sign in again";
+
 /// A download that got nothing for too long.
 pub const DOWNLOAD_STALLED: &str = "the download stalled";
 

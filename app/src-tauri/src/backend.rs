@@ -136,7 +136,7 @@ struct Shared {
     left: BTreeSet<(String, Timestamp)>,
     /// Replies in threads of unknown standing that wait for the list to be fetched again, to
     /// notify about the ones the user turns out to follow.
-    thread_wait: Vec<(Message, Option<User>, mostik_core::event::Alert)>,
+    thread_fetch: threads::ThreadFetch,
     /// Mostik service chats (see [`service`]): their events never reach the UI.
     service: BTreeSet<String>,
     /// The service chats of the chat list, for the sync after the connection.
@@ -860,6 +860,7 @@ mod tests {
         };
         assert_eq!(down.to_string(), format!("get_chats_info: {}500)", cmd::NOT_RESPONDING));
         assert_eq!(WebError::Stalled.to_string(), cmd::DOWNLOAD_STALLED);
+        assert_eq!(WebError::Unauthorized.to_string(), cmd::SESSION_EXPIRED);
         let refused = WebError::BadResponse("file: HTTP 404 Not Found".into());
         assert_eq!(
             refused.to_string(),

@@ -973,6 +973,21 @@ async fn request(live: &Live, asked: &Asked) -> Answer {
     }
 }
 
+/// What an error answer of `history` says of Telemost. Its status is as gRPC's: 8 is "too much asked", 3, 5 and 7 that
+/// there is no such chat or thread for the user, which says nothing of Telemost, as `ErrorInfos` of a chat do not, nor
+/// that the user is not in it, whatever its status.
+fn failure_of(body: &Value) -> Ended {
+    if crate::backend::service::not_member(body) {
+        return Ended::Answered;
+    }
+    match body.get("Status").and_then(Value::as_u64) {
+        Some(8 | 429) => Ended::TooMany(None),
+        Some(3 | 5 | 7) => Ended::Answered,
+        None if convert::reports_error(body) => Ended::Answered,
+        _ => Ended::Failed,
+    }
+}
+
 async fn history(live: &Live, chat: &str, page: Page, limit: u16) -> Answer {
     let failed = |e: &str| (Ended::Failed, Err(e.to_owned()));
     let count = u32::from(limit);
@@ -994,15 +1009,8 @@ async fn history(live: &Live, chat: &str, page: Page, limit: u16) -> Answer {
         Ok(body) => body,
         Err(_) => return failed(NO_ANSWER),
     };
-    if body.get("Chats").is_none() {
-        // The status of an error answer is as gRPC's: 8 is "too much asked", 3, 5 and 7 that there is
-        // no such chat or thread for the user, which says nothing of Telemost.
-        let how = match body.get("Status").and_then(Value::as_u64) {
-            Some(8 | 429) => Ended::TooMany(None),
-            Some(3 | 5 | 7) => Ended::Answered,
-            _ => Ended::Failed,
-        };
-        return (how, Err("Telemost did not return the history".into()));
+    if body.get("Chats").is_none() || crate::backend::messages::check_chat_page(&body).is_err() {
+        return (failure_of(&body), Err("Telemost did not return the history".into()));
     }
     let more = read_on(&convert::record_times(&body), page, count);
     let data = convert::from_history(&body, Some(&live.me));
@@ -1261,20 +1269,20 @@ fn kind(m: &Message) -> Option<&'static str> {
     })
 }
 
-/// The size of a reply with `messages`, as JSON.
-pub(super) fn size(messages: &[MessageView]) -> usize {
-    serde_json::to_vec(messages).map_or(usize::MAX, |v| v.len())
-}
-
 /// Takes messages off the end until they fit into one reply to a plugin. One message always does:
 /// the texts in it are bounded, and one that is still too long is cut, so no message makes a page
 /// read as the end of the chat.
 pub(super) fn fit(messages: &mut Vec<MessageView>) {
     let most = limits::MAX_MESSAGE_BYTES - 4096;
-    while messages.len() > 1 && size(messages) > most {
-        messages.pop();
-    }
-    if size(messages) > most
+    // Each is measured once: with the brackets of the list and a comma after each before it.
+    let mut all = 2;
+    let fits = messages.iter().take_while(|m| {
+        all += serde_json::to_vec(m).map_or(usize::MAX / 2, |v| v.len()) + usize::from(all > 2);
+        all <= most
+    });
+    let fits = fits.count();
+    messages.truncate(fits.max(1));
+    if fits == 0
         && let Some(m) = messages.first_mut()
     {
         m.forwarded.clear();
@@ -1289,6 +1297,22 @@ pub(super) fn fit(messages: &mut Vec<MessageView>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_of_the_history_tells_of_telemost_or_of_the_chat() {
+        let of = |v: Value| failure_of(&v);
+        assert!(matches!(of(json!({"Status": 8, "Chats": []})), Ended::TooMany(None)));
+        assert!(matches!(of(json!({"Status": 7})), Ended::Answered));
+        let left = json!({"Chats": [], "ErrorInfos": [{"Message": "the user is not in chat members"}]});
+        assert!(matches!(of(left.clone()), Ended::Answered));
+        // As Telemost says it, with a status of its own.
+        let mut said = left;
+        said["Status"] = json!(2);
+        assert!(matches!(of(said), Ended::Answered));
+        assert!(matches!(of(json!({"Status": 2, "Chats": []})), Ended::Failed));
+        assert!(matches!(of(json!({"Status": 13, "Chats": []})), Ended::Failed));
+        assert!(matches!(of(json!({})), Ended::Failed));
+    }
 
     fn quote(text: &str) -> QuoteView {
         QuoteView {
@@ -1693,6 +1717,7 @@ mod tests {
 
     #[test]
     fn a_reply_fits() {
+        let size = |messages: &[MessageView]| serde_json::to_vec(messages).unwrap().len();
         let long = MessageView {
             text: "x".repeat(120 * 1024),
             ..MessageView::default()
@@ -1700,6 +1725,19 @@ mod tests {
         let mut many = vec![long; 6];
         fit(&mut many);
         assert_eq!(many.len(), 4);
+        // As many as there is room for, to the byte.
+        let most = limits::MAX_MESSAGE_BYTES - 4096;
+        let mut exact = vec![many[0].clone(); 4];
+        let room = most - size(&exact);
+        exact.push(MessageView::default());
+        let one = size(&exact[4..]) - 2;
+        exact[3].text.push_str(&"x".repeat(room - one - 1));
+        assert_eq!(size(&exact), most);
+        fit(&mut exact);
+        assert_eq!(exact.len(), 5);
+        exact[0].text.push('x');
+        fit(&mut exact);
+        assert_eq!(exact.len(), 4);
         // A message alone always comes, however much is in it.
         let mut huge = vec![MessageView {
             ts: 5,

@@ -18,7 +18,7 @@ use super::feed::{Touch, feed_names, feed_person, feed_role, touch_of};
 use super::file_kind::FileIcon;
 use super::look::{self, Drawing, Drawn, Form, Piece, Row, Spot, part_class};
 use super::state::{Ctx, CtxMenu, CtxTarget, close_menus, ctx, selected_in_message, wants_native_menu};
-use super::text::render_text;
+use super::text::{render_by_names, render_text};
 use super::viewer::{Gallery, Shown};
 
 /// Avatars under a message with a thread, as in Slack.
@@ -103,7 +103,9 @@ pub(super) fn MessageRow(
                 id: &me_id.0,
                 name: &me_name,
             };
-            !mine && text.with(|(t, _)| names.with(|n| n.with(|who| mostik_core::markup::mentions_me(t, who, me))))
+            let mentions = |t: &str| names.with(|n| n.with(|who| mostik_core::markup::mentions_me(t, who, me)));
+            // Most have no `@`: these do not follow the names (see [`render_by_names`]).
+            !mine && text.with(|(t, _)| t.contains('@') && mentions(t))
         })
     };
     let touch = touch.unwrap_or_else(|| touch_of(c, chat_id.clone(), ts, in_thread).into());
@@ -274,7 +276,7 @@ pub(super) fn MessageRow(
                     id: &me_id.0,
                     name: &me_name,
                 };
-                let body = names.with(|n| n.with(|who| render_text(t, who, me, *edited)));
+                let body = render_by_names(t, names, me, *edited);
                 (!t.is_empty() || *edited).then(|| view! { <div class="msg-text">{body}</div> })
             })
         }
@@ -311,7 +313,7 @@ pub(super) fn MessageRow(
                             }
                         }).collect_view()}
                         {(!detached && can(Right::SendReactions)).then(|| view! {
-                            <button class="reaction add" title=tr().add_reaction on:click=move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some(key.clone())) }>
+                            <button class="reaction add" title=tr().add_reaction on:click=move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some((key.0.clone(), key.1, in_thread))) }>
                                 <Icon icon=I::SmilePlus size=16/>
                             </button>
                         })}
@@ -362,7 +364,7 @@ pub(super) fn MessageRow(
                     <Show when=move || can(Right::SendReactions)>
                         <button data-tip=tr().reaction aria-label=tr().reaction on:click={
                             let key = key.clone();
-                            move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some(key.clone())) }
+                            move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some((key.0.clone(), key.1, in_thread))) }
                         }><Icon icon=I::SmilePlus size=16/></button>
                     </Show>
                     {reply_btn}
@@ -693,7 +695,7 @@ pub(super) fn ForwardedBlock(f: Forwarded) -> impl IntoView {
                 id: &me_id.0,
                 name: &me_name,
             };
-            names.with(|n| n.with(|who| render_text(&text, who, me, false)))
+            render_by_names(&text, names, me, false)
         }
     });
     let ts = f.ts;
@@ -1127,10 +1129,6 @@ pub(super) fn message_menu_items(
             {may_edit.then(|| view! {
                 <button class="menu-icon-item" on:click=move |_| {
                     close_menus(c);
-                    // The edit before it is still on its way: this one would undo it.
-                    if ops::edit_saving(c, &m_edit) {
-                        return;
-                    }
                     c.editing_in_thread.set(in_pane);
                     c.editing.set(Some(m_edit.clone()));
                 }>{menu_item(I::Pencil, tr().edit)}</button>

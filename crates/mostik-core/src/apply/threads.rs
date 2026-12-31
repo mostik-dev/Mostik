@@ -1,39 +1,40 @@
 //! The followed threads: a fresh list from Telemost, and a new reply.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::*;
 
 /// A reply deleted this session: its thread, its number and its time.
 pub type DeletedReply = ((ChatId, Timestamp), u64, Timestamp);
 
-/// Threads `fresh` from Telemost, whose unread counts go by the reply numbers and take in the replies
-/// `deleted` since: no more are unread than numbers past the read position without those, and the mentions
-/// of those go. A count that is lower already (no thread has more unread replies than replies) stays.
-pub fn leave_deleted(fresh: &mut [FollowedThread], deleted: &[DeletedReply]) {
-    for t in fresh {
-        let seen = t.seen_seq.unwrap_or(0);
-        let mut gone = 0;
-        for (thread, seq, ts) in deleted {
-            if (&thread.0, thread.1) == (&t.parent.chat_id, t.parent.ts) && *seq > seen && *seq <= t.last_seq {
-                gone += 1;
-                t.personal_mentions.remove(ts);
-            }
+/// The unread count of thread `t`, which goes by the reply numbers, without the replies `deleted` this
+/// session and those `seen` here and not counted: no more are unread than numbers past the read position
+/// without them, and the mentions of the deleted ones go. A count that is lower already (no thread has more
+/// unread replies than replies) stays.
+pub fn leave_out(t: &mut FollowedThread, deleted: &[DeletedReply], seen: &[u64]) {
+    let read = t.seen_seq.unwrap_or(0);
+    let past = |seq: &u64| *seq > read && *seq <= t.last_seq;
+    let mut out: HashSet<u64> = seen.iter().copied().filter(past).collect();
+    for (thread, seq, ts) in deleted {
+        if (&thread.0, thread.1) == (&t.parent.chat_id, t.parent.ts) && past(seq) {
+            out.insert(*seq);
+            t.personal_mentions.remove(ts);
         }
-        if gone > 0 {
-            let left = t.last_seq.saturating_sub(seen).saturating_sub(gone);
-            t.unread = t.unread.min(u32::try_from(left).unwrap_or(u32::MAX));
-            if t.unread == 0 {
-                t.personal_mentions.clear();
-            }
-        }
+    }
+    if out.is_empty() {
+        return;
+    }
+    let left = t.last_seq.saturating_sub(read).saturating_sub(out.len() as u64);
+    t.unread = t.unread.min(u32::try_from(left).unwrap_or(u32::MAX));
+    if t.unread == 0 {
+        t.personal_mentions.clear();
     }
 }
 
 /// Takes a freshly fetched thread list `out` into `list`. A thread that got replies since the fetch
 /// went out keeps its newer state here; one only known here (just replied in) stays. `uncounted`
 /// are the replies seen here and not counted unread, by thread: Telemost's count takes them in for
-/// a thread no newer here. `deleted` are the replies deleted this session ([`leave_deleted`]).
+/// a thread no newer here. `deleted` are the replies deleted this session ([`leave_out`]).
 /// Returns whether the list changed.
 pub fn merge_thread_list(
     list: &mut Vec<FollowedThread>,
@@ -41,7 +42,9 @@ pub fn merge_thread_list(
     uncounted: &mut HashMap<(ChatId, Timestamp), Vec<u64>>,
     deleted: &[DeletedReply],
 ) -> bool {
-    leave_deleted(&mut out, deleted);
+    for t in &mut out {
+        leave_out(t, deleted, &[]);
+    }
     let same =
         |a: &FollowedThread, b: &FollowedThread| a.parent.chat_id == b.parent.chat_id && a.parent.ts == b.parent.ts;
     for t in &mut out {
@@ -73,6 +76,84 @@ pub fn merge_thread_list(
     }
     *list = out;
     true
+}
+
+/// Takes a thread list `out` in place of `list`, as after a reconnection, when replies may have been missed: a
+/// thread missing in it is followed no more. `before` is the list as it was when `out` was asked for: what came
+/// since goes on top of Telemost's counts, and a thread begun since stays.
+pub fn replace_thread_list(
+    list: &mut Vec<FollowedThread>,
+    before: &[FollowedThread],
+    mut out: Vec<FollowedThread>,
+    uncounted: &mut HashMap<(ChatId, Timestamp), Vec<u64>>,
+    deleted: &[DeletedReply],
+) {
+    fn of<'a>(all: &'a [FollowedThread], chat: &ChatId, ts: Timestamp) -> Option<&'a FollowedThread> {
+        all.iter().find(|t| t.parent.chat_id == *chat && t.parent.ts == ts)
+    }
+    // Telemost's counts take in what was seen here and not counted, but for what came since.
+    uncounted.retain(|(chat, ts), seen| {
+        match of(&out, chat, *ts) {
+            Some(t) => seen.retain(|n| *n > t.last_seq),
+            None if of(before, chat, *ts).is_some() => seen.clear(),
+            None => {}
+        }
+        !seen.is_empty()
+    });
+    for t in &mut out {
+        leave_out(t, deleted, &[]);
+        let (chat, ts) = (&t.parent.chat_id, t.parent.ts);
+        let (Some(now), was) = (of(list, chat, ts), of(before, chat, ts)) else {
+            continue;
+        };
+        if now.seen_seq > was.and_then(|w| w.seen_seq) {
+            // Read meanwhile, which the answer may not have.
+            t.read_to(now.seen_seq.unwrap_or(0), now.seen_ts);
+        }
+        if now.last_ts > t.last_ts {
+            let came = t.last_seq + 1..=now.last_seq;
+            let gone = deleted
+                .iter()
+                .filter(|((chat, ts), n, _)| (chat, *ts) == (&now.parent.chat_id, now.parent.ts) && came.contains(n))
+                .count();
+            add_since(t, now, was, gone);
+        }
+    }
+    list.retain(|t| {
+        let (chat, ts) = (&t.parent.chat_id, t.parent.ts);
+        of(&out, chat, ts).is_none() && of(before, chat, ts).is_none()
+    });
+    list.append(&mut out);
+    list.sort_by_key(|t| std::cmp::Reverse(t.last_ts));
+}
+
+/// Adds to thread `t` of a list what came since it was asked for: the thread was `was` then, if followed here, and is
+/// `now`. The list may have the first of the replies that came: no more are added than it is behind, but for the `gone`
+/// ones of those, deleted by now.
+fn add_since(t: &mut FollowedThread, now: &FollowedThread, was: Option<&FollowedThread>, gone: usize) {
+    let replies = |t: &FollowedThread| t.parent.thread.as_ref().map_or(0, |s| s.reply_count);
+    let behind = match now.last_seq {
+        0 => u32::MAX,
+        last => u32::try_from(last.saturating_sub(t.last_seq + gone as u64)).unwrap_or(u32::MAX),
+    };
+    if now.seen_seq.is_some_and(|seen| seen >= t.last_seq) {
+        // As far as the list goes: what is unread came after it.
+        (t.unread, t.seen_seq, t.seen_ts) = (now.unread, now.seen_seq, now.seen_ts);
+        t.personal_mentions.clone_from(&now.personal_mentions);
+    } else {
+        let came = now.unread.saturating_sub(was.map_or(0, |w| w.unread)).min(behind);
+        t.unread = t.unread.saturating_add(came);
+        t.personal_mentions
+            .extend(now.personal_mentions.iter().filter(|&&ts| ts > t.last_ts));
+    }
+    if let Some(summary) = &now.parent.thread {
+        let came = summary.reply_count.saturating_sub(was.map_or(0, replies)).min(behind);
+        t.parent.thread = Some(ThreadSummary {
+            reply_count: replies(t).saturating_add(came),
+            ..summary.clone()
+        });
+    }
+    (t.last_ts, t.last_seq) = (now.last_ts, t.last_seq.max(now.last_seq));
 }
 
 /// How a new reply is seen, as the UI knows it: see [`track_reply`].
@@ -216,6 +297,101 @@ mod tests {
         assert!(uncounted.is_empty());
     }
 
+    /// A reply seen as it came is not among the unread ones: read up to the one before it on another device,
+    /// the thread has none left. One both seen and deleted leaves the count once.
+    #[test]
+    fn a_reply_seen_here_does_not_count_after_a_read_marker() {
+        let key = (ChatId("c".into()), 10);
+        let count = |unread: u32, read: u64, deleted: &[DeletedReply], seen: &[u64]| {
+            let mut t = FollowedThread {
+                unread,
+                last_seq: 7,
+                seen_seq: Some(4),
+                ..thread(10)
+            };
+            t.read_to(read, 0);
+            leave_out(&mut t, deleted, seen);
+            t.unread
+        };
+        assert_eq!(count(1, 6, &[], &[7]), 0);
+        assert_eq!(count(2, 5, &[], &[7]), 1);
+        assert_eq!(count(2, 5, &[(key, 7, 700)], &[7, 3]), 1);
+    }
+
+    /// A list asked for before a reply came does not take the reply back, and has what was missed before it; a
+    /// thread it has no more goes, whatever page came of it, but one begun meanwhile stays.
+    #[test]
+    fn a_list_on_its_way_keeps_what_came_meanwhile() {
+        let at = |last: u64, unread: u32, replies: u32| {
+            let mut t = FollowedThread {
+                unread,
+                last_ts: last as Timestamp * 10,
+                last_seq: last,
+                seen_seq: Some(4),
+                seen_ts: 40,
+                ..thread(10)
+            };
+            t.parent.thread = Some(ThreadSummary {
+                reply_count: replies,
+                last_reply_ts: last as Timestamp * 10,
+                participants: vec![],
+            });
+            t
+        };
+        let key = |ts| (ChatId("c".into()), ts);
+        // Read up to 4; 5 and 6 missed; 7 came while the list was on its way.
+        let before = vec![at(4, 0, 4), thread(20)];
+        let left = FollowedThread {
+            last_ts: 25,
+            ..thread(20)
+        };
+        let mut list = vec![at(7, 1, 5), thread(30), left];
+        let mut uncounted: HashMap<_, _> = [(key(10), vec![6, 8]), (key(20), vec![2]), (key(30), vec![1])].into();
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut uncounted, &[]);
+        assert_eq!(list, [at(7, 3, 7), thread(30)]);
+        assert_eq!(uncounted, [(key(10), vec![8]), (key(30), vec![1])].into());
+        // Read here meanwhile, up to 7.
+        let read_to = |last: u64| FollowedThread {
+            seen_seq: Some(last),
+            seen_ts: last as Timestamp * 10,
+            ..at(last, 0, 5)
+        };
+        let mut list = vec![read_to(7)];
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut HashMap::new(), &[]);
+        assert_eq!((list[0].unread, list[0].seen_seq), (0, Some(7)));
+        // Nothing came: the list as it is told.
+        let mut list = before.clone();
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut HashMap::new(), &[]);
+        assert_eq!(list, [at(6, 2, 6)]);
+        // 5 missed, 6 and 7 came meanwhile, and the list has 6 already.
+        let mut list = vec![at(7, 2, 6)];
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut HashMap::new(), &[]);
+        assert_eq!(list, [at(7, 3, 7)]);
+        // 7 is deleted by then.
+        let mut list = vec![at(7, 1, 5)];
+        let gone = [(key(10), 7, 70)];
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut HashMap::new(), &gone);
+        assert_eq!(list, [at(7, 2, 6)]);
+        // Read up to 5 meanwhile, on another device: 6 and 7 stay unread.
+        let half = FollowedThread {
+            seen_seq: Some(5),
+            seen_ts: 50,
+            ..at(7, 2, 6)
+        };
+        let mut list = vec![half];
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut HashMap::new(), &[]);
+        assert_eq!((list[0].unread, list[0].seen_seq), (2, Some(5)));
+        // Nothing new here, but what the list has was read meanwhile.
+        let before = vec![at(6, 2, 6)];
+        let mut list = vec![read_to(6)];
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut HashMap::new(), &[]);
+        assert_eq!((list[0].unread, list[0].seen_seq), (0, Some(6)));
+        // Read before, and marked unread on another device since: the list tells of that.
+        let before = list.clone();
+        replace_thread_list(&mut list, &before, vec![at(6, 2, 6)], &mut HashMap::new(), &[]);
+        assert_eq!((list[0].unread, list[0].seen_seq), (2, Some(4)));
+    }
+
     /// Telemost counts an unread reply deleted since: the list loaded again does not bring it back, and
     /// leaves the others unread, one the connection skipped too.
     #[test]
@@ -230,7 +406,7 @@ mod tests {
                 ..thread(10)
             }];
             let deleted: Vec<DeletedReply> = deleted.iter().map(|n| (key.clone(), *n, *n * 100)).collect();
-            leave_deleted(&mut list, &deleted);
+            leave_out(&mut list[0], &deleted, &[]);
             (list[0].unread, list[0].personal_mentions.len())
         };
         assert_eq!(count(1, 3, 2, &[3]), (0, 0));

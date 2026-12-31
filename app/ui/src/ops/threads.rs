@@ -1,5 +1,7 @@
 //! Threads: the thread pane, its replies, and the followed threads of the "Threads" view.
 
+use std::borrow::Borrow;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
@@ -30,7 +32,7 @@ thread_local! {
     /// the followed-thread list comes again with Telemost's counts.
     static UNCOUNTED: std::cell::RefCell<std::collections::HashMap<Thread, Vec<u64>>> = Default::default();
     /// The replies deleted this session, the latest [`DELETED_REPLIES_KEPT`]: Telemost's unread counts take
-    /// them in ([`apply::leave_deleted`]).
+    /// them in ([`apply::leave_out`]).
     static DELETED_REPLIES: std::cell::RefCell<std::collections::VecDeque<apply::DeletedReply>> = Default::default();
     /// Threads Telemost said the user stopped following ([`LiveEvent::ThreadLeft`]), each with
     /// the number of list loads ([`LOADS`]) started by then. A reply there does not bring one
@@ -40,6 +42,9 @@ thread_local! {
     static LEFT: std::cell::RefCell<std::collections::HashMap<(ChatId, Timestamp), u64>> = Default::default();
     /// Loads of the followed-thread list started ([`load_threads`]).
     static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The mark of the changes of messages ([`reactions_mark`]) at the last of those: the changes since came over
+    /// this connection.
+    static LOADED_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The thread opening again at start, not by the user: read only as its chat would be.
     static RESTORED: std::cell::RefCell<Option<(ChatId, Timestamp)>> = const { std::cell::RefCell::new(None) };
     /// The number of the last load of a thread's replies ([`ThreadPages`]).
@@ -457,11 +462,14 @@ fn untimed(mark: Mark) -> bool {
 
 /// Read marker `mark` with a time when it has none ([`untimed`]): that of the latest of `replies`
 /// it has read, if any. The new ones start after it.
-fn with_time(mark: Mark, replies: &[Message]) -> Mark {
+fn with_time<M: Borrow<Message>>(mark: Mark, replies: &[M]) -> Mark {
     if !untimed(mark) {
         return mark;
     }
-    let read = replies.iter().filter(|m| m.seq_no > 0 && m.seq_no <= mark.seq);
+    let read = replies
+        .iter()
+        .map(M::borrow)
+        .filter(|m| m.seq_no > 0 && m.seq_no <= mark.seq);
     Mark {
         ts: read.map(|m| m.ts).max().unwrap_or(0),
         ..mark
@@ -472,10 +480,9 @@ fn with_time(mark: Mark, replies: &[Message]) -> Mark {
 /// no time.
 fn timed(c: Ctx, (chat, parent): &Thread, goal: Goal) -> Goal {
     match goal {
-        Goal::New(mark) if untimed(mark) => {
-            let replies = c.snap.with_untracked(|s| s.thread_replies(chat, *parent));
-            Goal::New(with_time(mark, &replies))
-        }
+        Goal::New(mark) if untimed(mark) => c
+            .snap
+            .with_untracked(|s| Goal::New(with_time(mark, &s.thread_replies(chat, *parent)))),
         goal => goal,
     }
 }
@@ -981,10 +988,15 @@ struct Asked {
 impl Asked {
     fn new(c: Ctx, thread: &Thread, page: Page) -> Self {
         let (chat, parent) = thread;
+        // A page changes only the replies in the time it covers ([`covered`]).
+        let may_cover = |ts: Timestamp| match page {
+            Page::Before(before) => ts < before,
+            _ => true,
+        };
         let had = c.snap.with_untracked(|s| {
             s.messages
                 .iter()
-                .filter(|m| m.chat_id == *chat && m.thread_parent == Some(*parent))
+                .filter(|m| m.chat_id == *chat && m.thread_parent == Some(*parent) && may_cover(m.ts))
                 .map(|m| (m.ts, m.clone()))
                 .collect()
         });
@@ -1103,6 +1115,7 @@ fn take_page(c: Ctx, thread: &Thread, asked: &Asked, page: HistoryPage) {
         }
         (true, ())
     });
+    count_deleted(c, thread, &page.deleted);
 }
 
 /// Loads the latest replies of the open thread of message `parent` in chat `id` and marks it read:
@@ -1436,16 +1449,28 @@ pub fn load_threads(c: Ctx) {
     if LIST.get() != Listed::Known {
         LIST.set(Listed::Coming);
     }
+    let before = c.threads.get_untracked();
+    let mark = reactions_mark();
+    LOADED_AT.set(mark);
     spawn_local(async move {
-        match bridge::followed_threads().await {
+        let answer = bridge::followed_threads().await;
+        // One asked for later tells the newer state.
+        if LOADS.get() != load {
+            return done.finish();
+        }
+        match answer {
             Ok(mut t) => {
                 c.snap.try_maybe_update(|s| (s.learn_users(t.users), ()));
                 settle_left(&mut t.threads, load);
                 apply_thread_settings(c, &mut t.threads);
-                DELETED_REPLIES.with_borrow_mut(|d| apply::leave_deleted(&mut t.threads, d.make_contiguous()));
-                // Telemost's counts take in what was seen here and not counted.
-                UNCOUNTED.with_borrow_mut(std::collections::HashMap::clear);
-                c.threads.set(t.threads);
+                refresh_parents(c, &mut t.threads, mark);
+                c.threads.update(|list| {
+                    UNCOUNTED.with_borrow_mut(|u| {
+                        DELETED_REPLIES.with_borrow_mut(|d| {
+                            apply::replace_thread_list(list, &before, t.threads, u, d.make_contiguous());
+                        });
+                    });
+                });
                 LIST.set(Listed::Known);
                 LISTED_OVER.set(Some(connection));
                 read_listed(c);
@@ -1462,6 +1487,31 @@ pub fn load_threads(c: Ctx) {
     });
 }
 
+/// The messages the threads are under, as Telemost has them now with the pushes since `mark`, when the list was asked
+/// for: a copy loaded before a reconnection may be of before an edit or of fewer replies, and shows in the list of
+/// threads instead. A reply that comes next is counted on both.
+fn refresh_parents(c: Ctx, threads: &mut [FollowedThread], mark: u64) {
+    for t in threads {
+        super::chats::keep_changes(std::slice::from_mut(&mut t.parent), mark);
+        let p = &t.parent;
+        c.snap.try_maybe_update(|s| {
+            let Some(m) = s.messages.iter_mut().find(|m| m.chat_id == p.chat_id && m.ts == p.ts) else {
+                return (false, ());
+            };
+            let edited = (&m.text, m.edited) != (&p.text, p.edited);
+            if edited {
+                (m.text, m.edited) = (p.text.clone(), p.edited);
+            }
+            let last = |m: &Message| m.thread.as_ref().map(|t| t.last_reply_ts);
+            let replied = last(p) > last(m);
+            if replied {
+                m.thread.clone_from(&p.thread);
+            }
+            (edited || replied, ())
+        });
+    }
+}
+
 /// Waits for the followed-thread list on its way ([`load_threads`]): where a thread opens goes by it.
 pub(super) async fn listed() {
     let done = LISTED.with_borrow(|l| l.clone());
@@ -1475,6 +1525,7 @@ pub(super) fn merge_threads(c: Ctx, mut fresh: Vec<FollowedThread>) {
     // it is newer than any departure the UI has seen.
     settle_left(&mut fresh, u64::MAX);
     apply_thread_settings(c, &mut fresh);
+    refresh_parents(c, &mut fresh, LOADED_AT.get());
     c.threads.try_maybe_update(|list| {
         (
             UNCOUNTED.with_borrow_mut(|u| {
@@ -1578,7 +1629,7 @@ pub(super) fn track_thread(c: Ctx, m: &Message, parent: Timestamp) {
 }
 
 /// Reply number `seq` of thread `thread` came in sight and was not counted unread ([`UNCOUNTED`]).
-fn note_uncounted(thread: &Thread, seq: u64) {
+pub(super) fn note_uncounted(thread: &Thread, seq: u64) {
     if seq > 0 {
         UNCOUNTED.with_borrow_mut(|u| {
             let list = u.entry(thread.clone()).or_default();
@@ -1633,10 +1684,12 @@ pub(super) fn remove_counted_reply(list: &mut [FollowedThread], thread: &Thread)
     }
 }
 
-/// Leaves the replies deleted this session out of what is unread in `t`; returns whether that changed it.
-pub(super) fn leave_deleted(t: &mut FollowedThread) -> bool {
+/// Leaves the replies deleted this session, and those seen here and not counted, out of what is unread in `t`;
+/// returns whether that changed it.
+pub(super) fn leave_out(t: &mut FollowedThread) -> bool {
     let before = (t.unread, t.personal_mentions.len());
-    DELETED_REPLIES.with_borrow_mut(|d| apply::leave_deleted(std::slice::from_mut(t), d.make_contiguous()));
+    let seen = uncounted(&(t.parent.chat_id.clone(), t.parent.ts));
+    DELETED_REPLIES.with_borrow_mut(|d| apply::leave_out(t, d.make_contiguous(), &seen));
     before != (t.unread, t.personal_mentions.len())
 }
 
@@ -1650,7 +1703,7 @@ pub(super) fn count_deleted(c: Ctx, thread: &Thread, records: &[(u64, Timestamp)
         let t = list
             .iter_mut()
             .find(|t| (&t.parent.chat_id, t.parent.ts) == (&thread.0, thread.1));
-        (t.is_some_and(leave_deleted), ())
+        (t.is_some_and(leave_out), ())
     });
 }
 
@@ -2137,6 +2190,20 @@ mod tests {
         take_page(c, key, &Asked::new(c, key, Page::Before(before)), page);
     }
 
+    /// A page tells of an unread reply deleted while offline: it leaves the count, once.
+    #[test]
+    fn a_deleted_reply_of_a_page_leaves_the_count() {
+        let (c, key) = open_unread(20);
+        let page = || HistoryPage {
+            deleted: vec![(26, 2600)],
+            ..replies_page(27..=30, true)
+        };
+        for _ in 0..2 {
+            latest_in(c, &key, page(), None);
+            assert_eq!(unread_of(c), (19, Some(10)));
+        }
+    }
+
     /// Counts from before the reconnection say the thread is read: that does not let it be read once the
     /// replies skipped load by themselves and the list counts them.
     #[test]
@@ -2354,6 +2421,72 @@ mod tests {
         // Telemost's count has the two still, and a reply skipped by the connection, which is unread.
         merge_threads(c, vec![counted(3, 800, 8)]);
         assert_eq!(c.threads.with_untracked(|l| l[0].unread), 1);
+    }
+
+    /// The first list after a reconnection may not come: the one the backend sends later has the message a thread is
+    /// under as it is now too, but for what changed over the same connection since.
+    #[test]
+    fn a_list_sent_later_has_the_parents_as_they_are() {
+        let c = crate::ops::test_ctx();
+        let parent = |ts, text: &str| {
+            let mut t = thread(ts);
+            t.parent.text = text.into();
+            t.parent.edited = true;
+            t
+        };
+        c.snap
+            .update(|s| s.messages = vec![parent(10, "before").parent, parent(20, "before").parent]);
+        LOADED_AT.set(reactions_mark());
+        super::super::chats::note_change(&parent(20, "pushed").parent);
+        merge_threads(c, vec![parent(10, "now"), parent(20, "before")]);
+        let texts = c
+            .snap
+            .with_untracked(|s| s.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
+        assert_eq!(texts, ["now", "pushed"]);
+    }
+
+    /// Replies that came while there was no connection count on the message loaded in its chat too; a count it has as
+    /// of the same reply, one deleted since, stays.
+    #[test]
+    fn a_message_loaded_gets_the_replies_missed() {
+        let c = crate::ops::test_ctx();
+        let counted = |ts, reply_count, last_reply_ts| {
+            let mut t = thread(ts);
+            t.parent.thread = Some(ThreadSummary {
+                reply_count,
+                last_reply_ts,
+                participants: vec![],
+            });
+            (t.last_ts, t.last_seq) = (last_reply_ts, reply_count.into());
+            t
+        };
+        let counts = || {
+            c.snap.with_untracked(|s| {
+                let of = |m: &Message| m.thread.as_ref().map(|t| t.reply_count);
+                s.messages.iter().map(of).collect::<Vec<_>>()
+            })
+        };
+        c.snap.update(|s| {
+            s.messages = vec![
+                counted(10, 14, 100).parent,
+                counted(20, 3, 100).parent,
+                thread(30).parent,
+            ];
+        });
+        merge_threads(c, vec![counted(10, 16, 200), counted(20, 4, 100), counted(30, 1, 50)]);
+        assert_eq!(counts(), [Some(16), Some(3), Some(1)]);
+        // The next one is one more on both.
+        let reply = Message {
+            thread_parent: Some(10),
+            seq_no: 17,
+            ..thread(300).parent
+        };
+        super::super::snapshot::upsert(c, reply, None);
+        assert_eq!(counts()[0], Some(17));
+        let listed = c
+            .threads
+            .with_untracked(|l| l.iter().find(|t| t.parent.ts == 10).cloned());
+        assert_eq!(listed.unwrap().parent.thread.unwrap().reply_count, 17);
     }
 
     /// The replies of a thread evicted go, those of others and the parent with its count stay.

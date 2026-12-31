@@ -409,6 +409,7 @@ pub struct Tr {
     pub bad_answer: &'static str,
     pub no_answer: &'static str,
     pub network_failed: &'static str,
+    pub session_expired: &'static str,
     pub not_returned: &'static str,
     pub request_rejected: &'static str,
     pub file_too_large: &'static str,
@@ -681,6 +682,7 @@ pub struct Tr {
     pub admin: &'static str,
     pub remove_from_channel: &'static str,
     pub err_create_channel: &'static str,
+    pub channel_incomplete: &'static str,
     pub err_members: &'static str,
     pub err_update_chat: &'static str,
     pub err_leave: &'static str,
@@ -1261,6 +1263,7 @@ pub static RU: Tr = Tr {
     bad_answer: "Телемост вернул неожиданный ответ",
     no_answer: "Телемост не ответил вовремя",
     network_failed: "Сбой сети",
+    session_expired: "сессия закончилась, войдите снова",
     not_returned: "Телемост не вернул нужные данные",
     request_rejected: "Телемост отклонил запрос",
     file_too_large: "файл слишком большой для Телемоста",
@@ -1517,6 +1520,7 @@ pub static RU: Tr = Tr {
     admin: "Админ",
     remove_from_channel: "Удалить из канала",
     err_create_channel: "Не удалось создать канал",
+    channel_incomplete: "Канал создан, но сохранилось не всё: проверьте описание и то, открытый ли он",
     err_members: "Не удалось изменить участников",
     err_update_chat: "Не удалось сохранить изменения",
     err_leave: "Не удалось покинуть канал",
@@ -2094,6 +2098,7 @@ pub static EN: Tr = Tr {
     bad_answer: "Telemost gave an unexpected answer",
     no_answer: "Telemost did not answer in time",
     network_failed: "The network failed",
+    session_expired: "the session has expired, sign in again",
     not_returned: "Telemost did not return the data",
     request_rejected: "Telemost rejected the request",
     file_too_large: "the file is too large for Telemost",
@@ -2350,6 +2355,7 @@ pub static EN: Tr = Tr {
     admin: "Admin",
     remove_from_channel: "Remove from channel",
     err_create_channel: "Couldn't create the channel",
+    channel_incomplete: "The channel was created, but not all of it was saved: check its description and whether it's public",
     err_members: "Couldn't change members",
     err_update_chat: "Couldn't save the changes",
     err_leave: "Couldn't leave the channel",
@@ -3443,11 +3449,11 @@ impl Tr {
         }
     }
 
-    /// In how many chats of a section the plugin may do something.
+    /// In how many chats of a section the plugin may do something. On one line, next to the name of the section.
     pub fn access_count(&self, n: usize, all: usize) -> String {
         match self.lang {
-            Lang::Ru => format!("{n} из {all}"),
-            Lang::En => format!("{n} of {all}"),
+            Lang::Ru => format!("{n}\u{a0}из\u{a0}{all}"),
+            Lang::En => format!("{n}\u{a0}of\u{a0}{all}"),
         }
     }
 

@@ -2,8 +2,6 @@
 // the screenshot tour and larger screenshots. The pages work without it.
 (function () {
   var doc = document.documentElement;
-  doc.classList.remove("no-js");
-  doc.classList.add("js");
   var ru = doc.lang === "ru";
 
   // Links to the sections of the former one-page site lead to where those sections are now.
@@ -27,9 +25,10 @@
       a.classList.add("primary");
       a.parentNode.classList.add("primary-item");
     });
+    document.querySelectorAll('.builds tr[data-os="' + os + '"]').forEach(function (tr) { tr.classList.add("mine"); });
   })();
 
-  // The number and date of the latest release, kept for an hour.
+  // The pages know the latest release as of their build: a newer one takes its place. Kept for an hour.
   (function () {
     var spots = document.querySelectorAll("[data-version]");
     if (!spots.length || !window.fetch) return;
@@ -44,7 +43,9 @@
       var kept = JSON.parse(sessionStorage.getItem(key) || "null");
       if (kept && Date.now() - kept.got < 3600e3) return show(kept);
     } catch (e) {}
-    fetch("https://api.github.com/repos/mostik-dev/Mostik/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+    // After the page itself.
+    window.addEventListener("load", function () { ask(); });
+    function ask() { fetch("https://api.github.com/repos/mostik-dev/Mostik/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (j) {
         if (!j.tag_name || !j.published_at) return;
@@ -52,31 +53,48 @@
         try { sessionStorage.setItem(key, JSON.stringify(r)); } catch (e) {}
         show(r);
       })
-      .catch(function () {});
+      .catch(function () {}); }
   })();
 
-  // The tour: one screenshot at a time, chosen by its tab; arrows move between the tabs.
+  // The tour: its sections one at a time, chosen by tabs made of their names; arrows move between the tabs.
   document.querySelectorAll("[data-tour]").forEach(function (tour) {
-    var tabs = Array.prototype.slice.call(tour.querySelectorAll('[role="tab"]'));
-    function pick(tab, focus) {
-      tabs.forEach(function (t) {
-        var on = t === tab;
-        t.setAttribute("aria-selected", on ? "true" : "false");
-        t.tabIndex = on ? 0 : -1;
-        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+    var panels = Array.prototype.slice.call(tour.children);
+    var list = document.createElement("div");
+    list.className = "tabs";
+    list.setAttribute("role", "tablist");
+    list.setAttribute("aria-label", tour.dataset.tour);
+    var tabs = panels.map(function (panel) {
+      var tab = document.createElement("button");
+      tab.type = "button";
+      tab.id = "tab-" + panel.id;
+      tab.textContent = panel.dataset.tab;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", panel.id);
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tab.id);
+      list.appendChild(tab);
+      return tab;
+    });
+    function pick(n, focus) {
+      tabs.forEach(function (tab, i) {
+        tab.setAttribute("aria-selected", i === n ? "true" : "false");
+        tab.tabIndex = i === n ? 0 : -1;
+        panels[i].hidden = i !== n;
       });
-      if (focus) tab.focus();
+      if (focus) tabs[n].focus();
     }
-    tabs.forEach(function (t, i) {
-      t.addEventListener("click", function () { pick(t, false); });
-      t.addEventListener("keydown", function (e) {
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener("click", function () { pick(i, false); });
+      tab.addEventListener("keydown", function (e) {
         var next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
         if (next === undefined) return;
         e.preventDefault();
-        pick(tabs[(next + tabs.length) % tabs.length], true);
+        pick((next + tabs.length) % tabs.length, true);
       });
     });
-    pick(tabs[0], false);
+    pick(0, false);
+    tour.insertBefore(list, tour.firstChild);
+    tour.classList.add("ready");
   });
 
   // A screenshot opens larger over the page; Esc or a click closes it.

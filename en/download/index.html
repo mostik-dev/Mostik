@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download Mostik for Linux, Windows and macOS: installing the Telemost client</title>
-<meta name="description" content="Download Mostik, a Yandex Telemost client: an AppImage for Linux, an installer for Windows 10 and 11, a DMG for Apple Silicon Macs. Requirements, updates and building from source.">
+<meta name="description" content="Download Mostik, a Yandex Telemost client: deb, rpm and AppImage for Linux, an installer for Windows 10 and 11, a DMG for Apple Silicon Macs. Installing with apt and dnf, updates and building from source.">
 <link rel="canonical" href="https://mostik-dev.github.io/Mostik/en/download/">
 <link rel="alternate" hreflang="ru" href="https://mostik-dev.github.io/Mostik/download/">
 <link rel="alternate" hreflang="en" href="https://mostik-dev.github.io/Mostik/en/download/">
@@ -12,18 +12,19 @@
 <meta name="theme-color" content="#2a3446">
 <link rel="icon" type="image/png" sizes="32x32" href="../../img/favicon-32.png">
 <link rel="apple-touch-icon" href="../../img/apple-touch-icon.png">
-<link rel="stylesheet" href="../../style.css">
+<style>:root {--frame-a: #2a3446;--frame-b: #1f2735;--frame-c: #171c25;--ink: #dfe5ef;--ink-strong: #f1f4f9;--ink-muted: #a6b1c3;--accent: #3f5f96;--accent-soft: #e6edf8;--green: #007a5a;--green-hover: #00694d;--focus: #2c5ea8;--bg: #f6f7f9;--bg-card: #ffffff;--bg-alt: #eef1f5;--text: #1d2230;--text-strong: #0f131b;--text-muted: #5a6476;--border: #e1e5ec;--link: #2c5ea8;--code-bg: #eef1f5;--yes: #007a5a;--no: #b4233c;--part: #9a6700;--radius: 12px;--wide: 1120px;--font: "Lato", "Noto Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;--mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;color-scheme: light dark;}@media (prefers-color-scheme: dark) {:root {--bg: #1b1f27;--bg-card: #222731;--bg-alt: #1f242d;--accent-soft: #26324a;--text: #d5dae3;--text-strong: #eff2f7;--text-muted: #95a1b5;--border: #333a48;--link: #82b5ee;--code-bg: #2a303c;--focus: #82b5ee;--yes: #3ecf9a;--no: #ff8095;--part: #e3b341;}}*, *::before, *::after { box-sizing: border-box; }html { scroll-behavior: smooth; scroll-padding-top: 16px; }@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }body {margin: 0;background: var(--bg);color: var(--text);font: 17px/1.6 var(--font);-webkit-text-size-adjust: 100%;}a { color: var(--link); text-underline-offset: 2px; }a:hover { text-decoration-thickness: 2px; }:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 4px; }.top, footer, .cta { --focus: #82b5ee; }img { max-width: 100%; height: auto; display: block; }code, pre, kbd { font-family: var(--mono); font-size: 0.88em; }code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 5px; }kbd {display: inline-block;padding: 0.05em 0.45em;border: 1px solid var(--border);border-bottom-width: 2px;border-radius: 6px;background: var(--bg-card);white-space: nowrap;}pre {background: var(--code-bg);padding: 14px 16px;border-radius: 8px;overflow-x: auto;line-height: 1.5;}pre code { background: none; padding: 0; font-size: 1em; }h1, h2, h3 { color: var(--text-strong); line-height: 1.2; margin: 0 0 0.5em; }h2 { font-size: clamp(1.6rem, 1.2rem + 1.4vw, 2.2rem); font-weight: 800; }h3 { font-size: 1.15rem; font-weight: 800; }.wrap { max-width: var(--wide); margin: 0 auto; padding: 0 24px; }.skip {position: absolute;left: 8px;top: -48px;background: var(--bg-card);color: var(--text-strong);padding: 8px 12px;border-radius: 6px;z-index: 10;}.skip:focus { top: 8px; }.top { background: #1c2844; color: var(--ink); }.top a, .band a { color: var(--ink-strong); }.band {color: var(--ink);--focus: #82b5ee;background:radial-gradient(60rem 34rem at 0% 45%, #35579f 0, transparent 70%),radial-gradient(56rem 40rem at 100% 100%, #5f7a3a 0, transparent 65%),linear-gradient(180deg, #1c2844 0, #213a4c 60%, #2c4034 100%);}.band:not(.home) { background: linear-gradient(180deg, #1c2844 0, #22395a 100%); }.nav {display: flex;align-items: center;gap: 24px;padding-top: 18px;padding-bottom: 18px;}.brand {display: flex;align-items: center;gap: 10px;font-weight: 800;font-size: 1.2rem;text-decoration: none;margin-right: auto;}.brand img { width: 36px; height: 36px; border-radius: 8px; }.nav ul { display: flex; gap: 6px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; align-items: center; }.nav ul a {display: block;padding: 6px 10px;border-radius: 8px;text-decoration: none;color: var(--ink);font-size: 0.95rem;}.nav ul a:hover { color: var(--ink-strong); background: rgba(255, 255, 255, 0.08); }.nav ul a[aria-current="page"] { color: var(--ink-strong); background: rgba(255, 255, 255, 0.14); font-weight: 700; }.nav .lang a { border: 1px solid rgba(223, 229, 239, 0.28); }@media (max-width: 860px) {.nav { flex-wrap: wrap; gap: 10px; }.nav ul { width: calc(100% + 20px); gap: 2px; margin: 0 -10px; }.nav ul a { white-space: nowrap; padding: 5px 9px; }}.hero { padding-top: 44px; padding-bottom: 48px; text-align: center; }.eyebrow {display: inline-block;margin: 0 0 18px;padding: 4px 12px;border: 1px solid rgba(223, 229, 239, 0.22);border-radius: 999px;max-width: 100%;font-size: 0.88rem;color: var(--ink-muted);}.hero h1 {color: var(--ink-strong);font-size: clamp(2rem, 1.3rem + 2.8vw, 3.3rem);font-weight: 900;max-width: 18em;margin: 0 auto 20px;letter-spacing: -0.01em;}.lead {font-size: clamp(1.05rem, 1rem + 0.3vw, 1.22rem);max-width: 40em;margin: 0 auto 32px;color: var(--ink);}.page-hero { padding-top: 28px; padding-bottom: 52px; }.page-hero h1 {color: var(--ink-strong);font-size: clamp(1.9rem, 1.3rem + 2.2vw, 2.9rem);font-weight: 900;max-width: 20em;margin: 0 0 16px;letter-spacing: -0.01em;}.page-hero .lead { margin: 0; max-width: 44em; }.crumbs { margin: 0 0 18px; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.9rem; color: var(--ink-muted); }.crumbs li + li::before { content: "›"; margin-right: 6px; }.band .crumbs a { color: var(--ink-muted); }.downloads {display: flex;flex-wrap: wrap;justify-content: center;gap: 12px;margin: 0 0 16px;padding: 0;list-style: none;}.dl {display: flex;flex-direction: column;align-items: flex-start;min-width: 220px;padding: 12px 20px;border-radius: 10px;text-decoration: none;text-align: left;border: 1px solid rgba(223, 229, 239, 0.28);background: rgba(255, 255, 255, 0.06);}.band .dl, .cta .dl { color: var(--ink-strong); }.dl:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(223, 229, 239, 0.5); }.dl b { font-size: 1.05rem; }.dl span { font-size: 0.85rem; color: var(--ink-muted); }.dl.primary { background: var(--green); border-color: var(--green); }.dl.primary:hover { background: var(--green-hover); border-color: var(--green-hover); }.dl.primary span { color: #eef8f4; }.downloads li.primary-item { order: -1; }@media (max-width: 560px) {.downloads li, .dl { width: 100%; }.eyebrow { font-size: 0.8rem; }}.hero-note { font-size: 0.92rem; color: var(--ink-muted); margin: 0 0 28px; }.page-hero .hero-note { margin: 24px 0 0; }.hero-note a { color: var(--ink); }.version {display: inline-block;margin-right: 6px;padding: 1px 10px;border-radius: 999px;background: rgba(62, 207, 154, 0.16);color: #9ff0cf;font-weight: 700;}.shot { margin: 0 auto; max-width: 1072px; }.shot img { width: 100%; }main > section, .body, .cta { padding: 72px 0; }main > section + section, main > section + .body, main > .body + section { border-top: 1px solid var(--border); }.alt { background: var(--bg-alt); }.section-lead { color: var(--text-muted); max-width: 44em; margin: 0 0 32px; }.more { font-weight: 700; }.features {display: grid;grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));gap: 18px;list-style: none;margin: 0;padding: 0;}.features li {position: relative;background: var(--bg-card);border: 1px solid var(--border);border-radius: var(--radius);padding: 22px 22px 18px;}.features li:has(a.card-link:hover) { border-color: var(--link); }.features p { margin: 0; color: var(--text); font-size: 0.98rem; }.features h3 a { color: inherit; text-decoration: none; }.features h3 a::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius); }.icon {width: 40px;height: 40px;margin-bottom: 12px;padding: 8px;border-radius: 10px;background: var(--accent);color: #fff;fill: none;stroke: currentColor;stroke-width: 2;stroke-linecap: round;stroke-linejoin: round;}.zoom { display: block; cursor: zoom-in; }.frame { border-radius: var(--radius); border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(15, 19, 27, 0.12); }.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }.tabs button {font: inherit;font-size: 0.95rem;padding: 7px 14px;border-radius: 999px;border: 1px solid var(--border);background: var(--bg-card);color: var(--text);cursor: pointer;}.tabs button:hover { border-color: var(--link); }.tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }.tour { contain: layout style; }.tour section { padding: 0 0 40px; }.tour section p { margin: 0 0 16px; max-width: 52em; color: var(--text-muted); }.tour section p:last-child { margin: 0; max-width: none; }.js .tour section { padding: 0; }.js .tour:not(.ready) section + section, .tour section[hidden] { display: none; }.js .tour:not(.ready) { padding-top: 62px; }.looks {display: grid;grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));gap: 28px 24px;margin: 0;padding: 0;list-style: none;}.looks article { display: flex; flex-direction: column; }.looks h3 { order: 1; margin: 12px 0 0; font-size: 1.02rem; font-weight: 700; }.looks p { margin: 0; }.looks .frame { transition: transform 0.2s; }.looks a:hover .frame { transform: translateY(-4px); }@media (prefers-reduced-motion: reduce) { .looks .frame { transition: none; } }.split { display: grid; gap: 32px; align-items: center; }@media (min-width: 940px) {.split { grid-template-columns: 5fr 7fr; gap: 48px; }.split.flip { grid-template-columns: 7fr 5fr; }.split.flip > :first-child { order: 2; }}.split p { margin: 0 0 14px; }.split ul { margin: 0 0 14px; padding-left: 1.2em; }.split li { margin-bottom: 6px; }.feature + .feature { margin-top: 72px; }.feature h2 { font-size: clamp(1.4rem, 1.1rem + 1vw, 1.9rem); }.install { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 24px; margin-bottom: 40px; }@media (min-width: 700px) { .install { grid-template-columns: 1fr 1fr; } .install > #linux { grid-column: 1 / -1; } }.install pre { font-size: 0.8rem; }.install > section {background: var(--bg-card);border: 1px solid var(--border);border-radius: var(--radius);padding: 24px;scroll-margin-top: 16px;min-width: 0;}.install h2 { font-size: 1.4rem; }.install .for { margin: 18px 0 8px; color: var(--text-strong); }.install > section:target { border-color: var(--green); box-shadow: 0 0 0 2px var(--green); }.install p { margin: 0 0 12px; }.install p:last-child { margin-bottom: 0; }.note { color: var(--text-muted); font-size: 0.95rem; }.prose { max-width: 46em; }.prose p { margin: 0 0 14px; }.prose ul, .prose ol { margin: 0 0 14px; padding-left: 1.3em; }.prose li { margin-bottom: 6px; }.prose h3 { margin-top: 28px; }.after { margin-top: 40px; }.cols h2 { font-size: 1.4rem; }.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 24px 40px; }.cols h3 { margin-bottom: 8px; }.cols p { margin: 0; }@media (min-width: 800px) { .cols.two { grid-template-columns: repeat(2, 1fr); } }.builds th, .builds td { vertical-align: middle; }.builds td { width: 1%; white-space: nowrap; }.builds th[scope="row"] { font-weight: 400; color: var(--text); }.builds b { color: var(--text-strong); }.builds .mine { background: var(--accent-soft); }.get {display: inline-block;min-width: 11.5em;padding: 7px 16px;border-radius: 8px;background: var(--accent);color: #fff;font-weight: 700;text-align: center;text-decoration: none;}.get:hover { background: #34528a; }.mine .get { background: var(--green); }.mine .get:hover { background: var(--green-hover); }@media (max-width: 560px) {.builds thead { display: none; }.builds tr { display: block; border-bottom: 1px solid var(--border); padding: 12px 16px; }.builds tr:last-child { border: none; }.builds th, .builds td { display: block; width: auto; padding: 0; border: none; }.builds td { margin-top: 8px; }.get { display: block; }}.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); }table { width: 100%; border-collapse: collapse; font-size: 0.97rem; }th, td { padding: 12px 16px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }tr:last-child > * { border-bottom: none; }thead th { background: var(--bg-alt); color: var(--text-strong); font-weight: 800; }tbody th { font-weight: 700; color: var(--text-strong); min-width: 14em; }.yes, .no, .part { font-weight: 800; white-space: nowrap; }.yes { color: var(--yes); }.no { color: var(--no); }.part { color: var(--part); }td small { display: block; color: var(--text-muted); font-size: 0.88rem; }.keys td:first-child { white-space: nowrap; }.faq { max-width: 50em; }.faq details { border-bottom: 1px solid var(--border); padding: 4px 0; }.faq summary { cursor: pointer; padding: 14px 0; font-weight: 800; color: var(--text-strong); font-size: 1.05rem; }.faq details p { margin: 0 0 16px; }.faq h2 { margin-top: 40px; font-size: 1.4rem; }.faq section:first-child h2 { margin-top: 0; }.news { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px; }.news article { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 22px; }.news h3 { margin-bottom: 2px; }.news time { color: var(--text-muted); font-size: 0.9rem; }.news ul { margin: 10px 0 0; padding-left: 1.2em; font-size: 0.97rem; }.news li { margin-bottom: 6px; }.cta {background: linear-gradient(160deg, var(--frame-a) 0%, var(--frame-c) 100%);color: var(--ink);text-align: center;}.cta h2 { color: var(--ink-strong); }.cta p { color: var(--ink-muted); margin: 0 auto 26px; max-width: 40em; }.cta a { color: var(--ink-strong); }.cta + footer { border-top: 1px solid rgba(255, 255, 255, 0.06); }footer {background: var(--frame-c);color: var(--ink-muted);padding: 40px 0 48px;font-size: 0.92rem;}footer a { color: var(--ink); }footer ul { display: flex; flex-wrap: wrap; gap: 8px 20px; list-style: none; margin: 0 0 18px; padding: 0; }footer p { margin: 0 0 6px; max-width: 56em; }.lightbox {padding: 0;border: none;background: transparent;max-width: min(96vw, 1600px);max-height: 94vh;}.lightbox::backdrop { background: rgba(10, 13, 18, 0.86); }.lightbox img { max-height: 88vh; width: auto; margin: 0 auto; border-radius: 10px; }.lightbox p { color: #dfe5ef; text-align: center; margin: 10px 0 0; font-size: 0.95rem; }.lightbox button {position: fixed;top: 14px;right: 18px;font: inherit;font-size: 1.6rem;line-height: 1;width: 44px;height: 44px;border-radius: 50%;border: none;background: rgba(255, 255, 255, 0.14);color: #fff;cursor: pointer;}@media (min-width: 1000px) { .features.four { grid-template-columns: repeat(4, 1fr); } }</style>
+<script>document.documentElement.className = "js"</script>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Mostik">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="ru_RU">
 <meta property="og:url" content="https://mostik-dev.github.io/Mostik/en/download/">
 <meta property="og:title" content="Download Mostik for Linux, Windows and macOS: installing the Telemost client">
-<meta property="og:description" content="Download Mostik, a Yandex Telemost client: an AppImage for Linux, an installer for Windows 10 and 11, a DMG for Apple Silicon Macs. Requirements, updates and building from source.">
+<meta property="og:description" content="Download Mostik, a Yandex Telemost client: deb, rpm and AppImage for Linux, an installer for Windows 10 and 11, a DMG for Apple Silicon Macs. Installing with apt and dnf, updates and building from source.">
 <meta property="og:image" content="https://mostik-dev.github.io/Mostik/img/og-en.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Mostik: the app window with the #dev channel and a thread">
+<meta property="og:image:alt" content="Two Mostik windows: Telemost chats in a dark and a light theme">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
@@ -62,55 +63,80 @@
       <li class="lang"><a href="../../download/" hreflang="ru" lang="ru">Русский</a></li>
     </ul>
   </nav>
-  <div class="page-hero wrap">
-    <ol class="crumbs"><li><a href="../../en/">Mostik</a></li><li aria-current="page">Download</li></ol>
-    <h1>Download Mostik</h1>
-    <p class="lead">Free for Linux, Windows and macOS. Builds are in the GitHub releases; updates install from the app itself.</p>
-    <div style="margin-top:28px"><ul class="downloads" style="justify-content:flex-start">
-      <li><a class="dl" data-os="linux" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage"><strong>Download for Linux</strong><span>AppImage, x86-64</span></a></li>
-      <li><a class="dl" data-os="windows" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe"><strong>Download for Windows</strong><span>Windows 10 and 11, x64</span></a></li>
-      <li><a class="dl" data-os="macos" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg"><strong>Download for macOS</strong><span>Apple Silicon, DMG</span></a></li>
-    </ul></div>
-    <p class="hero-note" style="margin:0"><span class="version" data-version></span><a href="https://github.com/mostik-dev/Mostik/releases/latest">All release files</a></p>
-  </div>
 </header>
 <main id="main">
-<section>
+<div class="band"><div class="page-hero wrap">
+    <nav aria-label="Where you are"><ol class="crumbs"><li><a href="../../en/">Mostik</a></li><li aria-current="page">Download</li></ol></nav>
+    <h1>Download Mostik</h1>
+    <p class="lead">Free for Linux, Windows and macOS. Builds are in the GitHub releases; updates install from the app itself.</p>
+    <p class="hero-note"><span class="version" data-version>Version 0.13.0, 31 December 2026</span><a href="https://github.com/mostik-dev/Mostik/releases/latest">All release files</a></p>
+  </div></div>
+<section id="files">
   <div class="wrap">
-    <div class="install">
-      <div id="linux">
-        <h2 style="font-size:1.4rem">Linux</h2>
-        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage">Mostik_linux_amd64.AppImage</a>, make it executable and run it:</p>
-        <pre><code>chmod +x Mostik_linux_amd64.AppImage
-./Mostik_linux_amd64.AppImage</code></pre>
-        <p class="note">Needs glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40, Arch Linux. On Arch Linux install <code>fuse3</code>. Ubuntu 22.04 and Debian 12 have a <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage">separate build</a>.</p>
-        <p class="note">Calls open in a window of an installed Chromium-based browser (Chromium, Google Chrome, Yandex Browser, Edge, Brave, Vivaldi) without tabs and with a throwaway profile; without one, in the default browser.</p>
-      </div>
-      <div id="windows">
-        <h2 style="font-size:1.4rem">Windows</h2>
-        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe">Mostik_windows_x64-setup.exe</a> and run it. Mostik installs for the current user, no administrator rights needed.</p>
-        <p class="note">Windows 10 and 11, x64. If SmartScreen warns about an unknown publisher, click More info, then Run anyway.</p>
-      </div>
-      <div id="macos">
-        <h2 style="font-size:1.4rem">macOS</h2>
-        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg">Mostik_macos_aarch64.dmg</a> and drag Mostik to Applications.</p>
-        <p class="note">For Macs with Apple Silicon (M1 and newer). The build is not notarized by Apple, so on first launch macOS asks you to confirm: allow Mostik in Privacy & Security in System Settings.</p>
-      </div>
-    </div>
-    <div class="cols">
-      <div class="prose">
-        <h3 style="margin-top:0">Updates</h3>
-        <p>Mostik checks GitHub for new versions at start and every 4 hours. When one comes out, an Update button appears in the top bar; nothing installs without your click. Updates are signed, and Mostik checks the signature before installing. The check can be turned off in Preferences.</p>
-      </div>
-      <div class="prose">
-        <h3 style="margin-top:0">First start</h3>
-        <p>Click Sign in: the Yandex ID page opens, corporate SSO included. After that your chats, sections and statuses appear.</p>
-      </div>
+    <h2>Files for your system</h2>
+    <div class="table-wrap">
+      <table class="builds">
+        <thead><tr><th scope="col">System</th><th scope="col">Latest version</th></tr></thead>
+        <tbody>
+          <tr data-os="windows"><th scope="row"><b>Windows</b> 10 and 11, x64</th><td><a class="get" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe">Download .exe</a></td></tr>
+          <tr data-os="macos"><th scope="row"><b>macOS</b>, Apple Silicon (M1 and newer)</th><td><a class="get" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg">Download .dmg</a></td></tr>
+          <tr data-os="linux"><th scope="row"><b>Debian</b> 12+, <b>Ubuntu</b> 22.04+, <b>Linux Mint</b> 21+</th><td><a class="get" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.deb">Download .deb</a></td></tr>
+          <tr data-os="linux"><th scope="row"><b>Fedora</b>, <b>openSUSE</b> Tumbleweed</th><td><a class="get" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_x86_64.rpm">Download .rpm</a></td></tr>
+          <tr data-os="linux"><th scope="row"><b>Arch</b> and other Linux with glibc 2.39+</th><td><a class="get" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux_amd64.AppImage">Download AppImage</a></td></tr>
+          <tr data-os="linux"><th scope="row">Linux with an older glibc</th><td><a class="get" href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_linux-legacy_amd64.AppImage">Download AppImage legacy</a></td></tr>
+        </tbody>
+      </table>
     </div>
   </div>
 </section>
 
-<section class="alt" id="build">
+<div class="body alt">
+  <div class="wrap">
+    <div class="install">
+      <section id="linux">
+        <h2>Linux</h2>
+        <p class="for"><b>Debian, Ubuntu, Linux Mint</b></p>
+        <pre><code>sudo wget -O /usr/share/keyrings/mostik.asc https://github.com/mostik-dev/packages/releases/download/repodata/mostik.asc
+sudo wget -O /etc/apt/sources.list.d/mostik.sources https://github.com/mostik-dev/packages/releases/download/repodata/mostik.sources
+sudo apt update && sudo apt install mostik</code></pre>
+        <p class="for"><b>Fedora</b></p>
+        <pre><code>sudo curl -fLo /etc/yum.repos.d/mostik.repo https://github.com/mostik-dev/packages/releases/download/repodata/mostik.repo
+sudo dnf install mostik</code></pre>
+        <p class="for"><b>openSUSE Tumbleweed</b></p>
+        <pre><code>sudo zypper addrepo https://github.com/mostik-dev/packages/releases/download/repodata/mostik.repo
+sudo zypper install mostik</code></pre>
+        <p class="note">The deb and rpm files add the repository by themselves, and Mostik updates with the system.</p>
+        <p class="for"><b>Arch and others: AppImage</b></p>
+        <pre><code>chmod +x Mostik_linux_amd64.AppImage
+./Mostik_linux_amd64.AppImage</code></pre>
+        <p class="note">Needs glibc 2.39 or newer; for an older one there is AppImage legacy. On Arch Linux install <code>fuse3</code>.</p>
+        <p class="note">Calls open in a window of an installed Chromium-based browser (Chromium, Google Chrome, Yandex Browser, Edge, Brave, Vivaldi) without tabs and with a throwaway profile; without one, in the default browser.</p>
+      </section>
+      <section id="windows">
+        <h2>Windows</h2>
+        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_windows_x64-setup.exe">Mostik_windows_x64-setup.exe</a> and run it. Mostik installs for the current user, no administrator rights needed.</p>
+        <p class="note">Windows 10 and 11, x64. If SmartScreen warns about an unknown publisher, click More info, then Run anyway.</p>
+      </section>
+      <section id="macos">
+        <h2>macOS</h2>
+        <p>Download <a href="https://github.com/mostik-dev/Mostik/releases/latest/download/Mostik_macos_aarch64.dmg">Mostik_macos_aarch64.dmg</a> and drag Mostik to Applications.</p>
+        <p class="note">For Macs with Apple Silicon (M1 and newer). The build is not notarized by Apple, so on first launch macOS asks you to confirm: allow Mostik in Privacy & Security in System Settings.</p>
+      </section>
+    </div>
+    <div class="cols">
+      <section class="prose">
+        <h2>Updates</h2>
+        <p>Mostik checks GitHub for new versions at start and every 4 hours. When one comes out, an Update button appears in the top bar; nothing installs without your click. Updates are signed, and Mostik checks the signature before installing. The check can be turned off in Preferences.</p>
+      </section>
+      <section class="prose">
+        <h2>First start</h2>
+        <p>Click Sign in: the Yandex ID page opens, corporate SSO included. After that your chats, sections and statuses appear.</p>
+      </section>
+    </div>
+  </div>
+</div>
+
+<section id="build">
   <div class="wrap"><div class="prose">
     <h2>Building from source</h2>
     <p>Mostik is written in Rust (Tauri 2 and Leptos). You need Rust 1.94+, the <code>wasm32-unknown-unknown</code> target, <code>wasm-bindgen-cli</code> of the version in <code>Cargo.lock</code> and <code>tauri-cli</code> 2; on Linux also WebKitGTK 4.1, AppIndicator, librsvg and ALSA (on Debian and Ubuntu <code>libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev</code>).</p>

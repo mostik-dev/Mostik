@@ -1660,15 +1660,15 @@ pub fn chat_title(snapshot: &Snapshot, chat: &Chat) -> String {
 }
 
 /// Slack shows consecutive messages from one author within 5 minutes without an avatar.
-const GROUPING_WINDOW_MCS: Timestamp = 5 * 60 * 1_000_000;
+pub const GROUPING_WINDOW_MCS: Timestamp = 5 * 60 * 1_000_000;
 
-/// Whether `next` continues the visual group started by `prev`.
-/// Notes of calls and chat changes stand apart and never join a group.
-pub fn continues_group(prev: Option<&Message>, next: &Message) -> bool {
+/// Whether `next` continues the visual group started by `prev`: of the same author, less than `window` apart
+/// ([`GROUPING_WINDOW_MCS`]). Notes of calls and chat changes stand apart and never join a group.
+pub fn continues_group(prev: Option<&Message>, next: &Message, window: Timestamp) -> bool {
     match prev {
         Some(_) if next.is_note() => false,
         Some(p) if p.is_note() => false,
-        Some(p) => p.author == next.author && next.ts.saturating_sub(p.ts) < GROUPING_WINDOW_MCS,
+        Some(p) => p.author == next.author && next.ts.saturating_sub(p.ts) < window,
         None => false,
     }
 }
@@ -2830,15 +2830,25 @@ mod tests {
     fn groups_same_author_within_window() {
         let a = msg("u1", 0);
         let b = msg("u1", GROUPING_WINDOW_MCS - 1);
-        assert!(continues_group(Some(&a), &b));
+        assert!(continues_group(Some(&a), &b, GROUPING_WINDOW_MCS));
     }
 
     #[test]
     fn breaks_group_on_author_or_gap() {
         let a = msg("u1", 0);
-        assert!(!continues_group(Some(&a), &msg("u2", 10)));
-        assert!(!continues_group(Some(&a), &msg("u1", GROUPING_WINDOW_MCS)));
-        assert!(!continues_group(None, &a));
+        assert!(!continues_group(Some(&a), &msg("u2", 10), GROUPING_WINDOW_MCS));
+        assert!(!continues_group(Some(&a), &msg("u1", 10), 0));
+        assert!(!continues_group(
+            Some(&a),
+            &msg("u1", GROUPING_WINDOW_MCS),
+            GROUPING_WINDOW_MCS
+        ));
+        assert!(continues_group(
+            Some(&a),
+            &msg("u1", GROUPING_WINDOW_MCS),
+            2 * GROUPING_WINDOW_MCS
+        ));
+        assert!(!continues_group(None, &a, GROUPING_WINDOW_MCS));
     }
 
     #[test]

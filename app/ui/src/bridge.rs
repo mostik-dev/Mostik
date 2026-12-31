@@ -6,10 +6,10 @@ use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ChatLinkArgs, PluginGive, ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    AccessAsk, AccessHint, ActionDecl, AgentAsk, AnswerState, AuditEntry, CatalogPlugin, ChatGrant, ChatRight,
-    MAX_GRANT_CHATS, MAX_GRANT_HOURS, MAX_PREFIX, MAX_SECTIONS, Outgoing, OutgoingAnswer, Permission, PluginChat,
-    PluginEvent, PluginInfo, PluginPost, PluginTool, PluginToolParam, PluginsState, PostAuthor, PostPart,
-    RequestsLimit, SectionGrant, SectionRef, Slash, Writes, cleaned, may_read_all, slash,
+    AccessAsk, AccessHint, ActionDecl, AgentAsk, AnswerState, AuditEntry, Backdrop, CatalogPlugin, ChatGrant,
+    ChatRight, Look, MAX_GRANT_CHATS, MAX_GRANT_HOURS, MAX_PREFIX, MAX_SECTIONS, Outgoing, OutgoingAnswer, Permission,
+    PluginChat, PluginEvent, PluginInfo, PluginPost, PluginTool, PluginToolParam, PluginsState, PostAuthor, PostPart,
+    RequestsLimit, Scene, SectionGrant, SectionRef, Slash, Writes, cleaned, look, may_read_all, scene, slash,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -17,6 +17,8 @@ pub use mostik_ipc::{
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
+
+use crate::i18n::Lang;
 
 #[wasm_bindgen]
 extern "C" {
@@ -1124,6 +1126,36 @@ pub async fn run_plugin_action(id: &str, action: &str, thread: Option<Timestamp>
         message: m.clone(),
     };
     call::<cmd::RunPluginAction>(args).await
+}
+
+/// How a plugin, as it was installed, draws the messages in the colours of `theme`.
+pub async fn plugin_look((id, install): (String, u64), theme: scene::Theme, lang: Lang) -> Result<Look, String> {
+    let lang = lang.into();
+    call::<cmd::PluginLook>(cmd::PluginLookArgs {
+        id,
+        install,
+        theme,
+        lang,
+    })
+    .await
+}
+
+/// What a plugin, as it was installed, has behind the messages now, in the colours of `theme`; `calm` where the system
+/// asks for less motion.
+pub async fn plugin_backdrop(
+    (id, install): (String, u64),
+    theme: scene::Theme,
+    calm: bool,
+    lang: Lang,
+) -> Result<Backdrop, String> {
+    call::<cmd::PluginBackdrop>(cmd::PluginBackdropArgs {
+        id,
+        install,
+        theme,
+        calm,
+        lang: lang.into(),
+    })
+    .await
 }
 
 /// A preview scoped to this file selection.

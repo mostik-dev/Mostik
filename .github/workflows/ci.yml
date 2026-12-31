@@ -1,8 +1,8 @@
-# dev and pull requests: build and tests on Linux, and a search for secrets in the history.
-# main: the same, and beside it the tests on Windows and macOS and the bundles (two AppImages, a deb and
-# an rpm for Linux, NSIS setup for Windows, an Apple Silicon .app and DMG for macOS). When the tests have
-# passed, a GitHub release tagged vX.Y.Z with the bundles attached. The bundles do not wait for the tests:
-# it would only make the release later, nothing is published before them.
+# dev and pull requests: build and tests on Linux, tests on Windows, and a search for secrets in the history.
+# main: the same, and beside it the tests on macOS and the bundles (two AppImages, a deb and an rpm for
+# Linux, NSIS setup for Windows, an Apple Silicon .app and DMG for macOS). When the tests have passed, a
+# GitHub release tagged vX.Y.Z with the bundles attached. The bundles do not wait for the tests: it would
+# only make the release later, nothing is published before them.
 #
 # Caches: GitHub keeps 10 GB for the repository and drops the ones used longest ago. Only main saves them,
 # dev and pull requests read those: with a copy of their own for each they crowded out the bundles' ones,
@@ -124,7 +124,7 @@ jobs:
             --log-opts="--full-history --all --diff-filter=tuxdb --diff-merges=first-parent"
 
   test:
-    # The rules of main require this check by its name: rename it there too.
+    # The rules of main and dev require this check by its name: rename it there too.
     name: Test (linux)
     needs: version
     runs-on: ubuntu-24.04
@@ -210,10 +210,13 @@ jobs:
   # The Windows and macOS code (password store, call window, menus) is tested here only. Two jobs, not a
   # matrix: the release asks for the result of each. Without a cache: they end before the bundles do, and
   # theirs would take the room of the bundles' ones.
+  # Windows on dev and pull requests too: Linux does not compile what is behind cfg(windows), and it broke
+  # unseen until the merge to main (#188). macOS on main only: GitHub sometimes has no machine for it for
+  # hours and drops the job.
   test-windows:
+    # Required by its name, as Test (linux) is.
     name: Test (windows)
     needs: version
-    if: needs.version.outputs.release == 'true'
     runs-on: windows-2025
     env: &native-tests-env
       # Lines in the backtraces, but not the rest of the debug info: all is built anew, and a quarter less written.
@@ -227,6 +230,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-15
         with:
           toolchain: ${{ needs.version.outputs.rust }}
+          components: clippy
 
       # The app embeds app/ui/dist and does not compile without it. The tests ask nothing of the page, and need
       # not wait for the real one.
@@ -234,6 +238,11 @@ jobs:
         run: |
           mkdir -p app/ui/dist
           echo '<!doctype html>' > app/ui/dist/index.html
+
+      # Not on macOS: there it would fail only after the merge, with the release waiting.
+      - name: Clippy
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Run tests
         run: cargo test --locked --workspace --all-features

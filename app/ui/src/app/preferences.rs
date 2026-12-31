@@ -261,6 +261,102 @@ fn PrefAppearance() -> impl IntoView {
     }
 }
 
+/// How plugin `plugin` draws the messages, in its own section: on or off. One such look is on at a time.
+#[component]
+pub(super) fn PrefLook(plugin: String) -> impl IntoView {
+    let c = ctx();
+    drawn_by(Drawn {
+        plugin,
+        has: |p| p.look,
+        pick: |s| &mut s.look,
+        now: Signal::derive(move || c.look.with(|l| (l.now.is_some(), l.failed.clone()))),
+        title: tr().p_look,
+        on: tr().p_look_on,
+        hint: tr().p_look_hint,
+        other: tr().p_look_other,
+        failed: tr().p_look_failed,
+        kept: tr().p_look_kept,
+    })
+}
+
+/// The backdrop of plugin `plugin`, in its own section: on or off. One is on at a time.
+#[component]
+pub(super) fn PrefBackdrop(plugin: String) -> impl IntoView {
+    let c = ctx();
+    drawn_by(Drawn {
+        plugin,
+        has: |p| p.backdrop,
+        pick: |s| &mut s.backdrop,
+        now: Signal::derive(move || c.backdrop.with(|b| (b.now.is_some(), b.failed.clone()))),
+        title: tr().p_backdrop,
+        on: tr().p_backdrop_on,
+        hint: tr().p_backdrop_hint,
+        other: tr().p_backdrop_other,
+        failed: tr().p_backdrop_failed,
+        kept: tr().p_backdrop_kept,
+    })
+}
+
+/// A thing a plugin draws in the chats.
+struct Drawn {
+    plugin: String,
+    has: fn(&bridge::PluginInfo) -> bool,
+    /// The plugin that draws it now, in the settings.
+    pick: fn(&mut Settings) -> &mut Option<String>,
+    /// Whether it is on the page, and why there is none, or no newer one.
+    now: Signal<(bool, Option<String>)>,
+    title: &'static str,
+    on: &'static str,
+    hint: &'static str,
+    /// Another plugin's is on now, `{plugin}`.
+    other: &'static str,
+    /// Why there is none, `{}`; and the same with the one before still there.
+    failed: &'static str,
+    kept: &'static str,
+}
+
+fn drawn_by(d: Drawn) -> impl IntoView {
+    let c = ctx();
+    let (has, pick) = (d.has, d.pick);
+    let mine = StoredValue::new(d.plugin);
+    let offered = Memo::new(move |_| {
+        c.plugins
+            .with(|s| s.plugins.iter().any(|p| has(p) && mine.with_value(|m| p.id == *m)))
+    });
+    let picked = Memo::new(move |_| pick(&mut c.settings.get()).take());
+    let on = Memo::new(move |_| picked.with(|id| mine.with_value(|m| id.as_ref() == Some(m))));
+    let other = move || {
+        let id = picked.get().filter(|_| !on.get())?;
+        let of = |p: &bridge::PluginsState| Some(p.plugins.iter().find(|p| p.id == id && has(p))?.name.clone());
+        let name = c.plugins.with(of)?;
+        Some(view! { <p class="pref-hint">{d.other.replace("{plugin}", &name)}</p> })
+    };
+    let failed = move || {
+        let (there, why) = d.now.get();
+        let text = if there { d.kept } else { d.failed };
+        let why = why.filter(|_| on.get())?;
+        Some(view! { <p class="pref-error">{text.replace("{}", &why)}</p> })
+    };
+    move || {
+        offered.get().then(|| {
+            view! {
+                <h3 class="pref-h">{d.title}</h3>
+                <label class="pref-check">
+                    <input type="checkbox" prop:checked=move || on.get()
+                        on:change=move |e| {
+                            let id = event_target_checked(&e).then(|| mine.get_value());
+                            c.settings.update(|s| *pick(s) = id);
+                        }/>
+                    <span>{d.on}</span>
+                </label>
+                {other}
+                {failed}
+                <p class="pref-hint">{d.hint}</p>
+            }
+        })
+    }
+}
+
 /// Buttons of the themes `range` of [`THEMES`]: a swatch and the name.
 fn theme_buttons(c: Ctx, range: std::ops::Range<usize>) -> impl IntoView {
     view! {

@@ -110,6 +110,8 @@ permissions = [
   "allow-plugin-audit",
   "allow-run-plugin-command",
   "allow-run-plugin-action",
+  "allow-plugin-look",
+  "allow-plugin-backdrop",
   "allow-plugin-chat",
   "allow-plugin-chat-send",
   "allow-plugin-chat-press",

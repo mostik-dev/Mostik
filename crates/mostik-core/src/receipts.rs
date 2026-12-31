@@ -10,8 +10,10 @@ pub enum ReadStatus {
     /// A direct chat: whether the peer has seen it and, if known, when (to the minute).
     Seen { seen: bool, at: Option<Timestamp> },
     /// A group: how many people have read it, the latest of them (at most three, newest first),
-    /// and whether everyone in the chat has.
+    /// and whether everyone in the chat has. `seen`: the chat has been read up to it, which may be known before the
+    /// message's own count.
     Read {
+        seen: bool,
         count: u32,
         recent: Vec<UserId>,
         everyone: bool,
@@ -23,7 +25,7 @@ impl ReadStatus {
     pub fn is_read(&self) -> bool {
         match self {
             ReadStatus::Seen { seen, .. } => *seen,
-            ReadStatus::Read { count, .. } => *count > 0,
+            ReadStatus::Read { seen, count, .. } => *seen || *count > 0,
         }
     }
 }
@@ -32,24 +34,43 @@ impl ReadStatus {
 /// receipts: others' messages, notes, thread replies, "Notes", channels, and group messages
 /// Telemost sent without counters.
 pub fn read_status(chat: &Chat, me: &UserId, m: &Message) -> Option<ReadStatus> {
-    if &m.author != me || m.is_note() || m.thread_parent.is_some() || m.chat_id != chat.id {
+    if m.chat_id != chat.id {
         return None;
     }
+    let seen = is_read(&chat.kind, chat.peer_seen_ts, me, m)?;
     match chat.kind {
-        ChatKind::Direct { .. } => {
-            let reads = m.reads.as_ref();
-            // The peer's position says it, and so do counters of the message itself.
-            let seen = m.ts <= chat.peer_seen_ts || reads.is_some_and(|r| r.count > 0 || r.peer_seen.is_some());
-            Some(ReadStatus::Seen {
-                seen,
-                at: reads.and_then(|r| r.peer_seen).filter(|_| seen),
-            })
-        }
+        ChatKind::Direct { .. } => Some(ReadStatus::Seen {
+            seen,
+            at: m.reads.as_ref().and_then(|r| r.peer_seen),
+        }),
         ChatKind::Group { .. } => m.reads.as_ref().map(|r| ReadStatus::Read {
+            seen: m.ts <= chat.peer_seen_ts,
             count: r.count,
             recent: r.recent.clone(),
             everyone: chat.member_count > 1 && r.count.saturating_add(1) >= chat.member_count,
         }),
+        ChatKind::Notes | ChatKind::Broadcast => None,
+    }
+}
+
+/// Whether Telemost may tell who has read `m`, now or later: in a group its counters may come after it.
+fn may_have_receipts(kind: &ChatKind, me: &UserId, m: &Message) -> bool {
+    let chat = matches!(kind, ChatKind::Direct { .. } | ChatKind::Group { .. });
+    chat && &m.author == me && !m.is_note() && m.thread_parent.is_none()
+}
+
+/// Whether someone has read `m`, as [`read_status`] tells it, by what of the chat that depends on alone: for a line of
+/// the feed, which is not to follow every change of the chat. None where there are no receipts.
+pub fn is_read(kind: &ChatKind, peer_seen_ts: Timestamp, me: &UserId, m: &Message) -> Option<bool> {
+    if !may_have_receipts(kind, me, m) {
+        return None;
+    }
+    let reads = m.reads.as_ref();
+    // The peer's position says it, and so do counters of the message itself.
+    let read = m.ts <= peer_seen_ts || reads.is_some_and(|r| r.count > 0);
+    match kind {
+        ChatKind::Direct { .. } => Some(read || reads.is_some_and(|r| r.peer_seen.is_some())),
+        ChatKind::Group { .. } => reads.map(|_| read),
         ChatKind::Notes | ChatKind::Broadcast => None,
     }
 }
@@ -78,13 +99,19 @@ impl Snapshot {
         let mut change = SeenChange::default();
         let (kind, members) = (ch.kind.clone(), ch.member_count);
         let direct = matches!(kind, ChatKind::Direct { .. });
-        // Only a direct chat shows the others' position: a group's moves with every reader.
+        let own = |m: &Message| &m.chat_id == chat && m.thread_parent.is_none() && m.author == me && !m.is_note();
+        // A group's position moves with every reader: it shows only where it gets to an own message that nobody was
+        // known to have read.
         let before = ch.peer_seen_ts;
         if ts > before {
             ch.peer_seen_ts = ts;
-            change.changed = direct;
+            let unread = |m: &Message| own(m) && m.reads.as_ref().is_some_and(|r| r.count == 0);
+            let group = matches!(kind, ChatKind::Group { .. });
+            // The pinned message may be older than the loaded ones, and shows by itself.
+            let pinned = ch.pinned.is_some_and(|p| p > before && p <= ts);
+            change.changed =
+                direct || (group && (pinned || self.messages.iter().any(|m| m.ts > before && m.ts <= ts && unread(m))));
         }
-        let own = |m: &Message| &m.chat_id == chat && m.thread_parent.is_none() && m.author == me && !m.is_note();
         // A direct chat: own messages the peer has just reached were seen at the time it says.
         let at = reads.as_ref().and_then(|r| r.peer_seen);
         if direct && let Some(at) = at {
@@ -296,6 +323,7 @@ mod tests {
         assert_eq!(
             read_status(&group(6), &id(ME), &feed[1]),
             Some(ReadStatus::Read {
+                seen: false,
                 count: 2,
                 recent: vec![id("a"), id("b")],
                 everyone: false
@@ -304,13 +332,24 @@ mod tests {
         assert_eq!(
             read_status(&group(6), &id(ME), &feed[0]),
             Some(ReadStatus::Read {
+                seen: false,
                 count: 5,
                 recent: vec![id("a"), id("b"), id("c")],
                 everyone: true
             })
         );
         assert_eq!(read_status(&group(6), &id(ME), &feed[3]), None);
+        assert!(may_have_receipts(&group(6).kind, &id(ME), &feed[3]));
         assert!(!read_status(&group(6), &id(ME), &feed[2]).unwrap().is_read());
+        // Read up to it, before its own count comes.
+        let kind = &group(6).kind;
+        assert_eq!(is_read(kind, 30, &id(ME), &feed[2]), Some(true));
+        assert_eq!(is_read(kind, 50, &id(ME), &feed[3]), None);
+        // Told the same alone.
+        for m in &feed {
+            let told = read_status(&group(6), &id(ME), m).map(|r| r.is_read());
+            assert_eq!(is_read(kind, 0, &id(ME), m), told);
+        }
     }
 
     #[test]
@@ -335,12 +374,20 @@ mod tests {
         assert_eq!(s.chats[0].peer_seen_ts, 60);
         // An unknown chat changes nothing.
         assert!(!s.peer_seen(&ChatId("x".into()), &id("peer"), 90, None).changed);
-        // Nor does a group read without counters of an own message: nothing shows it.
-        let mut s = snapshot(group(5), vec![msg("x", 40)]);
+        // Nor does a group read past no own message, or one without counters: nothing shows it. Past one nobody
+        // has read it does, once.
+        let own = with_reads(msg(ME, 60), read(0, &[]));
+        let mut s = snapshot(group(5), vec![msg("x", 40), msg(ME, 45), own]);
         assert_eq!(
             s.peer_seen(&ChatId("c".into()), &id("a"), 40, None),
             SeenChange::default()
         );
+        assert!(!s.peer_seen(&ChatId("c".into()), &id("a"), 50, None).changed);
+        assert!(s.peer_seen(&ChatId("c".into()), &id("a"), 60, None).changed);
+        assert!(!s.peer_seen(&ChatId("c".into()), &id("b"), 70, None).changed);
+        // So does one past the pinned message, which may not be loaded.
+        s.chats[0].pinned = Some(75);
+        assert!(s.peer_seen(&ChatId("c".into()), &id("b"), 80, None).changed);
     }
 
     #[test]

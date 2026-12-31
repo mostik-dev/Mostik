@@ -145,6 +145,11 @@ cookie) пишется в отладочной сборке, а в релизн�
 версию («О программе» в верхней панели) и систему.
 Об уязвимости сообщайте закрыто: [как это сделать](SECURITY.md).
 
+## Как помочь
+
+Pull request'ы открывайте в ветку `dev`. Перед этим прочитайте [требования к ним](CONTRIBUTING.md): где какой код,
+что проверить и как оформить. Описание заполняется по [шаблону](.github/pull_request_template.md), GitHub подставит его сам.
+
 ## Лицензия
 
 [MIT](LICENSE). Словари проверки орфографии (`app/src-tauri/dictionaries/`) распространяются
@@ -154,3 +159,4 @@ cookie) пишется в отладочной сборке, а в релизн�
 
 **In English:** Mostik is an unofficial desktop client for Yandex Telemost chats on Linux, Windows and macOS,
 written in Rust with Tauri 2 and Leptos. It is not affiliated with Yandex LLC.
+Pull requests are welcome: see [Contributing to Mostik](CONTRIBUTING.md#contributing-to-mostik).

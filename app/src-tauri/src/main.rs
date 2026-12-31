@@ -654,6 +654,8 @@ fn main() {
             backend::plugins::plugin_audit,
             backend::plugins::run_plugin_command,
             backend::plugins::run_plugin_action,
+            backend::plugins::plugin_look,
+            backend::plugins::plugin_backdrop,
             backend::plugins::chat::plugin_chat,
             backend::plugins::chat::plugin_chat_send,
             backend::plugins::chat::plugin_chat_press,

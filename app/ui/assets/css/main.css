@@ -232,6 +232,8 @@
 .msg-hover-time:hover, .msg-time:hover { text-decoration: underline; }
 
 .msg-content { flex: 1; min-width: 0; }
+/* The parts of a message (`look::Part`): in Mostik's own look they follow one another as if these were not there. */
+.msg-part { display: contents; }
 .msg-head { display: flex; align-items: baseline; gap: 8px; }
 .msg-author { color: var(--text-strong); font-weight: 900; }
 .msg-author:hover { text-decoration: underline; cursor: pointer; }
@@ -324,6 +326,85 @@
 .thread-summary:hover .thread-last { display: none; }
 .thread-summary:hover .thread-open { display: inline; }
 .thread-summary:hover .icon { visibility: visible; }
+
+/* ── Messages drawn by a look of a plugin (`mostik_plugin_api::look`) ─── */
+
+/* Each is a grid as wide as the chat: the grounds of the look, and over them the parts of the message. Where they are and
+   what they are like is in a style sheet made of the look (`look::sheet`). */
+.msg.laid { display: grid; place-content: start; }
+.laid :is(.msg-row, .msg-content) { display: contents; }
+.laid .msg-part, .msg-line { display: block; position: relative; min-width: 0; }
+.laid .msg-part:empty { display: none; }
+.msg-panel { position: relative; min-width: 0; pointer-events: none; }
+.laid .msg-gutter { display: none; position: relative; width: auto; padding: 0; line-height: 0; }
+.laid .face-btn { display: block; }
+/* The small things of a look: the name, the time, the mark. */
+.msg-line { display: flex; flex-wrap: wrap; align-items: baseline; }
+/* A long name is all there however narrow its place is. */
+.msg-line .msg-author { min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.msg-line.lead { display: inline-flex; }
+.msg-line.lead .msg-author::after { content: ":"; }
+.msg-line.tail { float: right; }
+/* "Sending…" is in place of the time, which may be narrower. */
+.msg-line .out-status { min-width: 0; overflow-wrap: anywhere; }
+.msg-line .on-hover { visibility: hidden; }
+.msg[data-hover] .msg-line .on-hover { visibility: visible; }
+.msg-tick { flex: none; display: inline-flex; align-self: center; width: 14px; height: 14px; }
+/* What is written, with the lines before and after it: the last stands at the end of its last line where it fits there,
+   else below, on the right. */
+.laid .at-text { display: flow-root; }
+.laid .at-text > .msg-text { display: inline; }
+/* The room around a part is the look's. */
+.laid .important-label { margin: 0; }
+.laid .important-label + .important-label { margin-top: 4px; }
+.laid :is(.images, .reactions, .thread-summary, .voice, .sticker, .video-card, .fwd, .reply-ref, .out-failed) { margin-top: 0; margin-bottom: 0; }
+.laid .fwd + .fwd { margin-top: 4px; }
+.laid .at-files:not(:empty) { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.laid .images:empty { display: none; }
+.laid .images { max-width: 100%; }
+/* The grounds are close to the chat's own, so that text and code keep the colours of the theme. */
+.msg.laid { --link: var(--fill-link); --fail-text: var(--fill-fail); }
+.laid .app-tag, .laid .reply-ref:hover .reply-line { color: var(--text); }
+.laid .voice-more { color: var(--link); }
+.msg.laid.outgoing .msg-text { opacity: 1; }
+/* "Important" and "Pinned" read on any ground, by their icons in their own colour. */
+:is(.laid, :root.on-backdrop .chat-body) .important-label { color: var(--text); }
+:is(.laid, :root.on-backdrop .chat-body) .important-label .icon { color: var(--online); }
+/* What the whole row tells is over the grounds of the look, which may be as wide as the chat: by its edges, for a tint
+   would be over the text too. */
+.msg.laid:is(.highlight, .mention-me)::after { content: ""; position: absolute; inset: 0; pointer-events: none; }
+.msg.laid.mention-me::after { box-shadow: inset 2px 0 0 var(--mention-bar); }
+.msg.laid.highlight { background: none; }
+.msg.laid.highlight::after { box-shadow: inset 0 0 0 2px var(--mention-bar); }
+/* The buttons are off a message on the right: a short one would be under them. */
+.msg.at-end .msg-actions { right: auto; left: 18px; }
+
+/* The messages of a chat or a thread with their field (`chat-body`), and the backdrop of a plugin behind both; on it
+   links and failures read as on a ground. The feed and the field are over its scene (`backdrop::Behind`), which comes
+   before them: positioned, and after it. */
+.chat-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+:root.on-backdrop .chat-body { background: var(--scene-ground); }
+:root.on-backdrop .chat-body > :is(.composer-wrap, .read-only-note) { position: relative; }
+/* The field covers what passes behind it, so does the note in its place. */
+:root.on-backdrop .chat-body > .read-only-note { background: var(--bg-input); }
+/* A message under the pointer or with its menu open is lit, not covered: the backdrop shows through. By the theme's
+   own colour for that, on which its text reads. */
+:root.on-backdrop .chat-body .msg:is([data-hover], .active) { background: color-mix(in srgb, var(--bg-hover) 50%, transparent); }
+/* What is tinted is over the theme's ground, not over the scene: its text reads as without one. */
+:root.on-backdrop .chat-body .msg.mention-me:not([data-hover], .active) { background: linear-gradient(var(--mention-bg), var(--mention-bg)), var(--bg); }
+:root.on-backdrop .chat-body .msg.important:not([data-hover], .active) { background: linear-gradient(var(--important-bg), var(--important-bg)), var(--bg); }
+:root.on-backdrop .chat-body .app-tag { color: var(--text); }
+:root.on-backdrop .chat-feed, :root.on-backdrop .thread-feed {
+  position: relative;
+  --link: var(--fill-link);
+  --fail-text: var(--fill-fail);
+}
+/* The figures of the scene: each a `b` for each of its moves, one in another, the last with its picture. What they are
+   and how they go is in a style sheet made of the scene (`backdrop::played`), of parts of this box (`cqw`, `cqh`). */
+.scene { position: absolute; inset: 0; overflow: hidden; pointer-events: none; container-type: size; }
+.scene b { position: absolute; }
+.scene b.all { inset: 0; }
+.scene .picture { translate: -50% -50%; }
 
 .msg-actions {
   position: absolute;

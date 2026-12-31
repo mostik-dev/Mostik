@@ -17,7 +17,8 @@ use super::avatar::{Avatar, Mark, chat_face, display_title, kind_icon, place_tit
 use super::composer::Composer;
 use super::drafts::{self, DraftKey};
 use super::feed::{
-    Feed, NEAR_TOP, calendar_label, call_title, chat_note_text, first_row_from, row_from, row_offset, top_row,
+    Feed, NEAR_TOP, calendar_label, call_title, chat_note_text, first_row_from, kept_in_view, row_from, row_offset,
+    top_row,
 };
 use super::fit_name::FitName;
 use super::message::{MessageRow, Outbox, message_preview};
@@ -70,6 +71,8 @@ pub(super) fn ThreadPane() -> impl IntoView {
     let hold = StoredValue::new(None::<(Timestamp, f64)>);
     // Where the pane was when last looked at: what it has moved by since is the user's scroll.
     let last_top = StoredValue::new(None::<i32>);
+    // The rows have got other heights: the one kept may be too short now for where it was.
+    let lowered = StoredValue::new(false);
     // The replies have changed and `restore` has not run yet: the scroll events till then are over
     // a pane that moved under the user.
     let restoring = StoredValue::new(false);
@@ -140,6 +143,7 @@ pub(super) fn ThreadPane() -> impl IntoView {
         if settling.try_get_value() != Some(false) || el.client_height() == 0 {
             return;
         }
+        let lowered = lowered.try_update_value(std::mem::take) == Some(true);
         let top = el.scroll_top();
         if rewrapped(&el) {
             last_top.try_set_value(Some(top));
@@ -156,10 +160,13 @@ pub(super) fn ThreadPane() -> impl IntoView {
             hold.try_set_value(None);
             stick.try_set_value(follows());
         }
-        if let Some((ts, offset)) = hold.try_get_value().flatten() {
+        if let Some(kept) = hold.try_get_value().flatten() {
+            let (ts, offset) = if lowered { kept_in_view(&el, kept) } else { kept };
             let offset = offset - f64::from(unseen);
-            hold.try_set_value(Some((ts, offset)));
             put(&el, ts, offset);
+            // Scrolled by the user, it keeps what is at the top now: the one before may be out of the view.
+            let scrolled = parent.filter(|_| unseen != 0).and_then(|parent| top_reply(&el, parent));
+            hold.try_set_value(scrolled.or(Some((ts, offset))));
         } else if stick.try_get_value() == Some(true) && unseen >= 0 {
             el.set_scroll_top(el.scroll_height());
         } else {
@@ -308,6 +315,12 @@ pub(super) fn ThreadPane() -> impl IntoView {
         request_animation_frame(restore);
         (thread, newest)
     });
+    super::look::Heights::new(c).on_change(move || {
+        lowered.set_value(true);
+        last_top.set_value(None);
+        restoring.set_value(true);
+        request_animation_frame(restore);
+    });
     // After every change of the replies, of the loading and of the connection, once laid out (after
     // `restore`): a page may leave the pane short or near its end still. So may a place gone to among
     // the replies loaded, and the scroll there is not the user's: no event of it loads them.
@@ -379,8 +392,10 @@ pub(super) fn ThreadPane() -> impl IntoView {
                     <Icon icon=I::X/>
                 </button>
             </header>
+            <div class="chat-body">
+            <super::backdrop::Behind/>
             <div class="feed-wrap">
-            <div class="tp-scroll" node_ref=pane on:scroll=move |_| {
+            <div class="tp-scroll thread-feed" node_ref=pane on:scroll=move |_| {
                 let Some(el) = pane.get_untracked() else { return };
                 new.moved.notify();
                 // Where the pane has put itself, or before it is placed or put in place: not where
@@ -440,6 +455,7 @@ pub(super) fn ThreadPane() -> impl IntoView {
             <Show when=move || shown.get()>
                 <Composer thread=true/>
             </Show>
+            </div>
         </aside>
     }
 }

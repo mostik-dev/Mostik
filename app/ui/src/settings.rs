@@ -66,6 +66,10 @@ pub struct Settings {
     pub lang: Lang,
     pub color_mode: ColorMode,
     pub theme: String,
+    /// The plugin that draws the messages; none for Mostik's own look. Kept while it is off.
+    pub look: Option<String>,
+    /// The plugin whose backdrop is behind the messages; none for the theme's own ground. Kept while it is off.
+    pub backdrop: Option<String>,
     pub notify: NotifyMode,
     pub notify_preview: bool,
     /// Notification sound, one of [`mostik_core::NOTIFICATION_SOUNDS`].
@@ -155,6 +159,8 @@ impl Default for Settings {
             lang: Lang::system(),
             color_mode: ColorMode::Dark,
             theme: THEMES[0].to_owned(),
+            look: None,
+            backdrop: None,
             notify: NotifyMode::All,
             notify_preview: true,
             sound: "marimba".to_owned(),
@@ -222,4 +228,16 @@ impl Settings {
 /// Whether the system is in the dark mode: `matches` now, `change` when it goes to the other one.
 pub fn system_dark() -> Option<web_sys::MediaQueryList> {
     web_sys::window()?.match_media("(prefers-color-scheme: dark)").ok()?
+}
+
+/// Whether the system asks for less motion, as [`system_dark`] tells of its mode.
+pub fn less_motion() -> bool {
+    motion_query().is_some_and(|q| q.matches())
+}
+
+/// The query of [`less_motion`], to follow it.
+pub fn motion_query() -> Option<web_sys::MediaQueryList> {
+    web_sys::window()?
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()?
 }

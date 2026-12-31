@@ -233,6 +233,18 @@ pub struct Ctx {
     pub voice_clock: RwSignal<f64>,
     /// The installed plugins, as the backend last told.
     pub plugins: RwSignal<bridge::PluginsState>,
+    /// The look of the messages, once the plugin the user turned on for it has told ([`super::look`]); without one, it is
+    /// Mostik's own.
+    pub look: RwSignal<super::asked::Got<std::sync::Arc<bridge::Look>>>,
+    /// What is behind them ([`super::backdrop`]).
+    pub backdrop: RwSignal<super::asked::Got<super::backdrop::Backdrop>>,
+    /// The colours of the theme on the page, for the plugins of these: read once one is turned on.
+    pub theme: RwSignal<Option<bridge::scene::Theme>>,
+    /// The system asks for less motion.
+    pub calm: RwSignal<bool>,
+    /// Whether the pictures and videos of messages are shown in the feed: followed on its own, so that no other setting builds
+    /// them anew.
+    pub inline_media: Memo<bool>,
     /// The plugin whose own chat [`ViewMode::PluginChat`] shows, and how many times a plugin's chat
     /// changed: what shows one reads it again.
     pub plugin_chat: RwSignal<Option<String>>,
@@ -571,22 +583,35 @@ fn apply_mode(st: &Settings) {
     }
 }
 
-/// With "same as system" the colour mode follows the system's as it changes, while the owner lives.
-pub(super) fn follow_system_mode(settings: RwSignal<Settings>) {
-    let Some(system) = crate::settings::system_dark() else {
-        return;
-    };
-    let changed = Closure::<dyn Fn()>::new(move || settings.with_untracked(apply_mode));
-    if system
-        .add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())
-        .is_ok()
-    {
-        let listener = SendWrapper::new((system, changed));
-        on_cleanup(move || {
-            let (system, changed) = listener.take();
-            let _ = system.remove_event_listener_with_callback("change", changed.as_ref().unchecked_ref());
+/// What follows the system as it changes, while the owner lives: with "same as system" the colour mode, and how much
+/// moves behind the messages.
+pub(super) fn follow_system(c: Ctx) {
+    c.calm.set(crate::settings::less_motion());
+    let follow = |query: Option<web_sys::MediaQueryList>| {
+        let Some(query) = query else {
+            return;
+        };
+        let changed = Closure::<dyn Fn()>::new(move || {
+            c.settings.with_untracked(apply_mode);
+            if c.calm.get_untracked() != crate::settings::less_motion() {
+                c.calm.set(crate::settings::less_motion());
+            }
+            super::painted::paint_soon(c);
+            super::backdrop::play(c);
         });
-    }
+        if query
+            .add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            let listener = SendWrapper::new((query, changed));
+            on_cleanup(move || {
+                let (query, changed) = listener.take();
+                let _ = query.remove_event_listener_with_callback("change", changed.as_ref().unchecked_ref());
+            });
+        }
+    };
+    follow(crate::settings::system_dark());
+    follow(crate::settings::motion_query());
 }
 
 /// Language, time format, theme and colour mode go onto the document root.

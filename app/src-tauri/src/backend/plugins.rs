@@ -45,8 +45,8 @@ mod window;
 
 use mostik_core::{ChatId, Message, Timestamp};
 use mostik_ipc::cmd::{
-    self, Args, CatalogArgs, Out, PluginActionArgs, PluginChoiceArgs, PluginCommandArgs, PluginIdArgs,
-    PluginSettingArgs, PluginToggleArgs, PluginToolsArgs, RequestsLimitArgs,
+    self, Args, CatalogArgs, Out, PluginActionArgs, PluginBackdropArgs, PluginChoiceArgs, PluginCommandArgs,
+    PluginIdArgs, PluginLookArgs, PluginSettingArgs, PluginToggleArgs, PluginToolsArgs, RequestsLimitArgs,
 };
 use mostik_ipc::plugins::{
     AuditEntry, ChatRight, MAX_GRANT_CHATS, MAX_GRANT_HOURS, PluginChatInfo, PluginChoice, PluginEvent, PluginInfo,
@@ -82,7 +82,7 @@ const NEXT: &str = "registry.next";
 /// The newest version of the registry's format this Mostik reads: a newer one is not taken for an empty
 /// registry (that would drop every plugin and the next write would make it so). It writes the oldest one that
 /// holds its records (see [`registry_version`]).
-const REGISTRY_VERSION: u32 = 2;
+const REGISTRY_VERSION: u32 = 3;
 const MODULE: &str = "plugin.wasm";
 /// The installed module while an update puts the new one in its place; back at the next start
 /// should the update be cut short before the registry names the new one (see `restore_module`).
@@ -112,6 +112,9 @@ const MAX_RUNNING: usize = 2;
 const MAX_AGENT_RUNNING: usize = 2;
 /// How often one plugin may run, and open links.
 const RUNS_PER_MINUTE: usize = 20;
+/// How often one may draw a look or a backdrop: both are asked for with each theme the user looks through, and take nothing
+/// from its other runs.
+const DRAWINGS_PER_MINUTE: usize = 60;
 const LINKS_PER_MINUTE: usize = 3;
 /// How often a plugin's switches may change.
 const SWITCHES_PER_MINUTE: usize = 30;
@@ -149,7 +152,7 @@ const AUDIT_TRIM_BYTES: u64 = 512 * 1024;
 /// How many lines Preferences shows, of one plugin at most per quota.
 const AUDIT_SHOWN: usize = 200;
 /// The events and outcomes of the log's lines (see [`audit`]).
-const AUDIT_EVENTS: [&str; 34] = [
+const AUDIT_EVENTS: [&str; 36] = [
     "install",
     "enable",
     "disable",
@@ -184,6 +187,8 @@ const AUDIT_EVENTS: [&str; 34] = [
     "answer",
     "press",
     "hello",
+    "look",
+    "backdrop",
 ];
 const AUDIT_OUTCOMES: [&str; 4] = ["ok", "denied", "failed", "cancelled"];
 const AUDIT_SHOWN_PER_QUOTA: usize = 20;
@@ -349,6 +354,7 @@ struct Inner {
     /// The sections they have rights in: what `grants` has of them comes from here.
     sections: BTreeMap<String, Vec<Section>>,
     runs: BTreeMap<String, VecDeque<Instant>>,
+    drawings: BTreeMap<String, VecDeque<Instant>>,
     links: BTreeMap<String, VecDeque<Instant>>,
     switches: BTreeMap<String, VecDeque<Instant>>,
     tools: BTreeMap<String, VecDeque<Instant>>,
@@ -1173,8 +1179,12 @@ fn noted_off(off: &BTreeMap<String, u64>, record: &Record) -> bool {
 /// The version of the registry's format `records` are written in: 2 once one keeps what a Mostik of version 1
 /// does not sign or read (the values of a plugin's choices, its chat's field to write in, the permissions of API 6),
 /// so that such a Mostik stops at the file as a newer one's rather than take the records for changed outside it
-/// and turn them all off.
+/// and turn them all off. 3 once a plugin offers looks or a backdrop: permissions a Mostik of version 2 cannot read.
 fn registry_version(records: &[Record]) -> u32 {
+    let of_7 = |p: &Permission| matches!(p, Permission::Looks | Permission::Backdrop);
+    if records.iter().any(|r| r.permissions.iter().any(of_7)) {
+        return 3;
+    }
     let of_6 = |r: &Record| {
         r.permissions
             .iter()
@@ -2107,6 +2117,7 @@ fn snapshot(app: &AppHandle) -> PluginsState {
         safe_mode: state.plugins.safe_mode,
         problem: inner.problem.clone(),
         changed_outside: inner.changed_outside,
+        whole: inner.loaded && inner.problem.is_none() && !inner.changed_outside,
         plugins: inner
             .plugins
             .iter()
@@ -2155,6 +2166,8 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                         update: None,
                         update_adds: vec![],
                         chat: None,
+                        look: false,
+                        backdrop: false,
                     };
                 }
                 let m = e.plugin.as_ref().map(|p| &p.manifest);
@@ -2233,10 +2246,17 @@ fn snapshot(app: &AppHandle) -> PluginsState {
                     update,
                     update_adds: update_adds.unwrap_or_default(),
                     chat: chats.get(&e.record.id).cloned(),
+                    look: draws(e, Permission::Looks),
+                    backdrop: draws(e, Permission::Backdrop),
                 }
             })
             .collect(),
     }
+}
+
+/// Whether plugin `e` draws the messages or what is behind them (`right`) now: it is on, loads and may.
+fn draws(e: &Entry, right: Permission) -> bool {
+    e.record.enabled && e.record.permissions.contains(&right) && approved_manifest(e).is_some()
 }
 
 /// The manifest of plugin `e` when it answers AI agents: it is on, loads and may.
@@ -3069,6 +3089,16 @@ fn permission_text(lang: Lang, p: Permission, m: &Manifest) -> String {
             "читать чат или тред, где вы набрали его команду, и сообщение, на которое вы отвечаете",
             "read the chat or thread where you typed its command, and the message you reply to",
         ),
+        Permission::Looks => (
+            "рисовать сообщения в чатах (включаете это вы, для этого плагин получает только цвета темы, язык Мостика и свои настройки)",
+            "draw the messages in chats (you turn it on, and the plugin gets only the colours of the theme, the \
+             language of Mostik and its own settings for it)",
+        ),
+        Permission::Backdrop => (
+            "рисовать фон за сообщениями (включаете его вы, для этого плагин получает только время, цвета темы, язык Мостика, просьбу системы о меньшей анимации и свои настройки)",
+            "draw a backdrop behind the messages (you turn it on, and the plugin gets only the time, the colours of \
+             the theme, the language of Mostik, whether the system asks for less motion and its own settings for it)",
+        ),
     };
     tl(lang, ru.into(), en.into())
 }
@@ -3091,6 +3121,8 @@ fn permission_name(lang: Lang, p: Permission) -> String {
         Permission::Wake => ("запуск по времени", "runs on a schedule"),
         Permission::Agents => ("ИИ-агенты", "AI agents"),
         Permission::Here => ("чат команды", "the command's chat"),
+        Permission::Looks => ("вид сообщений", "looks of messages"),
+        Permission::Backdrop => ("фон чатов", "chat backdrop"),
     };
     tl(lang, ru.into(), en.into())
 }
@@ -5170,6 +5202,7 @@ pub async fn remove_plugin(app: AppHandle, args: Args<cmd::RemovePlugin>) -> Res
         inner.unverified.remove(&id);
         inner.end_access(&id);
         inner.runs.remove(&id);
+        inner.drawings.remove(&id);
         inner.links.remove(&id);
         inner.switches.remove(&id);
         inner.tools.remove(&id);
@@ -5578,6 +5611,134 @@ async fn known_chat(state: &AppState, chat: &ChatId) -> Result<(), String> {
     Ok(())
 }
 
+/// What plugin `id` draws the chats with: `call` of a look or a backdrop, as `right` lets it. The page asks as the user
+/// turns that on, as they change the plugin's settings or the theme, and when the plugin said to ask again. The plugin
+/// gets what is in the call and its settings (see [`execute`]), so it runs before the account is known too.
+async fn drawing(
+    app: &AppHandle,
+    state: &AppState,
+    (id, install, right): (&str, u64, Permission),
+    generation: u64,
+    call: PluginCall,
+) -> Result<PluginReply, String> {
+    refuse_in_safe_mode(app)?;
+    ensure_loaded(app).await;
+    {
+        let mut inner = lock(&state.plugins.inner);
+        let now = |e: &&Entry| e.record.id == id && e.record.install == install && draws(e, right);
+        inner.plugins.iter().find(now).ok_or("the plugin draws nothing now")?;
+        if !within_rate(inner.drawings.entry(id.to_owned()).or_default(), DRAWINGS_PER_MINUTE) {
+            return Err(t(
+                app,
+                "Плагин вызывается слишком часто".into(),
+                "The plugin is called too often".into(),
+            ));
+        }
+    }
+    let patience = Patience {
+        reads: 0,
+        until: Instant::now() + RUN_WAIT * 2,
+        turn: RUN_WAIT,
+        own_upto: None,
+        pressed: None,
+    };
+    let ran = execute(app, id, install, generation, call, patience, None, None).await?;
+    match ran.reply {
+        Ok(PluginReply::Error { message }) => Err(own_error(app, message)),
+        Ok(reply) => Ok(reply),
+        Err(e) => Err(run_error(lang(app), e)),
+    }
+}
+
+/// What a plugin drew, by [`drawing`], or why there is none, as the page shows it. `of` takes it out of the reply,
+/// `problem` tells what is wrong with it; only the failures are in the log, as `what`.
+async fn drawn<T>(
+    app: &AppHandle,
+    state: &AppState,
+    plugin: (&str, u64, Permission),
+    what: &str,
+    call: PluginCall,
+    of: fn(PluginReply) -> Option<T>,
+    problem: fn(&T) -> Option<&'static str>,
+) -> Result<T, String> {
+    let generation = state.session.current();
+    let reply = drawing(app, state, plugin, generation, call).await;
+    let checked = reply.and_then(|reply| {
+        let drawn = of(reply).ok_or_else(|| unfit(app))?;
+        match problem(&drawn) {
+            None => Ok(drawn),
+            Some(problem) => Err(format!("{}: {problem}", unfit(app))),
+        }
+    });
+    checked.map_err(|e| {
+        audit_in(app, generation, plugin.0, what, None, "failed");
+        mostik_plugin_api::cleaned(&e, false, limits::MAX_NOTICE)
+    })
+}
+
+/// How plugin `id` draws the messages of the chats.
+#[tauri::command]
+pub async fn plugin_look(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::PluginLook>,
+) -> Result<Out<cmd::PluginLook>, String> {
+    let PluginLookArgs {
+        id,
+        install,
+        theme,
+        lang,
+    } = args;
+    let call = PluginCall::Look {
+        theme,
+        kinds: mostik_plugin_api::look::Kind::all().collect(),
+        lang,
+    };
+    let of = |reply| match reply {
+        PluginReply::Look(look) => Some(look),
+        _ => None,
+    };
+    let plugin = (&*id, install, Permission::Looks);
+    drawn(&app, &state, plugin, "look", call, of, mostik_plugin_api::Look::problem).await
+}
+
+/// What plugin `id` has behind the messages of the chats now.
+#[tauri::command]
+pub async fn plugin_backdrop(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::PluginBackdrop>,
+) -> Result<Out<cmd::PluginBackdrop>, String> {
+    let PluginBackdropArgs {
+        id,
+        install,
+        theme,
+        calm,
+        lang,
+    } = args;
+    let call = PluginCall::Backdrop {
+        theme,
+        calm,
+        now: Clock::default(),
+        lang,
+    };
+    let of = |reply| match reply {
+        PluginReply::Backdrop(backdrop) => Some(backdrop),
+        _ => None,
+    };
+    let plugin = (&*id, install, Permission::Backdrop);
+    drawn(
+        &app,
+        &state,
+        plugin,
+        "backdrop",
+        call,
+        of,
+        mostik_plugin_api::Backdrop::problem,
+    )
+    .await
+}
+
 /// A plugin's item picked in a message's menu: the plugin gets that message only.
 #[tauri::command]
 pub async fn run_plugin_action(
@@ -5742,6 +5903,27 @@ fn one_line(s: &str, max: usize) -> String {
     mostik_plugin_api::cleaned(&s.replace(['\n', '\r', '\t'], " "), false, max)
 }
 
+/// The error `message` a plugin answered with, as the user sees it: on one line, as a notice is.
+fn own_error(app: &AppHandle, message: String) -> String {
+    match mostik_plugin_api::text_problem(&message, false) {
+        None if message.chars().count() <= limits::MAX_NOTICE && !message.trim().is_empty() => message,
+        _ => t(
+            app,
+            "плагин вернул ошибку, которую нельзя показать".into(),
+            "the plugin returned an error that cannot be shown".into(),
+        ),
+    }
+}
+
+/// A plugin answered with what is no answer to its call.
+fn unfit(app: &AppHandle) -> String {
+    t(
+        app,
+        "ответ плагина не подходит к вызову".into(),
+        "the plugin's reply does not fit the call".into(),
+    )
+}
+
 /// Where a run's answer goes: a chat or thread of Telemost, the plugin's own chat (a message the user wrote
 /// there, by its number, or a button of its message `n` written at `ts`, at revision `rev`, the user pressed
 /// there, or its welcome there), or nowhere (a wake run: nobody is waiting for it).
@@ -5889,6 +6071,8 @@ async fn run(
         | PluginCall::Message { .. }
         | PluginCall::Wake { .. }
         | PluginCall::Press { .. }
+        | PluginCall::Look { .. }
+        | PluginCall::Backdrop { .. }
         | PluginCall::Hello { .. } => {}
     }
     let Ran {
@@ -5914,26 +6098,16 @@ async fn run(
             }
             Ok(effects)
         }),
-        // Shown as an error of the plugin: on one line, as a notice is.
-        Ok(PluginReply::Error { message }) => Err(match mostik_plugin_api::text_problem(&message, false) {
-            None if message.chars().count() <= limits::MAX_NOTICE && !message.trim().is_empty() => message,
-            _ => t(
-                app,
-                "плагин вернул ошибку, которую нельзя показать".into(),
-                "the plugin returned an error that cannot be shown".into(),
-            ),
-        }),
+        Ok(PluginReply::Error { message }) => Err(own_error(app, message)),
         Ok(
             PluginReply::Manifest { .. }
             | PluginReply::Tool { .. }
             | PluginReply::Message { .. }
             | PluginReply::Await { .. }
-            | PluginReply::Access { .. },
-        ) => Err(t(
-            app,
-            "ответ плагина не подходит к вызову".into(),
-            "the plugin's reply does not fit the call".into(),
-        )),
+            | PluginReply::Access { .. }
+            | PluginReply::Look(..)
+            | PluginReply::Backdrop(..),
+        ) => Err(unfit(app)),
         Err(e) => Err(run_error(lang(app), e)),
     };
     let effects = match effects {
@@ -6283,7 +6457,12 @@ async fn execute(
         ));
     };
     // What it was before the wait may have changed: what it is now counts.
-    let (plugin, permissions, settings) = ready(app, id, install, generation, agent.as_ref())?;
+    let (plugin, mut permissions, settings) = ready(app, id, install, generation, agent.as_ref())?;
+    // A look and a backdrop are of the time, the theme and the plugin's settings only, whatever else the plugin may do:
+    // what it reads in the chats does not come to be drawn in them.
+    if matches!(call, PluginCall::Look { .. } | PluginCall::Backdrop { .. }) {
+        permissions.clear();
+    }
     // A wake-up is taken now, under the turn: one cancelled or moved meanwhile does not run.
     if let PluginCall::Wake { tag, due, .. } = &call {
         chat::take(app, id, install, generation, tag, *due)?;
@@ -6301,8 +6480,9 @@ async fn execute(
         | PluginCall::Message { now, .. }
         | PluginCall::Wake { now, .. }
         | PluginCall::Press { now, .. }
+        | PluginCall::Backdrop { now, .. }
         | PluginCall::Hello { now, .. } => *now = now_clock(),
-        PluginCall::Manifest { .. } => {}
+        PluginCall::Manifest { .. } | PluginCall::Look { .. } => {}
     }
     let kept = Arc::new(StdMutex::new(None));
     let left = Arc::new(AtomicU32::new(0));
@@ -8806,13 +8986,18 @@ mod tests {
         let record = r#"{"id":"org.example.x","sha256":"00","permissions":[],"enabled":true,"installedMs":1}"#;
         let file = format!(r#"{{"version":1,"plugins":[{record}]}}"#);
         assert_eq!(parse_registry(file.as_bytes()).unwrap().plugins[0].id, "org.example.x");
-        assert!(parse_registry(br#"{"version":2,"plugins":[]}"#).is_ok());
-        assert!(parse_registry(br#"{"version":3,"plugins":[]}"#).is_err());
+        assert!(parse_registry(br#"{"version":3,"plugins":[]}"#).is_ok());
+        assert!(parse_registry(br#"{"version":4,"plugins":[]}"#).is_err());
         // Version 1 while nothing a Mostik of it does not sign is kept.
         let mut plain: Record = serde_json::from_str(record).unwrap();
         assert_eq!(registry_version(std::slice::from_ref(&plain)), 1);
         plain.choices.insert("period".into(), "d1".into());
-        assert_eq!(registry_version(&[plain]), 2);
+        assert_eq!(registry_version(std::slice::from_ref(&plain)), 2);
+        // A permission a Mostik of version 2 does not know.
+        for p in [Permission::Looks, Permission::Backdrop] {
+            plain.permissions = vec![p];
+            assert_eq!(registry_version(std::slice::from_ref(&plain)), 3);
+        }
         assert!(parse_registry(b"junk").is_err());
         assert!(parse_registry(format!("[{record}]").as_bytes()).is_err());
     }

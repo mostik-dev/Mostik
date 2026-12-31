@@ -2,7 +2,9 @@
 //! splash or the workspace with the dialogs over it. The parts of the window are in the submodules.
 
 mod agent_ask;
+mod asked;
 mod avatar;
+mod backdrop;
 mod composer;
 mod dates;
 mod dialogs;
@@ -16,10 +18,12 @@ mod fit_name;
 mod hint_card;
 mod hover;
 mod info_sign;
+mod look;
 mod menus;
 mod message;
 mod org;
 mod outgoing;
+mod painted;
 mod plugin_access;
 mod plugin_chat;
 mod plugin_drafts;
@@ -88,7 +92,7 @@ use rail::Rail;
 use sidebar::{Sidebar, chat_drag_to, chat_drop, section_drag_to, section_drop};
 use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
-    follow_system_mode, pane_layout, set_locale, store_width, stored_width,
+    follow_system, pane_layout, set_locale, store_width, stored_width,
 };
 use topbar::TopBar;
 pub(crate) use views::on_resize;
@@ -255,6 +259,11 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
         plugins: RwSignal::new(Default::default()),
+        look: RwSignal::default(),
+        backdrop: RwSignal::default(),
+        theme: RwSignal::default(),
+        calm: RwSignal::new(false),
+        inline_media: Memo::new(move |_| settings.with(|s| s.inline_media)),
         plugin_chat: RwSignal::new(None),
         plugin_chat_news: RwSignal::new(0),
         plugin_stream: RwSignal::new(Vec::new()),
@@ -275,7 +284,10 @@ pub fn App() -> impl IntoView {
     let c = new_ctx(live, window_width(), js_sys::Date::now());
     provide_context(c);
     apply_settings(&c.settings.get_untracked());
-    follow_system_mode(c.settings);
+    follow_system(c);
+    painted::paint_as_it_changes(c);
+    look::ask_as_it_changes(c);
+    backdrop::ask_as_it_changes(c);
     // Preferences: save, apply the language, time format and theme, and pass them to the backend.
     Effect::new(move |_| {
         let st = c.settings.get();
@@ -985,7 +997,10 @@ fn Workspace() -> impl IntoView {
                                         {move || match c.chat_tab.get() {
                                             ChatTab::Pins => view! { <PinsView/> }.into_any(),
                                             ChatTab::Files => view! { <FilesView/> }.into_any(),
-                                            ChatTab::Messages => view! { <MessageList/><Composer/> }.into_any(),
+                                            // The backdrop goes behind the field too, which is over it.
+                                            ChatTab::Messages => view! {
+                                                <div class="chat-body"><backdrop::Behind/><MessageList/><Composer/></div>
+                                            }.into_any(),
                                         }}
                                     }.into_any()
                                 }}

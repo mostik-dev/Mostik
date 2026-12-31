@@ -77,7 +77,6 @@ fn decode(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Standard base64: what [`decode`] reads.
-#[cfg(any(test, feature = "guest"))]
 pub(crate) fn encode(bytes: &[u8]) -> String {
     const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let sign = |c: &[u8], i: usize| {

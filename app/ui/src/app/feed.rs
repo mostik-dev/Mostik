@@ -17,6 +17,7 @@ use crate::{ops, time};
 use super::avatar::{Avatar, Mark, chat_face, display_title, kind_icon, status_badge};
 use super::dates::JumpBar;
 use super::fit_name::FitName;
+use super::look::{Drawing, Drawn, Heights};
 use super::menus::{open_menu_below_center, open_menu_below_end};
 use super::message::{MessageRow, Outbox};
 use super::state::{ChatTab, Ctx, CtxMenu, CtxTarget, DetailsTab, ListPlace, close_menus, ctx};
@@ -200,6 +201,8 @@ pub(super) fn MessageList() -> impl IntoView {
     // The latest page has taken the place of the history after a reconnection, the place in it kept:
     // till `restore` the browser cuts the list that got shorter, and that is no scroll of the user's.
     let renewing = StoredValue::new(false);
+    // The rows have got other heights (see `Heights`): the kept one may be too short now for where it was.
+    let lowered = StoredValue::new(false);
     let asked = StoredValue::new(false);
     // The stretch of history open is the one opened for the place left, not a date the user picked:
     // where they scroll in it is kept, for coming back to it the same way.
@@ -398,6 +401,7 @@ pub(super) fn MessageList() -> impl IntoView {
         if el.client_height() == 0 {
             return;
         }
+        let lowered = lowered.try_update_value(std::mem::take) == Some(true);
         let top = el.scroll_top();
         // A scroll whose event has not come yet (a wheel step just now) is the user's: the kept
         // message has moved by it in the view, and that is not to be undone. A step up lets go of
@@ -414,9 +418,11 @@ pub(super) fn MessageList() -> impl IntoView {
         }
         let target = if stick.try_get_untracked() == Some(true) && unseen >= 0 {
             el.scroll_height() - el.client_height()
-        } else if let Some((ts, offset)) = keep.try_get_value().flatten()
+        } else if let Some(kept) = keep.try_get_value().flatten()
+            && let (ts, offset) = if lowered { kept_in_view(&el, kept) } else { kept }
             && let Some(now) = row_from(&el, ts)
         {
+            keep.try_set_value(Some((ts, offset)));
             top + (now - (offset - f64::from(unseen))).round() as i32
         } else {
             top
@@ -536,6 +542,13 @@ pub(super) fn MessageList() -> impl IntoView {
             ops::keep_feed_spot(&id, Some(spot));
         }
         resume(&id);
+        restoring.set_value(true);
+        request_animation_frame(restore);
+    });
+    let heights = Heights::new(c);
+    heights.on_change(move || {
+        renewing.set_value(true);
+        lowered.set_value(true);
         restoring.set_value(true);
         request_animation_frame(restore);
     });
@@ -746,6 +759,8 @@ pub(super) fn MessageList() -> impl IntoView {
         c.place.track();
         let id = c.current.get();
         messages.track();
+        // One of lower rows may no longer fill the list.
+        heights.track();
         let older = !(c.loading_older.with(|l| l.contains(&id)) || c.exhausted.with(|e| e.contains(&id)));
         let newer = stretch.get() && !c.loading_newer.get() && c.jumping.with(Option::is_none);
         // Before the latest page comes, the list has nothing to go on from.
@@ -1233,6 +1248,22 @@ pub(super) fn row_from(list: &web_sys::Element, ts: Timestamp) -> Option<f64> {
         })
 }
 
+/// Where message `ts` kept `offset` below the top of the view is to be once the rows have got other heights: one now
+/// too short to reach the view from there has its end in it.
+pub(super) fn kept_in_view(list: &web_sys::Element, (ts, offset): (Timestamp, f64)) -> (Timestamp, f64) {
+    let row = list.query_selector(&format!(".msg[data-ts=\"{ts}\"]")).ok().flatten();
+    let height = row.map(|row| row.get_bounding_client_rect().height());
+    (ts, height.map_or(offset, |height| reaching(offset, height)))
+}
+
+fn reaching(offset: f64, height: f64) -> f64 {
+    // A hidden list has no heights.
+    if offset + height > 0.0 || height == 0.0 {
+        return offset;
+    }
+    (40.0 - height).min(0.0)
+}
+
 /// The message at the bottom edge of the list's view: the last one that starts above it.
 pub(super) fn bottom_row(list: &web_sys::Element) -> Option<Timestamp> {
     let rows = list.query_selector_all(".msg[data-ts]").ok()?;
@@ -1589,6 +1620,7 @@ struct RowState {
     /// The line "New" goes before it.
     new: RwSignal<bool>,
     touch: RwSignal<Touch>,
+    drawn: RwSignal<Drawn>,
 }
 
 type Days = Vec<feed::FeedDay<(u32, u32, u32)>>;
@@ -1599,15 +1631,22 @@ struct FeedLines {
     days: Memo<Days>,
     new_from: Memo<Option<Timestamp>>,
     touched: Memo<Touched>,
+    drawing: Memo<Drawing>,
     rows: StoredValue<HashMap<MessageKey, RowState>>,
 }
 
 impl FeedLines {
-    fn new(days: Memo<Days>, new_from: Memo<Option<Timestamp>>, touched: Memo<Touched>) -> Self {
+    fn new(
+        days: Memo<Days>,
+        new_from: Memo<Option<Timestamp>>,
+        touched: Memo<Touched>,
+        drawing: Memo<Drawing>,
+    ) -> Self {
         let lines = FeedLines {
             days,
             new_from,
             touched,
+            drawing,
             rows: StoredValue::default(),
         };
         Effect::new(move |_| lines.tell());
@@ -1618,6 +1657,7 @@ impl FeedLines {
     fn row(self, key: MessageKey) -> Option<RowState> {
         let line = self.days.with_untracked(|d| feed::find_line(d, key.1).cloned())?;
         let row = RowState {
+            drawn: RwSignal::new(self.drawing.with_untracked(|d| d.of(&line.msg))),
             line: RwSignal::new(line),
             new: RwSignal::new(self.new_from.get_untracked() == Some(key.1)),
             touch: RwSignal::new(self.touched.with_untracked(|t| t.of(&key.0, key.1))),
@@ -1646,15 +1686,15 @@ impl FeedLines {
         // The layout is read first: an effect checks what it follows in the order of reading, and with the line
         // "New", which follows the layout itself, checked before it, a change of the layout alone is missed.
         self.days.with(|days| {
-            let new_from = self.new_from.get();
+            let (new_from, drawing) = (self.new_from.get(), self.drawing.get());
             self.touched.with(|touched| {
                 self.rows.with_value(|rows| {
                     for ((chat, ts), row) in rows {
-                        let line = feed::find_line(days, *ts).filter(|l| l.msg.chat_id == *chat);
-                        if let Some(line) = line
-                            && row.line.try_with_untracked(|was| was != line) == Some(true)
-                        {
-                            row.line.try_set(line.clone());
+                        if let Some(line) = feed::find_line(days, *ts).filter(|l| l.msg.chat_id == *chat) {
+                            if row.line.try_with_untracked(|was| was != line) == Some(true) {
+                                row.line.try_set(line.clone());
+                            }
+                            put(row.drawn, drawing.of(&line.msg));
                         }
                         put(row.new, new_from == Some(*ts));
                         put(row.touch, touched.of(chat, *ts));
@@ -1687,7 +1727,12 @@ pub(super) fn Feed(
         people: StoredValue::default(),
         roles: StoredValue::default(),
     };
-    let days = Memo::new(move |_| messages.with(|list| feed::layout(list, time::day_key)));
+    let window = Memo::new(move |_| {
+        let of_look = |minutes: u16| Timestamp::from(minutes) * 60_000_000;
+        let group = c.look.with(|l| l.now.as_ref().map(|l| of_look(l.group)));
+        group.unwrap_or(GROUPING_WINDOW_MCS)
+    });
+    let days = Memo::new(move |_| messages.with(|list| feed::layout(list, time::day_key, window.get())));
     // A message shown as part of another line (the end of a call) has the next one marked.
     let new_from = Memo::new(move |_| {
         let from = new_from.get()?;
@@ -1708,6 +1753,10 @@ pub(super) fn Feed(
         days,
         new_from,
         Memo::new(move |_| Touched::now(c, &c.current.get(), in_thread)),
+        Memo::new(move |_| {
+            let of = messages.with(|list| list.first().map(|m| m.chat_id.clone()));
+            Drawing::now(c, of.unwrap_or_else(|| c.current.get()))
+        }),
     );
     let line = move |key: MessageKey| {
         lines.row(key).map(|row| {
@@ -1776,7 +1825,9 @@ fn FeedRow(row: RowState, in_thread: bool) -> impl IntoView {
     }
     let msg = Memo::new(move |_| row.line.with(|l| l.msg.clone()));
     let grouped = Memo::new(move |_| row.line.with(|l| l.grouped));
-    view! { <MessageRow msg=msg grouped=grouped in_thread=in_thread touch=row.touch/> }.into_any()
+    let last = Memo::new(move |_| row.line.with(|l| l.last));
+    view! { <MessageRow msg=msg grouped=grouped last=last in_thread=in_thread touch=row.touch drawn=row.drawn/> }
+        .into_any()
 }
 
 /// What a call line says, and whether it is a missed call. `anchor` is the note the line stands
@@ -1988,6 +2039,18 @@ fn DayDivider(ts: Timestamp, today: Memo<(u32, u32, u32)>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::look::tests::{bubbled, theme};
+
+    #[test]
+    fn a_message_kept_that_got_shorter_stays_in_view() {
+        // As it was while any of it is seen.
+        assert_eq!(reaching(-37.0, 60.0), -37.0);
+        assert_eq!(reaching(12.0, 30.0), 12.0);
+        // Its end, or the whole of a low one.
+        assert_eq!(reaching(-800.0, 400.0), -360.0);
+        assert_eq!(reaching(-800.0, 30.0), 0.0);
+        assert_eq!(reaching(-800.0, 0.0), -800.0);
+    }
 
     /// The photo of a face loading moves nothing in the feed: it does not take the view to the end
     /// (which would read the chat); a picture of a message does.
@@ -2020,15 +2083,24 @@ mod tests {
                 .map(|n| Message {
                     chat_id: chat.clone(),
                     ts: n * 1_000_000,
+                    reads: None,
                     ..sample.clone()
                 })
                 .collect();
             let messages = RwSignal::new(list);
             let (new_from, touched) = (RwSignal::new(None), RwSignal::new(Touched::default()));
+            // The messages are the user's own, in a chat with somebody who has read none.
+            let own = messages.with_untracked(|list| list[0].clone());
+            let look = bubbled(&theme(true));
+            let seen_to = |ts| Drawing::sample(&own, Some(&look), ts);
+            let drawing = RwSignal::new(seen_to(0));
             let lines = FeedLines {
-                days: Memo::new(move |_| messages.with(|list| feed::layout(list, |_| (2026, 12, 26)))),
+                days: Memo::new(move |_| {
+                    messages.with(|list| feed::layout(list, |_| (2026, 12, 26), GROUPING_WINDOW_MCS))
+                }),
                 new_from: Memo::new(move |_| new_from.get()),
                 touched: Memo::new(move |_| touched.get()),
+                drawing: Memo::new(move |_| drawing.get()),
                 rows: StoredValue::default(),
             };
             let runs = StoredValue::new(0);
@@ -2041,6 +2113,7 @@ mod tests {
                     let row = *row;
                     Memo::new(move |_| {
                         runs.update_value(|n| *n += 1);
+                        row.drawn.track();
                         (row.line.with(|l| l.msg.text.clone()), row.new.get(), row.touch.get())
                     })
                 })
@@ -2067,9 +2140,17 @@ mod tests {
             // Another chat has a message of the same time: not this one.
             touched.update(|t| t.menu = Some((ChatId("dev".into()), 3_000_000)));
             assert_eq!(told(), 1);
-            // A line on its way out keeps its last message.
+            // Read up to the third, then to the fifth: two more have the other check.
+            drawing.set(seen_to(3_000_000));
+            assert_eq!(told(), 3);
+            drawing.set(seen_to(5_000_000));
+            assert_eq!(told(), 2);
+            assert_eq!(rows[4].drawn.with_untracked(|d| d.read), Some(true));
+            assert_eq!(rows[5].drawn.with_untracked(|d| d.read), Some(false));
+            // A line on its way out keeps its last message; the one before them now ends its group.
             messages.update(|list| list.truncate(10));
-            assert_eq!(told(), 0);
+            assert_eq!(told(), 1);
+            assert!(rows[9].line.with_untracked(|l| l.last) && !rows[8].line.with_untracked(|l| l.last));
             assert_eq!(rows[20].line.with_untracked(|l| l.msg.ts), 21_000_000);
         });
     }
@@ -2081,11 +2162,13 @@ mod tests {
         Owner::new().with(|| {
             let sample = mostik_core::mock::demo(0).messages.remove(0);
             let messages = RwSignal::new(vec![sample.clone()]);
-            let days = Memo::new(move |_| messages.with(|list| feed::layout(list, |_| (2026, 12, 26))));
+            let days =
+                Memo::new(move |_| messages.with(|list| feed::layout(list, |_| (2026, 12, 26), GROUPING_WINDOW_MCS)));
             let lines = FeedLines {
                 days,
                 new_from: Memo::new(move |_| days.with(|d| Some(d.first()?.lines.first()?.msg.ts))),
                 touched: Memo::new(|_| Touched::default()),
+                drawing: Memo::new(move |_| messages.with(|list| Drawing::sample(&list[0], None, 0))),
                 rows: StoredValue::default(),
             };
             let row = lines.row((sample.chat_id.clone(), sample.ts)).expect("a line");

@@ -11,6 +11,9 @@
   --chrome-ink: 255, 255, 255;
   --chrome-strong: #fff;
   --chrome-panel: rgba(0, 0, 0, 0.28);
+  /* The ground tinted with the theme's colour that plugins are told of, in dark mode: as dark as the text on it needs.
+     In light mode it is the colour of the selected chat washed out (`painted::read_theme`). */
+  --fill-accent: #1f2e49;
 }
 
 /* Mostik's own. Dusk is the default: its frame, rail and sidebar apply to `:root` without a known theme. */
@@ -30,6 +33,7 @@
   --border: #333a48; --border-soft: rgba(255, 255, 255, 0.07);
   --text: #d5dae3; --text-strong: #eff2f7; --text-muted: #95a1b5;
   --link: #82b5ee; --code-text: #e8b38a;
+  --fill-surface: #2a2f39; --fill-link: var(--link);
   --accent-green: #2f7d66; --badge: #c93762; --online: #4fbf8f; --accent-orange: #e3a24a;
   --mention-bg: rgba(240, 196, 92, 0.08); --mention-bar: #e3a24a;
   --mention-chip: rgba(130, 181, 238, 0.16); --mention-chip-me: rgba(240, 196, 92, 0.24);
@@ -37,6 +41,7 @@
   --fail-text: #e8678a;
 }
 :root[data-theme="moss"], .swatch[data-theme="moss"] {
+  --fill-accent: #252d13;
   --frame-a: #4d5532; --frame-b: #30351f; --frame-c: #232716;
   --rail-bottom: #2c311d;
   --sidebar-top: #2f3422; --sidebar-bottom: #24281a;
@@ -44,30 +49,35 @@
 }
 /* The classic ones. Twilight took Aubergine's place. */
 :root[data-theme="twilight"], .swatch[data-theme="twilight"] {
+  --fill-accent: #302054;
   --frame-a: #53388a; --frame-b: #35245c; --frame-c: #22183f;
   --rail-bottom: #2b1d4e;
   --sidebar-top: #362460; --sidebar-bottom: #271a47;
   --sidebar-selected: #7750d3; --sidebar-text: #d8d0f1;
 }
 :root[data-theme="midnight"], .swatch[data-theme="midnight"] {
+  --fill-accent: #172c3c;
   --frame-a: #2a2d33; --frame-b: #1d1f23; --frame-c: #16181b;
   --rail-bottom: #191b1f;
   --sidebar-top: #1d1f23; --sidebar-bottom: #17191c;
   --sidebar-selected: #1164a3; --sidebar-text: #c9cacc;
 }
 :root[data-theme="forest"], .swatch[data-theme="forest"] {
+  --fill-accent: #122f23;
   --frame-a: #1d5a40; --frame-b: #12392a; --frame-c: #0c281d;
   --rail-bottom: #0f3123;
   --sidebar-top: #133b2b; --sidebar-bottom: #0e2a1f;
   --sidebar-selected: #2bac76; --sidebar-text: #c3d9cf;
 }
 :root[data-theme="ocean"], .swatch[data-theme="ocean"] {
+  --fill-accent: #172c3b;
   --frame-a: #1b4a78; --frame-b: #102e4c; --frame-c: #0b2038;
   --rail-bottom: #0e2944;
   --sidebar-top: #112f4e; --sidebar-bottom: #0c2238;
   --sidebar-selected: #2d8fd5; --sidebar-text: #c2d4e6;
 }
 :root[data-theme="sunset"], .swatch[data-theme="sunset"] {
+  --fill-accent: #372715;
   --frame-a: #7a3417; --frame-b: #4a1d12; --frame-c: #33130c;
   --rail-bottom: #401a10;
   --sidebar-top: #4a1f13; --sidebar-bottom: #34150d;
@@ -90,6 +100,10 @@
   --text-strong: #1d1c1d;
   --text-muted: #616061;
   --link: #1264a3;
+  --code-text: #c01343;
+  --fill-surface: #f0f0f0;
+  --fill-link: var(--link);
+  --fill-fail: #a8123f;
   --orange-text: #955800;
   --red-text: #a8123f;
   --mention-bg: #fef6e1;
@@ -120,9 +134,14 @@
 :root[data-mode="light"] .reaction { background: rgba(0, 0, 0, 0.05); }
 :root[data-mode="light"] .reaction:hover { border-color: rgba(0, 0, 0, 0.3); }
 :root[data-mode="light"] .reaction.mine { background: #e8f5fa; border-color: var(--accent-blue); }
-:root[data-mode="light"] .msg-text code { background: #f6f6f6; border-color: #e0e0e0; color: #c01343; }
+:root[data-mode="light"] .msg-text code { background: #f6f6f6; border-color: #e0e0e0; color: var(--code-text); }
 :root[data-mode="light"] .app-tag { background: rgba(0, 0, 0, 0.08); }
 :root[data-mode="light"] .mention.me { color: #8f5b00; }
+/* On the grounds of a look the chips are darker. */
+:root[data-mode="light"] .msg.laid .mention,
+:root[data-mode="light"].on-backdrop :is(.chat-feed, .thread-feed) .mention { color: #0f5a94; }
+:root[data-mode="light"] .msg.laid .mention.me,
+:root[data-mode="light"].on-backdrop :is(.chat-feed, .thread-feed) .mention.me { color: #784c00; }
 :root[data-mode="light"] .file-card { background: #ffffff; }
 :root[data-mode="light"] .file-card:hover { background: #f8f8f8; }
 :root[data-mode="light"] .image { background: #f4f4f4; }

@@ -889,6 +889,32 @@ pub struct PluginIdArgs {
     pub id: String,
 }
 
+/// What a plugin's look of the messages is computed for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLookArgs {
+    pub id: String,
+    /// The approval of it the page knows ([`PluginInfo::install`](crate::plugins::PluginInfo::install)).
+    pub install: u64,
+    pub theme: mostik_plugin_api::scene::Theme,
+    /// The language of the page: the backend is told of another one apart.
+    pub lang: mostik_plugin_api::Lang,
+}
+
+/// What a plugin's backdrop is computed for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginBackdropArgs {
+    pub id: String,
+    /// The approval of it the page knows ([`PluginInfo::install`](crate::plugins::PluginInfo::install)).
+    pub install: u64,
+    pub theme: mostik_plugin_api::scene::Theme,
+    /// The system asks for less motion.
+    pub calm: bool,
+    /// As in [`PluginLookArgs`].
+    pub lang: mostik_plugin_api::Lang,
+}
+
 /// Mostik's catalog of reviewed plugins: as read before, or `refresh`ed from the network now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1376,6 +1402,10 @@ commands! {
     PluginAudit = "plugin_audit", () => Vec<crate::plugins::AuditEntry>;
     RunPluginCommand = "run_plugin_command", PluginCommandArgs => ();
     RunPluginAction = "run_plugin_action", PluginActionArgs => ();
+    /// How the plugin draws the messages of the chats.
+    PluginLook = "plugin_look", PluginLookArgs => mostik_plugin_api::Look;
+    /// What the plugin has behind the messages now; none for the theme's own ground.
+    PluginBackdrop = "plugin_backdrop", PluginBackdropArgs => mostik_plugin_api::Backdrop;
     PluginChat = "plugin_chat", PluginIdArgs => crate::plugins::PluginChat;
     PluginChatSend = "plugin_chat_send", PluginChatSendArgs => crate::plugins::PluginChat;
     PluginChatPress = "plugin_chat_press", PluginChatPressArgs => crate::plugins::PluginChat;

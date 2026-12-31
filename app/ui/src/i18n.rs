@@ -47,6 +47,16 @@ impl Lang {
     }
 }
 
+/// The language as plugins are told of it.
+impl From<Lang> for mostik_ipc::plugins::Lang {
+    fn from(l: Lang) -> Self {
+        match l {
+            Lang::Ru => Self::Ru,
+            Lang::En => Self::En,
+        }
+    }
+}
+
 /// All UI strings of one language.
 pub struct Tr {
     pub lang: Lang,
@@ -481,6 +491,27 @@ pub struct Tr {
     /// Theme group headings in Preferences → Appearance: Mostik's own themes and the classic ones.
     pub themes_own: &'static str,
     pub themes_classic: &'static str,
+    /// In the section of a plugin that draws the messages, or what is behind them.
+    pub p_look: &'static str,
+    pub p_look_on: &'static str,
+    pub p_look_hint: &'static str,
+    /// `{plugin}`: whose look is on now.
+    pub p_look_other: &'static str,
+    /// `{}`: why.
+    pub p_look_failed: &'static str,
+    /// The same, while the one before is still there.
+    pub p_look_kept: &'static str,
+    /// Why: the page can have no styles made for it.
+    pub p_look_unable: &'static str,
+    pub p_backdrop: &'static str,
+    pub p_backdrop_on: &'static str,
+    pub p_backdrop_hint: &'static str,
+    pub p_backdrop_other: &'static str,
+    pub p_backdrop_failed: &'static str,
+    pub p_backdrop_kept: &'static str,
+    /// In the card of a plugin that has one.
+    pub look_offered: &'static str,
+    pub backdrop_offered: &'static str,
     pub p_inline_media: &'static str,
     pub p_inline_media_hint: &'static str,
     pub p_clock: &'static str,
@@ -1307,6 +1338,21 @@ pub static RU: Tr = Tr {
     p_themes: "Темы",
     themes_own: "Мостик",
     themes_classic: "Классические",
+    p_look: "Вид сообщений",
+    p_look_on: "Показывать сообщения в виде плагина",
+    p_look_hint: "Сразу действует один вид. Если плагин выключить или удалить, вернётся обычный вид Мостика.",
+    p_look_other: "Сейчас включён вид плагина «{plugin}». Этот заменит его.",
+    p_look_failed: "Вид не получен, сообщения выглядят как обычно: {}",
+    p_look_kept: "Пока прежний вид, новый не получен: {}",
+    p_look_unable: "система не умеет его показывать, обновите WebKitGTK или WebView",
+    p_backdrop: "Фон чатов",
+    p_backdrop_on: "Показывать фон за сообщениями",
+    p_backdrop_hint: "Сразу действует один фон. Он подходит к любому виду сообщений.",
+    p_backdrop_other: "Сейчас включён фон плагина «{plugin}». Этот заменит его.",
+    p_backdrop_failed: "Фона нет: {}",
+    p_backdrop_kept: "Пока прежний фон, новый не получен: {}",
+    look_offered: "Вид сообщений: включается в разделе плагина",
+    backdrop_offered: "Фон чатов: включается в разделе плагина",
     p_inline_media: "Показывать картинки в ленте",
     p_inline_media_hint: "Если выключено, вместо картинки показывается ссылка с её названием.",
     p_clock: "Время",
@@ -2125,6 +2171,21 @@ pub static EN: Tr = Tr {
     p_themes: "Themes",
     themes_own: "Mostik",
     themes_classic: "Classic",
+    p_look: "Look of messages",
+    p_look_on: "Show messages in the plugin's look",
+    p_look_hint: "One look is on at a time. With the plugin off or removed, Mostik's standard one is back.",
+    p_look_other: "The look of the plugin “{plugin}” is on now. This one takes its place.",
+    p_look_failed: "There is no look, messages are as usual: {}",
+    p_look_kept: "Still the look before, there is no new one: {}",
+    p_look_unable: "this system cannot show it, update WebKitGTK or WebView",
+    p_backdrop: "Chat backdrop",
+    p_backdrop_on: "Show the backdrop behind the messages",
+    p_backdrop_hint: "One backdrop is on at a time. It goes with any look of messages.",
+    p_backdrop_other: "The backdrop of the plugin “{plugin}” is on now. This one takes its place.",
+    p_backdrop_failed: "No backdrop: {}",
+    p_backdrop_kept: "Still the backdrop before, there is no new one: {}",
+    look_offered: "Look of messages: turned on in the plugin's section",
+    backdrop_offered: "Chat backdrop: turned on in the plugin's section",
     p_inline_media: "Show images inline",
     p_inline_media_hint: "When off, an image is shown as a link with its name.",
     p_clock: "Clock",
@@ -3224,6 +3285,17 @@ impl Tr {
                 "читать чат или тред, где вы набрали его команду, и сообщение, на которое вы отвечаете",
                 "read the chat or thread where you typed its command, and the message you reply to",
             ),
+            Permission::Looks => (
+                "рисовать сообщения в чатах (включаете это вы, для этого плагин получает только цвета темы, язык Мостика и свои настройки)",
+                "draw the messages in chats (you turn it on, and the plugin gets only the colours of the theme, the \
+                 language of Mostik and its own settings for it)",
+            ),
+            Permission::Backdrop => (
+                "рисовать фон за сообщениями (включаете его вы, для этого плагин получает только время, цвета темы, язык Мостика, просьбу системы о меньшей анимации и свои настройки)",
+                "draw a backdrop behind the messages (you turn it on, and the plugin gets only the time, the colours \
+                 of the theme, the language of Mostik, whether the system asks for less motion and its own settings for \
+                 it)",
+            ),
         };
         match self.lang {
             Lang::Ru => ru,
@@ -3268,6 +3340,8 @@ impl Tr {
             "wake" => ("запуск по времени", "run on time"),
             "press" => ("нажатие кнопки", "button pressed"),
             "hello" => ("приветствие", "welcome"),
+            "look" => ("вид сообщений", "look of messages"),
+            "backdrop" => ("фон чатов", "chat backdrop"),
             _ => return event.to_owned(),
         };
         match self.lang {
@@ -3614,6 +3688,16 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("Сообщение плагину «{name}»"),
             Lang::En => format!("Message to the plugin “{name}”"),
+        }
+    }
+
+    /// The mark by an own message, for a screen reader.
+    pub fn tick(&self, read: bool) -> &'static str {
+        match (self.lang, read) {
+            (Lang::Ru, false) => "отправлено",
+            (Lang::Ru, true) => "прочитано",
+            (Lang::En, false) => "sent",
+            (Lang::En, true) => "read",
         }
     }
 

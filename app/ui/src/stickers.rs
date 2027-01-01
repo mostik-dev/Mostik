@@ -440,7 +440,7 @@ mod tests {
     use super::*;
     use mostik_ipc::cmd::TextSend;
 
-    /// Hidden for the emoji in the field, not for good; the setting turns them all off.
+    /// Hidden for the emoji in the field, not for good; the setting (off at first) turns them all off.
     #[test]
     fn suggestions_hide_for_that_emoji_and_follow_the_setting() {
         let c = crate::ops::test_ctx();
@@ -468,6 +468,7 @@ mod tests {
             let key = key.clone();
             Memo::new(move |_| Some(key.clone()))
         };
+        c.settings.update(|s| s.sticker_suggestions = true);
         let bar = SuggestBar::build(c, target);
         assert!(bar.is_shown());
         bar.hide();

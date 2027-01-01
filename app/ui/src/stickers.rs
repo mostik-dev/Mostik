@@ -36,11 +36,14 @@ fn cell(c: Ctx, item: Sticker, hint: &str, pick: Callback<Sticker>) -> AnyView {
         format!("{} {hint}", tr().sticker_send)
     };
     let image = picture(c, &item, hint);
-    let down = item.clone();
+    let (down, key, left) = (item.clone(), item.clone(), item.clone());
     view! {
         <button class="stk-cell" aria-label=label.clone() title=label
             on:pointerdown=move |_| PRESSED.set(Some(down.clone()))
-            on:keydown=|e| if matches!(e.key().as_str(), "Enter" | " ") { PRESSED.set(None) }
+            // Space clicks when released, maybe on a button given another sticker meanwhile.
+            on:keydown=move |e| if matches!(e.key().as_str(), "Enter" | " ") { PRESSED.set(Some(key.clone())) }
+            // Released elsewhere: that press clicks nothing and must not hold back the next one.
+            on:pointerleave=move |_| PRESSED.set(PRESSED.take().filter(|p| *p != left))
             on:click=move |_| {
                 if PRESSED.take().is_none_or(|pressed| pressed == item) {
                     pick.run(item.clone());
@@ -54,7 +57,8 @@ fn cell(c: Ctx, item: Sticker, hint: &str, pick: Callback<Sticker>) -> AnyView {
 
 thread_local! {
     /// The sticker under the pointer when pressed. A grid built anew keeps its buttons and gives them other
-    /// stickers: released over the same button, the click would send what was not pressed. A key has no press.
+    /// stickers: released over the same button, the click would send what was not pressed. Enter and Space press
+    /// too; an activation with neither (assistive technology) sends what it names.
     static PRESSED: std::cell::Cell<Option<Sticker>> = const { std::cell::Cell::new(None) };
 }
 

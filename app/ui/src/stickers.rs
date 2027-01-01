@@ -36,30 +36,22 @@ fn cell(c: Ctx, item: Sticker, hint: &str, pick: Callback<Sticker>) -> AnyView {
         format!("{} {hint}", tr().sticker_send)
     };
     let image = picture(c, &item, hint);
-    let (down, key, left) = (item.clone(), item.clone(), item.clone());
     view! {
-        <button class="stk-cell" aria-label=label.clone() title=label
-            on:pointerdown=move |_| PRESSED.set(Some(down.clone()))
-            // Space clicks when released, maybe on a button given another sticker meanwhile.
-            on:keydown=move |e| if matches!(e.key().as_str(), "Enter" | " ") { PRESSED.set(Some(key.clone())) }
-            // Released elsewhere: that press clicks nothing and must not hold back the next one.
-            on:pointerleave=move |_| PRESSED.set(PRESSED.take().filter(|p| *p != left))
-            on:click=move |_| {
-                if PRESSED.take().is_none_or(|pressed| pressed == item) {
-                    pick.run(item.clone());
-                }
-            }>
+        <button class="stk-cell" aria-label=label.clone() title=label on:click=move |_| pick.run(item.clone())>
             {image}
         </button>
     }
     .into_any()
 }
 
-thread_local! {
-    /// The sticker under the pointer when pressed. A grid built anew keeps its buttons and gives them other
-    /// stickers: released over the same button, the click would send what was not pressed. Enter and Space press
-    /// too; an activation with neither (assistive technology) sends what it names.
-    static PRESSED: std::cell::Cell<Option<Sticker>> = const { std::cell::Cell::new(None) };
+/// Sticker buttons keyed by sticker. Another pack or other suggestions make buttons of their own: one
+/// kept and given another sticker would send that one when a press started before the change ends on it.
+fn keyed(c: Ctx, items: Vec<(Sticker, String)>, pick: Callback<Sticker>) -> impl IntoView {
+    view! {
+        <For each=move || items.clone() key=|(s, _)| (s.set_id.clone(), s.id.clone()) let:((item, hint))>
+            {cell(c, item, &hint, pick)}
+        </For>
+    }
 }
 
 /// Move among the four columns without tabbing through every preceding row.
@@ -93,11 +85,12 @@ fn grid_key(e: leptos::ev::KeyboardEvent) {
 }
 
 fn buttons(c: Ctx, pack: &StickerPack, pick: Callback<Sticker>) -> AnyView {
-    pack.stickers
+    let items = pack
+        .stickers
         .iter()
-        .map(|s| cell(c, pack.sticker(&s.id), &s.text, pick))
-        .collect_view()
-        .into_any()
+        .map(|s| (pack.sticker(&s.id), s.text.clone()))
+        .collect();
+    keyed(c, items, pick).into_any()
 }
 
 fn ids(c: Ctx) -> Memo<Option<Vec<String>>> {
@@ -185,12 +178,7 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
         } else if has_recent && id.is_empty() {
             (
                 tr().status_recent.to_owned(),
-                recent
-                    .iter()
-                    .cloned()
-                    .map(|s| cell(c, s, "", pick))
-                    .collect_view()
-                    .into_any(),
+                keyed(c, recent.iter().map(|s| (s.clone(), String::new())).collect(), pick).into_any(),
             )
         } else {
             return ().into_any();
@@ -415,18 +403,17 @@ impl SuggestBar {
 #[component]
 pub fn Suggestions(bar: SuggestBar) -> impl IntoView {
     let c = expect_context::<Ctx>();
+    // The bar's emoji and field when clicked, as the buttons outlive a change of them.
+    let pick = Callback::new(move |item| {
+        let Some((key, glyph)) = bar.query.get_untracked() else {
+            return;
+        };
+        if ops::send_sticker(c, &key, item) && drafts::get(c, &key).text == glyph {
+            drafts::set_text(c, &key, "", None);
+        }
+    });
     move || {
-        let ((key, glyph), hits) = bar.shown.get()?;
-        let pick = Callback::new(move |item| {
-            if bar
-                .query
-                .with_untracked(|q| q.as_ref().is_some_and(|(k, text)| k == &key && text == &glyph))
-                && ops::send_sticker(c, &key, item)
-                && drafts::get(c, &key).text == glyph
-            {
-                drafts::set_text(c, &key, "", None);
-            }
-        });
+        let (_, hits) = bar.shown.get()?;
         Some(view! {
             // Esc on a focused suggestion too, before the window's Esc cancels the reply.
             <div class="stk-suggest" on:mousedown=|e| e.prevent_default()
@@ -435,7 +422,7 @@ pub fn Suggestions(bar: SuggestBar) -> impl IntoView {
                     e.stop_propagation();
                     bar.hide();
                 }>
-                {hits.into_iter().map(|s| cell(c, s, "", pick)).collect_view()}
+                {keyed(c, hits.into_iter().map(|s| (s, String::new())).collect(), pick)}
                 <button class="stk-hide" title=tr().stickers_hide aria-label=tr().stickers_hide
                     on:click=move |_| bar.hide()><Icon icon=I::X size=14/></button>
             </div>

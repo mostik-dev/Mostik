@@ -683,10 +683,10 @@ fn unconfirmed(c: Ctx) -> HashMap<DraftKey, Option<Timestamp>> {
 pub(super) fn confirm_found(c: Ctx, key: &DraftKey, sent: &[String]) {
     loop {
         let row = c.outbox.with_untracked(|rows| {
-            // The history may tell of a sticker before either the push answer or the echo.
-            rows.iter()
-                .filter(|m| (m.failed.is_some() || m.sticker.is_some()) && m.key() == *key)
-                .find_map(|m| m.found_in(sent))
+            // Not one still on its way: the push answer or the echo confirms it and puts the message in the
+            // feed, which this page of payload ids cannot.
+            let failed = rows.iter().filter(|m| m.failed.is_some() && m.key() == *key);
+            failed.filter_map(|m| m.found_in(sent)).next()
         });
         let found = row.or_else(|| {
             let payload = c
@@ -2121,7 +2121,7 @@ mod tests {
     }
 
     #[test]
-    fn sticker_history_before_command_and_echo_confirms_once() {
+    fn sticker_history_confirms_only_a_failed_one_once() {
         let c = crate::ops::test_ctx();
         crate::storage::forget_account();
         let item = Sticker {
@@ -2133,6 +2133,9 @@ mod tests {
         let payload = out.text_send().unwrap().payload(0);
         c.outbox.set(vec![out]);
         assert!(super::super::stickers::recent(c).is_empty());
+        confirm_found(c, &key, std::slice::from_ref(&payload));
+        assert_eq!(c.outbox.with_untracked(Vec::len), 1);
+        c.outbox.update(|o| o[0].failed = Some("timeout".into()));
         confirm_found(c, &key, std::slice::from_ref(&payload));
         assert!(c.outbox.with_untracked(Vec::is_empty));
         acknowledge(c, &key, &payload);

@@ -232,18 +232,20 @@ pub fn EmojiPicker(
     #[prop(optional)]
     can_add: bool,
     #[prop(default=None)] on_sticker: Option<Callback<mostik_core::Sticker>>,
-    #[prop(optional)] blocked: bool,
+    #[prop(optional, into)] blocked: Signal<bool>,
 ) -> impl IntoView {
     let stickers = RwSignal::new(false);
     let custom = custom.filter(|s| !s.emoji.is_empty());
     let all = StoredValue::new(items(source, custom.as_ref()));
-    let recent = load_recent(source);
     let query = RwSignal::new(String::new());
     let hover: RwSignal<Option<(Glyph, String)>> = RwSignal::new(None);
     // An own custom emoji the user asked to delete (right click), waiting for confirmation.
     let deleting: RwSignal<Option<ce::CustomEmoji>> = RwSignal::new(None);
     let busy = RwSignal::new(false);
     let ctx = expect_context::<crate::app::Ctx>();
+    // The organization's disableRecentStickersAndEmoji: no recent emoji shown or kept.
+    let hide_recent = ctx.snap.with_untracked(|s| s.stickers.hide_recent);
+    let recent = if hide_recent { vec![] } else { load_recent(source) };
     let me = StoredValue::new(ctx.snap.with_untracked(|s| s.me.clone()));
     let service_chat = StoredValue::new(custom.as_ref().map(|s| s.chat_id.clone()));
     let body = NodeRef::<html::Div>::new();
@@ -283,7 +285,9 @@ pub fn EmojiPicker(
     });
 
     let pick = move |key: String| {
-        remember(source, &key);
+        if !hide_recent {
+            remember(source, &key);
+        }
         on_pick.run(key);
     };
     let cell = move |it: Item| {
@@ -416,7 +420,7 @@ pub fn EmojiPicker(
                         on:click=move |_| stickers.set(true)>{tr().stickers}</button>
                 </div>
             })}
-            {move || on_sticker.filter(|_| stickers.get()).map(|pick| view! { <crate::stickers::Picker pick blocked/> })}
+            {move || on_sticker.filter(|_| stickers.get()).map(|pick| view! { <crate::stickers::Picker pick blocked=blocked.get()/> })}
             <div class="ep-emoji" hidden=move || stickers.get()>
                 <div class="ep-search">
                     <input node_ref=search class="text-input" placeholder=match source { Source::Text => tr().search_emoji, Source::Reactions => tr().search_reactions }

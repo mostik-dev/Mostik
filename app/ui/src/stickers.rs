@@ -156,6 +156,14 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
             }
         })
     });
+    // What is shown stays: a saved pack of a later batch does not replace the grid under the pointer,
+    // which would send another sticker from the button being pressed. Not saved as the user's choice.
+    Effect::new(move |_| {
+        let now = selected.get();
+        if available.with(|packs| !packs.is_empty()) && tab.with_untracked(|t| *t != now) {
+            tab.set(now);
+        }
+    });
     let content = move || {
         let id = selected.get();
         let pack = available.with(|packs| packs.iter().find(|p| p.id == id).cloned());
@@ -185,18 +193,25 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
     // More packs than fit: the wheel scrolls the strip sideways and a faded edge says there are more.
     let strip = NodeRef::<leptos::html::Div>::new();
     let edges = RwSignal::new((false, false));
+    // Also from an animation frame, which may come after the picker is gone.
     let measure = move || {
-        if let Some(el) = strip.get_untracked() {
+        if let Some(el) = strip.try_get_untracked().flatten() {
             let (left, width, full) = (el.scroll_left(), el.client_width(), el.scroll_width());
-            edges.set((left > 1, left + width < full - 1));
+            edges.try_set((left > 1, left + width < full - 1));
         }
     };
-    // The chosen pack in sight, clear of the faded edge.
-    Effect::new(move |_| {
-        selected.track();
+    // The chosen pack in sight, clear of the faded edge; not again when more packs only load.
+    Effect::new(move |prev: Option<String>| {
+        let now = selected.get();
         available.track();
+        let moved = prev.as_ref() != Some(&now);
         request_animation_frame(move || {
-            let Some(el) = strip.get_untracked() else { return };
+            let Some(el) = strip.try_get_untracked().flatten() else {
+                return;
+            };
+            if !moved {
+                return measure();
+            }
             let active = el
                 .query_selector("button[aria-pressed=\"true\"]")
                 .ok()
@@ -213,6 +228,7 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
             }
             measure();
         });
+        now
     });
     let wheel = move |e: leptos::ev::WheelEvent| {
         let Some(el) = strip.get_untracked() else { return };
@@ -397,7 +413,13 @@ pub fn Suggestions(bar: SuggestBar) -> impl IntoView {
             }
         });
         Some(view! {
-            <div class="stk-suggest" on:mousedown=|e| e.prevent_default()>
+            // Esc on a focused suggestion too, before the window's Esc cancels the reply.
+            <div class="stk-suggest" on:mousedown=|e| e.prevent_default()
+                on:keydown=move |e| if e.key() == "Escape" {
+                    e.prevent_default();
+                    e.stop_propagation();
+                    bar.hide();
+                }>
                 {hits.into_iter().map(|s| cell(c, s, "", pick)).collect_view()}
                 <button class="stk-hide" title=tr().stickers_hide aria-label=tr().stickers_hide
                     on:click=move |_| bar.hide()><Icon icon=I::X size=14/></button>

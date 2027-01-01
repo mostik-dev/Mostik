@@ -593,9 +593,13 @@ pub fn EmojiButton(
                     picker.set(None);
                 }
             });
-            let blocked = expected.as_ref().is_some_and(|key| {
-                c.drafts.with_untracked(|all| all.get(key).is_some_and(Draft::blocks_stickers))
-            });
+            // Followed while open: a failed text may come back into the field as important.
+            let blocked = {
+                let key = expected.clone();
+                Signal::derive(move || {
+                    key.as_ref().is_some_and(|key| c.drafts.with(|all| all.get(key).is_some_and(Draft::blocks_stickers)))
+                })
+            };
             let on_sticker = expected.map(|key| Callback::new(move |item| {
                 if picker.with_untracked(Option::is_some)
                     && stickers.and_then(|to| to.get_untracked()).as_ref() == Some(&key)

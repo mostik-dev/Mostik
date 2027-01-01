@@ -243,9 +243,12 @@ pub fn EmojiPicker(
     let deleting: RwSignal<Option<ce::CustomEmoji>> = RwSignal::new(None);
     let busy = RwSignal::new(false);
     let ctx = expect_context::<crate::app::Ctx>();
-    // The organization's disableRecentStickersAndEmoji: no recent emoji shown or kept.
-    let hide_recent = ctx.snap.with_untracked(|s| s.stickers.hide_recent);
-    let recent = if hide_recent { vec![] } else { load_recent(source) };
+    // The organization's disableRecentStickersAndEmoji: no recent emoji shown ([`remember`] keeps none).
+    let recent = if super::recent_hidden() {
+        vec![]
+    } else {
+        load_recent(source)
+    };
     let me = StoredValue::new(ctx.snap.with_untracked(|s| s.me.clone()));
     let service_chat = StoredValue::new(custom.as_ref().map(|s| s.chat_id.clone()));
     let body = NodeRef::<html::Div>::new();
@@ -277,6 +280,7 @@ pub fn EmojiPicker(
         tabs.push(Glyph::Image(first.clone()));
     }
     let tab_titles = sections.clone();
+    let has_recent = !recent.is_empty();
     let recent_items: Vec<Item> = all.with_value(|all| {
         recent
             .iter()
@@ -285,9 +289,7 @@ pub fn EmojiPicker(
     });
 
     let pick = move |key: String| {
-        if !hide_recent {
-            remember(source, &key);
-        }
+        remember(source, &key);
         on_pick.run(key);
     };
     let cell = move |it: Item| {
@@ -429,7 +431,9 @@ pub fn EmojiPicker(
                         on:keydown=move |e| if e.key() == "Escape" { e.stop_propagation(); on_close.run(()); }/>
                 </div>
                 <div class="ep-tabs">
-                    <button title=tr().frequently_used on:click=move |_| jump("recent".into())>"🕘"</button>
+                    {has_recent.then(|| view! {
+                        <button title=tr().frequently_used on:click=move |_| jump("recent".into())>"🕘"</button>
+                    })}
                     {tabs.into_iter().enumerate().map(|(i, t)| {
                         let title = tab_titles.get(i).copied().unwrap_or_default();
                         view! { <button title=title on:click=move |_| jump(i.to_string())>{t.view("ep-tab-img")}</button> }

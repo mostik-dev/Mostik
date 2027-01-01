@@ -596,7 +596,8 @@ pub fn EmojiButton(
             // Followed while open: a failed text may come back into the field as important.
             let blocked = {
                 let key = expected.clone();
-                Signal::derive(move || {
+                // A memo: other drafts changing do not build the picker again.
+                Memo::new(move |_| {
                     key.as_ref().is_some_and(|key| c.drafts.with(|all| all.get(key).is_some_and(Draft::blocks_stickers)))
                 })
             };

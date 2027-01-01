@@ -644,7 +644,7 @@ pub(super) fn check_unconfirmed(c: Ctx) {
                         break;
                     }
                 };
-                confirm_found(c, &key, &page.sent);
+                confirm_failed(c, &key, &page.sent);
                 next = look_on(request, &page, asked).filter(|_| unconfirmed(c).contains_key(&key));
             }
         }
@@ -680,13 +680,24 @@ fn unconfirmed(c: Ctx) -> HashMap<DraftKey, Option<Timestamp>> {
 
 /// The user's messages with the payload ids `sent` are in the history of field `key`, as a page of it says: what
 /// waited there for them is confirmed, part by part.
+/// The page's messages go into the feed, so a sticker still on its way is confirmed too: its command may
+/// yet fail though the sticker came.
 pub(super) fn confirm_found(c: Ctx, key: &DraftKey, sent: &[String]) {
+    confirm(c, key, sent, true);
+}
+
+/// Of a page only looked into ([`check_unconfirmed`]): what is on its way stays for the push answer or the
+/// echo, which bring the message into the feed.
+fn confirm_failed(c: Ctx, key: &DraftKey, sent: &[String]) {
+    confirm(c, key, sent, false);
+}
+
+fn confirm(c: Ctx, key: &DraftKey, sent: &[String], in_feed: bool) {
     loop {
         let row = c.outbox.with_untracked(|rows| {
-            // Not one still on its way: the push answer or the echo confirms it and puts the message in the
-            // feed, which this page of payload ids cannot.
-            let failed = rows.iter().filter(|m| m.failed.is_some() && m.key() == *key);
-            failed.filter_map(|m| m.found_in(sent)).next()
+            let waiting = |m: &&Outgoing| m.failed.is_some() || (in_feed && m.sticker.is_some());
+            let rows = rows.iter().filter(|m| m.key() == *key).filter(waiting);
+            rows.filter_map(|m| m.found_in(sent)).next()
         });
         let found = row.or_else(|| {
             let payload = c
@@ -2121,7 +2132,7 @@ mod tests {
     }
 
     #[test]
-    fn sticker_history_confirms_only_a_failed_one_once() {
+    fn sticker_history_in_the_feed_confirms_it_on_its_way_a_mere_check_only_when_failed() {
         let c = crate::ops::test_ctx();
         crate::storage::forget_account();
         let item = Sticker {
@@ -2133,10 +2144,22 @@ mod tests {
         let payload = out.text_send().unwrap().payload(0);
         c.outbox.set(vec![out]);
         assert!(super::super::stickers::recent(c).is_empty());
-        confirm_found(c, &key, std::slice::from_ref(&payload));
+        confirm_failed(c, &key, std::slice::from_ref(&payload));
         assert_eq!(c.outbox.with_untracked(Vec::len), 1);
         c.outbox.update(|o| o[0].failed = Some("timeout".into()));
-        confirm_found(c, &key, std::slice::from_ref(&payload));
+        confirm_failed(c, &key, std::slice::from_ref(&payload));
+        assert!(c.outbox.with_untracked(Vec::is_empty));
+        // A page going into the feed confirms one still on its way.
+        c.outbox.set(vec![Outgoing::sticker(
+            "two".into(),
+            2,
+            ChatId("dev".into()),
+            None,
+            item.clone(),
+            None,
+        )]);
+        let second = c.outbox.with_untracked(|o| o[0].text_send().unwrap().payload(0));
+        confirm_found(c, &key, std::slice::from_ref(&second));
         assert!(c.outbox.with_untracked(Vec::is_empty));
         acknowledge(c, &key, &payload);
         assert_eq!(super::super::stickers::recent(c), [item]);

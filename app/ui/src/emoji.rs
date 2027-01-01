@@ -37,8 +37,17 @@ fn load_recent(source: Source) -> Vec<String> {
     }
 }
 
+/// The organization's disableRecentStickersAndEmoji: no recent emoji shown or kept, wherever picked.
+fn recent_hidden() -> bool {
+    leptos::prelude::use_context::<crate::app::Ctx>()
+        .is_some_and(|c| leptos::prelude::WithUntracked::with_untracked(&c.snap, |s| s.stickers.hide_recent))
+}
+
 /// Puts the picked emoji first in "Frequently used".
 pub fn remember(source: Source, key: &str) {
+    if recent_hidden() {
+        return;
+    }
     let mut list = load_recent(source);
     list.retain(|k| k != key);
     list.insert(0, key.to_owned());

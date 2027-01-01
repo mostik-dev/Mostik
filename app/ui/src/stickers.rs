@@ -144,10 +144,13 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
         c.sticker_catalog
             .with(|cat| ids.iter().filter_map(|id| cat.get(id).cloned()).collect::<Vec<_>>())
     });
+    // A saved pack still loading is waited for, with no other grid meanwhile: one shown first and
+    // replaced under the pointer would send another sticker from the button being pressed.
     let selected = Memo::new(move |_| {
         let id = tab.get();
+        let waiting = !id.is_empty() && c.sticker_catalog.with(|cat| cat.pending_pack(&id));
         available.with(|packs| {
-            if packs.iter().any(|p| p.id == id) {
+            if waiting || packs.iter().any(|p| p.id == id) {
                 id
             } else if has_recent {
                 String::new()
@@ -156,20 +159,12 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
             }
         })
     });
-    // What is shown stays: a saved pack of a later batch does not replace the grid under the pointer,
-    // which would send another sticker from the button being pressed. Not saved as the user's choice.
-    Effect::new(move |_| {
-        let now = selected.get();
-        if available.with(|packs| !packs.is_empty()) && tab.with_untracked(|t| *t != now) {
-            tab.set(now);
-        }
-    });
     let content = move || {
         let id = selected.get();
         let pack = available.with(|packs| packs.iter().find(|p| p.id == id).cloned());
         let (title, grid) = if let Some(pack) = pack {
             (pack.title.clone(), buttons(c, &pack, pick))
-        } else if has_recent {
+        } else if has_recent && id.is_empty() {
             (
                 tr().status_recent.to_owned(),
                 recent
@@ -201,9 +196,11 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
         }
     };
     // The chosen pack in sight, clear of the faded edge; not again when more packs only load.
-    Effect::new(move |prev: Option<String>| {
-        let now = selected.get();
-        available.track();
+    Effect::new(move |prev: Option<(String, Option<usize>)>| {
+        let id = selected.get();
+        // Packs of an earlier batch may load later and push it along.
+        let at = available.with(|packs| packs.iter().position(|p| p.id == id));
+        let now = (id, at);
         let moved = prev.as_ref() != Some(&now);
         request_animation_frame(move || {
             let Some(el) = strip.try_get_untracked().flatten() else {

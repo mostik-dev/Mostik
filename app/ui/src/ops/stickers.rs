@@ -79,6 +79,10 @@ impl Catalog {
         ids.map_or(self.reading_list, |ids| ids.iter().any(|id| self.pending.contains(id)))
     }
 
+    pub fn pending_pack(&self, id: &str) -> bool {
+        self.pending.contains(id)
+    }
+
     pub fn needs_retry(&self, ids: &[String]) -> bool {
         ids.iter()
             .any(|id| !self.packs.contains_key(id) && !self.pending.contains(id))

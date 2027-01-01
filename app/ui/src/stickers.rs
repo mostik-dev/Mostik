@@ -170,9 +170,14 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
             }
         })
     });
-    let content = move || {
+    // Only the shown pack: other packs loading leave the grid and the keyboard focus in it alone.
+    let shown = Memo::new(move |_| {
         let id = selected.get();
         let pack = available.with(|packs| packs.iter().find(|p| p.id == id).cloned());
+        (id, pack)
+    });
+    let content = move || {
+        let (id, pack) = shown.get();
         let (title, grid) = if let Some(pack) = pack {
             (pack.title.clone(), buttons(c, &pack, pick))
         } else if has_recent && id.is_empty() {

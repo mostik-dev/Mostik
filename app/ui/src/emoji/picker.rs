@@ -280,13 +280,13 @@ pub fn EmojiPicker(
         tabs.push(Glyph::Image(first.clone()));
     }
     let tab_titles = sections.clone();
-    let has_recent = !recent.is_empty();
     let recent_items: Vec<Item> = all.with_value(|all| {
         recent
             .iter()
             .filter_map(|k| all.iter().find(|i| &i.key == k).cloned())
             .collect()
     });
+    let has_recent = !recent_items.is_empty();
 
     let pick = move |key: String| {
         remember(source, &key);

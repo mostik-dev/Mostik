@@ -36,12 +36,26 @@ fn cell(c: Ctx, item: Sticker, hint: &str, pick: Callback<Sticker>) -> AnyView {
         format!("{} {hint}", tr().sticker_send)
     };
     let image = picture(c, &item, hint);
+    let down = item.clone();
     view! {
-        <button class="stk-cell" aria-label=label.clone() title=label on:click=move |_| pick.run(item.clone())>
+        <button class="stk-cell" aria-label=label.clone() title=label
+            on:pointerdown=move |_| PRESSED.set(Some(down.clone()))
+            on:keydown=|e| if matches!(e.key().as_str(), "Enter" | " ") { PRESSED.set(None) }
+            on:click=move |_| {
+                if PRESSED.take().is_none_or(|pressed| pressed == item) {
+                    pick.run(item.clone());
+                }
+            }>
             {image}
         </button>
     }
     .into_any()
+}
+
+thread_local! {
+    /// The sticker under the pointer when pressed. A grid built anew keeps its buttons and gives them other
+    /// stickers: released over the same button, the click would send what was not pressed. A key has no press.
+    static PRESSED: std::cell::Cell<Option<Sticker>> = const { std::cell::Cell::new(None) };
 }
 
 /// Move among the four columns without tabbing through every preceding row.

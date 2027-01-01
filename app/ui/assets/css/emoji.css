@@ -237,6 +237,22 @@
   border-bottom: 1px solid var(--border-soft);
 }
 .stk-tabs:empty { display: none; }
+/* The pack strip. A faded edge: more packs that way. */
+.stk-strip { flex: none; min-width: 0; border-bottom: 1px solid var(--border-soft); }
+.stk-strip.none { display: none; }
+.stk-strip .stk-tabs { border-bottom: none; }
+.stk-strip.more-right .stk-tabs {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.stk-strip.more-left .stk-tabs {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+}
+.stk-strip.more-left.more-right .stk-tabs {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
 .stk-tabs button, .stk-cell {
   display: grid;
   place-items: center;
@@ -257,6 +273,23 @@
 .stk-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; }
 .stk-cell { width: 100%; padding: 5px; font-size: min(46px, 12vw); }
 .stk-suggest .stk-cell { width: 58px; font-size: 36px; }
+/* Stays at the right end however far the stickers scroll. */
+.stk-hide {
+  position: sticky;
+  right: 0;
+  flex: none;
+  align-self: center;
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  background: var(--bg-input);
+}
+.stk-hide:hover { color: var(--text-strong); background: var(--bg-hover); }
+.stk-hide:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
 .stk-tabs img, .stk-cell img { width: 100%; height: 100%; min-height: 0; object-fit: contain; font-size: 14px; }
 .stk-status { margin: auto; padding: 12px 16px; text-align: center; color: var(--text-muted); font-size: 14px; }
 .stk-status button { margin-left: 8px; }

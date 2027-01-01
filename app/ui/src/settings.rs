@@ -75,6 +75,8 @@ pub struct Settings {
     /// Notification sound, one of [`mostik_core::NOTIFICATION_SOUNDS`].
     pub sound: String,
     pub inline_media: bool,
+    /// Stickers of the user's packs above a message field that holds one emoji.
+    pub sticker_suggestions: bool,
     pub clock24: bool,
     /// The calendar's weeks begin on Sunday instead of Monday.
     pub week_from_sunday: bool,
@@ -165,6 +167,7 @@ impl Default for Settings {
             notify_preview: true,
             sound: "marimba".to_owned(),
             inline_media: true,
+            sticker_suggestions: true,
             clock24: true,
             week_from_sunday: false,
             mark_read_on_open: true,

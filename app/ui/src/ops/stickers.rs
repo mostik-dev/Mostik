@@ -92,7 +92,7 @@ impl Catalog {
             .collect()
     }
 
-    fn finish(&mut self, batch: &[String], result: Result<Vec<StickerPack>, String>, now: Timestamp) {
+    pub(crate) fn finish(&mut self, batch: &[String], result: Result<Vec<StickerPack>, String>, now: Timestamp) {
         for id in batch {
             self.pending.remove(id);
             if result.is_ok() {

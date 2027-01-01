@@ -383,6 +383,8 @@ fn PrefMessages() -> impl IntoView {
         <h3>{tr().p_messages_media}</h3>
         {checkbox(c, tr().p_inline_media, |s| s.inline_media, |s, v| s.inline_media = v)}
         <p class="pref-hint">{tr().p_inline_media_hint}</p>
+        {checkbox(c, tr().p_sticker_suggestions, |s| s.sticker_suggestions, |s, v| s.sticker_suggestions = v)}
+        <p class="pref-hint">{tr().p_sticker_suggestions_hint}</p>
         <h3 class="pref-h">{tr().p_clock}</h3>
         {checkbox(c, tr().p_clock24, |s| s.clock24, |s, v| s.clock24 = v)}
     }

@@ -1,6 +1,7 @@
 //! Sticker picker for message composers, suggestions and the received pack dialog.
 use leptos::prelude::*;
 use mostik_core::{Sticker, stickers::StickerPack};
+use wasm_bindgen::JsCast;
 
 use crate::{
     app::{
@@ -8,6 +9,7 @@ use crate::{
         drafts::{self, Draft, DraftKey},
     },
     i18n::tr,
+    icons::{I, Icon},
     modal::Modal,
     ops::{self, stickers::*},
     storage,
@@ -118,6 +120,9 @@ fn status(c: Ctx, wanted: Memo<Option<Vec<String>>>, has_any: bool) -> AnyView {
     .into_any()
 }
 
+/// The width of a faded edge of the pack strip, in pixels.
+const EDGE: i32 = 28;
+
 #[component]
 pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
     if blocked {
@@ -177,23 +182,73 @@ pub fn Picker(pick: Callback<Sticker>, blocked: bool) -> impl IntoView {
         }
         .into_any()
     };
+    // More packs than fit: the wheel scrolls the strip sideways and a faded edge says there are more.
+    let strip = NodeRef::<leptos::html::Div>::new();
+    let edges = RwSignal::new((false, false));
+    let measure = move || {
+        if let Some(el) = strip.get_untracked() {
+            let (left, width, full) = (el.scroll_left(), el.client_width(), el.scroll_width());
+            edges.set((left > 1, left + width < full - 1));
+        }
+    };
+    // The chosen pack in sight, clear of the faded edge.
+    Effect::new(move |_| {
+        selected.track();
+        available.track();
+        request_animation_frame(move || {
+            let Some(el) = strip.get_untracked() else { return };
+            let active = el
+                .query_selector("button[aria-pressed=\"true\"]")
+                .ok()
+                .flatten()
+                .and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok());
+            if let Some(b) = active {
+                let (left, width) = (el.scroll_left(), el.client_width());
+                let (start, end) = (b.offset_left() - EDGE, b.offset_left() + b.offset_width() + EDGE);
+                if start < left {
+                    el.set_scroll_left(start.max(0));
+                } else if end > left + width {
+                    el.set_scroll_left(end - width);
+                }
+            }
+            measure();
+        });
+    });
+    let wheel = move |e: leptos::ev::WheelEvent| {
+        let Some(el) = strip.get_untracked() else { return };
+        let dy = e.delta_y();
+        if el.scroll_width() <= el.client_width() || dy.abs() <= e.delta_x().abs() {
+            return;
+        }
+        e.prevent_default();
+        // Lines or pages of a wheel, pixels of a touchpad.
+        let step = match e.delta_mode() {
+            0 => dy,
+            1 => dy * 16.0,
+            _ => dy * f64::from(el.client_width()),
+        };
+        el.set_scroll_left(el.scroll_left() + step.round() as i32);
+    };
     view! {
         <div class="stk-picker">
-            <div class="stk-tabs">
-                {has_recent.then(|| view! {
-                    <button title=tr().status_recent aria-label=tr().status_recent
-                        aria-pressed=move || selected.with(String::is_empty).to_string()
-                        on:click=move |_| choose(String::new())>"🕘"</button>
-                })}
-                {move || available.get().into_iter().map(|pack| {
-                    let id = pack.id.clone();
-                    let active = id.clone();
-                    let title = pack.title.clone();
-                    let cover = pack.thumbnail().map(|s| picture(c, &s, &title));
-                    view! { <button title=title.clone() aria-label=title
-                        aria-pressed=move || selected.with(|s| s == &active).to_string()
-                        on:click=move |_| choose(id.clone())>{cover}</button>}
-                }).collect_view()}
+            <div class="stk-strip" class:none=move || !has_recent && available.with(Vec::is_empty)
+                class:more-left=move || edges.get().0 class:more-right=move || edges.get().1>
+                <div class="stk-tabs" node_ref=strip on:wheel=wheel on:scroll=move |_| measure()>
+                    {has_recent.then(|| view! {
+                        <button title=tr().status_recent aria-label=tr().status_recent
+                            aria-pressed=move || selected.with(String::is_empty).to_string()
+                            on:click=move |_| choose(String::new())>"🕘"</button>
+                    })}
+                    {move || available.get().into_iter().map(|pack| {
+                        let id = pack.id.clone();
+                        let active = id.clone();
+                        let title = pack.title.clone();
+                        let cover = pack.thumbnail().map(|s| picture(c, &s, &title));
+                        view! { <button title=title.clone() aria-label=title
+                            aria-pressed=move || selected.with(|s| s == &active).to_string()
+                            on:click=move |_| choose(id.clone())>{cover}</button>}
+                    }).collect_view()}
+                </div>
             </div>
             {content}
             {move || status(c, wanted, has_recent || available.with(|packs| !packs.is_empty()))}
@@ -265,29 +320,76 @@ fn suggestion_glyph(draft: &Draft) -> Option<String> {
     emojis::get(&draft.text).map(|_| draft.text.clone())
 }
 
+/// The stickers offered above a message field for the one emoji in it. Esc or the close button
+/// hides them until the field holds something else.
+#[derive(Clone, Copy)]
+pub struct SuggestBar {
+    query: Memo<Option<Query>>,
+    hidden: RwSignal<Option<Query>>,
+    shown: Memo<Option<(Query, Vec<Sticker>)>>,
+}
+
+/// A message field and the one emoji in it.
+type Query = (DraftKey, String);
+
+impl SuggestBar {
+    pub fn new(c: Ctx, target: Memo<Option<DraftKey>>) -> Self {
+        let bar = Self::build(c, target);
+        let wanted = ids(c);
+        Effect::new(move |_| {
+            let now = bar.query.get();
+            if now.is_some() {
+                load(c, wanted.get());
+            }
+            if bar.hidden.with_untracked(|h| h.is_some() && *h != now) {
+                bar.hidden.set(None);
+            }
+        });
+        bar
+    }
+
+    /// Without the effect that loads the packs and forgets a hidden emoji.
+    fn build(c: Ctx, target: Memo<Option<DraftKey>>) -> Self {
+        let query = Memo::new(move |_| {
+            if !c.settings.with(|s| s.sticker_suggestions) {
+                return None;
+            }
+            let key = target.get()?;
+            let glyph = c.drafts.with(|d| suggestion_glyph(d.get(&key)?))?;
+            Some((key, glyph))
+        });
+        let hidden = RwSignal::new(None);
+        let wanted = ids(c);
+        let shown = Memo::new(move |_| {
+            let q = query.get()?;
+            if hidden.with(|h| h.as_ref() == Some(&q)) {
+                return None;
+            }
+            let ids = wanted.get()?;
+            let hits = c.sticker_catalog.with(|cat| cat.suggestions(&ids, &q.1));
+            (!hits.is_empty()).then_some((q, hits))
+        });
+        Self { query, hidden, shown }
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.shown.with_untracked(Option::is_some)
+    }
+
+    pub fn hide(&self) {
+        self.hidden.set(self.query.get_untracked());
+    }
+}
+
 #[component]
-pub fn Suggestions(target: Memo<Option<DraftKey>>) -> impl IntoView {
+pub fn Suggestions(bar: SuggestBar) -> impl IntoView {
     let c = expect_context::<Ctx>();
-    let query = Memo::new(move |_| {
-        let key = target.get()?;
-        let glyph = c.drafts.with(|d| suggestion_glyph(d.get(&key)?))?;
-        Some((key, glyph))
-    });
-    let wanted = ids(c);
-    Effect::new(move |_| {
-        if query.with(Option::is_some) {
-            load(c, wanted.get());
-        }
-    });
     move || {
-        let (key, glyph) = query.get()?;
-        let ids = wanted.get()?;
-        let hits = c.sticker_catalog.with(|cat| cat.suggestions(&ids, &glyph));
-        if hits.is_empty() {
-            return None;
-        }
+        let ((key, glyph), hits) = bar.shown.get()?;
         let pick = Callback::new(move |item| {
-            if query.with_untracked(|q| q.as_ref().is_some_and(|(k, text)| k == &key && text == &glyph))
+            if bar
+                .query
+                .with_untracked(|q| q.as_ref().is_some_and(|(k, text)| k == &key && text == &glyph))
                 && ops::send_sticker(c, &key, item)
                 && drafts::get(c, &key).text == glyph
             {
@@ -297,6 +399,8 @@ pub fn Suggestions(target: Memo<Option<DraftKey>>) -> impl IntoView {
         Some(view! {
             <div class="stk-suggest" on:mousedown=|e| e.prevent_default()>
                 {hits.into_iter().map(|s| cell(c, s, "", pick)).collect_view()}
+                <button class="stk-hide" title=tr().stickers_hide aria-label=tr().stickers_hide
+                    on:click=move |_| bar.hide()><Icon icon=I::X size=14/></button>
             </div>
         })
     }
@@ -306,6 +410,48 @@ pub fn Suggestions(target: Memo<Option<DraftKey>>) -> impl IntoView {
 mod tests {
     use super::*;
     use mostik_ipc::cmd::TextSend;
+
+    /// Hidden for the emoji in the field, not for good; the setting turns them all off.
+    #[test]
+    fn suggestions_hide_for_that_emoji_and_follow_the_setting() {
+        let c = crate::ops::test_ctx();
+        let chat = mostik_core::ChatId("dev".into());
+        c.snap.set(mostik_core::mock::demo(0));
+        let ids = c.snap.with_untracked(|s| s.stickers.ids().unwrap().to_vec());
+        let pack = StickerPack {
+            id: ids[0].clone(),
+            title: "Meow".into(),
+            description: String::new(),
+            cover: None,
+            stickers: vec![mostik_core::stickers::StickerItem {
+                id: "meow/1".into(),
+                text: "🐱".into(),
+            }],
+        };
+        c.sticker_catalog.update(|cat| cat.finish(&ids[..1], Ok(vec![pack]), 0));
+        let key = DraftKey::Chat(chat);
+        let draft = |text: &str| Draft {
+            text: text.into(),
+            ..Default::default()
+        };
+        drafts::put(c, &key, draft("🐱"));
+        let target = {
+            let key = key.clone();
+            Memo::new(move |_| Some(key.clone()))
+        };
+        let bar = SuggestBar::build(c, target);
+        assert!(bar.is_shown());
+        bar.hide();
+        assert!(!bar.is_shown());
+        drafts::put(c, &key, draft("🐶"));
+        assert!(!bar.is_shown());
+        // What the effect does once the field holds something else.
+        bar.hidden.set(None);
+        drafts::put(c, &key, draft("🐱"));
+        assert!(bar.is_shown());
+        c.settings.update(|s| s.sticker_suggestions = false);
+        assert!(!bar.is_shown());
+    }
 
     #[test]
     fn suggestions_need_one_emoji_without_send_options_or_unconfirmed_text() {

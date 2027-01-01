@@ -329,6 +329,7 @@ fn MessageField(thread: bool) -> impl IntoView {
         let key = field_key.get()?;
         (!waits() && c.snap.with(|s| ops::stickers::allowed(s, &key))).then_some(key)
     });
+    let sticker_bar = crate::stickers::SuggestBar::new(c, sticker_target);
     let toggle = move |change: fn(&mut bridge::SendOptions)| {
         if let Some(key) = field_key.get_untracked() {
             drafts::change_options(c, &key, change);
@@ -652,6 +653,12 @@ fn MessageField(thread: bool) -> impl IntoView {
                 _ => {}
             }
         }
+        // Closes only the sticker suggestions, not the reply bar.
+        if ev.key() == "Escape" && sticker_bar.is_shown() {
+            ev.prevent_default();
+            ev.stop_propagation();
+            return sticker_bar.hide();
+        }
         match ev.key().as_str() {
             "Enter" if crate::keys::enter_sends_message(&ev, enter_sends()) => {
                 ev.prevent_default();
@@ -721,7 +728,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                     <OfferBar offer=o offers=offers still=offers_still insert=Callback::new(insert_offer)/>
                 </For>
                 {move || reply.get().map(|r| view! { <ReplyBar target=r/> })}
-                <crate::stickers::Suggestions target=sticker_target/>
+                <crate::stickers::Suggestions bar=sticker_bar/>
                 <Show when=move || !files().is_empty()>
                     <div class="pending-files">
                         // An overwritten file refreshes its own card (#74), not its neighbours.

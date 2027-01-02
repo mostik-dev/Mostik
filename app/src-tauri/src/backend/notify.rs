@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::{Mutex as StdMutex, OnceLock};
+use std::sync::{LazyLock, Mutex as StdMutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use mostik_core::event::Alert;
-use mostik_core::{Chat, ChatId, Message, NotifyLevel, Timestamp, User, UserId};
+use mostik_core::{Chat, ChatId, FollowedThread, Message, NotifyLevel, Timestamp, User, UserId};
 use mostik_ipc::cmd::{self, Args, Out, SoundArgs};
 use mostik_yandex::clock;
 use tauri::async_runtime::JoinHandle;
@@ -15,18 +15,30 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
 
-use super::{AppState, NotifyMode, Shared, text};
+use super::{AppState, Mark, NotifyMode, Shared, text};
+
+use board::Board;
+
+mod board;
+mod worker;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 
-struct PendingNotice {
+/// A notification as it shows.
+struct Notice {
     title: String,
     body: String,
     /// Sound `id` of the preferences, or `none` for a quiet notification.
     sound: String,
     /// Data delivered back on notification activation (`chat`, `ts`, `thread`, `plugin`).
     extra: serde_json::Map<String, serde_json::Value>,
+    /// What it is of ([`conversation`], a plugin's chat, the example): the next one of the same takes its place.
+    conversation: String,
 }
 
 /// The sound of a new message in the system, by the name its notifications know it by.
@@ -55,7 +67,9 @@ const FETCH_WAIT: Duration = Duration::from_millis(1200);
 /// A notification of a message in its turn to show.
 struct Queued {
     app: AppHandle,
-    notice: PendingNotice,
+    notice: Notice,
+    /// The message.
+    at: Mark,
     /// The sender's photo on its way, and how long the notification waits for it.
     photo: Option<(JoinHandle<Option<String>>, Instant)>,
     /// The session the message came in (`Shared::session`).
@@ -64,10 +78,16 @@ struct Queued {
 
 static QUEUE: OnceLock<UnboundedSender<Queued>> = OnceLock::new();
 
-/// Shows the notification of a message that came in `session`, with the photo `avatar` of its sender. They show
+static BOARD: LazyLock<StdMutex<Board>> = LazyLock::new(StdMutex::default);
+
+fn board() -> MutexGuard<'static, Board> {
+    BOARD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Shows the notification of message `at` that came in `session`, with the photo `avatar` of its sender. They show
 /// in the order they came: while one waits for its photo, the next does not overtake it. The photos are fetched
 /// at once and each waits from its own message on, so that many together take no longer than one.
-fn show_message(app: &AppHandle, notice: PendingNotice, avatar: Option<String>, session: u64) -> Result<(), String> {
+fn show_message(app: &AppHandle, notice: Notice, at: Mark, avatar: Option<String>, session: u64) -> Result<(), String> {
     let queue = QUEUE.get_or_init(|| {
         let (queue, mut waiting) = tokio::sync::mpsc::unbounded_channel::<Queued>();
         tauri::async_runtime::spawn(async move {
@@ -83,9 +103,11 @@ fn show_message(app: &AppHandle, notice: PendingNotice, avatar: Option<String>, 
         let fetch = tauri::async_runtime::spawn(async move { super::avatars::path(&app, &id, session).await });
         (fetch, Instant::now() + FETCH_WAIT)
     });
+    board().wait(&notice.conversation, at);
     let queued = Queued {
         app: app.clone(),
         notice,
+        at,
         photo,
         session,
     };
@@ -96,6 +118,7 @@ async fn deliver(queued: Queued) {
     let Queued {
         app,
         notice,
+        at,
         photo,
         session,
     } = queued;
@@ -103,10 +126,16 @@ async fn deliver(queued: Queued) {
         Some((fetch, until)) => photo_in_time(async { fetch.await.ok().flatten() }, until).await,
         None => None,
     };
-    if still_wanted(&app, session)
-        && let Err(e) = show_now(&app, notice, image_path)
-    {
-        eprintln!("notification not shown: {e}");
+    let wanted = still_wanted(&app, session);
+    // Held until the worker has it: a read that comes meanwhile closes it after that.
+    let mut board = board();
+    if !board.take(&notice.conversation, at) || !wanted {
+        return;
+    }
+    let conversation = notice.conversation.clone();
+    match worker::show(&app, notice, image_path) {
+        Ok(()) => board.show(conversation, at),
+        Err(e) => eprintln!("notification not shown: {e}"),
     }
 }
 
@@ -133,144 +162,60 @@ fn in_focus(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(target_os = "linux")]
-fn show_now(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) -> Result<(), String> {
-    linux::show(app, notice, image_path)
-}
-
-/// Shows a notification on a thread of its own, with the photo in the place of the app's icon: `notify-rust` can
-/// only put a picture below the text.
-#[cfg(target_os = "windows")]
-fn show_now(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) -> Result<(), String> {
-    use tauri_winrt_notification::{IconCrop, Toast};
-
-    let PendingNotice {
-        title,
-        body,
-        sound,
-        extra,
-    } = notice;
-    // Only an installed app has an AppUserModelID of its own.
-    let built = std::env::current_exe().is_ok_and(|exe| {
-        exe.parent()
-            .is_some_and(|dir| dir.ends_with("target/debug") || dir.ends_with("target/release"))
-    });
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("notification".into())
-        .spawn(move || {
-            let id = match built {
-                true => Toast::POWERSHELL_APP_ID,
-                false => &app.config().identifier,
-            };
-            let named = system_plays(&sound);
-            let own_sound = named.is_none();
-            let mut toast = Toast::new(id)
-                .title(&title)
-                .text2(&body)
-                .sound(named.filter(|_| crate::sound::due()).and_then(|name| name.parse().ok()));
-            if let Some(path) = image_path {
-                // Square, as in Mostik.
-                toast = toast.icon(std::path::Path::new(&path), IconCrop::Square, "");
-            }
-            let clicked = app.clone();
-            let shown = toast
-                .on_activated(move |_| {
-                    crate::notification_tapped(&clicked, &extra);
-                    Ok(())
-                })
-                .show();
-            if own_sound {
-                crate::sound::play(&sound);
-            }
-            if let Err(e) = shown {
-                eprintln!("notification not shown: {e}");
-            }
-        })
-        .map(drop)
-        .map_err(|e| e.to_string())
-}
-
-/// Shows a notification on a thread of its own, which then waits for a click on it.
-#[cfg(target_os = "macos")]
-fn show_now(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) -> Result<(), String> {
-    use notify_rust::NotificationResponse;
-
-    let PendingNotice {
-        title,
-        body,
-        sound,
-        extra,
-    } = notice;
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("notification".into())
-        .spawn(move || {
-            let _ = notify_rust::set_application(if tauri::is_dev() {
-                "com.apple.Terminal"
-            } else {
-                &app.config().identifier
-            });
-            let mut notification = notify_rust::Notification::new();
-            notification.summary(&title).body(&body).auto_icon();
-            if let Some(path) = image_path {
-                notification.image_path(&path);
-            }
-            let named = system_plays(&sound);
-            let own_sound = named.is_none();
-            if let Some(name) = named.filter(|_| crate::sound::due()) {
-                notification.sound_name(&name);
-            }
-            show_in_front();
-            let shown = notification.show();
-            if own_sound {
-                crate::sound::play(&sound);
-            }
-            match shown {
-                Ok(handle) => {
-                    let _ = handle.wait_for_response(|response: &NotificationResponse| {
-                        if matches!(response, NotificationResponse::Default)
-                            || matches!(response, NotificationResponse::Action(action) if action == "default")
-                        {
-                            crate::notification_tapped(&app, &extra);
-                        }
-                    });
-                }
-                Err(e) => eprintln!("notification not shown: {e}"),
-            }
-        })
-        .map(drop)
-        .map_err(|e| e.to_string())
-}
-
-/// macOS keeps back the notifications of the app in front, unless its delegate says to show them. The one of
-/// `mac-notification-sys` says nothing: it gets the answer here. Mostik itself sends none while its window is in
-/// focus, only the example of the preferences.
-#[cfg(target_os = "macos")]
-fn show_in_front() {
-    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-
-    extern "C-unwind" fn yes(_: &AnyObject, _: Sel, _center: &AnyObject, _notification: &AnyObject) -> Bool {
-        Bool::YES
+/// A conversation whose notifications take each other's place: chat `chat`, or the thread of its message `thread`.
+fn conversation(chat: &str, thread: Option<Timestamp>) -> String {
+    match thread {
+        Some(parent) => format!("thread:{chat}:{parent}"),
+        None => format!("chat:{chat}"),
     }
-    type Answer = extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, &AnyObject) -> Bool;
+}
 
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let Some(class) = AnyClass::get(c"NotificationCenterDelegate") else {
-            return eprintln!("notifications: no delegate, none shown while Mostik is in front");
-        };
-        // SAFETY: `yes` takes what the selector passes, two objects after the receiver, and gives a BOOL, as the
-        // types say. A class that already has the method keeps its own.
-        unsafe {
-            objc2::ffi::class_addMethod(
-                std::ptr::from_ref(class).cast_mut(),
-                objc2::sel!(userNotificationCenter:shouldPresentNotification:),
-                std::mem::transmute::<Answer, Imp>(yes),
-                c"B@:@@".as_ptr(),
-            );
+/// The user has read `conversation` up to `mark`: its notification closes if its message is among those.
+fn read(conversation: String, mark: Mark) {
+    let mut board = board();
+    if board.read(&conversation, mark) {
+        worker::close(conversation);
+    }
+}
+
+/// The user has read chat `chat_id` up to message `seq` of time `ts`, here or on another device.
+pub(super) fn dismiss_read_chat(chat_id: &str, ts: Timestamp, seq: u64) {
+    read(conversation(chat_id, None), (ts, seq));
+}
+
+/// The user has read the thread of message `parent` of chat `chat_id` up to reply `seq` of time `ts`.
+pub(super) fn dismiss_read_thread(chat_id: &str, parent: Timestamp, ts: Timestamp, seq: u64) {
+    read(conversation(chat_id, Some(parent)), (ts, seq));
+}
+
+/// The chats came afresh: some may have been read on another device while there was no connection.
+pub(super) fn sync_read_chats(chats: &[Chat]) {
+    for chat in chats {
+        let last = (chat.last_ts, chat.last_seq);
+        if let Some((ts, seq)) = read_to(chat.unread, last, (chat.seen_ts, chat.seen_seq)) {
+            dismiss_read_chat(&chat.id.0, ts, seq);
         }
-    });
+    }
+}
+
+/// The same of the followed threads.
+pub(super) fn sync_read_threads(threads: &[FollowedThread]) {
+    for thread in threads {
+        let last = (thread.last_ts, thread.last_seq);
+        if let Some((ts, seq)) = read_to(thread.unread, last, (thread.seen_ts, thread.seen_seq)) {
+            dismiss_read_thread(&thread.parent.chat_id.0, thread.parent.ts, ts, seq);
+        }
+    }
+}
+
+/// How far a chat or thread of a list is read: to its `last` message if none is unread, else to where the list says it
+/// was `seen`. None if nothing of it is: a marker that says nothing would read it all.
+fn read_to(unread: u32, last: Mark, (seen_ts, seen_seq): (Timestamp, Option<u64>)) -> Option<Mark> {
+    let mark = match unread {
+        0 => last,
+        _ => (seen_ts, seen_seq.unwrap_or(0)),
+    };
+    (mark != (0, 0)).then_some(mark)
 }
 
 /// Runs `f` with the people, public chats and ids `@` can point at.
@@ -517,13 +462,14 @@ pub(super) fn notify(app: &AppHandle, shared: &StdMutex<Shared>, m: &Message, au
     } else {
         prefs.sound.clone()
     };
-    let notice = PendingNotice {
+    let notice = Notice {
         title,
         body: as_text(body),
         sound,
         extra,
+        conversation: conversation(&m.chat_id.0, m.thread_parent),
     };
-    if let Err(e) = show_message(app, notice, avatar, session) {
+    if let Err(e) = show_message(app, notice, (m.ts, m.seq_no), avatar, session) {
         eprintln!("notification not shown: {e}");
     }
 }
@@ -561,15 +507,16 @@ pub(super) fn notify_plugin<Held>(
     };
     let mut extra = serde_json::Map::new();
     extra.insert("plugin".into(), serde_json::Value::from(plugin));
-    let notice = PendingNotice {
+    let notice = Notice {
         title: name.to_owned(),
         body: as_text(body),
         sound: prefs.sound.clone(),
         extra,
+        conversation: format!("plugin:{plugin}"),
     };
     let Some(held) = still() else { return };
     // Past the queue of the messages: what `still` holds is held until it shows.
-    if let Err(e) = show_now(app, notice, None) {
+    if let Err(e) = worker::show(app, notice, None) {
         eprintln!("notification not shown: {e}");
     }
     drop(held);
@@ -612,7 +559,7 @@ pub fn test_notification(
 ) -> Result<Out<cmd::TestNotification>, String> {
     let SoundArgs { id } = args;
     crate::sound::let_next();
-    let notice = PendingNotice {
+    let notice = Notice {
         title: text(&app, "Мостик", "Mostik").to_owned(),
         body: text(
             &app,
@@ -622,8 +569,9 @@ pub fn test_notification(
         .to_owned(),
         sound: id,
         extra: serde_json::Map::new(),
+        conversation: "example".to_owned(),
     };
-    show_now(&app, notice, None).map_err(|e| {
+    worker::show(&app, notice, None).map_err(|e| {
         format!(
             "{}: {e}",
             text(
@@ -699,6 +647,23 @@ pub(crate) mod tests {
         tokio::time::advance(FETCH_WAIT).await;
         let ready = photo_in_time(async { Some("photo".to_owned()) }, until).await;
         assert_eq!(ready.as_deref(), Some("photo"));
+    }
+
+    #[test]
+    fn a_list_tells_how_far_a_chat_or_thread_is_read() {
+        let last = (90, 9);
+        assert_eq!(read_to(0, last, (0, None)), Some(last));
+        assert_eq!(read_to(2, last, (70, Some(7))), Some((70, 7)));
+        // Never read: not a marker that reads it all.
+        assert_eq!(read_to(9, last, (0, Some(0))), None);
+        assert_eq!(read_to(9, last, (0, None)), None);
+        assert_eq!(read_to(0, (0, 0), (0, None)), None);
+    }
+
+    #[test]
+    fn a_thread_is_a_conversation_of_its_own() {
+        assert_eq!(conversation("a", None), "chat:a");
+        assert_eq!(conversation("a", Some(5)), "thread:a:5");
     }
 
     fn chat(id: &str, unread: u32) -> Chat {

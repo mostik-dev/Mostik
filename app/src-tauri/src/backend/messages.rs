@@ -375,6 +375,7 @@ pub async fn mark_read(
     }) else {
         return Ok(());
     };
+    super::notify::dismiss_read_chat(&chat_id, ts, seq);
     let sent = push(&live, wire::seen_marker(&chat_id, ts, seq)).await.map(|_| ());
     if sent.is_err()
         && let Ok(mut sh) = live.shared.lock()

@@ -1484,7 +1484,10 @@ mod tests {
     #[test]
     fn what_went_is_remembered_since_it_went_past_its_session() {
         let sends = Sends::default();
-        let long_ago = Instant::now().checked_sub(WAITS).expect("the clock goes on");
+        // A second, not `WAITS`: on Windows the clock starts with the machine, and that of the CI is minutes old.
+        let earlier = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("the clock goes on");
         for (key, what) in [
             ("sent", Became::Sent(1)),
             ("unsure", Became::Unsure),
@@ -1493,11 +1496,11 @@ mod tests {
             let mut inner = lock(&sends.0);
             inner.remembered.push_back(Remembered {
                 key: key.into(),
-                at: long_ago,
+                at: earlier,
                 tell: watch::channel(Became::Waits).0,
             });
             inner.became(key, what);
-            assert!(inner.remembered.back().is_some_and(|r| r.at > long_ago));
+            assert!(inner.remembered.back().is_some_and(|r| r.at > earlier));
         }
         sends.end();
         let left: Vec<String> = lock(&sends.0).remembered.iter().map(|r| r.key.clone()).collect();

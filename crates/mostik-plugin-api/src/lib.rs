@@ -25,7 +25,8 @@
 //! ([`HostCall`]). Every ability needs a [`Permission`] the manifest declares and the user
 //! approves when installing the plugin. A plugin may also have switches of its own
 //! ([`SettingDecl`]) in a section of Mostik's Preferences: the user turns them on and off, the
-//! plugin reads them.
+//! plugin reads them. And it may draw the messages of the chats ([`look`]) and what is behind them ([`scene`]), once the
+//! user turns that on: it computes how each kind of message looks and what moves behind, and Mostik draws it.
 //!
 //! Messages both ways are JSON, at most [`limits::MAX_MESSAGE_BYTES`] long.
 
@@ -38,18 +39,22 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "guest")]
 pub mod guest;
 mod icon;
+pub mod look;
 pub mod runner;
+pub mod scene;
 mod text;
 mod tools;
 
 pub use icon::{icon_png, icon_problem};
+pub use look::Look;
+pub use scene::{Backdrop, Rest, Scene};
 pub use text::{
     cleaned, combining, delimiter_like, draft_problem, mixed_scripts, names_alike, one_script, quoted, reads_as_latin,
     reserved_name, sign_in_label, text_problem,
 };
 use text::{name_problem, own_row_name};
 use tools::tool_name_ok;
-pub use tools::{Clock, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes};
+pub use tools::{Clock, Local, ParamDecl, ParamKind, PromptDecl, PromptParam, ToolArgs, ToolDecl, Writes};
 
 /// A link a plugin asked to open refused, for its address: an IP address, or a name of this machine or its
 /// network. Mostik's interface says it in its own words.
@@ -80,7 +85,9 @@ pub const LINK_TO_OWN_NETWORK: &str = "a link to this machine or its network";
 /// 6: settings that are a choice of one of a few values ([`Manifest::choices`]); AI agents asked through a runner
 /// ([`Effect::Ask`]), their answers in conversations of the plugin's chat; the chat, thread and quoted message of
 /// a command ([`Permission::Here`]).
-pub const API_VERSION: u32 = 6;
+///
+/// 7: how the messages look ([`PluginCall::Look`]), and what is behind them ([`PluginCall::Backdrop`]).
+pub const API_VERSION: u32 = 7;
 
 /// The oldest contract version Mostik still runs plugins of: a version between it and
 /// [`API_VERSION`] loads. Raised only when a change leaves older plugins unable to work.
@@ -130,6 +137,90 @@ pub mod limits {
     pub const MAX_SETTINGS: usize = 16;
     /// The most values of a setting that is a choice ([`ChoiceDecl::values`](crate::ChoiceDecl::values)).
     pub const MAX_SETTING_CHOICES: usize = 8;
+    /// How wide a chat is at the least, in pixels: the pane of a thread in a small window with all of it made larger.
+    pub const NARROW: u16 = 240;
+    /// A look ([`Look`](crate::Look)): the most minutes between two messages of a group, the columns, rows, panels and lines
+    /// of a message, the pixels of a room or a corner, of a column, and of all the columns besides what is written.
+    pub const MAX_GROUP_MINUTES: u16 = 24 * 60;
+    pub const MAX_LOOK_COLUMNS: usize = 12;
+    pub const MAX_LOOK_ROWS: usize = 24;
+    pub const MAX_LOOK_PANELS: usize = 4;
+    pub const MAX_LOOK_LINES: usize = 4;
+    pub const MAX_LOOK_PIXELS: u8 = 24;
+    pub const MAX_LOOK_COLUMN: u8 = 48;
+    pub const MAX_LOOK_TAKEN: u16 = 128;
+    /// The size of its text in percent of Mostik's, of the letters of a line, of the author's picture, how wide a column for
+    /// what is written may be, and how much room on the other side tells whose a message is.
+    pub const MIN_TEXT_SIZE: u8 = 90;
+    pub const MAX_TEXT_SIZE: u8 = 120;
+    pub const MIN_LINE_SIZE: u8 = 10;
+    pub const MAX_LINE_SIZE: u8 = 18;
+    pub const MIN_FACE_SIZE: u8 = 24;
+    pub const MAX_FACE_SIZE: u8 = 40;
+    pub const MIN_BLOCK_WIDE: u16 = 320;
+    pub const MAX_BLOCK_WIDE: u16 = 960;
+    pub const MIN_APART: u8 = 32;
+    /// How far a shadow reaches, in pixels, how much of it there is, in percent, and how many different ones a look has.
+    pub const MAX_SHADOW: u16 = 12;
+    pub const MAX_SHADOW_PART: u8 = 40;
+    pub const MAX_LOOK_SHADOWS: usize = 4;
+    /// The colours of names, and an album: its pictures and how wide it is.
+    pub const MAX_NAME_COLORS: usize = 16;
+    pub const MAX_ALBUM: usize = 10;
+    pub const MIN_ALBUM_WIDE: u16 = 160;
+    pub const MAX_ALBUM_WIDE: u16 = 480;
+    /// How many shapes a look or a backdrop may have, and how many of them in different colours and
+    /// shadows a look draws.
+    pub const MAX_LOOK_SHAPES: usize = 8;
+    pub const MAX_LOOK_GROUNDS: usize = 16;
+    /// The size of a shape, and the most of it its corners and sides may be, in pixels.
+    pub const MIN_SHAPE_SIZE: u16 = 16;
+    pub const MAX_SHAPE_SIZE: u16 = 256;
+    pub const MAX_SHAPE_SLICE: u16 = 48;
+    /// The longest path of a shape, and the most commands, numbers and parts (each begun by `M`) it may have.
+    pub const MAX_PATH_BYTES: usize = 4096;
+    pub const MAX_PATH_SEGMENTS: usize = 128;
+    pub const MAX_PATH_NUMBERS: usize = 512;
+    pub const MAX_PATH_PARTS: usize = 8;
+    /// A backdrop ([`Scene`](crate::Scene)): in how many minutes at the most its plugin is asked again, the colours of its
+    /// ground, its figures, how many of them are lights, in how many colours these and all are, its motions and the
+    /// frames of each, and the moves of a figure.
+    pub const MAX_SCENE_MINUTES: u16 = 24 * 60;
+    pub const MAX_GROUND_COLORS: usize = 4;
+    pub const MAX_SCENE_FIGURES: usize = 64;
+    pub const MAX_SCENE_GLOWS: usize = 8;
+    pub const MAX_GLOW_COLORS: usize = 2;
+    pub const MAX_SCENE_COLORS: usize = 16;
+    /// How many times over its figures may cover the chat: each is drawn anew as it moves.
+    pub const MAX_SCENE_COVER: f32 = 3.0;
+    pub const MAX_SCENE_MOTIONS: usize = 16;
+    pub const MAX_SCENE_FRAMES: usize = 12;
+    pub const MAX_SCENE_MOVES: usize = 3;
+    /// The size of a dot, in pixels: too small to cover a letter; and how far and how fast (in a second) it goes to be as
+    /// bright as it asks; a percent of the narrowest chat ([`NARROW`]) is so many pixels.
+    pub const MAX_DOT: f32 = 8.0;
+    pub const MIN_TRAVEL: f32 = 48.0;
+    pub const MIN_SPEED: f32 = 6.0;
+    pub const PERCENT: f32 = NARROW as f32 / 100.0;
+    /// How far a frame moves a figure (in pixels, and in percent of the chat), turns it (in degrees) and makes it larger.
+    pub const MAX_SCENE_PIXELS: f32 = 512.0;
+    pub const MAX_SCENE_PERCENT: f32 = 200.0;
+    pub const MAX_SCENE_TURN: f32 = 1080.0;
+    pub const MAX_SCENE_SCALE: f32 = 2.0;
+    /// How long a motion takes, in seconds.
+    pub const MIN_SCENE_SECS: f32 = 0.5;
+    pub const MAX_SCENE_SECS: f32 = 3600.0;
+    /// How much of its light or its size a figure may gain or lose in a second. Of a large one a fifth is seen as a flash
+    /// in the light mode: so there are three of them in a second at the most. A dot is too small for one: it may go out and
+    /// come back whole three times.
+    pub const MAX_FADE: f32 = 1.2;
+    pub const MAX_DOT_FADE: f32 = 6.0;
+    /// How fast a large figure may go, in pixels and in percent of the chat, and turn, in degrees, in a second; and how
+    /// many pieces of a tile may go past a point.
+    pub const MAX_DRIFT: f32 = 120.0;
+    pub const MAX_DRIFT_PERCENT: f32 = 12.0;
+    pub const MAX_DRIFT_TURN: f32 = 90.0;
+    pub const MAX_TILES_PAST: f32 = 3.0;
     /// How many effects one reply may have.
     pub const MAX_EFFECTS: usize = 8;
     /// The longest draft and notice, in characters.
@@ -338,10 +429,16 @@ pub enum Permission {
     /// there ([`PluginCall::Command`]), without [`Permission::ReadChats`]: the command is the user's word for
     /// that chat, once. Needs [`Permission::Commands`].
     Here,
+    /// Drawing the messages of the chats ([`PluginCall::Look`]) once the user turns it on: the plugin gets the colours of
+    /// the theme and its own settings for it, and what kinds of messages there can be, not which there are.
+    Looks,
+    /// Drawing what is behind the messages of the chats ([`PluginCall::Backdrop`]) once the user turns it on: the plugin
+    /// gets the time, the colours of the theme and its own settings for it.
+    Backdrop,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 15] = [
+    pub const ALL: [Permission; 17] = [
         Permission::Commands,
         Permission::MessageActions,
         Permission::Drafts,
@@ -357,6 +454,8 @@ impl Permission {
         Permission::Wake,
         Permission::Agents,
         Permission::Here,
+        Permission::Looks,
+        Permission::Backdrop,
     ];
 
     /// Whether what a plugin reads can leave Mostik by this ability: to an AI agent, in a message, by a link
@@ -378,7 +477,9 @@ impl Permission {
             | Permission::ReadFiles
             | Permission::Chat
             | Permission::Wake
-            | Permission::Here => false,
+            | Permission::Here
+            | Permission::Looks
+            | Permission::Backdrop => false,
         }
     }
 }
@@ -791,6 +892,20 @@ pub fn switched_on(when: Option<&str>, on: &BTreeMap<String, bool>) -> bool {
     when.is_none_or(|w| on.get(w).copied().unwrap_or(false))
 }
 
+impl Manifest {
+    /// Whether the command or the menu item that `call` is of is there under the switches `on`; any other call is.
+    pub fn offers(&self, call: &PluginCall, on: &BTreeMap<String, bool>) -> bool {
+        let when = match call {
+            PluginCall::Command { name, .. } => self.commands.iter().find(|c| c.name == *name).map(|c| &c.when),
+            PluginCall::MessageAction { action, .. } => {
+                self.message_actions.iter().find(|a| a.id == *action).map(|a| &a.when)
+            }
+            _ => return true,
+        };
+        when.is_some_and(|when| switched_on(when.as_deref(), on))
+    }
+}
+
 /// A command name or an action ID: 1 to 32 lowercase letters, digits and `-`, starting with a
 /// letter.
 pub fn slug_ok(s: &str) -> bool {
@@ -907,6 +1022,30 @@ pub enum PluginCall {
     /// one replaces it in place. It may come again for the same start. Such a run may only post in its chat
     /// and keep its storage: no reads of Telemost, notices, drafts, links or wake-ups, and no notification.
     Hello {
+        #[serde(default)]
+        now: Clock,
+        #[serde(default)]
+        lang: Lang,
+    },
+    /// How the messages of the chats look ([`Permission::Looks`]): answered with [`PluginReply::Look`], which tells of each
+    /// of `kinds` how it is drawn. It comes as the user turns the plugin's look on, as they change one of its settings or
+    /// the theme, and at the start. As for [`PluginCall::Backdrop`], the plugin may only read its settings for it.
+    Look {
+        theme: scene::Theme,
+        /// Every kind of message there can be ([`look::Kind::all`]): it does not tell which of them there are.
+        kinds: Vec<look::Kind>,
+        #[serde(default)]
+        lang: Lang,
+    },
+    /// What is behind the messages of the chats now ([`Permission::Backdrop`]): answered with
+    /// [`PluginReply::Backdrop`]. It comes as the user turns the plugin's backdrop on, as they change one of its
+    /// settings or the theme, at the start, and when the plugin said to ask again. For this call the plugin may only read
+    /// its settings ([`HostCall::Settings`]) and write to the developer log, whatever else it may do in others.
+    Backdrop {
+        theme: scene::Theme,
+        /// The system asks for less motion: the scene is to be drawn standing still.
+        #[serde(default)]
+        calm: bool,
         #[serde(default)]
         now: Clock,
         #[serde(default)]
@@ -1168,7 +1307,7 @@ pub struct MemberView {
 
 /// A plugin's answer to a [`PluginCall`].
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginReply {
     Manifest {
@@ -1209,6 +1348,11 @@ pub enum PluginReply {
     Access {
         request: AccessRequest,
     },
+    /// The answer to [`PluginCall::Look`]. One that does not pass [`Look::problem`] is not drawn.
+    Look(Look),
+    /// The answer to [`PluginCall::Backdrop`]: what is behind the messages till the next one. One that does not pass
+    /// [`Backdrop::problem`] is not drawn.
+    Backdrop(Backdrop),
     /// The call failed: the user (of a tool, the agent) sees the message.
     Error {
         message: String,
@@ -1806,6 +1950,21 @@ mod tests {
         assert!(!switched_on(m.commands[0].when.as_deref(), &on));
         assert!(switched_on(None, &on));
         assert!(!switched_on(Some("unknown"), &on));
+        // A call that waited for its turn is asked again before it runs.
+        let typed = |name: &str| PluginCall::Command {
+            name: name.into(),
+            args: String::new(),
+            chat: ChatView::default(),
+            thread: None,
+            quote: None,
+            now: Clock::default(),
+            lang: Lang::Ru,
+        };
+        let name = m.commands[0].name.clone();
+        assert!(!m.offers(&typed(&name), &on));
+        assert!(m.offers(&typed(&name), &m.settings_with(&BTreeMap::new())));
+        assert!(!m.offers(&typed("unknown"), &on));
+        assert!(m.offers(&PluginCall::Manifest { lang: Lang::Ru }, &on));
     }
 
     #[test]
@@ -1867,6 +2026,20 @@ mod tests {
             let mut m = manifest();
             change(&mut m);
             assert!(m.validate().is_err(), "case {i}");
+        }
+    }
+
+    /// A plugin that only draws has nothing else to ask for, and what it gets for that leaves by nothing.
+    #[test]
+    fn a_plugin_may_only_draw() {
+        for p in [Permission::Looks, Permission::Backdrop] {
+            let m = Manifest {
+                permissions: vec![p],
+                commands: vec![],
+                ..manifest()
+            };
+            assert_eq!(m.validate(), Ok(()));
+            assert!(!p.lets_out());
         }
     }
 

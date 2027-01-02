@@ -3,7 +3,7 @@
 
 use leptos::prelude::*;
 use mostik_core::markup::{
-    Inline, MENTION_ALL, Me, Mentionable, is_meeting_url, mismatched_link_destination, parse_inline,
+    Inline, MENTION_ALL, Me, MentionNames, Mentionable, is_meeting_url, mismatched_link_destination, parse_inline,
     parse_nested_mentions,
 };
 use mostik_core::*;
@@ -17,6 +17,16 @@ use super::state::ctx;
 /// ends the last line, in a code block too, rather than taking a line of its own below the block.
 pub(super) fn render_text(text: &str, who: &Mentionable, me: Me, edited: bool) -> AnyView {
     render_blocks(text, who, me, edited, true)
+}
+
+/// [`render_text`] by the names a feed has. Followed only by a text with an `@`: the others stay as they are when a
+/// name comes or changes, and there are many of them.
+pub(super) fn render_by_names(text: &str, names: Memo<MentionNames>, me: Me, edited: bool) -> AnyView {
+    if text.contains('@') {
+        names.with(|names| names.with(|who| render_text(text, who, me, edited)))
+    } else {
+        render_text(text, &Mentionable::default(), me, edited)
+    }
 }
 
 /// An AI agent's answer in a plugin's chat: the markup of a message, but its links and mentions as text. What
@@ -193,8 +203,8 @@ fn render_link(text: String, url: String, who: &Mentionable, me: Me) -> AnyView 
 
 /// Plain text with the custom emoji of its `:name:` codes as images.
 fn custom_text(t: String) -> AnyView {
-    let set = crate::custom::current(ctx());
-    let Some(set) = set.filter(|s| !s.emoji.is_empty() && t.contains(':')) else {
+    let set = t.contains(':').then(|| crate::custom::current(ctx())).flatten();
+    let Some(set) = set.filter(|s| !s.emoji.is_empty()) else {
         return view! { <span>{t}</span> }.into_any();
     };
     mostik_core::custom_emoji::split(&t, |n| set.by_name(n).is_some())

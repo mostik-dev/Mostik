@@ -98,7 +98,7 @@ pub(super) fn handle_incoming(
                 let state = app.state::<AppState>();
                 super::files::note_pushed(&state, shared, generation, message);
             }
-            let early = note_early(shared, &ev, &body);
+            let early = note_early(shared, &ev, body);
             note_early_settings(shared, &ev);
             let forward = match (&ev, &me) {
                 (LiveEvent::Upsert { message, .. }, Some(me)) => {
@@ -215,7 +215,7 @@ const EARLY_MAX: usize = 500;
 /// Keeps push `body`, of event `ev`, for [`take_early`] if it is a new message or chat and the snapshot is
 /// not built yet. Returns whether it did. Those kept go again once deleted or read, here or on another
 /// device: there is nothing to tell of.
-fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: &serde_json::Value) -> bool {
+fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: serde_json::Value) -> bool {
     let Ok(mut sh) = shared.lock() else { return false };
     let kept = match ev {
         LiveEvent::Upsert {
@@ -232,13 +232,13 @@ fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: &serde_json::Valu
                 thread: m.thread_parent,
                 ts: Some(m.ts),
                 seq: m.seq_no,
-                body: body.clone(),
+                body,
                 edited: None,
             }
         }
         LiveEvent::Upsert { message: m, .. } => {
             if let Some(e) = sh.early.iter_mut().find(|e| e.chat == m.chat_id && e.ts == Some(m.ts)) {
-                e.edited = Some(body.clone());
+                e.edited = Some(body);
             }
             return false;
         }
@@ -247,11 +247,17 @@ fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: &serde_json::Valu
             thread: None,
             ts: None,
             seq: 0,
-            body: body.clone(),
+            body,
             edited: None,
         },
         LiveEvent::Deleted { chat_id, ts, .. } => {
             sh.early.retain(|e| e.chat != *chat_id || e.ts != Some(*ts));
+            // Nor is one told of that waits for its chat to be fetched (`waits_for_chat`).
+            if let Some(held) = sh.pending.get_mut(&chat_id.0) {
+                held.retain(|e| !matches!(e, LiveEvent::Upsert { message, .. } if message.ts == *ts));
+            }
+            // Or for the list of threads.
+            sh.thread_fetch.forget(chat_id, *ts);
             return false;
         }
         LiveEvent::Seen { chat_id, seq_no, ts } => {
@@ -287,6 +293,7 @@ fn note_early_settings(shared: &StdMutex<Shared>, ev: &LiveEvent) {
         }
         LiveEvent::Mutings { .. }
         | LiveEvent::Paused { .. }
+        | LiveEvent::StickerPacks { .. }
         | LiveEvent::Folders { .. }
         | LiveEvent::Starred { .. } => &|e| std::mem::discriminant(e) == std::mem::discriminant(ev),
         _ => return,
@@ -294,6 +301,14 @@ fn note_early_settings(shared: &StdMutex<Shared>, ev: &LiveEvent) {
     if let Ok(mut sh) = shared.lock()
         && !sh.in_place
     {
+        if let LiveEvent::StickerPacks { list } = ev
+            && sh
+                .early_settings
+                .iter()
+                .any(|e| matches!(e, LiveEvent::StickerPacks { list: old } if old.version >= list.version))
+        {
+            return;
+        }
         sh.early_settings.retain(|e| !same(e));
         sh.early_settings.push(ev.clone());
     }
@@ -443,8 +458,7 @@ fn sync_shared(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) 
             let key = (chat_id.0.clone(), *parent);
             sh.not_followed.remove(&key);
             sh.left.remove(&key);
-            // Unless replies already wait for a fetch.
-            if !sh.followed.contains(&key) && sh.joined.insert(key) && sh.ready && sh.thread_wait.is_empty() {
+            if !sh.followed.contains(&key) && sh.joined.insert(key) && sh.ready && sh.thread_fetch.want() {
                 let (app, shared) = (app.clone(), shared.clone());
                 tauri::async_runtime::spawn(async move { refresh_threads(app, shared).await });
             }
@@ -877,7 +891,7 @@ mod tests {
             me: Some(UserId("me".into())),
             ..Shared::default()
         });
-        let push = |ev: LiveEvent| note_early(&shared, &ev, &serde_json::Value::Null);
+        let push = |ev: LiveEvent| note_early(&shared, &ev, serde_json::Value::Null);
         let sent = |chat: &str, ts, seq_no, author: &str, thread_parent, changed| {
             push(LiveEvent::Upsert {
                 message: Box::new(Message {
@@ -931,6 +945,41 @@ mod tests {
         assert!(!came("a", 50, 5, "ann", None));
     }
 
+    /// Nor is one deleted while it waits for its chat, or for the list of threads, to be fetched.
+    #[test]
+    fn a_message_deleted_while_it_waits_is_not_told_of() {
+        let waiting = |ts| Message {
+            thread_parent: Some(5),
+            ..crate::backend::notify::tests::msg("a", ts, "ann")
+        };
+        let held = |ts| LiveEvent::Upsert {
+            message: Box::new(waiting(ts)),
+            author: None,
+            mentioned: vec![],
+            alert: Default::default(),
+            payload_id: None,
+            changed: false,
+        };
+        let shared = StdMutex::new(Shared {
+            ready: true,
+            pending: [("a".to_owned(), vec![held(10), held(20)])].into(),
+            ..Shared::default()
+        });
+        for ts in [10, 20] {
+            let reply = (waiting(ts), None, Default::default());
+            shared.lock().unwrap().thread_fetch.wait(reply);
+        }
+        let deleted = LiveEvent::Deleted {
+            chat_id: ChatId("a".into()),
+            ts: 10,
+            thread_parent: Some(5),
+        };
+        assert!(!note_early(&shared, &deleted, serde_json::Value::Null));
+        let sh = shared.lock().unwrap();
+        assert_eq!(sh.pending["a"].len(), 1);
+        assert_eq!(sh.thread_fetch.times(), [20]);
+    }
+
     /// A message edited before the snapshot is there is told of as edited: with no mention of the user left, it
     /// is not one that mentions them.
     #[test]
@@ -952,6 +1001,21 @@ mod tests {
         };
         take_edit(&mut m, edited);
         assert_eq!((m.text.as_str(), m.personal_mention), ("never mind", false));
+    }
+
+    #[test]
+    fn early_sticker_lists_keep_the_highest_version() {
+        let shared = StdMutex::new(Shared::default());
+        let packs = |version| LiveEvent::StickerPacks {
+            list: mostik_core::stickers::StickerList {
+                version,
+                ids: vec![version.to_string()],
+            },
+        };
+        for version in [2, 8, 3] {
+            note_early_settings(&shared, &packs(version));
+        }
+        assert_eq!(shared.lock().unwrap().early_settings, [packs(8)]);
     }
 
     /// A setting pushed before the UI has its snapshot is kept for after it, the latest of each kind.
@@ -998,7 +1062,7 @@ mod tests {
         let push = |body: serde_json::Value| {
             let known = shared.lock().unwrap().me.clone();
             let ev = convert::from_push(&body, known.as_ref()).expect("a push that says something");
-            note_early(&shared, &ev, &body);
+            note_early(&shared, &ev, body);
             note_early_settings(&shared, &ev);
         };
         // The chat, and a thread in it.

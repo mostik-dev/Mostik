@@ -189,6 +189,12 @@ pub fn in_history(id: &ChatId, ts: Timestamp) -> bool {
     cursor(id).is_none_or(|start| ts >= start)
 }
 
+/// Whether the feed of chat `id` shows a message of time `ts`: one of the loaded history ([`in_history`]) and, with a
+/// stretch of it open, not one after its end `to` ([`super::stretch_of`]).
+pub fn in_feed(id: &ChatId, ts: Timestamp, to: Option<Timestamp>) -> bool {
+    to.is_none_or(|to| ts <= to) && in_history(id, ts)
+}
+
 pub(super) fn set_cursor(c: Ctx, id: &ChatId, ts: Option<Timestamp>) {
     let was = CURSOR.with_borrow_mut(|c| match ts {
         Some(ts) => c.insert(id.clone(), ts),
@@ -824,7 +830,11 @@ fn apply_latest(
                     .extract_if(.., |m| &m.chat_id == id && m.thread_parent.is_none() && !m.is_ringing())
                     .collect();
                 let mut parent = kept.and_then(|ts| old.iter().find(|m| m.ts == ts).cloned());
-                let before = old.clone();
+                let before = old
+                    .iter()
+                    .filter(|m| from.is_some_and(|from| m.ts >= from))
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let had_all = with_placed(id, had, &old);
                 let feed = apply::merge_page(
                     page.messages,
@@ -1028,6 +1038,10 @@ pub(super) fn jump_or(
             }
             if there(c, &chat, target, thread_parent.is_some()) {
                 return show();
+            }
+            // It failed, and would again.
+            if !history_loaded(&chat) {
+                return given_up();
             }
         }
         match super::dates::open_message(c, &chat, target, token).await {
@@ -1701,6 +1715,24 @@ pub fn leave_chat(c: Ctx, id: ChatId) {
     });
 }
 
+/// Whether the user has chat `id` and did not hide it with "×": a hidden one opened by itself would come back
+/// to the sidebar.
+pub(super) fn in_sidebar(c: Ctx, id: &ChatId) -> bool {
+    c.snap.with_untracked(|s| {
+        s.chat(id)
+            .is_some_and(|ch| !c.hidden.with_untracked(|h| crate::hidden::hides(h, ch)))
+    })
+}
+
+/// The first chat of the sidebar, to open where the user chose none. With all of them hidden, the first of these: some
+/// chat has to be open.
+pub(super) fn first_chat(c: Ctx) -> Option<ChatId> {
+    c.snap.with_untracked(|s| {
+        let all = || s.sections.iter().flat_map(|sec| &sec.chats);
+        all().find(|id| in_sidebar(c, id)).or_else(|| all().next()).cloned()
+    })
+}
+
 /// Removes a chat the user is no longer in from the sidebar; if it was open, opens the first
 /// remaining chat. One the chat list does not have may still have threads followed, messages loaded
 /// and pages on their way: they go too.
@@ -1724,13 +1756,10 @@ pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
         }
         ((s.chats.len(), s.messages.len()) != had, ())
     });
-    if &c.current.get_untracked() == id {
-        let next = c
-            .snap
-            .with_untracked(|s| s.sections.iter().flat_map(|sec| sec.chats.first()).next().cloned());
-        if let Some(n) = next {
-            open_chat(c, n);
-        }
+    if &c.current.get_untracked() == id
+        && let Some(next) = first_chat(c)
+    {
+        open_chat(c, next);
     }
     // Nothing of it is kept to go back to.
     super::nav::forget(id);
@@ -1746,6 +1775,36 @@ pub(super) fn drop_chat(c: Ctx, id: &ChatId) {
 mod tests {
     use super::*;
     use crate::app::drafts;
+
+    /// Where the user chose no chat, one hidden with "×" is passed over: opened, it would come back to the sidebar.
+    #[test]
+    fn a_hidden_chat_does_not_open_by_itself() {
+        let c = crate::ops::test_ctx();
+        let id = |id: &str| ChatId(id.into());
+        c.snap.update(|s| {
+            s.chats = ["a", "b"]
+                .map(|n| Chat::new(id(n), ChatKind::Group { public: false }))
+                .into();
+            let section = |chats: &[&str]| Section {
+                id: String::new(),
+                title: String::new(),
+                chats: chats.iter().map(|n| id(n)).collect(),
+            };
+            s.sections = vec![section(&[]), section(&["a", "b"])];
+        });
+        assert_eq!(first_chat(c), Some(id("a")));
+        c.hidden.update(|h| _ = h.insert(id("a"), 0));
+        assert!(!in_sidebar(c, &id("a")) && !in_sidebar(c, &id("unknown")));
+        assert_eq!(first_chat(c), Some(id("b")));
+        // Something new in it since.
+        c.snap.update(|s| s.chats[0].last_ts = 5);
+        assert_eq!(first_chat(c), Some(id("a")));
+        c.snap.update(|s| s.chats[0].last_ts = 0);
+        c.hidden.update(|h| _ = h.insert(id("b"), 0));
+        assert_eq!(first_chat(c), Some(id("a")));
+        c.snap.update(|s| s.sections.clear());
+        assert_eq!(first_chat(c), None);
+    }
 
     /// A chat with a long history loaded keeps, once left, its latest messages and those from the place the
     /// user comes back to, and goes on from them when scrolled up.

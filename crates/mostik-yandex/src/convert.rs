@@ -3,6 +3,7 @@
 //! Parsing tolerates missing fields: the protocol is undocumented.
 //! The `ChatId` patterns were confirmed on a live session.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mostik_core::*;
@@ -373,7 +374,7 @@ fn changed(info: &Value) -> bool {
 }
 
 /// Feed text of a `Plain`. For images and files it is the caption (may be empty).
-fn plain_text(plain: &Value) -> String {
+fn plain_text(plain: &Value, media: Option<&Media>) -> String {
     if let Some(t) = s(plain, &["Text", "MessageText"]) {
         return t.to_owned();
     }
@@ -383,9 +384,9 @@ fn plain_text(plain: &Value) -> String {
     if plain.get("Gallery").is_some() || plain.get("Image").is_some() || plain.get("MiscFile").is_some() {
         return String::new();
     }
-    // Shown as a picture or a player with its text (see `media`); one that cannot be read, as a
+    // Shown as a picture or a player with its text (see [`media`]); one that cannot be read, as a
     // kind not supported.
-    if !matches!(media(plain), None | Some(Media::Unsupported)) {
+    if !matches!(media, None | Some(Media::Unsupported)) {
         return String::new();
     }
     mostik_core::UNSUPPORTED_TEXT.to_owned()
@@ -399,6 +400,18 @@ fn user_from(v: &Value) -> Option<User> {
         avatar: s(v, &["AvatarId"]).filter(|a| !a.is_empty()).map(str::to_owned),
         ..User::named(UserId(guid.to_owned()), name)
     })
+}
+
+/// Takes `u` into `users`: what one record of a person lacks another may have.
+fn learn(users: &mut BTreeMap<String, User>, u: User) {
+    match users.entry(u.id.0.clone()) {
+        Entry::Occupied(mut known) => {
+            known.get_mut().fill_gaps(u);
+        }
+        Entry::Vacant(place) => {
+            place.insert(u);
+        }
+    }
 }
 
 /// Message from a `ServerMessage` (history) or a push body: both have the same structure.
@@ -468,7 +481,7 @@ fn parse_server_message(sm: &Value, chat_hint: Option<&str>, me: Option<&UserId>
             || plain.get("Text").is_some()
             || s(plain, &["Gallery", "Text"]).is_some()
         {
-            plain_text(plain)
+            plain_text(plain, media.as_ref())
         } else {
             String::new()
         },
@@ -703,6 +716,7 @@ fn forwarded(sm: &Value) -> Vec<Forwarded> {
                 .filter(|q| !q.trim().is_empty())
                 .map(str::to_owned);
             let gone = is_deletion(payload) || info.get("Deleted").and_then(Value::as_bool) == Some(true);
+            let media = media(payload).filter(|_| !gone);
             Some(Forwarded {
                 author: UserId(s(info, &["From", "Guid"]).unwrap_or_default().to_owned()),
                 author_name: s(info, &["From", "DisplayName"]).unwrap_or_default().to_owned(),
@@ -710,9 +724,13 @@ fn forwarded(sm: &Value) -> Vec<Forwarded> {
                     .or_else(|| n(payload, &["Timestamp"]))
                     .unwrap_or(0),
                 chat_id: chat.map(|c| ChatId(c.to_owned())),
-                text: if gone { String::new() } else { plain_text(payload) },
+                text: if gone {
+                    String::new()
+                } else {
+                    plain_text(payload, media.as_ref())
+                },
                 attachments: if gone { vec![] } else { attachments(payload) },
-                media: if gone { None } else { media(payload) },
+                media,
                 reply: list.len() == 1 && (quote.is_some() || (chat.is_some() && chat == own_chat)),
                 quote,
             })
@@ -734,7 +752,8 @@ pub struct HistoryData {
     /// The groups whose `ChatInfo` does not say whether they are open (`IsPublic`): taken for
     /// closed, they are asked about with `get_chats_info`.
     pub visibility_unknown: BTreeSet<ChatId>,
-    /// The deleted messages of the answer past the read position (see [`Snapshot::deleted`]).
+    /// The deleted messages among the records, by number and time: those of a chat's feed, or the replies of
+    /// a thread's page.
     pub deleted: Vec<(ChatId, u64, Timestamp)>,
 }
 
@@ -809,31 +828,6 @@ pub fn pinned_in(v: &Value, chat: &str) -> Option<Option<Timestamp>> {
     Some(info.get("PinnedMessageTs").and_then(uint).filter(|ts| *ts > 0))
 }
 
-/// The deleted messages among the records of a `history` page, by number and time: those of the chat's feed,
-/// or the replies of a thread's page.
-pub fn deleted_records(v: &Value) -> Vec<(u64, Timestamp)> {
-    v.pointer("/Chats/0").map(deleted_in).unwrap_or_default()
-}
-
-/// The deleted messages among the records of chat `chat` of a `history` answer ([`deleted_records`]).
-fn deleted_in(chat: &Value) -> Vec<(u64, Timestamp)> {
-    let records = chat.get("Messages").and_then(Value::as_array);
-    let id = s(chat, &["ChatId"]);
-    let thread = id.and_then(thread_parent).map(|(_, parent)| parent);
-    let deleted = |item: &Value| {
-        let sm = item.get("ServerMessage").unwrap_or(item);
-        let Parsed::Deleted {
-            ts, thread_parent: of, ..
-        } = parse_server_message(sm, id, None)
-        else {
-            return None;
-        };
-        let seq = n(sm, &["ServerMessageInfo", "SeqNo"]).filter(|seq| *seq > 0 && of == thread)?;
-        Some((seq, ts))
-    };
-    records.into_iter().flatten().filter_map(deleted).collect()
-}
-
 /// The `PayloadId`s of the messages of `me` among the records of a `history` page.
 pub fn own_payloads(v: &Value, me: &UserId) -> Vec<String> {
     let records = v.pointer("/Chats/0/Messages").and_then(Value::as_array);
@@ -855,13 +849,14 @@ pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
         let chat_id = ChatId(id.to_owned());
         // The peer of a direct chat, even when none of the chat's messages is theirs.
         if let Some(u) = chat.get("PartnerInfo").and_then(user_from) {
-            users.entry(u.id.0.clone()).or_insert(u);
+            learn(&mut users, u);
         }
         let mut last_ts = n(chat, &["LastTsMcs"]).unwrap_or(0);
+        let thread = thread_parent(id).map(|(_, parent)| parent);
         for item in chat.get("Messages").and_then(Value::as_array).into_iter().flatten() {
             let sm = item.get("ServerMessage").unwrap_or(item);
             if let Some(u) = sm.pointer("/ServerMessageInfo/From").and_then(user_from) {
-                users.entry(u.id.0.clone()).or_insert(u);
+                learn(&mut users, u);
             }
             for read in sm
                 .get("RecentUserReads")
@@ -870,27 +865,34 @@ pub fn from_history(v: &Value, me: Option<&UserId>) -> HistoryData {
                 .flatten()
             {
                 if let Some(u) = read.get("UserInfo").and_then(user_from) {
-                    users.entry(u.id.0.clone()).or_insert(u);
+                    learn(&mut users, u);
                 }
             }
             for u in reaction_authors(sm).into_iter().chain(mentioned_users(sm)) {
-                users.entry(u.id.0.clone()).or_insert(u);
+                learn(&mut users, u);
             }
-            if let Parsed::Message(m) = parse_server_message(sm, Some(id), me) {
-                last_ts = last_ts.max(m.ts);
-                let alert = Alert::from_code(n(sm, &["ClientMessage", "NotificationBehaviour"]).unwrap_or(0));
-                if alert != Alert::Default {
-                    out.alerts.insert((id.to_owned(), m.ts), alert);
+            match parse_server_message(sm, Some(id), me) {
+                Parsed::Message(m) => {
+                    last_ts = last_ts.max(m.ts);
+                    let alert = Alert::from_code(n(sm, &["ClientMessage", "NotificationBehaviour"]).unwrap_or(0));
+                    if alert != Alert::Default {
+                        out.alerts.insert((id.to_owned(), m.ts), alert);
+                    }
+                    out.messages.push(*m);
                 }
-                out.messages.push(*m);
+                Parsed::Deleted {
+                    ts, thread_parent: of, ..
+                } if of == thread => {
+                    let seq = n(sm, &["ServerMessageInfo", "SeqNo"]).filter(|seq| *seq > 0);
+                    out.deleted.extend(seq.map(|seq| (chat_id.clone(), seq, ts)));
+                }
+                Parsed::Deleted { .. } | Parsed::Skip => {}
             }
         }
         out.last
             .insert(id.to_owned(), (last_ts, n(chat, &["LastSeqNo"]).unwrap_or(0)));
         let info = &chat["ChatInfo"];
         let seen = n(chat, &["LastSeenByMeSeqNo"]).unwrap_or(0);
-        let gone = deleted_in(chat).into_iter().filter(|(seq, _)| *seq > seen);
-        out.deleted.extend(gone.map(|(seq, ts)| (chat_id.clone(), seq, ts)));
         let unread = n(chat, &["LastSeqNo"]).unwrap_or(0).saturating_sub(seen);
         let public = info.get("IsPublic").and_then(Value::as_bool);
         let kind = chat_kind(id, me, public.unwrap_or(false));
@@ -1007,10 +1009,10 @@ pub fn search_messages(v: &Value, me: Option<&UserId>) -> (Vec<Message>, Vec<Use
     {
         let Some(sm) = item.get("data") else { continue };
         if let Some(u) = sm.pointer("/ServerMessageInfo/From").and_then(user_from) {
-            users.entry(u.id.0.clone()).or_insert(u);
+            learn(&mut users, u);
         }
         for u in reaction_authors(sm).into_iter().chain(mentioned_users(sm)) {
-            users.entry(u.id.0.clone()).or_insert(u);
+            learn(&mut users, u);
         }
         if let Parsed::Message(m) = parse_server_message(sm, None, me) {
             out.push(*m);
@@ -1046,7 +1048,7 @@ pub fn followed_threads(v: &Value, me: Option<&UserId>) -> (Vec<FollowedThread>,
         };
         let from = sm.pointer("/ServerMessageInfo/From").and_then(user_from);
         for u in from.into_iter().chain(mentioned_users(sm)) {
-            users.entry(u.id.0.clone()).or_insert(u);
+            learn(&mut users, u);
         }
         let Parsed::Message(mut parent) = parse_server_message(sm, Some(&parent_chat), me) else {
             continue;
@@ -1265,6 +1267,9 @@ fn state_sync(sync: &Value) -> Option<LiveEvent> {
         "user_bucket" => {
             let value = &d["bucket_value"];
             match s(d, &["bucket_name"])? {
+                crate::stickers::BUCKET => Some(LiveEvent::StickerPacks {
+                    list: crate::stickers::list(d)?,
+                }),
                 // What is no list of folders says nothing of them.
                 "folders" => value.is_object().then(|| LiveEvent::Folders {
                     folders: chat_folders(value),
@@ -1388,6 +1393,26 @@ pub fn info_public(info: &Value) -> Option<bool> {
         })
 }
 
+/// Whether an answer of `history` reports an error: `ErrorInfos`, as when the chat is no longer the user's, or a
+/// `Status` that is not of success (`{"Status": 13, "Details": …}`). What it has of `Chats` does not tell then what is
+/// not there.
+pub fn reports_error(answer: &Value) -> bool {
+    let errors = answer.get("ErrorInfos").and_then(Value::as_array);
+    errors.is_some_and(|errors| !errors.is_empty())
+        || answer.get("Status").and_then(Value::as_u64).is_some_and(|s| s > 1)
+}
+
+/// The answer of `history` to a question about chats, unless it is an error with none of them ([`reports_error`]):
+/// taken for the answer, it would say that there are none.
+pub fn chats_answer(answer: Value) -> Result<Value, Value> {
+    let none = answer.get("Chats").and_then(Value::as_array).is_none_or(Vec::is_empty);
+    if none && reports_error(&answer) {
+        Err(answer)
+    } else {
+        Ok(answer)
+    }
+}
+
 /// Whether the groups `asked` are open, by a `get_chats_info` answer (`{data: {chats: [...]}}`): only
 /// those it tells of. The history may leave `IsPublic` out of the `ChatInfo` of an open channel
 /// (seen 2026-12-16 on one made open after it was created), and it would show with a lock.
@@ -1454,6 +1479,7 @@ pub fn snapshot(me: User, organization: String, mut data: HistoryData) -> Snapsh
         deleted: data.deleted,
         folders: vec![],
         thread_mutings: Default::default(),
+        stickers: Default::default(),
         paused: None,
     }
 }
@@ -1769,6 +1795,9 @@ pub fn has_folders(buckets: &Value) -> bool {
 /// section, muted chats set `Chat::muted`, a notification pause sets `Snapshot::paused`.
 pub fn apply_buckets(snapshot: &mut Snapshot, buckets: &Value) {
     let value = |name: &str| bucket(buckets, name).map(|b| &b["bucket_value"]);
+    if let Ok(list) = crate::stickers::from_buckets(buckets) {
+        snapshot.stickers.accept_read(list);
+    }
     snapshot.folders = value("folders").map(chat_folders).unwrap_or_default();
     snapshot.paused = value("status").and_then(pause);
     if let Some(mutings) = value("chat_mutings") {
@@ -2993,6 +3022,82 @@ pub(crate) mod tests {
         assert_eq!(audience(&json!({})), AudiencePage::default());
     }
 
+    #[test]
+    fn sticker_round_trip_through_push_and_history() {
+        use crate::wire;
+        let item = Sticker {
+            id: "st/1".into(),
+            set_id: "pack".into(),
+        };
+        let target = "100/0/c_42";
+        let msg = wire::sticker(target, "stable", &item).unwrap();
+        assert_eq!(
+            msg,
+            json!({"Plain":{"ChatId":target,"PayloadId":"stable","Sticker":{"Id":"st/1","SetId":"pack"}}})
+        );
+        let quoted = wire::with_reply(msg.clone(), target, 6, Some(" example "));
+        assert_eq!(
+            quoted["Plain"]["ForwardedMessageRefs"],
+            json!([{"ChatId":target,"Timestamp":6}])
+        );
+        assert_eq!(quoted["Plain"]["ForwardedMessageStyles"], json!([{"Quote":"example"}]));
+        let mut sm = json!(wire::PushRequest::new("sub", "test", msg));
+        sm["ServerMessageInfo"] = json!({"Timestamp":7,"SeqNo":1,"From":{"Guid":"me"}});
+        let me = UserId("me".into());
+        let Some(LiveEvent::Upsert { message, .. }) = from_push(&sm, Some(&me)) else {
+            panic!()
+        };
+        assert_eq!(message.media, Some(Media::Sticker(item.clone())));
+        let page = json!({"Chats":[{"ChatId":target,"Messages":[{"ServerMessage":sm}]}]});
+        assert_eq!(own_payloads(&page, &me), ["stable"]);
+        assert_eq!(from_history(&page, Some(&me)).messages[0].media, message.media);
+        sm["ClientMessage"]["Plain"]["Sticker"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SetId");
+        let Some(LiveEvent::Upsert { message, .. }) = from_push(&sm, None) else {
+            panic!()
+        };
+        let Some(Media::Sticker(old)) = message.media else {
+            panic!()
+        };
+        assert!(old.url("middle").is_some());
+        assert!(wire::sticker(target, "id", &old).is_none());
+        assert!(
+            wire::sticker(
+                target,
+                "id",
+                &Sticker {
+                    id: "../bad".into(),
+                    ..item
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn sticker_list_in_a_synced_setting() {
+        let data = json!({"bucket_name":"sticker_packs","version":8,"bucket_value":{"sticker_packs":["b","a"]}});
+        let push = sync_push(json!({"type":"user_bucket","data":data}));
+        let Some(LiveEvent::StickerPacks { list }) = from_push(&push, None) else {
+            panic!()
+        };
+        assert_eq!(list.version, 8);
+        assert_eq!(list.ids, ["b", "a"]);
+        let mut snapshot = mostik_core::mock::demo(0);
+        snapshot.stickers.list = None;
+        apply_buckets(&mut snapshot, &json!({"data":{"buckets":[data]}}));
+        assert_eq!(snapshot.stickers.list, Some(list.clone()));
+        for older in [
+            json!({"bucket_name":"sticker_packs","version":4,"bucket_value":{"sticker_packs":[]}}),
+            json!({"bucket_name":"sticker_packs","version":9,"bucket_value":{"sticker_packs":null}}),
+        ] {
+            apply_buckets(&mut snapshot, &json!({"data":{"buckets":[older]}}));
+            assert_eq!(snapshot.stickers.list.as_ref(), Some(&list));
+        }
+    }
+
     /// A sticker is a picture, with no text of its own.
     #[test]
     fn a_sticker_is_a_picture() {
@@ -3138,9 +3243,9 @@ pub(crate) mod tests {
     }
 
     /// The chat list has the last message of each chat, deleted or not, and `LastSeqNo` counts it: a deleted
-    /// one past the read position is told of, for the unread count to go without it.
+    /// one is told of, for the unread count to go without it, and, read or not, for a copy loaded before to go.
     #[test]
-    fn the_chat_list_tells_of_a_last_message_deleted_unread() {
+    fn the_chat_list_tells_of_a_last_message_deleted() {
         let chat = |id: &str, last: u64, seen: u64, deleted: bool| {
             json!({"ChatId": id, "LastSeqNo": last, "LastSeenByMeSeqNo": seen,
                 "Messages": [{"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": id, "Text": {"MessageText": "hi"}}},
@@ -3156,7 +3261,8 @@ pub(crate) mod tests {
             String::new(),
             from_history(&list, None),
         );
-        assert_eq!(snap.deleted, [(ChatId("0/0/gone".into()), 5, 50)]);
+        let gone = |id: &str, seq| (ChatId(id.into()), seq, 50);
+        assert_eq!(snap.deleted, [gone("0/0/gone", 5), gone("0/0/read", 3)]);
     }
 
     #[test]
@@ -3786,12 +3892,15 @@ pub(crate) mod tests {
         assert!(from_history(&v, None).messages.is_empty());
         assert_eq!(oldest_record(&v), Some(5));
         // The first has no number.
-        assert_eq!(deleted_records(&v), [(3, 5)]);
+        assert_eq!(from_history(&v, None).deleted, [(ChatId("0/0/a".into()), 3, 5)]);
         // A page of a thread has its deleted replies.
         let thread = json!({"Chats": [{"ChatId": "100/0/a_1", "Messages": [
             {"ServerMessage": {"ClientMessage": {"Plain": {"ChatId": "100/0/a_1", "Timestamp": 5}},
               "ServerMessageInfo": {"Timestamp": 5, "SeqNo": 2, "Deleted": true}}}]}]});
-        assert_eq!(deleted_records(&thread), [(2, 5)]);
+        assert_eq!(
+            from_history(&thread, None).deleted,
+            [(ChatId("100/0/a_1".into()), 2, 5)]
+        );
         assert_eq!(
             oldest_record(&json!({"Chats": [{"ChatId": "0/0/a", "Messages": []}]})),
             None

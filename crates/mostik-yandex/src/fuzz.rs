@@ -294,7 +294,6 @@ fn read_all(v: &Value) {
     convert::is_thread_record(v, THREAD);
     convert::unnamed_change(v);
     convert::pinned_in(v, GROUP);
-    convert::deleted_records(v);
     convert::thread_total(v);
     convert::own_user_status(v, &me);
     assert_the_ui_can_read(&convert::statuses_from_subscribe(v));

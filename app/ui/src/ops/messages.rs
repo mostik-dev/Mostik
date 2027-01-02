@@ -35,14 +35,31 @@ pub type Picks = BTreeMap<String, UserId>;
 /// is unique. One called "all" only when picked: typed, `@all` is everyone.
 fn mention_targets(s: &Snapshot, picked: &Picks) -> Vec<(String, String)> {
     let mut known: Vec<(String, String)> = picked.iter().map(|(name, id)| (name.clone(), id.0.clone())).collect();
+    let mut of_name: HashMap<&str, usize> = HashMap::new();
+    for u in &s.users {
+        *of_name.entry(&u.display_name).or_default() += 1;
+    }
     for u in s.users.iter().filter(|u| u.has_name()) {
-        let unique = s.users.iter().filter(|x| x.display_name == u.display_name).count() == 1;
+        let unique = of_name.get(u.display_name.as_str()) == Some(&1);
         let everyone = u.display_name.eq_ignore_ascii_case(markup::MENTION_ALL);
         if unique && !everyone && !picked.contains_key(&u.display_name) {
             known.push((u.display_name.clone(), u.id.0.clone()));
         }
     }
     known
+}
+
+/// Whether `text` mentions another person by the name of `user`, picked before (`picked`). Mentioned by the name too,
+/// `user` would take that one's place: they are mentioned by their id, as in a text to edit.
+pub fn names_another(s: &Snapshot, text: &str, picked: &Picks, user: &User) -> bool {
+    let name = &user.display_name;
+    if picked.get(name).is_none_or(|id| *id == user.id) {
+        return false;
+    }
+    let sent = |picked: &Picks| markup::names_to_ids(text, &mention_targets(s, picked));
+    let mut then = picked.clone();
+    then.insert(name.clone(), user.id.clone());
+    sent(picked) != sent(&then)
 }
 
 /// Text to send: `@Name` mentions become `@<guid>`, the way Telemost writes them.
@@ -91,47 +108,70 @@ pub fn start_reply(c: Ctx, msg: Message, quote: Option<String>) {
 }
 
 /// Send exactly one frozen part. Its echo may arrive before the command answers.
-async fn send_text(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, String> {
+async fn send_part(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, String> {
     let (chat, thread, options) = (&out.chat, out.thread, out.options);
     let reply = &out.reply;
-    let Some(text) = out
-        .parts
-        .front()
-        .filter(|s| split::utf16_len(s) <= split::MESSAGE_LIMIT)
-    else {
-        return Err(mostik_ipc::cmd::MESSAGE_TOO_LONG.into());
-    };
     let me = c.snap.with_untracked(|s| s.me.clone());
     let reply_ref = reply.as_ref().map(|r| bridge::ReplyRef {
         ts: r.msg.ts,
         quote: r.quote.clone(),
     });
-    let mut message = if c.live {
-        bridge::send_message(send, &chat.0, text, thread, reply_ref, options)
+    let local = |sent: bridge::Sent, text: String| Message {
+        chat_id: chat.clone(),
+        ts: sent.ts,
+        author: me,
+        text,
+        thread_parent: thread,
+        edited: false,
+        important: options.important,
+        reactions: vec![],
+        thread: None,
+        seq_no: sent.seq_no,
+        attachments: vec![],
+        forwarded: vec![],
+        call: None,
+        system: None,
+        media: out.sticker.clone().map(Media::Sticker),
+        personal_mention: false,
+        reads: None,
+    };
+    let demo = || bridge::Sent {
+        ts: now_mcs(),
+        seq_no: 0,
+    };
+    let mut message = if let Some(sticker) = &out.sticker {
+        // The user may have lost the right while this waited behind another message or a retry.
+        if !sticker.sendable() || !c.snap.with_untracked(|s| super::stickers::allowed(s, &out.key())) {
+            return Err(tr().stickers_denied.into());
+        }
+        let sent = if c.live {
+            bridge::send_sticker(mostik_ipc::cmd::SendStickerArgs {
+                send,
+                chat_id: chat.clone(),
+                thread,
+                reply: reply_ref,
+                sticker: sticker.clone(),
+            })
             .await?
-            .messages
-            .into_iter()
-            .next()
-            .ok_or(super::DELIVERY_UNKNOWN)?
+        } else {
+            demo()
+        };
+        local(sent, String::new())
     } else {
-        Message {
-            chat_id: chat.clone(),
-            ts: now_mcs(),
-            author: me,
-            text: text.clone(),
-            thread_parent: thread,
-            edited: false,
-            important: options.important,
-            reactions: vec![],
-            thread: None,
-            seq_no: 0,
-            attachments: vec![],
-            forwarded: vec![],
-            call: None,
-            system: None,
-            media: None,
-            personal_mention: false,
-            reads: None,
+        let text = out
+            .parts
+            .front()
+            .filter(|s| split::utf16_len(s) <= split::MESSAGE_LIMIT)
+            .ok_or(mostik_ipc::cmd::MESSAGE_TOO_LONG)?;
+        if c.live {
+            bridge::send_message(send, &chat.0, text, thread, reply_ref, options)
+                .await?
+                .messages
+                .into_iter()
+                .next()
+                .ok_or(super::DELIVERY_UNKNOWN)?
+        } else {
+            local(demo(), text.clone())
         }
     };
     if let Some(r) = reply {
@@ -141,15 +181,25 @@ async fn send_text(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, St
 }
 
 /// Text as the user sees and edits it: `@<guid>` mentions become `@Name`, with whom they name.
+/// Of two people of one name the second stays `@<guid>`: the text would name the first one twice.
 pub fn named_text(c: Ctx, text: &str) -> (String, Picks) {
-    let (text, named) = c.snap.with_untracked(|s| {
-        s.mention_names()
-            .with(|who| mostik_core::markup::ids_to_names(text, who))
-    });
+    named_beside(c, text, &Picks::new())
+}
+
+/// As [`named_text`], for a text shown where names mean the people `picked` already.
+fn named_beside(c: Ctx, text: &str, picked: &Picks) -> (String, Picks) {
+    if !text.contains('@') {
+        return (text.to_owned(), Picks::new());
+    }
+    let mut names = c.snap.with_untracked(Snapshot::mention_names);
+    names
+        .ids
+        .retain(|(id, name)| picked.get(name).is_none_or(|user| user.0 == *id));
+    let (text, named) = names.with(|who| markup::ids_to_distinct_names(text, who));
     (text, named.into_iter().map(|(name, id)| (name, UserId(id))).collect())
 }
 
-/// One pending or failed send. Only its text is saved across restarts ([`Outgoing::saved_texts`]).
+/// One pending or failed send. Text and stickers are saved across restarts ([`Outgoing::saved_texts`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outgoing {
     /// Stable across retries. Identifies text parts, upload progress and cancellations.
@@ -157,9 +207,11 @@ pub struct Outgoing {
     pub chat: ChatId,
     pub thread: Option<Timestamp>,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticker: Option<Sticker>,
     #[serde(skip)]
     pub files: Vec<OutFile>,
-    /// First unsent text part. None for the upload stage, including its captions.
+    /// First unsent text part, or zero for a sticker. None for the upload stage, including its captions.
     text_part: Option<u32>,
     /// Exact wire parts remaining. Display text may have different separators and mentions.
     #[serde(default)]
@@ -228,6 +280,7 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
     });
     let out = Outgoing {
         id,
+        sticker: None,
         text_part: text_first.then_some(part),
         parts,
         chat,
@@ -253,6 +306,39 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
     start_send(c, out);
 }
 
+/// Send the sticker by itself. Only the reply belongs to this send. In particular
+/// pending attachments, the text and its selection stay with the composer.
+pub fn send_sticker(c: Ctx, key: &DraftKey, sticker: Sticker) -> bool {
+    let Some(out) = prepare_sticker(c, key, sticker, format!("up-{:x}", super::random_u64()), now_mcs()) else {
+        return false;
+    };
+    super::dates::to_recent_for(c, &out.chat, out.thread);
+    super::threads::to_latest_for(c, &out.chat, out.thread);
+    start_send(c, out);
+    true
+}
+
+fn prepare_sticker(c: Ctx, key: &DraftKey, sticker: Sticker, id: String, ts: Timestamp) -> Option<Outgoing> {
+    if !sticker.sendable()
+        || !c.snap.with_untracked(|s| super::stickers::allowed(s, key))
+        || key.chat() != &c.current.get_untracked()
+    {
+        return None;
+    }
+    let thread = match key {
+        DraftKey::Chat(_) => None,
+        DraftKey::Thread(_, parent) if Some(*parent) == c.thread.get_untracked() => Some(*parent),
+        _ => return None,
+    };
+    if c.drafts
+        .with_untracked(|d| d.get(key).is_some_and(drafts::Draft::blocks_stickers))
+    {
+        return None;
+    }
+    let reply = drafts::take_sticker_reply(c, key);
+    Some(Outgoing::sticker(id, ts, key.chat().clone(), thread, sticker, reply))
+}
+
 /// Sends the invitation `text` to `chat` through the queue of its field, as if typed there and
 /// sent: shown at once, confirmed by its echo. One that fails leaves the queue and is said with the
 /// others of its "Invite" (see `fail_text`): it is not retried. It goes as it is, one message, with no `@Name` read in it; the caller checks its length. The files
@@ -267,6 +353,7 @@ fn invitation(id: String, ts: Timestamp, chat: ChatId, text: String, tag: super:
     Outgoing {
         id,
         text_part: Some(0),
+        sticker: None,
         parts: VecDeque::from([text.clone()]),
         chat,
         thread: None,
@@ -329,9 +416,12 @@ fn start_send(c: Ctx, mut out: Outgoing) {
         |text| with_mention_ids(c, text, &picked),
         || c.snap.with_untracked(Snapshot::mention_names),
     );
-    // Restored to the field and edited, it mentions the same people, whoever else is known by then.
+    // Restored to the field and edited, it mentions the same people, whoever else is known by then. The text stays as
+    // it was written: a name in it is of the one picked for it, whom else of that name an id mentions there.
     for part in &out.parts {
-        out.picked.extend(named_text(c, part).1);
+        for (name, id) in named_text(c, part).1 {
+            out.picked.entry(name).or_insert(id);
+        }
     }
     let Some(key) = enqueue_text(&mut c.outbox.write(), &mut c.sending.write(), out) else {
         return;
@@ -351,7 +441,7 @@ fn start_send(c: Ctx, mut out: Outgoing) {
             if out.invite.is_some() {
                 STARTED.with_borrow_mut(|s| s.insert(out.id.clone()));
             }
-            let result = send_text(c, &out, send).await;
+            let result = send_part(c, &out, send).await;
             if out.invite.is_some() {
                 STARTED.with_borrow_mut(|s| s.remove(&out.id));
             }
@@ -360,10 +450,7 @@ fn start_send(c: Ctx, mut out: Outgoing) {
                 match result {
                     Ok(message) => {
                         acknowledge(c, &key, &payload);
-                        // Telemost had it from an attempt before, maybe with other switches: it is as it came.
-                        if as_it_is(c, &message).is_none() {
-                            upsert(c, message, None);
-                        }
+                        take_sent(c, message);
                     }
                     Err(why) => fail_text(c, &key, &out, why),
                 }
@@ -419,10 +506,16 @@ fn escaped_text(c: Ctx, text: &str) -> String {
 /// The first of the command answer and the author's echo confirms a part. A late echo after a
 /// timeout may also confirm an unchanged retry in the composer.
 pub(super) fn acknowledge(c: Ctx, key: &DraftKey, payload: &str) {
-    if c.outbox.with_untracked(|o| o.iter().any(|m| m.matches(key, payload))) {
+    if let Some(sticker) = c
+        .outbox
+        .with_untracked(|o| o.iter().find(|m| m.matches(key, payload)).map(|m| m.sticker.clone()))
+    {
+        if let Some(sticker) = sticker {
+            super::stickers::remember(c, sticker);
+        }
         let upload_id = c
             .outbox
-            .try_update(|o| confirm_pending(o, key, payload, |s| named_text(c, s).0))
+            .try_update(|o| confirm_pending(o, key, payload, |s| named_text(c, s)))
             .flatten();
         if let Some(id) = upload_id {
             spawn_local(upload(c, id));
@@ -431,18 +524,23 @@ pub(super) fn acknowledge(c: Ctx, key: &DraftKey, payload: &str) {
         .drafts
         .with_untracked(|all| all.get(key).is_some_and(|d| d.retry.is_some()))
     {
-        c.drafts
-            .update(|all| confirm_restored(all, key, payload, |s| escaped_text(c, &named_text(c, s).0)));
+        c.drafts.update(|all| {
+            confirm_restored(all, key, payload, |s| {
+                let (text, picked) = named_text(c, s);
+                (escaped_text(c, &text), picked)
+            });
+        });
     }
 }
 
 /// Hand off the files exactly once, when the final part of a pending reply is confirmed.
-/// A late echo for a failed send leaves its files for an explicit retry.
+/// A late echo for a failed send leaves its files for an explicit retry. `display` tells the text of the parts left
+/// ([`named_text`]) with whom it names: a name in the part confirmed may be of another person.
 fn confirm_pending(
     outbox: &mut Vec<Outgoing>,
     key: &DraftKey,
     payload: &str,
-    display: impl FnOnce(&str) -> String,
+    display: impl FnOnce(&str) -> (String, Picks),
 ) -> Option<String> {
     let i = outbox.iter().position(|m| m.matches(key, payload))?;
     let out = &mut outbox[i];
@@ -459,11 +557,16 @@ fn confirm_pending(
         return out.failed.is_none().then(|| out.id.clone());
     }
     out.text_part = out.text_part.map(|n| n + 1);
-    out.text = display(&out.parts.make_contiguous().join("\n"));
+    (out.text, out.picked) = display(&out.parts.make_contiguous().join("\n"));
     None
 }
 
-fn confirm_restored(all: &mut drafts::Drafts, key: &DraftKey, payload: &str, display: impl FnOnce(&str) -> String) {
+fn confirm_restored(
+    all: &mut drafts::Drafts,
+    key: &DraftKey,
+    payload: &str,
+    display: impl FnOnce(&str) -> (String, Picks),
+) {
     let Some(draft) = all.get_mut(key) else { return };
     let Some(retry) = draft.retry.as_mut().filter(|r| r.send.payload(0) == payload) else {
         return;
@@ -482,7 +585,7 @@ fn confirm_restored(all: &mut drafts::Drafts, key: &DraftKey, payload: &str, dis
     draft.reply = None;
     draft.options.follows = true;
     draft.caret = None;
-    draft.text = display(&retry.parts.make_contiguous().join("\n"));
+    (draft.text, draft.picked) = display(&retry.parts.make_contiguous().join("\n"));
 }
 
 fn take_pending(outbox: &mut Vec<Outgoing>, id: &str) -> Option<Outgoing> {
@@ -541,7 +644,7 @@ pub(super) fn check_unconfirmed(c: Ctx) {
                         break;
                     }
                 };
-                confirm_found(c, &key, &page.sent);
+                confirm_failed(c, &key, &page.sent);
                 next = look_on(request, &page, asked).filter(|_| unconfirmed(c).contains_key(&key));
             }
         }
@@ -577,11 +680,24 @@ fn unconfirmed(c: Ctx) -> HashMap<DraftKey, Option<Timestamp>> {
 
 /// The user's messages with the payload ids `sent` are in the history of field `key`, as a page of it says: what
 /// waited there for them is confirmed, part by part.
+/// The page's messages go into the feed, so a sticker still on its way is confirmed too: its command may
+/// yet fail though the sticker came.
 pub(super) fn confirm_found(c: Ctx, key: &DraftKey, sent: &[String]) {
+    confirm(c, key, sent, true);
+}
+
+/// Of a page only looked into ([`check_unconfirmed`]): what is on its way stays for the push answer or the
+/// echo, which bring the message into the feed.
+fn confirm_failed(c: Ctx, key: &DraftKey, sent: &[String]) {
+    confirm(c, key, sent, false);
+}
+
+fn confirm(c: Ctx, key: &DraftKey, sent: &[String], in_feed: bool) {
     loop {
         let row = c.outbox.with_untracked(|rows| {
-            let failed = rows.iter().filter(|m| m.failed.is_some() && m.key() == *key);
-            failed.filter_map(|m| m.found_in(sent)).next()
+            let waiting = |m: &&Outgoing| m.failed.is_some() || (in_feed && m.sticker.is_some());
+            let rows = rows.iter().filter(|m| m.key() == *key).filter(waiting);
+            rows.filter_map(|m| m.found_in(sent)).next()
         });
         let found = row.or_else(|| {
             let payload = c
@@ -614,7 +730,7 @@ async fn upload(c: Ctx, id: String) {
     let failure = match result {
         Ok(sent) => {
             for message in sent.messages {
-                upsert(c, message, None);
+                take_sent(c, message);
             }
             sent.unsent
                 .map(|rest| (rest.why, Some((named_text(c, &rest.text), sent.sent_paths))))
@@ -645,9 +761,37 @@ async fn upload(c: Ctx, id: String) {
 }
 
 impl Outgoing {
+    fn sticker(
+        id: String,
+        ts: Timestamp,
+        chat: ChatId,
+        thread: Option<Timestamp>,
+        sticker: Sticker,
+        reply: Option<ReplyTarget>,
+    ) -> Self {
+        Self {
+            id,
+            ts,
+            chat,
+            thread,
+            sticker: Some(sticker),
+            reply,
+            text: String::new(),
+            files: vec![],
+            text_part: Some(0),
+            parts: VecDeque::new(),
+            failed: None,
+            attempts: 1,
+            options: Default::default(),
+            picked: Default::default(),
+            invite: None,
+            captioned: false,
+        }
+    }
+
     /// Freeze mention ids and split once, before the first push. Older saved drafts have no parts.
     fn prepare_parts(&mut self, wire: impl FnOnce(&str) -> String, names: impl FnOnce() -> markup::MentionNames) {
-        if !self.parts.is_empty() {
+        if self.sticker.is_some() || !self.parts.is_empty() {
             return;
         }
         let text = wire(&self.text);
@@ -692,12 +836,12 @@ impl Outgoing {
         }
     }
 
-    /// The texts of `outbox` for the next page, after a restart or a session that expired: those going with
+    /// The stickers and texts of `outbox` for the next page, after a restart or a session that expired: those going with
     /// files too, without them. The page knows nothing of the files after, and does not send them.
     pub fn saved_texts(outbox: &[Self]) -> Vec<Self> {
         outbox
             .iter()
-            .filter(|m| m.invite.is_none() && !m.text.trim().is_empty())
+            .filter(|m| m.invite.is_none() && (m.sticker.is_some() || !m.text.trim().is_empty()))
             .cloned()
             .map(Self::without_files)
             .collect()
@@ -740,7 +884,7 @@ impl Outgoing {
 
     /// Whether it is a text by itself.
     pub fn is_text(&self) -> bool {
-        self.text_part.is_some() && self.files.is_empty()
+        self.sticker.is_none() && self.text_part.is_some() && self.files.is_empty()
     }
 
     /// Whether it can go back into its field: a text by itself, and nothing there now.
@@ -756,6 +900,9 @@ impl Outgoing {
 
     pub fn draft_preview(&self) -> Option<String> {
         self.failed.as_ref()?;
+        if self.sticker.is_some() {
+            return Some(tr().sticker.into());
+        }
         let files = self
             .files
             .iter()
@@ -1124,11 +1271,11 @@ async fn turn(key: MessageKey) -> Turn {
 
 /// Replaces the text of `m`. The new text goes over the message as it is now: `m` is the copy
 /// taken when the editor opened, and its reactions and marks may have changed since.
-pub async fn edit(c: Ctx, m: Message, text: String) -> Result<(), String> {
-    // The people the editor showed by name, as they were in `m`.
-    let text = with_mention_ids(c, &text, &named_text(c, &m.text).1);
+/// `picked` are the people the editor showed by name.
+pub async fn edit(c: Ctx, m: Message, text: String, picked: Picks) -> Result<(), String> {
     let key = (m.chat_id.clone(), m.ts);
-    c.saving_edits.update(|s| _ = s.insert(key.clone()));
+    c.saving_edits.update(|s| _ = s.insert(key.clone(), text.clone()));
+    let text = with_mention_ids(c, &text, &picked);
     let turn = turn(key.clone()).await;
     let sent = if c.live {
         bridge::edit_message(&m, &text, edited_whole(as_it_is(c, &m).as_ref())).await
@@ -1170,11 +1317,24 @@ fn as_it_is(c: Ctx, m: &Message) -> Option<Message> {
     })
 }
 
-/// Whether an edit of `m` is on its way: another editor of it would start from the text before that
-/// edit and, saved, undo it.
-pub fn edit_saving(c: Ctx, m: &Message) -> bool {
+/// Takes message `m` as the answer to its sending has it. Its push may have come before, also from an attempt
+/// before with other switches, and an edit or its deletion after that: what is there is newer.
+fn take_sent(c: Ctx, m: Message) {
+    let known = c
+        .snap
+        .with_untracked(|s| s.messages.iter().any(|x| x.chat_id == m.chat_id && x.ts == m.ts));
+    if !known && !c.deleted.with_untracked(|d| super::chats::is_deleted(d, &m)) {
+        upsert(c, m, None);
+    }
+}
+
+/// The text a new editor of message `base` opens with: the message's own, or while an edit of it is on its way the
+/// text that saves (#184), as going on from the one before it would undo that edit.
+pub fn edit_text(c: Ctx, base: &EditBase) -> String {
+    let key = (base.msg.chat_id.clone(), base.msg.ts);
     c.saving_edits
-        .with_untracked(|s| s.contains(&(m.chat_id.clone(), m.ts)))
+        .with_untracked(|s| s.get(&key).cloned())
+        .unwrap_or_else(|| base.shown.clone())
 }
 
 /// What an editor of a message goes by: the message and its text as the editor shows it, with the people
@@ -1183,18 +1343,26 @@ pub fn edit_saving(c: Ctx, m: &Message) -> bool {
 pub struct EditBase {
     pub msg: Message,
     pub shown: String,
+    /// Whom the names in the editor mean.
+    pub picked: Picks,
 }
 
 impl EditBase {
-    pub fn new(c: Ctx, msg: Message) -> Self {
-        let shown = named_text(c, &msg.text).0;
-        EditBase { msg, shown }
+    /// `picked` are the people the names in the editor mean already, if it has a draft.
+    pub fn new(c: Ctx, msg: Message, mut picked: Picks) -> Self {
+        let (shown, named) = named_beside(c, &msg.text, &picked);
+        picked.extend(named);
+        EditBase { msg, shown, picked }
     }
 
     /// An edit of the message on its way as the editor was built is over: the editor goes by the message as
-    /// it is now, or going back to the text before that edit would look like no change.
+    /// it is now, or going back to the text before that edit would look like no change. The names typed in it mean
+    /// whom they did: of two people of one name another may be the first now.
     pub fn renewed(self, c: Ctx) -> Self {
-        as_it_is(c, &self.msg).map_or(self, |now| Self::new(c, now))
+        match as_it_is(c, &self.msg) {
+            Some(now) => Self::new(c, now, self.picked),
+            None => self,
+        }
     }
 
     /// Whether `text` typed is the message's own.
@@ -1514,11 +1682,6 @@ async fn forward_message(c: Ctx, m: Message, to: ChatId, text: String) -> Result
         let sent = bridge::forward_message(&m, &to.0, &text, payload_id).await;
         forward_answered(&key, now_mcs(), sent.is_ok());
         let sent = sent?;
-        // Telemost had it from the attempt before: what has come of it is newer than what is made here.
-        let known = |s: &Snapshot| s.messages.iter().any(|x| x.chat_id == to && x.ts == sent.ts);
-        if c.snap.with_untracked(known) {
-            return Ok(());
-        }
         (sent.ts, sent.seq_no)
     } else {
         (now_mcs(), 0)
@@ -1558,7 +1721,7 @@ async fn forward_message(c: Ctx, m: Message, to: ChatId, text: String) -> Result
         personal_mention: false,
         reads: None,
     };
-    upsert(c, message, None);
+    take_sent(c, message);
     Ok(())
 }
 
@@ -1593,6 +1756,47 @@ mod tests {
     use super::super::session::gone_at_startup;
     use super::*;
 
+    /// Of two people of one name picked for one message, the second would take the place of the first.
+    #[test]
+    fn a_second_person_of_a_name_is_not_named() {
+        let anna = |id: &str| User::named(UserId(id.repeat(16)), "Anna");
+        let (one, two, bob) = (anna("a"), anna("b"), User::named(UserId("c".repeat(16)), "Bob"));
+        let mut s = mostik_core::mock::demo(0);
+        s.users = vec![one.clone(), two.clone(), bob];
+        let picked = Picks::from([("Anna".to_owned(), one.id.clone())]);
+        let another = |text, user| names_another(&s, text, &picked, user);
+        assert!(another("@Anna , ", &two));
+        assert!(!another("@Anna , ", &one));
+        // Right after a mention of someone else.
+        assert!(another("@Bob@Anna ", &two));
+        // The first is not in the text any more, or it is another name.
+        assert!(!another("hi ", &two));
+        assert!(!another("@Annabel ", &two));
+        assert!(!names_another(&s, "@Anna , ", &Picks::new(), &two));
+    }
+
+    /// The names in an editor left open mean the same people once its first edit is saved, though the message
+    /// mentions the two of one name the other way round by then.
+    #[test]
+    fn an_edit_saved_leaves_the_names_in_the_editor_as_they_were() {
+        let c = crate::ops::test_ctx();
+        let [one, two] = ["1", "2"].map(|n| format!("{}-0000-4000-8000-{}", n.repeat(8), n.repeat(12)));
+        let mut m = mostik_core::mock::demo(0).messages.remove(0);
+        m.text = format!("@{one} @{two}");
+        c.snap.update(|s| {
+            s.users
+                .extend([&one, &two].map(|id| User::named(UserId(id.clone()), "Anna")));
+            s.messages = vec![m.clone()];
+        });
+        let base = EditBase::new(c, m, Picks::new());
+        assert_eq!(base.shown, format!("@Anna @{two}"));
+        c.snap.update(|s| s.messages[0].text = format!("@{two} @{one}"));
+        let base = base.renewed(c);
+        assert!(base.unchanged(&format!("@{two} @Anna")));
+        let typed = format!("@{two} @Anna!");
+        assert_eq!(with_mention_ids(c, &typed, &base.picked), format!("@{two} @{one}!"));
+    }
+
     /// An editor built again while an edit of its message is on its way goes by the text that edit saved:
     /// going back to the text before it is a change to save.
     #[test]
@@ -1601,18 +1805,47 @@ mod tests {
         let mut m = mostik_core::mock::demo(0).messages.remove(0);
         m.text = "X".into();
         c.snap.update(|s| s.messages = vec![m.clone()]);
-        let base = EditBase::new(c, m.clone());
-        assert!(base.unchanged(" X ") && !edit_saving(c, &m));
-        let saved = std::pin::pin!(edit(c, m.clone(), "Y".into()))
-            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
-        assert_eq!(saved, std::task::Poll::Ready(Ok(())));
-        assert!(!edit_saving(c, &m));
+        let base = EditBase::new(c, m.clone(), Picks::new());
+        assert!(base.unchanged(" X "));
+        assert_eq!(edit_text(c, &base), "X");
+        // On its way: "Edit" opens an editor with the text being saved (#184).
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let before = Turn((m.chat_id.clone(), m.ts));
+        CHANGING.with_borrow_mut(|all| all.insert(before.0.clone(), vec![]));
+        let mut save = std::pin::pin!(edit(c, m.clone(), "Y".into(), Picks::new()));
+        assert_eq!(save.as_mut().poll(&mut cx), std::task::Poll::Pending);
+        assert_eq!(edit_text(c, &EditBase::new(c, m.clone(), Picks::new())), "Y");
+        drop(before);
+        assert_eq!(save.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(())));
+        assert!(c.saving_edits.with_untracked(HashMap::is_empty));
         let base = base.renewed(c);
         assert!(base.unchanged("Y") && !base.unchanged("X"));
         assert_eq!(base.msg.text, "Y");
         // Deleted meanwhile: nothing newer to go by.
         c.snap.update(|s| s.messages.clear());
         assert!(base.renewed(c).unchanged("Y"));
+    }
+
+    /// The answer to a sending comes after its push, and after what was done with the message since: an edit stays,
+    /// and one deleted does not come back.
+    #[test]
+    fn a_late_answer_to_a_sending_changes_nothing() {
+        let c = crate::ops::test_ctx();
+        let mut m = mostik_core::mock::demo(0).messages.remove(0);
+        c.snap.update(|s| s.messages.clear());
+        let texts = || {
+            c.snap
+                .with_untracked(|s| s.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>())
+        };
+        m.text = "sent".into();
+        take_sent(c, m.clone());
+        assert_eq!(texts(), ["sent"]);
+        c.snap.update(|s| s.messages[0].text = "edited".into());
+        take_sent(c, m.clone());
+        assert_eq!(texts(), ["edited"]);
+        super::super::snapshot::remove(c, &m.chat_id, m.ts, None);
+        take_sent(c, m);
+        assert!(texts().is_empty());
     }
 
     /// "Retry" on a message that was not sent shows the latest messages of its feed or thread only where that
@@ -1827,6 +2060,7 @@ mod tests {
     fn outgoing() -> Outgoing {
         Outgoing {
             id: "one".into(),
+            sticker: None,
             text_part: Some(0),
             parts: ["same".into()].into(),
             chat: ChatId("c".into()),
@@ -1842,6 +2076,134 @@ mod tests {
             invite: None,
             captioned: false,
         }
+    }
+
+    #[test]
+    fn sticker_takes_only_its_fields_reply_after_rechecking_the_destination_and_switches() {
+        let c = crate::ops::test_ctx();
+        let chat = ChatId("dev".into());
+        c.snap.set(mostik_core::mock::demo(0));
+        c.current.set(chat.clone());
+        c.panes.set(vec![crate::app::Pane::Thread(5)]);
+        let key = DraftKey::Thread(chat.clone(), 5);
+        let other = DraftKey::Chat(chat.clone());
+        let reply = ReplyTarget {
+            msg: c.snap.with_untracked(|s| s.messages[0].clone()),
+            quote: Some("quote".into()),
+        };
+        let draft = drafts::Draft {
+            text: "draft".into(),
+            caret: Some(2),
+            reply: Some(reply.clone()),
+            ..Default::default()
+        };
+        drafts::put(c, &key, draft.clone());
+        drafts::put(c, &other, draft.clone());
+        c.pending_files.update(|all| {
+            all.insert((chat.clone(), Some(5)), vec![file("test.jpg", 10, 1)]);
+        });
+        let prepare = || {
+            prepare_sticker(
+                c,
+                &key,
+                Sticker {
+                    id: "st/1".into(),
+                    set_id: "p".into(),
+                },
+                "id".into(),
+                1,
+            )
+        };
+        c.panes.set(vec![crate::app::Pane::Thread(6)]);
+        assert!(prepare().is_none());
+        c.panes.set(vec![crate::app::Pane::Thread(5)]);
+        drafts::change_options(c, &key, |o| o.silent = true);
+        assert!(prepare().is_none());
+        drafts::change_options(c, &key, |o| o.silent = false);
+        assert_eq!(drafts::get(c, &key), draft);
+        let out = prepare().unwrap();
+        assert_eq!(out.reply, Some(reply));
+        assert_eq!(out.key(), key);
+        assert!(out.files.is_empty() && out.text.is_empty());
+        assert_eq!(drafts::get(c, &other), draft);
+        assert_eq!(drafts::get(c, &key), drafts::Draft { reply: None, ..draft });
+        assert!(has_attachments(c, &chat, Some(5)));
+        assert!(prepare().unwrap().reply.is_none());
+    }
+
+    #[test]
+    fn sticker_history_in_the_feed_confirms_it_on_its_way_a_mere_check_only_when_failed() {
+        let c = crate::ops::test_ctx();
+        crate::storage::forget_account();
+        let item = Sticker {
+            id: "st/1".into(),
+            set_id: "p".into(),
+        };
+        let out = Outgoing::sticker("one".into(), 1, ChatId("dev".into()), None, item.clone(), None);
+        let key = out.key();
+        let payload = out.text_send().unwrap().payload(0);
+        c.outbox.set(vec![out]);
+        assert!(super::super::stickers::recent(c).is_empty());
+        confirm_failed(c, &key, std::slice::from_ref(&payload));
+        assert_eq!(c.outbox.with_untracked(Vec::len), 1);
+        c.outbox.update(|o| o[0].failed = Some("timeout".into()));
+        confirm_failed(c, &key, std::slice::from_ref(&payload));
+        assert!(c.outbox.with_untracked(Vec::is_empty));
+        // A page going into the feed confirms one still on its way.
+        c.outbox.set(vec![Outgoing::sticker(
+            "two".into(),
+            2,
+            ChatId("dev".into()),
+            None,
+            item.clone(),
+            None,
+        )]);
+        let second = c.outbox.with_untracked(|o| o[0].text_send().unwrap().payload(0));
+        confirm_found(c, &key, std::slice::from_ref(&second));
+        assert!(c.outbox.with_untracked(Vec::is_empty));
+        acknowledge(c, &key, &payload);
+        assert_eq!(super::super::stickers::recent(c), [item]);
+        crate::storage::forget_account();
+    }
+
+    #[test]
+    fn sticker_survives_restart_retry_and_confirmation_without_becoming_text() {
+        let mut rows = Vec::new();
+        let mut busy = HashSet::new();
+        let item = Sticker {
+            id: "st/1".into(),
+            set_id: "pack".into(),
+        };
+        let mut first = Outgoing::sticker("one".into(), 1, ChatId("c".into()), Some(5), item.clone(), None);
+        first.prepare_parts(|_| panic!(), || panic!());
+        let key = enqueue_text(&mut rows, &mut busy, first).unwrap();
+        let payload = next_text(&rows, &key).unwrap().1.payload(0);
+        let second = Outgoing::sticker("two".into(), 2, ChatId("c".into()), Some(5), item, None);
+        assert!(enqueue_text(&mut rows, &mut busy, second).is_none());
+        let json = serde_json::to_string(&Outgoing::saved_texts(&rows)).unwrap();
+        let mut restored: Vec<Outgoing> = serde_json::from_str(&json).unwrap();
+        for row in &mut restored {
+            row.recover();
+        }
+        assert!(next_text(&restored, &key).is_none());
+        let mut retry = take_failed(&mut restored, "one").unwrap();
+        assert_eq!(retry.draft_preview().as_deref(), Some(tr().sticker));
+        assert!(!retry.can_restore(&Default::default(), false));
+        retry.failed = None;
+        restored.push(retry);
+        assert_eq!(next_text(&restored, &key).unwrap().1.payload(0), payload);
+        assert_eq!(
+            restored[1].found_in(std::slice::from_ref(&payload)),
+            Some(payload.clone())
+        );
+        for _ in 0..2 {
+            assert_eq!(confirm_pending(&mut restored, &key, &payload, |_| panic!()), None);
+        }
+        assert_eq!(restored.len(), 1);
+        assert_ne!(restored[0].text_send().unwrap().payload(0), payload);
+        let legacy = serde_json::to_string(&outgoing()).unwrap();
+        assert!(!legacy.contains("sticker"));
+        assert_eq!(serde_json::from_str::<Outgoing>(&legacy).unwrap(), outgoing());
     }
 
     /// An invitation to a call goes as it is, in one part: a link with `@Name` in it is not made a
@@ -2045,6 +2407,11 @@ mod tests {
         assert_eq!(list, vec![new, file("pasted", 1, 0)]);
     }
 
+    /// A text left to send, with no one named in it.
+    fn as_it_was(text: &str) -> (String, Picks) {
+        (text.to_owned(), Picks::new())
+    }
+
     #[test]
     fn one_text_worker_per_place_keeps_parts_in_order_and_retries_at_the_end() {
         let mut first = outgoing();
@@ -2069,7 +2436,7 @@ mod tests {
         let (_, send) = next_text(&rows, &key).unwrap();
         assert_eq!(send.id, "one");
         assert_eq!(send.part, 0);
-        assert_eq!(confirm_pending(&mut rows, &key, &send.payload(0), str::to_owned), None);
+        assert_eq!(confirm_pending(&mut rows, &key, &send.payload(0), as_it_was), None);
         let (_, tail) = next_text(&rows, &key).unwrap();
         assert_eq!(tail.id, "one");
         assert_eq!(tail.part, 1);
@@ -2114,7 +2481,7 @@ mod tests {
             let key = enqueue_text(&mut rows, &mut HashSet::new(), text).unwrap();
             let (_, send) = next_text(&rows, &key).unwrap();
             assert_eq!(send.id, "two");
-            assert_eq!(confirm_pending(&mut rows, &key, &send.payload(0), str::to_owned), None);
+            assert_eq!(confirm_pending(&mut rows, &key, &send.payload(0), as_it_was), None);
             assert!(next_text(&rows, &key).is_none());
             assert_eq!(rows, [upload]);
         }
@@ -2130,21 +2497,21 @@ mod tests {
         let mut second = outgoing();
         second.id = "two".into();
         let mut rows = vec![reply, second];
-        assert_eq!(confirm_pending(&mut rows, &key, &send.payload(0), str::to_owned), None);
+        assert_eq!(confirm_pending(&mut rows, &key, &send.payload(0), as_it_was), None);
         assert_eq!(next_text(&rows, &key).unwrap().1.id, "one");
         let mut timed_out = rows.clone();
         let last = send.payload(1);
         assert_eq!(
-            confirm_pending(&mut rows, &key, &last, str::to_owned).as_deref(),
+            confirm_pending(&mut rows, &key, &last, as_it_was).as_deref(),
             Some("one")
         );
-        assert_eq!(confirm_pending(&mut rows, &key, &last, str::to_owned), None);
+        assert_eq!(confirm_pending(&mut rows, &key, &last, as_it_was), None);
         assert!(rows[0].text.is_empty() && rows[0].text_part.is_none() && rows[0].options.follows);
         assert_eq!(rows[0].files, [video()]);
         assert_eq!(next_text(&rows, &key).unwrap().1.id, "two");
 
         timed_out[0].failed = Some("timeout".into());
-        assert_eq!(confirm_pending(&mut timed_out, &key, &last, str::to_owned), None);
+        assert_eq!(confirm_pending(&mut timed_out, &key, &last, as_it_was), None);
         let retry = take_failed(&mut timed_out, "one").unwrap();
         assert!(retry.text_part.is_none() && retry.text.is_empty());
         assert_eq!(retry.files, [video()]);
@@ -2168,7 +2535,7 @@ mod tests {
         let key = out.key();
         let send = out.text_send().unwrap();
         let mut rows = vec![out];
-        confirm_pending(&mut rows, &key, &send.payload(0), str::to_owned);
+        confirm_pending(&mut rows, &key, &send.payload(0), as_it_was);
         // Joining for display loses a blank line and would move the next split.
         let again = split::split_long(&rows[0].text, split::MESSAGE_LIMIT, &Default::default());
         assert_ne!(again[0], b);
@@ -2209,17 +2576,39 @@ mod tests {
             &mut rows,
             &DraftKey::Chat(out.chat.clone()),
             &send.payload(0),
-            str::to_owned,
+            as_it_was,
         );
-        confirm_pending(&mut rows, &key, &send.payload(1), str::to_owned);
+        confirm_pending(&mut rows, &key, &send.payload(1), as_it_was);
         assert_eq!(rows[0], out);
         for _ in 0..2 {
-            confirm_pending(&mut rows, &key, &send.payload(0), str::to_owned);
+            confirm_pending(&mut rows, &key, &send.payload(0), as_it_was);
             assert_eq!(rows[0].text, "second");
             assert!(!rows.iter().any(|m| m.matches(&key, &send.payload(0))));
         }
-        confirm_pending(&mut rows, &key, &send.payload(1), str::to_owned);
+        confirm_pending(&mut rows, &key, &send.payload(1), as_it_was);
         assert_eq!(rows, [other]);
+    }
+
+    /// The parts of a long message may name two people of one name: once the first part is confirmed, the text left,
+    /// in the outbox or back in the field, names whom its own parts do.
+    #[test]
+    fn the_text_left_names_the_person_of_its_own_part() {
+        let anna = |id: &str| Picks::from([("Anna".to_owned(), UserId(id.into()))]);
+        let named = |part: &str| ("@Anna".to_owned(), anna(part.trim_start_matches('@')));
+        let mut out = outgoing();
+        out.parts = ["@one".into(), "@two".into()].into();
+        out.picked = anna("one");
+        let key = out.key();
+        let sent = out.text_send().unwrap().payload(0);
+        let mut rows = vec![out.clone()];
+        confirm_pending(&mut rows, &key, &sent, named);
+        assert_eq!((rows[0].text.as_str(), &rows[0].picked), ("@Anna", &anna("two")));
+        let mut drafts = drafts::Drafts::from([(key.clone(), out.into_draft("@Anna\n@Anna".into()))]);
+        confirm_restored(&mut drafts, &key, &sent, named);
+        assert_eq!(
+            (drafts[&key].text.as_str(), &drafts[&key].picked),
+            ("@Anna", &anna("two"))
+        );
     }
 
     #[test]
@@ -2229,7 +2618,7 @@ mod tests {
         let key = out.key();
         let send = out.text_send().unwrap();
         let mut drafts = drafts::Drafts::from([(key.clone(), out.into_draft("first\nsecond".into()))]);
-        confirm_restored(&mut drafts, &key, &send.payload(0), str::to_owned);
+        confirm_restored(&mut drafts, &key, &send.payload(0), as_it_was);
         assert_eq!(drafts[&key].text, "second");
         let mut edited = drafts.clone();
         edited.insert(
@@ -2239,9 +2628,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        confirm_restored(&mut edited, &key, &send.payload(1), str::to_owned);
+        confirm_restored(&mut edited, &key, &send.payload(1), as_it_was);
         assert_eq!(edited[&key].text, "new");
-        confirm_restored(&mut drafts, &key, &send.payload(1), str::to_owned);
+        confirm_restored(&mut drafts, &key, &send.payload(1), as_it_was);
         assert!(drafts.is_empty());
     }
 
@@ -2536,7 +2925,7 @@ mod tests {
         let send = out.text_send().unwrap();
         let mut rows = vec![out];
         for i in 0..3 {
-            confirm_pending(&mut rows, &key, &send.payload(i), str::to_owned);
+            confirm_pending(&mut rows, &key, &send.payload(i), as_it_was);
         }
         assert_eq!(rows[0].text, "last");
         let draft = rows.remove(0).into_draft("last".into());

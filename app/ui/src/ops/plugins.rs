@@ -92,10 +92,24 @@ pub fn set_plugins(c: Ctx, state: bridge::PluginsState) {
         c.offers.update(|list| keep_current(list, &state));
         c.plugin_drafts
             .update_untracked(|d| d.keep_plugins(|id| state.plugins.iter().any(|p| p.id == id)));
+        forget_picks(c, &state);
         c.plugins.set(state);
         if !c.live || LISTENING.get() {
             c.plugins_known.set(true);
         }
+    }
+}
+
+/// The user's pick of a look or a backdrop goes with its plugin: one that comes under the same ID later is picked
+/// anew. Nor is a record nobody approved (its `install` is 0) the plugin it was picked of.
+fn forget_picks(c: Ctx, state: &bridge::PluginsState) {
+    let installed = |id: &str| !state.whole || state.plugins.iter().any(|p| p.id == id && p.install != 0);
+    let gone = |id: &Option<String>| id.as_ref().is_some_and(|id| !installed(id));
+    if c.settings.with_untracked(|s| gone(&s.look) || gone(&s.backdrop)) {
+        c.settings.update(|s| {
+            s.look.take_if(|id| !installed(id));
+            s.backdrop.take_if(|id| !installed(id));
+        });
     }
 }
 
@@ -416,6 +430,49 @@ mod tests {
             let mut list = vec![at("dev", None, "one")];
             keep_current(&mut list, &s);
             assert!(list.is_empty());
+        }
+    }
+
+    /// What draws the messages and what is behind them goes with its plugin, whenever that was removed; not before the
+    /// plugins are read, nor as it is turned off.
+    #[test]
+    fn a_pick_of_a_look_or_a_backdrop_goes_with_its_plugin() {
+        let c = crate::ops::test_ctx();
+        let list = |whole: bool, of: &[(&str, u64, bool)]| bridge::PluginsState {
+            whole,
+            plugins: of
+                .iter()
+                .map(|(id, install, enabled)| bridge::PluginInfo {
+                    id: (*id).into(),
+                    install: *install,
+                    enabled: *enabled,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let picks = || c.settings.with_untracked(|s| (s.look.clone(), s.backdrop.clone()));
+        let looks = Some("org.example.looks".to_owned());
+        c.settings
+            .update(|s| (s.look, s.backdrop) = (looks.clone(), looks.clone()));
+        for state in [
+            list(false, &[]),
+            list(true, &[("org.example.looks", 1, true), ("org.example.echo", 2, true)]),
+            list(true, &[("org.example.looks", 1, false)]),
+            list(false, &[]),
+        ] {
+            set_plugins(c, state);
+            assert_eq!(picks(), (looks.clone(), looks.clone()));
+        }
+        // Removed, or put there by nobody's approval.
+        let other = Some("org.example.echo".to_owned());
+        for install in [None, Some(0)] {
+            c.settings
+                .update(|s| (s.look, s.backdrop) = (looks.clone(), other.clone()));
+            let mut left = vec![("org.example.echo", 2, false)];
+            left.extend(install.map(|n| ("org.example.looks", n, true)));
+            set_plugins(c, list(true, &left));
+            assert_eq!(picks(), (None, other.clone()));
         }
     }
 

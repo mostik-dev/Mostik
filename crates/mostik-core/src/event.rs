@@ -170,6 +170,10 @@ pub enum LiveEvent {
         chat_id: ChatId,
         role: MyRole,
     },
+    /// The ordered sticker packs of this account.
+    StickerPacks {
+        list: crate::stickers::StickerList,
+    },
     /// The chat folders of every organization, after a change on any device.
     Folders {
         folders: Vec<ChatFolder>,

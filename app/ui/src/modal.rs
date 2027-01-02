@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use leptos::{ev, html, prelude::*};
@@ -21,6 +21,30 @@ const HOLDS: &str = "[data-holds-focus]";
 thread_local! {
     /// What had the focus before the first dialog that holds it, with its caret or selection.
     static BEFORE: RefCell<Option<(HtmlElement, Option<Range>)>> = const { RefCell::new(None) };
+}
+
+static OVERLAYS: AtomicUsize = AtomicUsize::new(0);
+
+/// Marks a dialog or the image viewer over the window: the in-app title bar leaves only its window
+/// controls and drag area active while one is shown.
+pub fn mark_overlay() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if OVERLAYS.fetch_add(1, Ordering::SeqCst) == 0
+            && let Some(root) = document().document_element()
+        {
+            let _ = root.set_attribute("data-overlay", "");
+        }
+        on_cleanup(|| {
+            if OVERLAYS.fetch_sub(1, Ordering::SeqCst) == 1
+                && let Some(root) = document().document_element()
+            {
+                let _ = root.remove_attribute("data-overlay");
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = &OVERLAYS;
 }
 
 /// The topmost dialog that holds the focus.
@@ -170,6 +194,7 @@ pub fn Modal(
     };
     let root = NodeRef::<html::Div>::new();
     let pressed = Arc::new(AtomicBool::new(false));
+    mark_overlay();
     let shown = js_sys::Date::now();
     if holds {
         hold_focus(root, pressed.clone());

@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds slash commands, message menu items and tools for AI agents to Mostik. It is a
+A plugin adds slash commands, message menu items, looks of messages, chat backdrops and tools for AI agents to Mostik. It is a
 WebAssembly module that runs in a sandbox and gets only what you allow.
 
 Examples: [`examples/plugins/hello`](../examples/plugins/hello) (a command, a menu item, switches) and
@@ -31,11 +31,13 @@ and publisher.
 
 ## What a plugin can do
 
-It runs when you call it: `/name args` at the start of a message, an item of a message's menu, a button of its
-message in its own chat (or a message you write there), or a tool an AI agent you let in calls. To send a `/word` that is a plugin's command as text, start it with `//`; any other `//text` goes as written. One with `wake`
-also runs at times it picks, while Mostik is open. It answers with effects that Mostik carries out: a draft above
-the message field (you insert it or not), a short notice, a link that opens only after you press *Open*, a
-message in its own chat, the next time to run.
+It runs when you call it: `/name args` at the start of a message, an item of a message's menu, a button of its message
+in its own chat (or a message you write there), or a tool an AI agent you let in calls. To send a `/word` that is a
+plugin's command as text, start it with `//`; any other `//text` goes as written. One with `wake` also runs at times it
+picks, while Mostik is open; one whose look or backdrop you turned on is also asked for that as its settings, the theme
+or the language change, and for a backdrop when it said to. It answers with effects that Mostik carries out: a draft
+above the message field (you insert it or not), a short notice, a link that opens only after you press *Open*, a message
+in its own chat, the next time to run.
 
 | Permission | Lets the plugin |
 |---|---|
@@ -54,6 +56,8 @@ message in its own chat, the next time to run.
 | `wake` | run by itself at times it picks, while Mostik is open |
 | `agents` | ask AI agents on this computer through the runner; answers come to its chat |
 | `here` | read, while its command runs, the chat or thread it was typed in and the message quoted there |
+| `looks` | draw the messages of chats: you turn it on, and the plugin gets only the colours of the theme, the language of Mostik and its own settings for it |
+| `backdrop` | draw a backdrop behind the messages: you turn it on, and the plugin gets only the time, the colours of the theme, the language of Mostik, whether the system asks for less motion and its own settings for it |
 
 ## Its own chat and its times
 
@@ -80,6 +84,207 @@ in its header).
 
 `chat` and `wake` let nothing leave Mostik: a plugin that otherwise sends nothing anywhere still reads all
 chats.
+
+## Looks of messages
+
+A plugin with `looks` draws the messages of chats and threads: where each part of a message is, the sizes, the colours,
+the grounds under them. Turn it on in the plugin's own section of Preferences, *Look of messages*. One look is on at a time:
+turned on in the section of another plugin it takes the place of the one on, and the section says whose look is on now.
+With the plugin off, removed or withdrawn, or in safe mode, Mostik's own look is back.
+
+The plugin computes the look, Mostik draws the messages by it. Mostik asks for it as you turn the look on and as you change
+one of the plugin's settings, the theme or the language. It does not tell of any message: it names every kind of message there can be,
+and the plugin answers how each is drawn. So nothing of the plugin runs as messages come or are scrolled:
+
+```rust
+use mostik_plugin_api::look::{At, Cell, Column, Ink, Item, Kind, Line, Look, Message, Panel, Part, Row};
+use mostik_plugin_api::scene::Theme;
+
+fn look(theme: &Theme, kinds: &[Kind]) -> Result<Look, String> {
+    let small = Ink::Of(theme.inks.muted);
+    let mut look = Look::new(kinds, |kind| {
+        // Room at the sides, the ground's own room, and between them what is written.
+        let mut m = Message::new([Column::Px(16), Column::Px(12), Column::Rest(0), Column::Px(12), Column::Px(16)]);
+        m.space = [3, 3];
+        m.row(Row::Px(6));
+        let head = m.row(Row::Fit);
+        m.lines.push(Line {
+            items: vec![Item::Name { ink: Ink::Author }, Item::Time { ink: small, hover: false }],
+            at: At::Cell(Cell::at(2, head)),
+            gap: 8,
+            ..Line::default()
+        });
+        m.stack(&Part::ALL, [2, 3], 2);
+        let end = m.row(Row::Px(6)) + 1;
+        m.panels.push(Panel {
+            cell: Cell::of([1, 4], [0, end]),
+            fill: Some(if kind.own { theme.accent } else { theme.surface }.into()),
+            round: [10; 4],
+            ..Panel::default()
+        });
+        m
+    });
+    look.group = 0;
+    look.names = vec![theme.inks.link];
+    Ok(look)
+}
+```
+
+A kind ([`look.rs`](../crates/mostik-plugin-api/src/look.rs)) says whose the message is (`own`, a `bot`'s), whether the chat
+is with one person (`direct`), whether it is the `first` or the `last` of its group, whether there are words in it, pictures
+alone or neither (`content`), and, of your own, whether somebody has `read` it: not known for some of them, and one check
+says no more than that it was sent. The theme is the one a backdrop gets, below.
+A look has:
+
+- **`group`**: messages of one author in a row are a group while less than so many minutes are between two of them, up to a
+  day; 0 for each on its own.
+- **`messages`** and **`of`**: the ways a message is drawn, and which of them each kind is drawn by. `Look::new` makes both.
+  A message is a grid as wide as the chat:
+    - `columns`, 1 to 12: so many pixels (`Px`), as wide as what is in it up to so many (`UpTo`), or what the others leave
+      (`Rest`) but so many pixels at the least, which in a narrow chat give way to a tenth of it; `rows`, up to 24: pixels or
+      as high as what is in it (`Fit`). The place of a part a message has not takes no room;
+    - `parts`: every part of what was written, once, each in a cell of its own: the marks (important, pinned), the quote,
+      the text, a voice message, messages sent on, files, reactions, the line of the thread;
+    - `lines`, up to 4: the name, the time and the mark by your own message, in a cell, before the text on its first line
+      (`Lead`, as in a log) or at the end of its last one (`Tail`), with letters of 10 to 18 pixels. A time may be seen only
+      under the pointer (`hover`): in a cell beside what was written or below it, where the buttons of the message do not
+      come (they are over its top at the right, and at the left over one on the right side);
+    - `face`: the author's picture, 24 to 40 pixels, with any corners;
+    - `panels`, up to 4, under the parts: a `fill`, a `line` around it, corners, or one of the `shapes`, which lies on
+      the chat and not over another panel; one of them may have a `shadow`, and a look has up to 4 different ones. The
+      fill is one colour, or a gradient of two to four over all of the panel: `Ground::new([theme.accent, deeper], 180)`
+      goes from the top down.
+- **`shapes`**, up to 8, for tails and clouds: SVG path data in a picture of `size` (16 to 256 pixels), the commands
+  `M L H V C S Q T A Z` and numbers, at most 4 KiB. Under a panel the picture is cut in nine by `slice`, as CSS
+  `border-image` does: the corners keep their size, the sides and the middle take the panel's, stretched or repeated.
+- **`names`**, up to 16: the colours of names, of which each author has one, the same in every chat.
+- **`albums`**: how two to ten pictures of a message stand: a grid, and the cell of each in it. `Album::flow` puts them one
+  after another by how many columns and rows each takes. None of them is under 48 pixels, or 24 in the narrowest chat with
+  what the look has beside it, nor longer than two and a half times its other side, and all of them are up to twice as high as wide.
+- **`text`**: what is written in letters all as wide, or 90 to 120 percent of Mostik's size.
+
+`Look::problem()` is Mostik's own check: call it in the tests of your plugin. Bubbles with tails and a log, whole:
+[`samples.rs`](../crates/mostik-plugin-api/src/look/samples.rs).
+
+What is drawn is the plugin's. Mostik keeps what it must not lose, and refuses a look by which that would be so:
+
+- **Nothing is hidden.** Every part and the time have a place, no two of them in one, with room for what is written: a
+  column of up to 320 pixels or more, or the rest of the chat, and as much for a name. What is beside it, its own `pad`
+  at the sides included, takes 128 pixels at the most: a chat may be 240 wide. That a message was edited, failed or is
+  on its way Mostik shows itself.
+- **You see who wrote it.** In chats of several people each group of others' messages begins with the name, and a bot's
+  in any chat, with its mark. The name comes before what was written, and it and the mark are nearer to that than to the
+  next message, whatever is between: else they would be taken for its. One with no name that goes on a group is on the
+  side the group begins on, or in the same columns. Your own and others' may go without names only where all yours are
+  on the right and all others' on the left, with some room on the other side, and a long one of yours begins farther
+  from the left edge than theirs or their pictures do, by 32 pixels, or 8 in the narrowest chat (their pictures count
+  where yours have none): a colour or a picture does not tell them apart.
+- **A mark tells the truth.** Two checks can only be by a message that Telemost says somebody has read. The chat does not
+  move as others read it: by that a look may change colours and the mark only. With *Show read receipts* off there is no
+  mark at all.
+- **Text reads on it.** A colour on which something written does not read at 4.5:1, or as well as on the theme's own ground
+  where that is less, is moved toward that ground, and it stands out of the ground by 2:1 at the most; a name, a time or a
+  mark that does not read is moved toward the strong text of the theme. The same goes for all there is between the colours of
+  a gradient: where it does not read there, only the first is drawn. A shape stands out of the chat or its backdrop by 1.4:1
+  at the most, too faint to be read as a mark or a word, and so does a box of the same colour: a block that is a box in the
+  middle of a group and a shape at its end is of one. A shadow is as deep as all reads in it, for it falls on the message
+  above too. `Theme::nearest`, `Theme::nearest_ground`, `Theme::nearest_shape`, `Theme::shade` and `Theme::ink` give what
+  Mostik would draw.
+- **No styles.** A look is numbers, colours and outlines: no CSS, fonts, pictures, texts, addresses or animations. Mostik
+  makes each style of what it has checked.
+- **It gets nothing else.** For this call the plugin has the kinds, the language (for the text of an error), the colours of
+  the theme and its own settings, whatever else it may do in others: it reads no chats and no storage, and learns nothing
+  of the messages you have.
+
+A message you edit takes Mostik's own row while you do; a plugin's own chat, calls and notes about a chat always look as
+Mostik has them. When a plugin fails to answer, Mostik says why in its section, keeps the look before and asks it three
+times more, in 2, 10 and 60 seconds; when it fails then too, Mostik's own look is back till a setting or the theme changes.
+
+## Chat backdrops
+
+A plugin with `backdrop` draws what is behind the messages of chats and threads: a ground, figures over it, and how each
+of them moves. Turn it on in the plugin's own section of Preferences, *Chat backdrop*. One backdrop is on at a time, and it
+goes with any look of messages.
+
+The plugin computes the backdrop, Mostik plays it. Mostik asks the plugin for a scene as you turn the backdrop on, as you
+change one of the plugin's settings, the theme or the language, and when the plugin said to ask again; nothing of the plugin
+runs as the scene moves:
+
+```rust
+use mostik_plugin_api::Clock;
+use mostik_plugin_api::look::paint::{Color, Ground};
+use mostik_plugin_api::scene::{Backdrop, Scene, Theme};
+
+fn backdrop(now: Clock, theme: &Theme, _calm: bool) -> Result<Backdrop, String> {
+    let now = now.local();
+    let night = !(6..22).contains(&now.hour);
+    let tint = if night { Color::rgb(0x05070f) } else { Color::rgb(0x8ea3ba) };
+    let sky = theme.nearest(theme.main.mix(tint, 0.8));
+    let scene = Scene {
+        ground: Ground::new([theme.ground, sky], 180),
+        ..Scene::default()
+    };
+    Ok(Backdrop::new(Some(scene)).again(60 - u16::from(now.minute)))
+}
+```
+
+No scene is the theme's own ground. `again` is in how many minutes to ask again, up to a day. The colours are the plugin's
+own: `theme` has the ground of the chat, a block of it, the accent, the colour of the theme itself, the sidebar, all that
+is written over the backdrop (`inks`: the `text`, the `strong`, the `muted`, a `link`, `code` and what did not go, `fail`)
+and whether it is the dark mode, and `nearest` and `faint` give what Mostik would draw of a colour.
+A scene ([`scene.rs`](../crates/mostik-plugin-api/src/scene.rs)) has:
+
+- **`ground`**: one to four colours from one side to the other, at an `angle`.
+- **`shapes`**, up to 8: SVG path data of so many pixels, as a look has them.
+- **`figures`**, up to 64 in 16 colours, each over those before it: a `picture` in a `color`, with its middle `at` a place
+  in percent of the chat:
+    - `glow`: a soft light, up to 8 of them in two colours; they come first;
+    - `dot`: an oval of up to 8 pixels. While it goes over the chat all the time (by 48 pixels or 20 percent of the chat
+      before it turns back, at 6 pixels or 2.5 percent a second or more on the average, and by one of its moves only) it is
+      as bright as its colour; one that stays is as faint as a shape, for it may stay under a letter. Those that go are not
+      many: one after another they would make a row no longer than they go;
+    - `shape`: a shape of the scene in its own size;
+    - `tile`: a shape repeated all over the chat, which goes by up to 256 pixels in all.
+- **`motions`**, up to 16: 2 to 12 `frames` from 0 to 100, each with how far the figure is from its place (`x`, `y` in
+  pixels, `right`, `down` in percent of the chat), its `opacity`, `scale` and `turn`. A figure goes by up to 3 of them at
+  once, each in its own time: `secs`, `from` which part of it, there and `back`, `soft`ly. Only the last of them may turn it
+  or change its size.
+- **`still`**: it stands where it is, the dots faint: for a switch of your plugin's. The same scene with it off goes on from
+  there, and so does one in which only the colours are others.
+
+What is drawn is the plugin's. Mostik only sees to it that the messages over it stay to be read and no part of it flashes:
+
+- **Text reads on it.** A ground or a light on which something written does not read at 4.5:1, or as well as on the theme's
+  own ground where that is less, is moved toward that ground, and a shape or a tile stands out of what is under it by 1.4:1
+  at the most. What cannot be made so is left out. Dots that go are not held to it: many of them may be seen as a figure.
+- **What is large changes slowly.** A scene is refused if a light, a shape or a tile gains or loses more than 1.2 of its
+  light and size in a second (three times a fifth of it, there and back; on the average between two frames), if a light
+  or a shape goes by more than 120 pixels or 12 percent of the chat in a second or turns by more than 90 degrees, or if
+  more than three pieces of a tile go past a point. Where all the lights together may change one place by more than 1.2
+  in a second, as they come and go, go past it or turn, they are drawn in colours that make no flash: pale ones in the
+  light mode, no strong red in the dark one. A large light that takes seconds to come, or to go by its own size, is as
+  it asks. What begins again elsewhere has an opacity of 0 there, unless it goes on where it was: a tile one piece
+  further, a figure turned round. A dot may go out and come back three times a second. The pattern of a tile is not
+  measured: keep it sparse.
+- **It is not too much to draw.** Lights, shapes and tiles together cover a chat of 900 by 600 pixels up to three times: a
+  tile is one, a light half as wide as the chat and 60 pixels high a twentieth.
+- **It gets nothing else.** For this call the plugin has the time, the language (for the text of an error), the colours
+  of the theme, whether the system asks for less motion and its own settings, whatever else it may do in others: it
+  reads no chats and no storage, and learns nothing of the window.
+- **It stops by itself** while the window is minimized or hidden and where the system asks for less motion. A plugin that
+  said to be asked again meanwhile is asked as the window is back.
+
+How it looks and what it does while it is seen is the plugin's:
+
+- **Less motion.** Where the system asks for it, `calm` is true: give a scene that is fine standing still, such as a night
+  sky without the sparks that would hang in the air. It is asked for anew as that changes.
+- **Another window in use.** `Backdrop::new(scene).unfocused(Rest::Still)` makes it stand where it is, its dots faint, while
+  the window is seen but not in use, and go on from there; without it, it goes on all the time. The plugin says so once,
+  with the scene, and is not told when that happens.
+
+A backdrop that moves keeps the window drawing all the time: on a computer that draws without a graphics card it costs
+much of a processor core, so give it a switch. When a plugin fails to answer, Mostik says why in its section, keeps the
+scene before and asks it three times more, as with a look; then the ground is the theme's own.
 
 ## Asking AI agents
 

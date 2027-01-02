@@ -215,7 +215,22 @@ pub fn reply(
     source_ts: u64,
     quote: Option<&str>,
 ) -> Value {
-    let mut msg = plain_text(chat_id, payload_id, text);
+    with_reply(plain_text(chat_id, payload_id, text), source_chat, source_ts, quote)
+}
+
+/// A sticker is the entire content of Plain. Telemost web 3.12.6 sends no Text or uploaded file.
+pub fn sticker(chat_id: &str, payload_id: &str, sticker: &mostik_core::Sticker) -> Option<Value> {
+    sticker.sendable().then(|| {
+        json!({"Plain": {
+            "ChatId": chat_id,
+            "PayloadId": payload_id,
+            "Sticker": { "Id": sticker.id, "SetId": sticker.set_id }
+        }})
+    })
+}
+
+/// Attach the same reply (and optional quote) to text or a sticker.
+pub fn with_reply(mut msg: Value, source_chat: &str, source_ts: u64, quote: Option<&str>) -> Value {
     msg["Plain"]["ForwardedMessageRefs"] = json!([{ "ChatId": source_chat, "Timestamp": source_ts }]);
     if let Some(q) = quote.map(str::trim).filter(|q| !q.is_empty()) {
         msg["Plain"]["ForwardedMessageStyles"] = json!([{ "Quote": q }]);

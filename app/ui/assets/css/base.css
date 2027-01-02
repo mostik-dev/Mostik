@@ -21,6 +21,10 @@
   --text-strong: #f8f8f8;
   --text-muted: #9a9b9e;
   --link: #1d9bd1;
+  /* A ground a little off the chat's, for what plugins draw; the links and what was not sent on theirs. */
+  --fill-surface: #2a2d30;
+  --fill-link: #4fb3e3;
+  --fill-fail: #f08aa6;
   --code-text: #e8912d;
   --accent-green: #007a5a;
   --accent-green-hover: #148567;
@@ -49,10 +53,15 @@
   --important-bg: rgba(43, 172, 118, 0.08);
 
   --topbar-h: 40px;
+  /* An in-app title bar is part of the window: overlays start below it, leaving its drag area and
+     controls reachable. */
+  --frame-top: 0px;
   --rail-w: 70px;
   --sidebar-w: 270px;
   --thread-w: 400px;
 }
+
+:root[data-titlebar="custom"], :root[data-titlebar="overlay"] { --frame-top: var(--topbar-h); }
 
 * { box-sizing: border-box; }
 
@@ -78,8 +87,20 @@ button {
 button:disabled { opacity: 0.4; cursor: default; }
 
 .icon { flex: none; display: block; }
+/* Said by a screen reader, not seen and not copied. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
 
 .window {
+  position: relative;
   height: 100vh;
   display: flex;
   flex-direction: column;

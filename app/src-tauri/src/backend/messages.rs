@@ -77,7 +77,7 @@ pub async fn history(
     }
     // One message looked for (see `HistoryArgs::limit`): an answer with an error does not say it is
     // gone.
-    if limit == 1 && has_errors(&body) {
+    if limit == 1 && convert::reports_error(&body) {
         return Err(not_returned("the message", &body));
     }
     if thread.is_none() {
@@ -153,9 +153,15 @@ pub async fn history(
         newest: times.iter().copied().max(),
         peer_seen,
         replies,
-        deleted: convert::deleted_records(&body),
+        deleted: deleted_of(data.deleted, &target),
         sent: convert::own_payloads(&body, &live.me),
     })
+}
+
+/// Of the deleted messages of an answer those of chat `target`, by number and time: a number is of its chat only.
+fn deleted_of(deleted: Vec<(ChatId, u64, Timestamp)>, target: &str) -> Vec<(u64, Timestamp)> {
+    let here = deleted.into_iter().filter(|(chat, ..)| chat.0 == target);
+    here.map(|(_, seq, ts)| (seq, ts)).collect()
 }
 
 /// Of the people of a spare page, only who wrote its `messages`: the others are left to the pages
@@ -255,7 +261,7 @@ fn check_thread_page(body: &Value, target: &str) -> Result<(), String> {
         }
         _ => false,
     };
-    if valid && !super::service::failed(body) {
+    if valid && !convert::reports_error(body) {
         return Ok(());
     }
     Err(not_returned("the thread", body))
@@ -264,12 +270,12 @@ fn check_thread_page(body: &Value, target: &str) -> Result<(), String> {
 /// Whether `body` is a page of a chat's history. An error with no records says nothing of the
 /// history: taken for a page, it would end the history, and a latest page would let the chat be read
 /// up to messages never shown.
-fn check_chat_page(body: &Value) -> Result<(), String> {
+pub(super) fn check_chat_page(body: &Value) -> Result<(), String> {
     let records = body
         .pointer("/Chats/0/Messages")
         .and_then(Value::as_array)
         .is_some_and(|m| !m.is_empty());
-    if has_errors(body) && !records {
+    if convert::reports_error(body) && !records {
         return Err(not_returned("the history", body));
     }
     Ok(())
@@ -302,14 +308,6 @@ fn more_records(span: Span, raw: usize, times: &[Timestamp], limit: u32) -> bool
         Span::Before(_) => raw >= limit as usize,
         Span::After(after) => times.iter().filter(|&&t| t > after).count() >= limit as usize,
     }
-}
-
-/// Whether a `history` answer reports an error too (`ErrorInfos`, as when the chat is no longer the
-/// user's): its `Chats` then do not tell whether a message is there.
-fn has_errors(body: &Value) -> bool {
-    body.get("ErrorInfos")
-        .and_then(Value::as_array)
-        .is_some_and(|errors| !errors.is_empty())
 }
 
 /// One history page. Reading is safe to repeat, so a slow answer is asked for once more, and
@@ -481,6 +479,24 @@ pub(super) fn split_text(live: &Live, text: &str) -> Vec<String> {
     }
 }
 
+/// The picture is already on Telemost. Only its ids go through the ordinary push transport.
+#[tauri::command]
+pub async fn send_sticker(
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::SendSticker>,
+) -> Result<Out<cmd::SendSticker>, String> {
+    let target = target_chat(&args.chat_id.0, args.thread)?;
+    let mut msg = wire::sticker(&target, &args.send.payload(0), &args.sticker).ok_or("invalid sticker")?;
+    if let Some(reply) = args.reply {
+        msg = wire::with_reply(msg, &target, reply.ts, reply.quote.as_deref());
+    }
+    let live = live(&state).await?;
+    if live.web.page.as_ref().is_some_and(|p| p.stickers.disabled) {
+        return Err(cmd::REQUEST_REJECTED.into());
+    }
+    sent_from_reply(&push(&live, msg).await?)
+}
+
 /// Edits the text of a message. `whole`: the message has images, files, forwarded messages or the
 /// "Important" mark, so the edit resends all of it with the new text; a text-only edit would drop them.
 #[tauri::command]
@@ -514,7 +530,7 @@ pub(super) async fn pinned_now(live: &Live, target: &str) -> Result<Option<Optio
         .call("history", &HistoryRequest::page(target, 1, None), HISTORY_TIMEOUT_S)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(convert::pinned_in(&page, target).filter(|_| !has_errors(&page)))
+    Ok(convert::pinned_in(&page, target).filter(|_| !convert::reports_error(&page)))
 }
 
 /// The `Plain` of message `ts` in chat `target` as Telemost keeps it, like the web client's
@@ -745,6 +761,16 @@ pub async fn forward_message(
 #[cfg(test)]
 mod tests {
 
+    /// An answer may have more chats than the one asked about: their numbers are not this one's.
+    #[test]
+    fn the_deleted_messages_of_another_chat_are_left_out() {
+        let of = |chat: &str, seq| (ChatId(chat.into()), seq, 100 * seq as Timestamp);
+        assert_eq!(
+            deleted_of(vec![of("a", 3), of("b", 4), of("a", 5)], "a"),
+            [(3, 300), (5, 500)]
+        );
+    }
+
     /// A spare page not asked for says for how long, a second at least, as the UI reads it.
     #[test]
     fn a_spare_page_held_back_says_for_how_long() {
@@ -791,9 +817,11 @@ mod tests {
 
     #[test]
     fn a_history_answer_with_errors_is_no_page() {
-        assert!(!has_errors(&json!({"Chats": []})));
-        assert!(!has_errors(&json!({"Chats": [], "ErrorInfos": []})));
-        assert!(has_errors(&json!({"Chats": [], "ErrorInfos": [{"Code": 1}]})));
+        assert!(!convert::reports_error(&json!({"Chats": []})));
+        assert!(!convert::reports_error(&json!({"Chats": [], "ErrorInfos": []})));
+        assert!(convert::reports_error(
+            &json!({"Chats": [], "ErrorInfos": [{"Code": 1}]})
+        ));
     }
 
     #[test]

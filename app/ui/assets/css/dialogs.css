@@ -2,7 +2,7 @@
 
 .modal-backdrop {
   position: fixed;
-  inset: 0;
+  inset: var(--frame-top, 0px) 0 0 0;
   z-index: 10;
   display: grid;
   place-items: center;
@@ -75,14 +75,14 @@
 }
 
 /* "Report a bug". Taller than a short window at a large zoom: it scrolls, so that its buttons stay
-   in reach. The link, shown when the browser did not start, is selected whole on focus. So does
-   inviting to a call with many people picked; the people found push the rest down instead of
-   covering it, to stay in reach as it scrolls. */
+   in reach. The link, shown when the browser did not start, is selected whole on focus. So does a
+   dialog with many people picked; the people found push the rest down instead of covering it, to
+   stay in reach as it scrolls. */
 .modal.bug-report,
-.modal.call-invite { max-height: calc(100vh - 32px); overflow-y: auto; }
+.modal.with-people { max-height: calc(100vh - 32px - var(--frame-top, 0px)); overflow-y: auto; }
 /* Over the channel details and the dialogs nested in them (presence.css), under a ringing call. */
 .modal-backdrop.call-invite-backdrop { z-index: 12; }
-.modal.call-invite .picker-results { position: static; margin-top: 4px; }
+.modal.with-people .picker-results { position: static; margin-top: 4px; }
 /* "Copy link": a quiet link at the left end of the buttons' row, not a second button. So in
    inviting to a call. */
 .modal.bug-report .modal-actions,
@@ -376,16 +376,16 @@
 .popover.menu button:hover { background: var(--highlight); color: #fff; }
 .popover.menu button.danger { color: var(--danger-text); }
 .popover.menu button.danger:hover { background: var(--badge); color: #fff; }
-/* The right-click menu opens at the cursor, above the whole window. */
-.popover.ctx-menu { position: fixed; right: auto; z-index: 50; }
-.ctx-menu .plugin-items { display: flex; flex-direction: column; flex: none; max-height: clamp(100px, calc(100vh - 380px), 40vh); overflow-y: auto; }
-.ctx-menu.subs-left .me-submenu { left: auto; right: 100%; }
+/* The right-click menu opens at the cursor, above the whole window; taller than the window, it scrolls. */
+.popover.ctx-menu { position: fixed; right: auto; z-index: 50; max-height: calc(100vh - 8px); overflow-y: auto; }
+.ctx-menu > * { flex: none; }
+.ctx-menu .plugin-items { display: flex; flex-direction: column; max-height: clamp(100px, calc(100vh - 380px), 40vh); overflow-y: auto; }
 /* The channel header's "⋮" menu, as in Slack: roomier than the right-click menus. */
 .ctx-menu.header-menu, .ctx-menu.day-menu { min-width: 260px; padding: 10px 0; }
 .ctx-menu.header-menu button, .ctx-menu.header-menu .menu-label,
 .ctx-menu.day-menu button, .ctx-menu.day-menu .menu-label { padding-left: 24px; padding-right: 24px; }
 .ctx-menu.day-menu .menu-sep { margin: 8px 0; }
-.ctx-menu.header-menu .me-submenu { top: -10px; padding: 10px 0; }
+.ctx-menu.header-menu .me-submenu { padding: 10px 0; }
 .ctx-menu.header-menu .menu-sep { margin: 8px 0; }
 .me-sub-btn svg { color: var(--text-muted); }
 .me-sub-btn:hover svg { color: inherit; }
@@ -618,7 +618,7 @@
    themes. A click outside the picture and the controls closes it. */
 .viewer {
   position: fixed;
-  inset: 0;
+  inset: var(--frame-top, 0px) 0 0 0;
   z-index: 30;
   padding: 8px;
   background: rgba(0, 0, 0, 0.35);
@@ -763,6 +763,9 @@
   bottom: 10px;
   z-index: 12;
   width: 280px;
+  /* In a short window at a large zoom it scrolls. */
+  max-height: calc(100vh - 14px);
+  overflow-y: auto;
   padding: 8px 0;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -780,7 +783,7 @@
 
 /* The same height for every section, as in Slack: switching sections does not resize the dialog,
    and a long section (say, many custom emoji) scrolls inside it. */
-.modal.prefs { width: min(760px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px)); display: flex; flex-direction: column; }
+.modal.prefs { width: min(760px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px - var(--frame-top, 0px))); display: flex; flex-direction: column; }
 .prefs-body { display: flex; gap: 24px; margin-top: 16px; min-height: 0; flex: 1 1 auto; }
 .modal.prefs .prefs-section, .modal.prefs .prefs-nav { overflow-y: auto; }
 /* As wide as its longest item (Russian ones are longer), so that no item wraps. */

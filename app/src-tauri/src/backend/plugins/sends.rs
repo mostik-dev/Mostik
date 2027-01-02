@@ -471,7 +471,7 @@ fn stops(app: &AppHandle, m: &Message) -> Option<&'static str> {
 
 fn stops_by(app: &AppHandle, inner: &super::Inner, m: &Message) -> Option<&'static str> {
     let state = app.state::<AppState>();
-    if let Some(why) = super::stopped_by(&state, inner, &m.id, m.install, m.generation, Some(&m.agent)) {
+    if let Err(why) = super::going(&state, inner, &m.id, m.install, m.generation, Some(&m.agent)) {
         return Some(why);
     }
     if inner.account != Some(m.generation) {

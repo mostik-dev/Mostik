@@ -128,7 +128,7 @@ fn latest_part(c: Ctx, id: &ChatId) -> (Option<Timestamp>, bool) {
 }
 
 /// The newest record of the stretch open in chat `id`, if there is one.
-fn stretch_of(c: Ctx, id: &ChatId) -> Option<Timestamp> {
+pub fn stretch_of(c: Ctx, id: &ChatId) -> Option<Timestamp> {
     c.detached
         .with_untracked(|d| d.as_ref().filter(|d| &d.chat == id).map(|d| d.to))
 }

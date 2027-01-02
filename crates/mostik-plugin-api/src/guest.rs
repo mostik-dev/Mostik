@@ -23,9 +23,11 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
+use crate::look::Kind;
+use crate::scene::Theme;
 use crate::{
-    AccessRequest, Await, ChatView, Clock, Effect, Heard, HostCall, HostReply, Lang, Manifest, MemberView, MessageView,
-    PluginCall, PluginReply, PostView, QuoteView, ToolArgs,
+    AccessRequest, Await, Backdrop, ChatView, Clock, Effect, Heard, HostCall, HostReply, Lang, Look, Manifest,
+    MemberView, MessageView, PluginCall, PluginReply, PostView, QuoteView, ToolArgs,
 };
 
 /// What a plugin implements. The defaults answer that the plugin has no such command, action or
@@ -95,6 +97,23 @@ pub trait Plugin {
     fn press(n: u64, action: &str, now: Clock) -> Result<Vec<Effect>, String> {
         let _ = (n, action, now);
         Err("this plugin has no buttons".into())
+    }
+
+    /// How the messages of the chats look (see [`PluginCall::Look`]), in the colours of `theme`: how each of `kinds` is
+    /// drawn, as [`Look::new`] makes it of a function. Mostik draws them by itself, and asks again as the user changes the
+    /// plugin's settings or the theme. By default there is none.
+    fn look(theme: &Theme, kinds: &[Kind]) -> Result<Look, String> {
+        let _ = (theme, kinds);
+        Err("this plugin has no look of messages".into())
+    }
+
+    /// What is behind the messages of the chats now (see [`PluginCall::Backdrop`]), in the colours of `theme`. Mostik
+    /// plays it by itself, and asks for it again as the user changes the plugin's settings or the theme, and when it says
+    /// so ([`Backdrop::again`]). Where the system asks for less motion (`calm`) it is drawn standing still: give what is
+    /// fine so. By default there is none.
+    fn backdrop(now: Clock, theme: &Theme, calm: bool) -> Result<Backdrop, String> {
+        let _ = (now, theme, calm);
+        Ok(Backdrop::default())
     }
 
     /// The time to put the welcome in the plugin's own chat (see [`PluginCall::Hello`]). By default
@@ -180,10 +199,12 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         | PluginCall::Message { lang, .. }
         | PluginCall::Wake { lang, .. }
         | PluginCall::Press { lang, .. }
+        | PluginCall::Look { lang, .. }
+        | PluginCall::Backdrop { lang, .. }
         | PluginCall::Hello { lang, .. } => *lang,
     });
     NOW.set(match &call {
-        PluginCall::Manifest { .. } => Clock::default(),
+        PluginCall::Manifest { .. } | PluginCall::Look { .. } => Clock::default(),
         PluginCall::Command { now, .. }
         | PluginCall::MessageAction { now, .. }
         | PluginCall::Tool { now, .. }
@@ -191,6 +212,7 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
         | PluginCall::Message { now, .. }
         | PluginCall::Wake { now, .. }
         | PluginCall::Press { now, .. }
+        | PluginCall::Backdrop { now, .. }
         | PluginCall::Hello { now, .. } => *now,
     });
     let result = match call {
@@ -218,6 +240,18 @@ pub fn handle<P: Plugin>(input: &[u8]) -> PluginReply {
                 Ok(Answer::Message { chat, thread, text }) => PluginReply::Message { chat, thread, text },
                 Ok(Answer::Await(wait)) => PluginReply::Await { wait },
                 Ok(Answer::Access(request)) => PluginReply::Access { request },
+                Err(message) => PluginReply::Error { message },
+            };
+        }
+        PluginCall::Look { theme, kinds, .. } => {
+            return match P::look(&theme, &kinds) {
+                Ok(look) => PluginReply::Look(look),
+                Err(message) => PluginReply::Error { message },
+            };
+        }
+        PluginCall::Backdrop { now, theme, calm, .. } => {
+            return match P::backdrop(now, &theme, calm) {
+                Ok(backdrop) => PluginReply::Backdrop(backdrop),
                 Err(message) => PluginReply::Error { message },
             };
         }

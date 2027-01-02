@@ -89,6 +89,12 @@ until then Noto Sans is used.
   loads older pages above and newer ones below as it is scrolled and joins the latest messages when
   it reaches them; until then "Jump to recent messages" floats over it, with the count of new messages,
   and sending a message goes back to the latest ones too.
+- The look of messages is Slack's rows. A plugin may draw them otherwise (`docs/plugins.md`, "Looks of messages"), and
+  draw a backdrop behind them ("Chat backdrops"): it tells where each part of a message is and what lies under it. The
+  parts themselves are Mostik's and the same in every look. The plugin's colours are kept to the theme as it is on screen
+  (`Theme::nearest`, `Theme::ink`): text reads on them, and all along a gradient, at a contrast of 4.5 or as on the chat's
+  ground, and they stand out of it by 2:1 at most, a shape by 1.4:1. On a backdrop and on the grounds of a look the links
+  and failures take the colours of a ground (`--fill-link`, `--fill-fail`).
 - Read receipts, in the spirit of Slack: the time of a message underlines on hover and a second
   later its tip gives the date and time, "Nov 10th at 10:26:52 PM", with "(read)" after it for an
   own message someone has read (when and by how many is left out). None in "Notes", channels and

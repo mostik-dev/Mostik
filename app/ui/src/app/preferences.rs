@@ -10,7 +10,7 @@ use crate::icons::{I, Icon};
 use crate::keys::{self, Action};
 use crate::modal::Modal;
 use crate::settings::{
-    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_mac,
+    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, Titlebar, TrayIcon, on_mac,
 };
 use crate::{bridge, ops};
 
@@ -19,6 +19,7 @@ use super::org::current_org;
 use super::plugin_page::PrefPluginPage;
 use super::plugins::{PrefPlugins, has_page, icon_of};
 use super::state::{Ctx, ctx};
+use super::titlebar::restart_note;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum PrefTab {
@@ -185,18 +186,19 @@ fn PrefNotifications() -> impl IntoView {
     let c = ctx();
     // The system hides the example in its "Do not disturb" without a word: the page says so for it.
     let sent = RwSignal::new(false);
+    let waiting = StoredValue::new(None::<TimeoutHandle>);
     // A sound is heard as it will be, with a notification.
     let choose = move |id: String| {
         c.settings.update(|s| s.sound.clone_from(&id));
         sent.set(false);
+        // The arrow keys pass other sounds on the way to the one wanted, and may come back to it.
+        if let Some(earlier) = waiting.try_update_value(Option::take).flatten() {
+            earlier.clear();
+        }
         if !c.live {
             return;
         }
         let example = move || {
-            // The arrow keys pass other sounds on the way to the one wanted.
-            if c.settings.with_untracked(|s| s.sound != id) {
-                return;
-            }
             spawn_local(async move {
                 match bridge::test_notification(&id).await {
                     Ok(()) => _ = sent.try_set(true),
@@ -204,7 +206,7 @@ fn PrefNotifications() -> impl IntoView {
                 }
             });
         };
-        set_timeout(example, std::time::Duration::from_millis(300));
+        waiting.set_value(set_timeout_with_handle(example, std::time::Duration::from_millis(300)).ok());
     };
     let n = |s: &Settings| s.notify;
     let set_n = |s: &mut Settings, v| s.notify = v;
@@ -258,6 +260,112 @@ fn PrefAppearance() -> impl IntoView {
             </div>
             {checkbox(c, tr().p_close_to_tray, |s| s.close_to_tray, |s, v| s.close_to_tray = v)}
         })}
+        {c.live.then(|| view! {
+            <h3 class="pref-h">{tr().p_titlebar}</h3>
+            <div class="pref-row">
+                {radio(c, "titlebar", tr().titlebar_system, Titlebar::System, |s| s.titlebar, |s, v| s.titlebar = v)}
+                {radio(c, "titlebar", tr().titlebar_custom, Titlebar::Custom, |s| s.titlebar, |s, v| s.titlebar = v)}
+            </div>
+            <Show when=move || restart_note(c.window_frame.get(), c.settings.with(|s| s.titlebar))>
+                <p class="pref-hint">{tr().titlebar_restart}</p>
+            </Show>
+        })}
+    }
+}
+
+/// How plugin `plugin` draws the messages, in its own section: on or off. One such look is on at a time.
+#[component]
+pub(super) fn PrefLook(plugin: String) -> impl IntoView {
+    let c = ctx();
+    drawn_by(Drawn {
+        plugin,
+        has: |p| p.look,
+        pick: |s| &mut s.look,
+        now: Signal::derive(move || c.look.with(|l| (l.now.is_some(), l.failed.clone()))),
+        title: tr().p_look,
+        on: tr().p_look_on,
+        hint: tr().p_look_hint,
+        other: tr().p_look_other,
+        failed: tr().p_look_failed,
+        kept: tr().p_look_kept,
+    })
+}
+
+/// The backdrop of plugin `plugin`, in its own section: on or off. One is on at a time.
+#[component]
+pub(super) fn PrefBackdrop(plugin: String) -> impl IntoView {
+    let c = ctx();
+    drawn_by(Drawn {
+        plugin,
+        has: |p| p.backdrop,
+        pick: |s| &mut s.backdrop,
+        now: Signal::derive(move || c.backdrop.with(|b| (b.now.is_some(), b.failed.clone()))),
+        title: tr().p_backdrop,
+        on: tr().p_backdrop_on,
+        hint: tr().p_backdrop_hint,
+        other: tr().p_backdrop_other,
+        failed: tr().p_backdrop_failed,
+        kept: tr().p_backdrop_kept,
+    })
+}
+
+/// A thing a plugin draws in the chats.
+struct Drawn {
+    plugin: String,
+    has: fn(&bridge::PluginInfo) -> bool,
+    /// The plugin that draws it now, in the settings.
+    pick: fn(&mut Settings) -> &mut Option<String>,
+    /// Whether it is on the page, and why there is none, or no newer one.
+    now: Signal<(bool, Option<String>)>,
+    title: &'static str,
+    on: &'static str,
+    hint: &'static str,
+    /// Another plugin's is on now, `{plugin}`.
+    other: &'static str,
+    /// Why there is none, `{}`; and the same with the one before still there.
+    failed: &'static str,
+    kept: &'static str,
+}
+
+fn drawn_by(d: Drawn) -> impl IntoView {
+    let c = ctx();
+    let (has, pick) = (d.has, d.pick);
+    let mine = StoredValue::new(d.plugin);
+    let offered = Memo::new(move |_| {
+        c.plugins
+            .with(|s| s.plugins.iter().any(|p| has(p) && mine.with_value(|m| p.id == *m)))
+    });
+    let picked = Memo::new(move |_| pick(&mut c.settings.get()).take());
+    let on = Memo::new(move |_| picked.with(|id| mine.with_value(|m| id.as_ref() == Some(m))));
+    let other = move || {
+        let id = picked.get().filter(|_| !on.get())?;
+        let of = |p: &bridge::PluginsState| Some(p.plugins.iter().find(|p| p.id == id && has(p))?.name.clone());
+        let name = c.plugins.with(of)?;
+        Some(view! { <p class="pref-hint">{d.other.replace("{plugin}", &name)}</p> })
+    };
+    let failed = move || {
+        let (there, why) = d.now.get();
+        let text = if there { d.kept } else { d.failed };
+        let why = why.filter(|_| on.get())?;
+        Some(view! { <p class="pref-error">{text.replace("{}", &why)}</p> })
+    };
+    move || {
+        offered.get().then(|| {
+            view! {
+                <h3 class="pref-h">{d.title}</h3>
+                <label class="pref-check">
+                    <input type="checkbox" prop:checked=move || on.get()
+                        on:change=move |e| {
+                            let id = event_target_checked(&e).then(|| mine.get_value());
+                            c.settings.update(|s| *pick(s) = id);
+                        }/>
+                    <span>{d.on}</span>
+                </label>
+                {other}
+                {failed}
+                <p class="pref-hint">{d.hint}</p>
+            }
+        })
     }
 }
 
@@ -286,6 +394,8 @@ fn PrefMessages() -> impl IntoView {
         <h3>{tr().p_messages_media}</h3>
         {checkbox(c, tr().p_inline_media, |s| s.inline_media, |s, v| s.inline_media = v)}
         <p class="pref-hint">{tr().p_inline_media_hint}</p>
+        {checkbox(c, tr().p_sticker_suggestions, |s| s.sticker_suggestions, |s, v| s.sticker_suggestions = v)}
+        <p class="pref-hint">{tr().p_sticker_suggestions_hint}</p>
         <h3 class="pref-h">{tr().p_clock}</h3>
         {checkbox(c, tr().p_clock24, |s| s.clock24, |s, v| s.clock24 = v)}
     }

@@ -230,11 +230,21 @@ pub(crate) fn insert_shown(text: &str, at: u32, data: &str) -> Option<(String, u
     Some((out, utf16_len(&text[..to]) + utf16_len(data)))
 }
 
-/// `text` with UTF-16 offsets `start..end` replaced by `data` (typed, pasted or put by the spell
-/// checker), when the place is next to hidden markers, as [`insert_shown`]: the shown text of the
-/// range goes as [`delete_shown`] takes it, the markers stay. Returns the text and the caret;
-/// `None` where the browser makes the change itself.
+/// `text` with UTF-16 offsets `start..end` replaced by `data` (pasted or put by the spell checker),
+/// when the place is next to hidden markers, as [`insert_shown`]: the shown text of the range goes
+/// as [`delete_shown`] takes it, the markers stay. Returns the text and the caret; `None` where the
+/// browser makes the change itself.
 pub(crate) fn replace_shown(text: &str, start: u32, end: u32, data: &str) -> Option<(String, u32)> {
+    replace(text, start, end, data, false)
+}
+
+/// As [`replace_shown`], for `data` typed. Over the whole caption of a link the link goes too: what is
+/// typed next goes outside it ([`insert_shown`]), and only the first letter would be a link.
+pub(crate) fn type_shown(text: &str, start: u32, end: u32, data: &str) -> Option<(String, u32)> {
+    replace(text, start, end, data, true)
+}
+
+fn replace(text: &str, start: u32, end: u32, data: &str, typed: bool) -> Option<(String, u32)> {
     let (start, end) = (start.min(end), start.max(end));
     if start == end {
         return insert_shown(text, start, data);
@@ -243,7 +253,14 @@ pub(crate) fn replace_shown(text: &str, start: u32, end: u32, data: &str) -> Opt
     let spans = marked_spans(text);
     // Text replaced inside one caption or other formatted text stays in it: the browser puts it
     // there.
-    if spans.iter().any(|&[_, inner, close, _]| inner <= from && to <= close) {
+    let whole_link = |&[open, inner, close, past]: &[usize; 4], from: usize| {
+        // Of the markers only a link's starts so.
+        text[open..].starts_with('[') && open <= from && from <= inner && close <= to && to <= past
+    };
+    if spans
+        .iter()
+        .any(|s| s[1] <= from && to <= s[2] && !(typed && whole_link(s, from)))
+    {
         return None;
     }
     // A range that starts on a span's closing marker (WebKit puts the caret before it at the end of
@@ -256,6 +273,9 @@ pub(crate) fn replace_shown(text: &str, start: u32, end: u32, data: &str) -> Opt
         if from >= to {
             return Some(splice(text, from, from, data));
         }
+    }
+    if typed && let Some(&[open, _, _, past]) = spans.iter().find(|s| whole_link(s, from)) {
+        return Some(splice(text, open, past, data));
     }
     // Within one span, with its own markers at an edge of the range (the caret just before the
     // formatted word, or just after it): its visible text is replaced and the markers stay; with
@@ -605,6 +625,36 @@ mod tests {
         assert_eq!(replace_shown("a [bc](https://x.ru) d", 4, 4, "x"), None);
         assert_eq!(past_markers("a https://x.ru", 2, false), 2);
         assert_eq!(past_markers("a https://x.ru", 14, true), 14);
+    }
+
+    #[test]
+    fn typing_over_a_whole_caption_takes_the_link_away() {
+        let link = "see [docs](https://x.ru) now";
+        // Also with a hidden marker at an edge of the selection.
+        for (start, end) in [(5, 9), (9, 5), (5, 24), (4, 9), (4, 24)] {
+            assert_eq!(
+                type_shown(link, start, end, "h"),
+                Some(("see h now".to_owned(), 5)),
+                "{start}..{end}"
+            );
+        }
+        // From before the hidden marker of the bold text next to it.
+        assert_eq!(
+            type_shown("**b**[docs](https://x.ru)", 3, 10, "h"),
+            Some(("**b**h".to_owned(), 6))
+        );
+        // With an address after it that would be the link's own then.
+        assert_eq!(
+            type_shown("[a[docs](https://x.ru)](https://y.ru)", 3, 7, "x"),
+            Some(("[ax](https://y.ru)".to_owned(), 3))
+        );
+        // Part of the caption, bold text and the caret: as any replacement.
+        assert_eq!(type_shown(link, 7, 9, "h"), None);
+        assert_eq!(type_shown(link, 5, 7, "h"), None);
+        assert_eq!(type_shown("a **bc** d", 4, 6, "h"), None);
+        assert_eq!(type_shown(link, 9, 9, "h"), replace_shown(link, 9, 9, "h"));
+        // The spell checker's word for the caption is a caption too.
+        assert_eq!(replace_shown(link, 5, 9, "dogs"), None);
     }
 
     #[test]

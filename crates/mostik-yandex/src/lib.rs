@@ -16,6 +16,7 @@ pub mod passport;
 pub mod rpc;
 pub mod scheduled;
 pub mod session;
+pub mod stickers;
 pub mod web;
 pub mod wire;
 pub mod xiva;

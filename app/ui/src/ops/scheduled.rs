@@ -88,6 +88,11 @@ enum Asked {
     Hint,
 }
 
+/// How many messages `list` has, and whether one of them was not sent at its time: what a hint tells of it.
+fn tally(list: &[ScheduledMessage]) -> (u32, bool) {
+    (list.len() as u32, list.iter().any(|m| m.failed))
+}
+
 impl Scheduled {
     /// Whether "Send later" shows: only once the connection has said the organization has it.
     fn offers(&self) -> bool {
@@ -182,7 +187,7 @@ impl Scheduled {
         let Some(list) = self.lists.get(chat) else {
             return;
         };
-        let (count, failed) = (list.len() as u32, list.iter().any(|m| m.failed));
+        let (count, failed) = tally(list);
         let hint = self.hint_of(chat);
         (hint.count, hint.failed) = (count, failed);
         if count == 0 {
@@ -218,26 +223,53 @@ impl Scheduled {
             self.lists.remove(chat);
             return false;
         }
+        // A list on its way, most often asked for because of the same change, is checked against this count.
+        !self.loading.contains(chat) && self.behind(chat)
+    }
+
+    /// The list of `chat` is not what its hint tells, or is not there while "Scheduled" is open.
+    fn behind(&self, chat: &ChatId) -> bool {
+        let told = self.hints.get(chat).map(|h| (h.count, h.failed));
         match self.lists.get(chat) {
-            Some(list) => list.len() as u32 != hint.count,
-            None => self.listing,
+            Some(list) => told.is_some_and(|told| told != tally(list)),
+            None => self.listing && told.is_some_and(|(count, _)| count > 0),
         }
     }
 
-    /// The list of `chat` asked for at `asked` came.
-    fn apply_list(&mut self, chat: &ChatId, asked: u64, list: Vec<ScheduledMessage>) {
+    /// The list of `chat` asked for at `asked` came. Returns whether to ask again: a count asked for after it
+    /// ([`Self::apply_hint`]) is another. It stays till a list agrees, or till the one asked for after it comes.
+    fn apply_list(&mut self, chat: &ChatId, asked: u64, list: Vec<ScheduledMessage>) -> bool {
         self.loading.remove(chat);
         self.load_failed.remove(chat);
         if !self.fresh(chat, asked, Asked::List) {
-            return;
+            return false;
         }
+        let empty = list.is_empty();
         self.lists.insert(chat.clone(), list);
+        if self.told_since(chat, asked) && self.behind(chat) {
+            if empty {
+                self.lists.remove(chat);
+            }
+            return true;
+        }
         self.counted(chat);
+        false
     }
 
-    fn list_failed(&mut self, chat: &ChatId, why: String) {
+    /// The hint of `chat` is of a request made after `asked`.
+    fn told_since(&self, chat: &ChatId, asked: u64) -> bool {
+        self.revs.get(chat).is_some_and(|r| r.hint > asked)
+    }
+
+    /// The list of `chat` asked for at `asked` did not come; it does not matter when one asked for later did. Returns
+    /// whether to ask again: a hint that came meanwhile did not, for this one was on its way.
+    fn list_failed(&mut self, chat: &ChatId, asked: u64, why: String) -> bool {
         self.loading.remove(chat);
-        self.load_failed.insert(chat.clone(), why);
+        // Not `listed_since`: a later answer may have been that there are none.
+        if self.revs.get(chat).is_none_or(|r| r.list < asked) {
+            self.load_failed.insert(chat.clone(), why);
+        }
+        self.told_since(chat, asked) && self.behind(chat)
     }
 
     /// Telemost has message `m` now, new or changed: the list shows it once, at its time.
@@ -291,9 +323,9 @@ impl Scheduled {
         self.load_failed.clear();
     }
 
-    /// All the lists asked for, by the time the messages go.
-    pub fn all(&self) -> Vec<ScheduledMessage> {
-        let mut all: Vec<ScheduledMessage> = self.lists.values().flatten().cloned().collect();
+    /// The messages of all the lists asked for, by the time they go.
+    pub fn all(&self) -> Vec<&ScheduledMessage> {
+        let mut all: Vec<&ScheduledMessage> = self.lists.values().flatten().collect();
         all.sort_by_key(|m| m.send_at);
         all
     }
@@ -403,25 +435,32 @@ async fn fetch_hint(c: Ctx, session: u64, chat: ChatId) {
 
 /// Asks Telemost for the messages scheduled in `chat`, for the account of `session`.
 async fn fetch_list(c: Ctx, session: u64, chat: ChatId) {
-    let Some(asked) = apply(c, session, |s| {
-        s.loading.insert(chat.clone());
-        s.ask()
-    }) else {
-        return;
-    };
-    match bridge::scheduled_list(&chat).await {
-        Ok(list) => {
-            if same(c, session) {
-                settle_all(c, &list);
+    let mut again = true;
+    while again {
+        let Some(asked) = apply(c, session, |s| {
+            s.loading.insert(chat.clone());
+            s.ask()
+        }) else {
+            return;
+        };
+        again = match bridge::scheduled_list(&chat).await {
+            Ok(list) => {
+                if same(c, session) {
+                    settle_all(c, &list);
+                }
+                apply(c, session, |s| s.apply_list(&chat, asked, list)) == Some(true)
             }
-            apply(c, session, |s| s.apply_list(&chat, asked, list));
-        }
-        Err(e) if e == cmd::SCHEDULING_OFF => {
-            apply(c, session, Scheduled::turn_off);
-        }
-        Err(e) => {
-            apply(c, session, |s| s.list_failed(&chat, in_own_words(&e)));
-        }
+            Err(e) => {
+                let off = e == cmd::SCHEDULING_OFF;
+                apply(c, session, |s| match off {
+                    true => {
+                        s.turn_off();
+                        false
+                    }
+                    false => s.list_failed(&chat, asked, in_own_words(&e)),
+                }) == Some(true)
+            }
+        };
     }
 }
 
@@ -725,8 +764,11 @@ pub fn send_field(c: Ctx, chat: ChatId, send: impl FnOnce(bool) + 'static) {
     drafts::put(c, &key, asked.clone());
     let files = files_of(c, &chat);
     let session = session(c);
-    // It may be Telemost that sends it.
-    super::messages::sent_aside(c, &chat, None);
+    // It may be Telemost that sends it. One changed since is not sent before the attempt is known not to be there
+    // (`send`): till then the user stays where they read.
+    if asked.schedule_was.is_none() {
+        super::messages::sent_aside(c, &chat, None);
+    }
     c.scheduled.update(|s| {
         s.pending.insert(chat.clone());
         s.checking.insert(chat.clone());
@@ -1204,7 +1246,7 @@ mod tests {
     }
 
     fn texts(s: &Scheduled) -> Vec<String> {
-        s.all().into_iter().map(|m| m.text).collect()
+        s.all().into_iter().map(|m| m.text.clone()).collect()
     }
 
     #[test]
@@ -1346,6 +1388,78 @@ mod tests {
         s.apply_hint(&chat("b"), asked, hint(2));
         s.apply_gone(&chat("b"), &ScheduledId("\"b1\"".into()));
         assert_eq!(s.hints[&chat("b")].count, 1);
+    }
+
+    /// A change asks for the list and its count at once: the count does not ask for the list again, and a
+    /// request that failed says nothing once a later one has brought the list.
+    #[test]
+    fn a_list_on_its_way_is_not_asked_for_twice() {
+        let mut s = Scheduled {
+            listing: true,
+            ..Scheduled::default()
+        };
+        s.loading.insert(chat("a"));
+        let (first, asked) = (s.ask(), s.ask());
+        assert!(!s.apply_hint(&chat("a"), asked, hint(1)));
+        let second = s.ask();
+        s.apply_list(&chat("a"), second, vec![message("a", "a1", 10)]);
+        s.list_failed(&chat("a"), first, "offline".into());
+        assert!(s.load_failed.is_empty() && s.loading.is_empty());
+        let third = s.ask();
+        s.list_failed(&chat("a"), third, "offline".into());
+        assert_eq!(s.load_failed.len(), 1);
+        // Nor once a later one said that there are none.
+        let (fourth, fifth) = (s.ask(), s.ask());
+        assert!(!s.apply_list(&chat("a"), fifth, vec![]));
+        s.list_failed(&chat("a"), fourth, "offline".into());
+        assert!(s.load_failed.is_empty());
+    }
+
+    /// One more scheduled on another device while the list is on its way: the count asked for after it tells of two,
+    /// and the list is asked for again, once.
+    #[test]
+    fn a_list_older_than_the_count_is_asked_for_again() {
+        let mut s = Scheduled {
+            listing: true,
+            ..Scheduled::default()
+        };
+        s.loading.insert(chat("a"));
+        let (list, count) = (s.ask(), s.ask());
+        assert!(!s.apply_hint(&chat("a"), count, hint(2)));
+        assert!(s.apply_list(&chat("a"), list, vec![message("a", "a1", 10)]));
+        let again = s.ask();
+        assert!(!s.apply_list(&chat("a"), again, vec![message("a", "a1", 10)]));
+        // As many, but one was not sent at its time: the mark of that stays till a list with it comes.
+        let failed = |failed| {
+            let mut m = message("a", "a1", 10);
+            m.failed = failed;
+            vec![m]
+        };
+        let (list, count) = (s.ask(), s.ask());
+        s.loading.insert(chat("a"));
+        let told = ScheduledHint {
+            failed: true,
+            ..hint(1)
+        };
+        assert!(!s.apply_hint(&chat("a"), count, told));
+        assert!(s.apply_list(&chat("a"), list, failed(false)));
+        assert!(s.hints[&chat("a")].failed);
+        let again = s.ask();
+        assert!(!s.apply_list(&chat("a"), again, failed(true)));
+        assert!(s.hints[&chat("a")].failed);
+        // The list did not come, and a count of two came meanwhile: once more, but not for ever.
+        let (list, count) = (s.ask(), s.ask());
+        s.loading.insert(chat("a"));
+        assert!(!s.apply_hint(&chat("a"), count, hint(2)));
+        assert!(s.list_failed(&chat("a"), list, "offline".into()));
+        let again = s.ask();
+        assert!(!s.list_failed(&chat("a"), again, "offline".into()));
+        assert_eq!(s.hints[&chat("a")].count, 2);
+        // The count came first and is the same.
+        let (list, count) = (s.ask(), s.ask());
+        s.loading.insert(chat("a"));
+        assert!(!s.apply_hint(&chat("a"), count, hint(1)));
+        assert!(!s.apply_list(&chat("a"), list, vec![message("a", "a1", 10)]));
     }
 
     /// "Scheduled" open: a chat found with messages gets its list; a count that differs from the

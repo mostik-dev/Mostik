@@ -47,6 +47,16 @@ impl Lang {
     }
 }
 
+/// The language as plugins are told of it.
+impl From<Lang> for mostik_ipc::plugins::Lang {
+    fn from(l: Lang) -> Self {
+        match l {
+            Lang::Ru => Self::Ru,
+            Lang::En => Self::En,
+        }
+    }
+}
+
 /// All UI strings of one language.
 pub struct Tr {
     pub lang: Lang,
@@ -399,6 +409,7 @@ pub struct Tr {
     pub bad_answer: &'static str,
     pub no_answer: &'static str,
     pub network_failed: &'static str,
+    pub session_expired: &'static str,
     pub not_returned: &'static str,
     pub request_rejected: &'static str,
     pub file_too_large: &'static str,
@@ -473,6 +484,13 @@ pub struct Tr {
     pub p_close_to_tray: &'static str,
     /// Names of [`crate::settings::TrayIcon::ALL`].
     pub tray_icon_names: [&'static str; 2],
+    pub p_titlebar: &'static str,
+    pub titlebar_restart: &'static str,
+    pub titlebar_system: &'static str,
+    pub titlebar_custom: &'static str,
+    pub window_minimize: &'static str,
+    pub window_maximize: &'static str,
+    pub window_restore: &'static str,
     pub p_color_mode: &'static str,
     pub p_mode_light: &'static str,
     pub p_mode_dark: &'static str,
@@ -481,8 +499,31 @@ pub struct Tr {
     /// Theme group headings in Preferences → Appearance: Mostik's own themes and the classic ones.
     pub themes_own: &'static str,
     pub themes_classic: &'static str,
+    /// In the section of a plugin that draws the messages, or what is behind them.
+    pub p_look: &'static str,
+    pub p_look_on: &'static str,
+    pub p_look_hint: &'static str,
+    /// `{plugin}`: whose look is on now.
+    pub p_look_other: &'static str,
+    /// `{}`: why.
+    pub p_look_failed: &'static str,
+    /// The same, while the one before is still there.
+    pub p_look_kept: &'static str,
+    /// Why: the page can have no styles made for it.
+    pub p_look_unable: &'static str,
+    pub p_backdrop: &'static str,
+    pub p_backdrop_on: &'static str,
+    pub p_backdrop_hint: &'static str,
+    pub p_backdrop_other: &'static str,
+    pub p_backdrop_failed: &'static str,
+    pub p_backdrop_kept: &'static str,
+    /// In the card of a plugin that has one.
+    pub look_offered: &'static str,
+    pub backdrop_offered: &'static str,
     pub p_inline_media: &'static str,
     pub p_inline_media_hint: &'static str,
+    pub p_sticker_suggestions: &'static str,
+    pub p_sticker_suggestions_hint: &'static str,
     pub p_clock: &'static str,
     pub p_clock24: &'static str,
     pub p_language: &'static str,
@@ -608,6 +649,19 @@ pub struct Tr {
     pub nobody_read: &'static str,
     pub err_who_read: &'static str,
     pub sticker: &'static str,
+    pub stickers: &'static str,
+    pub stickers_denied: &'static str,
+    pub stickers_empty: &'static str,
+    pub stickers_unavailable: &'static str,
+    pub stickers_error: &'static str,
+    pub stickers_partial: &'static str,
+    pub stickers_options: &'static str,
+    pub sticker_pack: &'static str,
+    pub stickers_hide: &'static str,
+    pub sticker_add: &'static str,
+    pub sticker_remove: &'static str,
+    pub sticker_save_error: &'static str,
+    pub sticker_send: &'static str,
     pub voice_recognizing: &'static str,
     pub voice_more: &'static str,
     pub voice_play: &'static str,
@@ -650,6 +704,7 @@ pub struct Tr {
     pub admin: &'static str,
     pub remove_from_channel: &'static str,
     pub err_create_channel: &'static str,
+    pub channel_incomplete: &'static str,
     pub err_members: &'static str,
     pub err_update_chat: &'static str,
     pub err_leave: &'static str,
@@ -1230,6 +1285,7 @@ pub static RU: Tr = Tr {
     bad_answer: "Телемост вернул неожиданный ответ",
     no_answer: "Телемост не ответил вовремя",
     network_failed: "Сбой сети",
+    session_expired: "сессия закончилась, войдите снова",
     not_returned: "Телемост не вернул нужные данные",
     request_rejected: "Телемост отклонил запрос",
     file_too_large: "файл слишком большой для Телемоста",
@@ -1300,6 +1356,13 @@ pub static RU: Tr = Tr {
     p_tray: "Значок в трее",
     p_close_to_tray: "Сворачивать в трей при закрытии окна",
     tray_icon_names: ["Белый", "Как у приложения"],
+    p_titlebar: "Заголовок окна",
+    titlebar_restart: "Применится после перезапуска Мостика",
+    titlebar_system: "Системный",
+    titlebar_custom: "В приложении",
+    window_minimize: "Свернуть",
+    window_maximize: "Развернуть",
+    window_restore: "Восстановить",
     p_color_mode: "Цветовой режим",
     p_mode_light: "Светлый",
     p_mode_dark: "Тёмный",
@@ -1307,8 +1370,25 @@ pub static RU: Tr = Tr {
     p_themes: "Темы",
     themes_own: "Мостик",
     themes_classic: "Классические",
+    p_look: "Вид сообщений",
+    p_look_on: "Показывать сообщения в виде плагина",
+    p_look_hint: "Сразу действует один вид. Если плагин выключить или удалить, вернётся обычный вид Мостика.",
+    p_look_other: "Сейчас включён вид плагина «{plugin}». Этот заменит его.",
+    p_look_failed: "Вид не получен, сообщения выглядят как обычно: {}",
+    p_look_kept: "Пока прежний вид, новый не получен: {}",
+    p_look_unable: "система не умеет его показывать, обновите WebKitGTK или WebView",
+    p_backdrop: "Фон чатов",
+    p_backdrop_on: "Показывать фон за сообщениями",
+    p_backdrop_hint: "Сразу действует один фон. Он подходит к любому виду сообщений.",
+    p_backdrop_other: "Сейчас включён фон плагина «{plugin}». Этот заменит его.",
+    p_backdrop_failed: "Фона нет: {}",
+    p_backdrop_kept: "Пока прежний фон, новый не получен: {}",
+    look_offered: "Вид сообщений: включается в разделе плагина",
+    backdrop_offered: "Фон чатов: включается в разделе плагина",
     p_inline_media: "Показывать картинки в ленте",
     p_inline_media_hint: "Если выключено, вместо картинки показывается ссылка с её названием.",
+    p_sticker_suggestions: "Подсказывать стикеры по эмодзи",
+    p_sticker_suggestions_hint: "Если в поле один эмодзи, над ним появляются подходящие стикеры из ваших наборов.",
     p_clock: "Время",
     p_clock24: "24-часовой формат",
     p_language: "Язык",
@@ -1429,6 +1509,19 @@ pub static RU: Tr = Tr {
     nobody_read: "Пока никто не прочитал",
     err_who_read: "Не удалось узнать, кто прочитал",
     sticker: "Стикер",
+    stickers: "Стикеры",
+    stickers_denied: "В этот чат нельзя отправлять стикеры",
+    stickers_empty: "Наборов пока нет. Нажмите на стикер в чате, чтобы добавить набор.",
+    stickers_unavailable: "Нет доступных наборов стикеров",
+    stickers_error: "Не удалось загрузить стикеры",
+    stickers_partial: "Загрузились не все наборы",
+    stickers_options: "Чтобы отправить стикер, отключите «Без звука» и «Важное».",
+    sticker_pack: "Набор стикеров",
+    stickers_hide: "Скрыть подсказки (Esc)",
+    sticker_add: "Добавить набор",
+    sticker_remove: "Убрать из моих наборов",
+    sticker_save_error: "Не удалось обновить список наборов",
+    sticker_send: "Отправить стикер",
     voice_recognizing: "Распознавание…",
     voice_more: "Ещё",
     voice_play: "Слушать",
@@ -1471,6 +1564,7 @@ pub static RU: Tr = Tr {
     admin: "Админ",
     remove_from_channel: "Удалить из канала",
     err_create_channel: "Не удалось создать канал",
+    channel_incomplete: "Канал создан, но сохранилось не всё: проверьте описание и то, открытый ли он",
     err_members: "Не удалось изменить участников",
     err_update_chat: "Не удалось сохранить изменения",
     err_leave: "Не удалось покинуть канал",
@@ -2048,6 +2142,7 @@ pub static EN: Tr = Tr {
     bad_answer: "Telemost gave an unexpected answer",
     no_answer: "Telemost did not answer in time",
     network_failed: "The network failed",
+    session_expired: "the session has expired, sign in again",
     not_returned: "Telemost did not return the data",
     request_rejected: "Telemost rejected the request",
     file_too_large: "the file is too large for Telemost",
@@ -2118,6 +2213,13 @@ pub static EN: Tr = Tr {
     p_tray: "Tray icon",
     p_close_to_tray: "Minimize to the tray when the window is closed",
     tray_icon_names: ["White", "App icon"],
+    p_titlebar: "Window title bar",
+    titlebar_restart: "Applies after Mostik restarts",
+    titlebar_system: "System",
+    titlebar_custom: "In-app",
+    window_minimize: "Minimize",
+    window_maximize: "Maximize",
+    window_restore: "Restore",
     p_color_mode: "Color mode",
     p_mode_light: "Light",
     p_mode_dark: "Dark",
@@ -2125,8 +2227,25 @@ pub static EN: Tr = Tr {
     p_themes: "Themes",
     themes_own: "Mostik",
     themes_classic: "Classic",
+    p_look: "Look of messages",
+    p_look_on: "Show messages in the plugin's look",
+    p_look_hint: "One look is on at a time. With the plugin off or removed, Mostik's standard one is back.",
+    p_look_other: "The look of the plugin “{plugin}” is on now. This one takes its place.",
+    p_look_failed: "There is no look, messages are as usual: {}",
+    p_look_kept: "Still the look before, there is no new one: {}",
+    p_look_unable: "this system cannot show it, update WebKitGTK or WebView",
+    p_backdrop: "Chat backdrop",
+    p_backdrop_on: "Show the backdrop behind the messages",
+    p_backdrop_hint: "One backdrop is on at a time. It goes with any look of messages.",
+    p_backdrop_other: "The backdrop of the plugin “{plugin}” is on now. This one takes its place.",
+    p_backdrop_failed: "No backdrop: {}",
+    p_backdrop_kept: "Still the backdrop before, there is no new one: {}",
+    look_offered: "Look of messages: turned on in the plugin's section",
+    backdrop_offered: "Chat backdrop: turned on in the plugin's section",
     p_inline_media: "Show images inline",
     p_inline_media_hint: "When off, an image is shown as a link with its name.",
+    p_sticker_suggestions: "Suggest stickers for an emoji",
+    p_sticker_suggestions_hint: "When a message field holds one emoji, matching stickers from your packs appear above it.",
     p_clock: "Clock",
     p_clock24: "Show times with 24-hour clock",
     p_language: "Language",
@@ -2247,6 +2366,19 @@ pub static EN: Tr = Tr {
     nobody_read: "Nobody has read it yet",
     err_who_read: "Couldn't find out who read it",
     sticker: "Sticker",
+    stickers: "Stickers",
+    stickers_denied: "Stickers are unavailable in this chat",
+    stickers_empty: "No packs yet. Click a sticker in a chat to add its pack.",
+    stickers_unavailable: "No sticker packs available",
+    stickers_error: "Couldn’t load stickers",
+    stickers_partial: "Some packs couldn’t load",
+    stickers_options: "Turn off silent and important delivery to send a sticker.",
+    sticker_pack: "Sticker pack",
+    stickers_hide: "Hide suggestions (Esc)",
+    sticker_add: "Add pack",
+    sticker_remove: "Remove from my packs",
+    sticker_save_error: "Couldn’t update sticker packs",
+    sticker_send: "Send sticker",
     voice_recognizing: "Transcribing…",
     voice_more: "More",
     voice_play: "Play",
@@ -2289,6 +2421,7 @@ pub static EN: Tr = Tr {
     admin: "Admin",
     remove_from_channel: "Remove from channel",
     err_create_channel: "Couldn't create the channel",
+    channel_incomplete: "The channel was created, but not all of it was saved: check its description and whether it's public",
     err_members: "Couldn't change members",
     err_update_chat: "Couldn't save the changes",
     err_leave: "Couldn't leave the channel",
@@ -3224,6 +3357,17 @@ impl Tr {
                 "читать чат или тред, где вы набрали его команду, и сообщение, на которое вы отвечаете",
                 "read the chat or thread where you typed its command, and the message you reply to",
             ),
+            Permission::Looks => (
+                "рисовать сообщения в чатах (включаете это вы, для этого плагин получает только цвета темы, язык Мостика и свои настройки)",
+                "draw the messages in chats (you turn it on, and the plugin gets only the colours of the theme, the \
+                 language of Mostik and its own settings for it)",
+            ),
+            Permission::Backdrop => (
+                "рисовать фон за сообщениями (включаете его вы, для этого плагин получает только время, цвета темы, язык Мостика, просьбу системы о меньшей анимации и свои настройки)",
+                "draw a backdrop behind the messages (you turn it on, and the plugin gets only the time, the colours \
+                 of the theme, the language of Mostik, whether the system asks for less motion and its own settings for \
+                 it)",
+            ),
         };
         match self.lang {
             Lang::Ru => ru,
@@ -3268,6 +3412,8 @@ impl Tr {
             "wake" => ("запуск по времени", "run on time"),
             "press" => ("нажатие кнопки", "button pressed"),
             "hello" => ("приветствие", "welcome"),
+            "look" => ("вид сообщений", "look of messages"),
+            "backdrop" => ("фон чатов", "chat backdrop"),
             _ => return event.to_owned(),
         };
         match self.lang {
@@ -3369,11 +3515,11 @@ impl Tr {
         }
     }
 
-    /// In how many chats of a section the plugin may do something.
+    /// In how many chats of a section the plugin may do something. On one line, next to the name of the section.
     pub fn access_count(&self, n: usize, all: usize) -> String {
         match self.lang {
-            Lang::Ru => format!("{n} из {all}"),
-            Lang::En => format!("{n} of {all}"),
+            Lang::Ru => format!("{n}\u{a0}из\u{a0}{all}"),
+            Lang::En => format!("{n}\u{a0}of\u{a0}{all}"),
         }
     }
 
@@ -3614,6 +3760,16 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("Сообщение плагину «{name}»"),
             Lang::En => format!("Message to the plugin “{name}”"),
+        }
+    }
+
+    /// The mark by an own message, for a screen reader.
+    pub fn tick(&self, read: bool) -> &'static str {
+        match (self.lang, read) {
+            (Lang::Ru, false) => "отправлено",
+            (Lang::Ru, true) => "прочитано",
+            (Lang::En, false) => "sent",
+            (Lang::En, true) => "read",
         }
     }
 

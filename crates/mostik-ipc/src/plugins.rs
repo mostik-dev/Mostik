@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use mostik_core::{ChatId, Timestamp};
 pub use mostik_plugin_api::{
-    ActionDecl, CommandDecl, LINK_TO_IP, LINK_TO_OWN_NETWORK, Permission, PostAuthor, Writes, cleaned, slug_ok,
+    ActionDecl, Backdrop, CommandDecl, LINK_TO_IP, LINK_TO_OWN_NETWORK, Lang, Look, Permission, PostAuthor, Scene,
+    Writes, cleaned, limits, look, scene, slug_ok,
 };
 
 /// The installed plugins, for Preferences → Plugins, the composer's commands and the message menu.
@@ -25,6 +26,9 @@ pub struct PluginsState {
     /// plugins are off and nothing changes until the user accepts it as it is.
     #[serde(default)]
     pub changed_outside: bool,
+    /// The list has been read, and is the one Mostik wrote last: a plugin that is not in it is not installed.
+    #[serde(default)]
+    pub whole: bool,
     pub plugins: Vec<PluginInfo>,
     /// The requests plugins made to Telemost, of those they may make.
     #[serde(default)]
@@ -404,6 +408,12 @@ pub struct PluginInfo {
     /// Its own chat in Mostik, when it has one ([`Permission::Chat`]).
     #[serde(default)]
     pub chat: Option<PluginChatInfo>,
+    /// It draws the messages of the chats, while it is on ([`Permission::Looks`]).
+    #[serde(default)]
+    pub look: bool,
+    /// It draws what is behind the messages, while it is on ([`Permission::Backdrop`]).
+    #[serde(default)]
+    pub backdrop: bool,
 }
 
 /// A plugin's own chat as the sidebar shows it.

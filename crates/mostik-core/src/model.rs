@@ -952,13 +952,16 @@ pub struct Snapshot {
     pub chats: Vec<Chat>,
     pub sections: Vec<Section>,
     pub messages: Vec<Message>,
-    /// Messages of the chat list deleted past the read position, by chat, number and time: the unread
-    /// counts take them in, as Telemost's do, till the UI has noted them.
+    /// Messages of the chat list that are deleted, by chat, number and time: the unread counts take in those past
+    /// the read position, as Telemost's do, till the UI has noted them.
     #[serde(default)]
     pub deleted: Vec<(ChatId, u64, Timestamp)>,
     /// Telemost chat folders listing their chats by hand, of every organization.
     #[serde(default)]
     pub folders: Vec<ChatFolder>,
+    /// The ordered list, not the catalogue or pictures.
+    #[serde(default)]
+    pub stickers: crate::stickers::StickerSettings,
     /// Settings for thread chats, which arrive separately from the chat list.
     #[serde(default)]
     pub thread_mutings: BTreeMap<ChatId, NotifyLevel>,
@@ -1100,6 +1103,7 @@ impl Snapshot {
         let ch = self.chat(chat)?;
         let seen = ch.seen_seq?;
         let gone: std::collections::HashSet<u64> = deleted.iter().copied().filter(|n| *n > seen).collect();
+        let mentions_me = self.mention_check();
         let mut numbers = std::collections::HashSet::new();
         let mut unread = 0u32;
         let mut unloaded = ch.personal_mentions.clone();
@@ -1116,14 +1120,19 @@ impl Snapshot {
             if m.seq_no <= seen {
                 continue;
             }
-            numbers.insert(m.seq_no);
-            if gone.contains(&m.seq_no) || m.author == self.me || m.is_ringing() || ch.uncounted.contains(&m.seq_no) {
+            let twice = !numbers.insert(m.seq_no);
+            if twice
+                || gone.contains(&m.seq_no)
+                || m.author == self.me
+                || m.is_ringing()
+                || ch.uncounted.contains(&m.seq_no)
+            {
                 continue;
             }
             unread = unread.saturating_add(1);
             if listed || m.personal_mention {
                 personal_mentions.insert(m.ts);
-            } else if self.mentions_me(&m.text) {
+            } else if mentions_me(&m.text) {
                 other_mentions.insert(m.ts);
             }
         }
@@ -1146,6 +1155,16 @@ impl Snapshot {
             personal_mentions,
             exact,
         })
+    }
+
+    /// The time a read marker of `chat`, or of the thread of its message `thread`, reaches: `ts`, which
+    /// Telemost may leave out (0), or that of the last message loaded up to its number `seq`.
+    pub fn read_through(&self, chat: &ChatId, thread: Option<Timestamp>, seq: u64, ts: Timestamp) -> Timestamp {
+        self.messages
+            .iter()
+            .filter(|m| &m.chat_id == chat && m.thread_parent == thread && m.seq_no > 0 && m.seq_no <= seq)
+            .map(|m| m.ts)
+            .fold(ts, Timestamp::max)
     }
 
     /// The user read `chat` up to message number `seq` (a read marker of their own, maybe from
@@ -1174,12 +1193,7 @@ impl Snapshot {
                 ch.seen_ts = ch.seen_ts.max(ts);
             }
         } else if before.seen_seq.is_none_or(|s| seq >= s) {
-            let through = self
-                .messages
-                .iter()
-                .filter(|m| &m.chat_id == chat && m.thread_parent.is_none() && m.seq_no > 0 && m.seq_no <= seq)
-                .map(|m| m.ts)
-                .fold(ts, Timestamp::max);
+            let through = self.read_through(chat, None, seq, ts);
             if let Some(ch) = self.chats.iter_mut().find(|ch| &ch.id == chat) {
                 ch.seen_seq = Some(seq);
                 ch.seen_ts = ch.seen_ts.max(through);
@@ -1225,13 +1239,22 @@ impl Snapshot {
 
     /// Whether `text` mentions the user: by id, by name or with `@all`.
     pub fn mentions_me(&self, text: &str) -> bool {
-        if !text.contains('@') {
-            return false;
+        self.mention_check()(text)
+    }
+
+    /// [`Snapshot::mentions_me`] of many texts: the names are gathered once, and only for one with an `@`.
+    pub fn mention_check(&self) -> impl Fn(&str) -> bool {
+        let names = std::cell::OnceCell::new();
+        move |text| {
+            if !text.contains('@') {
+                return false;
+            }
+            let name = self.user(&self.me).map_or("", |u| u.display_name.as_str());
+            let me = crate::markup::Me { id: &self.me.0, name };
+            names
+                .get_or_init(|| self.mention_names())
+                .with(|who| crate::markup::mentions_me(text, who, me))
         }
-        let name = self.user(&self.me).map_or("", |u| u.display_name.as_str());
-        let me = crate::markup::Me { id: &self.me.0, name };
-        self.mention_names()
-            .with(|who| crate::markup::mentions_me(text, who, me))
     }
 
     /// Text without markup for previews, with the names of the people mentioned as `@<guid>`.
@@ -1264,12 +1287,11 @@ impl Snapshot {
     }
 
     /// Chat feed messages without thread replies, oldest first.
-    pub fn channel_messages(&self, chat: &ChatId) -> Vec<Message> {
-        let mut list: Vec<Message> = self
+    pub fn channel_messages(&self, chat: &ChatId) -> Vec<&Message> {
+        let mut list: Vec<&Message> = self
             .messages
             .iter()
             .filter(|m| &m.chat_id == chat && m.thread_parent.is_none())
-            .cloned()
             .collect();
         list.sort_by_key(|m| m.ts);
         list
@@ -1295,12 +1317,11 @@ impl Snapshot {
     }
 
     /// Thread replies, oldest first.
-    pub fn thread_replies(&self, chat: &ChatId, parent: Timestamp) -> Vec<Message> {
-        let mut list: Vec<Message> = self
+    pub fn thread_replies(&self, chat: &ChatId, parent: Timestamp) -> Vec<&Message> {
+        let mut list: Vec<&Message> = self
             .messages
             .iter()
             .filter(|m| &m.chat_id == chat && m.thread_parent == Some(parent))
-            .cloned()
             .collect();
         list.sort_by_key(|m| m.ts);
         list
@@ -1496,6 +1517,10 @@ impl Chat {
         self.can(if thread { Right::WriteToThread } else { Right::Write })
     }
 
+    pub fn can_send_stickers(&self, thread: bool) -> bool {
+        self.can_post(thread) && self.can(Right::SendStickers)
+    }
+
     /// A role that came now (a push): taken unless the known one is newer.
     pub fn take_role(&mut self, role: MyRole) {
         if self.role.is_none_or(|old| !old.newer_than(&role)) {
@@ -1664,15 +1689,15 @@ pub fn chat_title(snapshot: &Snapshot, chat: &Chat) -> String {
 }
 
 /// Slack shows consecutive messages from one author within 5 minutes without an avatar.
-const GROUPING_WINDOW_MCS: Timestamp = 5 * 60 * 1_000_000;
+pub const GROUPING_WINDOW_MCS: Timestamp = 5 * 60 * 1_000_000;
 
-/// Whether `next` continues the visual group started by `prev`.
-/// Notes of calls and chat changes stand apart and never join a group.
-pub fn continues_group(prev: Option<&Message>, next: &Message) -> bool {
+/// Whether `next` continues the visual group started by `prev`: of the same author, less than `window` apart
+/// ([`GROUPING_WINDOW_MCS`]). Notes of calls and chat changes stand apart and never join a group.
+pub fn continues_group(prev: Option<&Message>, next: &Message, window: Timestamp) -> bool {
     match prev {
         Some(_) if next.is_note() => false,
         Some(p) if p.is_note() => false,
-        Some(p) => p.author == next.author && next.ts.saturating_sub(p.ts) < GROUPING_WINDOW_MCS,
+        Some(p) => p.author == next.author && next.ts.saturating_sub(p.ts) < window,
         None => false,
     }
 }
@@ -2038,6 +2063,7 @@ mod tests {
             deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
+            stickers: Default::default(),
             paused: None,
         }
     }
@@ -2332,6 +2358,30 @@ mod tests {
         assert!(full.exact);
         assert_eq!(full.personal_mentions, [300, 400].into());
         assert_eq!((full.unread, full.other_mentions.len()), (3, 0));
+        // A record that came twice counts once.
+        s.messages.push(numbered(500, 5, "anna", "last"));
+        assert_eq!(s.count_unread(&id, &[]), Some(full));
+    }
+
+    /// A read marker with no time reaches the last message loaded up to its number, in the feed or in a thread.
+    #[test]
+    fn a_read_marker_without_a_time_takes_it_from_the_messages() {
+        let id = ChatId("c".into());
+        let mut s = counted_chat(5, 2, 3);
+        let reply = |ts, n| Message {
+            thread_parent: Some(200),
+            ..numbered(ts, n, "anna", "")
+        };
+        s.messages = vec![
+            numbered(200, 2, "anna", ""),
+            numbered(400, 4, "anna", ""),
+            reply(500, 1),
+            reply(600, 3),
+        ];
+        assert_eq!(s.read_through(&id, None, 3, 0), 200);
+        assert_eq!(s.read_through(&id, Some(200), 2, 0), 500);
+        assert_eq!(s.read_through(&id, Some(200), 3, 700), 700);
+        assert_eq!(s.read_through(&id, Some(400), 3, 0), 0);
     }
 
     #[test]
@@ -2536,6 +2586,7 @@ mod tests {
             deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
+            stickers: Default::default(),
             paused: None,
         }
     }
@@ -2824,6 +2875,7 @@ mod tests {
             deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
+            stickers: Default::default(),
             paused: None,
         };
         let active: Vec<_> = snap.active_calls().into_iter().map(|(c, u)| (c.0, u)).collect();
@@ -2834,15 +2886,25 @@ mod tests {
     fn groups_same_author_within_window() {
         let a = msg("u1", 0);
         let b = msg("u1", GROUPING_WINDOW_MCS - 1);
-        assert!(continues_group(Some(&a), &b));
+        assert!(continues_group(Some(&a), &b, GROUPING_WINDOW_MCS));
     }
 
     #[test]
     fn breaks_group_on_author_or_gap() {
         let a = msg("u1", 0);
-        assert!(!continues_group(Some(&a), &msg("u2", 10)));
-        assert!(!continues_group(Some(&a), &msg("u1", GROUPING_WINDOW_MCS)));
-        assert!(!continues_group(None, &a));
+        assert!(!continues_group(Some(&a), &msg("u2", 10), GROUPING_WINDOW_MCS));
+        assert!(!continues_group(Some(&a), &msg("u1", 10), 0));
+        assert!(!continues_group(
+            Some(&a),
+            &msg("u1", GROUPING_WINDOW_MCS),
+            GROUPING_WINDOW_MCS
+        ));
+        assert!(continues_group(
+            Some(&a),
+            &msg("u1", GROUPING_WINDOW_MCS),
+            2 * GROUPING_WINDOW_MCS
+        ));
+        assert!(!continues_group(None, &a, GROUPING_WINDOW_MCS));
     }
 
     #[test]

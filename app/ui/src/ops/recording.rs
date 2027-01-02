@@ -30,6 +30,19 @@ pub struct Recording {
     pub waiting: bool,
     /// Its field went out of sight while it was starting: it stops once started.
     pub stop_when_started: bool,
+    /// Tells this recording from a later one, for answers that come late.
+    pub token: u64,
+}
+
+thread_local! {
+    static TOKENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn next_token() -> u64 {
+    TOKENS.with(|t| {
+        t.set(t.get() + 1);
+        t.get()
+    })
 }
 
 /// Whether a voice message can be recorded now: in the app, and none is being recorded.
@@ -49,6 +62,7 @@ pub fn start(c: Ctx, key: DraftKey) {
         levels: Vec::new(),
         waiting: true,
         stop_when_started: false,
+        token: next_token(),
     }));
     spawn_local(async move {
         let result = bridge::start_recording().await;
@@ -72,6 +86,8 @@ pub fn start(c: Ctx, key: DraftKey) {
                 let why = if e == mostik_ipc::cmd::RECORDINGS_FULL {
                     tr().voice_too_many.to_owned()
                 } else {
+                    // The backend stopped the voice message playing before it tried the microphone.
+                    c.voice.set(None);
                     e
                 };
                 crate::ops::failed(c, tr().err_recording, why);
@@ -110,9 +126,9 @@ pub fn level(c: Ctx, heard: RecordingLevel) {
 
 /// Stops the recording and keeps it in its field, to listen to and send.
 pub fn stop(c: Ctx) {
-    let Some(key) = c
+    let Some((key, token)) = c
         .recording
-        .with_untracked(|r| r.as_ref().filter(|r| !r.waiting).map(|r| r.key.clone()))
+        .with_untracked(|r| r.as_ref().filter(|r| !r.waiting).map(|r| (r.key.clone(), r.token)))
     else {
         return;
     };
@@ -123,14 +139,17 @@ pub fn stop(c: Ctx) {
     });
     spawn_local(async move {
         let result = bridge::stop_recording().await;
-        c.recording.set(None);
+        // Given up meanwhile (its chat or thread gone): not kept.
+        let given_up = c
+            .recording
+            .with_untracked(|r| r.as_ref().is_none_or(|r| r.token != token));
+        if !given_up {
+            c.recording.set(None);
+        }
         match result {
+            Ok(Some(voice)) if given_up => forget(c, voice.id),
             Ok(Some(voice)) if voice.duration_ms < SHORTEST_MS => {
                 let _ = bridge::discard_recording(voice.id).await;
-            }
-            Ok(Some(voice)) if c.snap.with_untracked(|s| s.chat(key.chat()).is_none()) => {
-                // Its chat is gone (the user was removed from it meanwhile).
-                forget(c, voice.id);
             }
             Ok(Some(voice)) => {
                 // The one kept in the field before gives way to it.
@@ -218,6 +237,7 @@ mod tests {
             levels: Vec::new(),
             waiting: false,
             stop_when_started: false,
+            token: 1,
         }));
         for i in 0..(LIVE_BARS as u64 + 5) {
             level(c, RecordingLevel { level: 20, ms: i * 60 });

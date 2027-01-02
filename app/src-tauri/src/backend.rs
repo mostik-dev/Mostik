@@ -250,9 +250,7 @@ impl Shared {
             return;
         }
         let kept = self.read_while_pending.entry((chat.0.clone(), thread)).or_insert(mark);
-        if reaches(mark, *kept) {
-            *kept = mark;
-        }
+        *kept = (kept.0.max(mark.0), kept.1.max(mark.1));
     }
 
     /// Records the names of `users`; a stand-in name is no name.

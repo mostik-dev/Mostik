@@ -193,6 +193,11 @@ fn PrefNotifications() -> impl IntoView {
     let choose = move |id: String| {
         c.settings.update(|s| s.sound.clone_from(&id));
         sent.set(false);
+        // From the choice on, the answers to the examples before it are old.
+        let mine = asked.try_update_value(|n| {
+            *n += 1;
+            *n
+        });
         // The arrow keys pass other sounds on the way to the one wanted, and may come back to it.
         if let Some(earlier) = waiting.try_update_value(Option::take).flatten() {
             earlier.clear();
@@ -201,10 +206,6 @@ fn PrefNotifications() -> impl IntoView {
             return;
         }
         let example = move || {
-            let mine = asked.try_update_value(|n| {
-                *n += 1;
-                *n
-            });
             spawn_local(async move {
                 let result = bridge::test_notification(&id).await;
                 if asked.try_get_value() != mine {

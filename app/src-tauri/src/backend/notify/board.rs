@@ -38,9 +38,11 @@ impl Board {
 
     /// The user has read `conversation` up to `mark`. Returns whether its notification is to close.
     pub(super) fn read(&mut self, conversation: &str, mark: Mark) -> bool {
-        let known = self.read.entry(conversation.to_owned()).or_insert(mark);
-        if reaches(mark, *known) {
-            *known = mark;
+        // Only a mark that says how far: (0, 0) would take every message, later ones too. Joined with the one
+        // known, so one with less in it (no time, or no number) takes back nothing.
+        if mark != (0, 0) {
+            let known = self.read.entry(conversation.to_owned()).or_insert(mark);
+            *known = (known.0.max(mark.0), known.1.max(mark.1));
         }
         self.waiting.retain(|(c, at)| c != conversation || !reaches(mark, *at));
         let read = self.shown.get(conversation).is_some_and(|at| reaches(mark, *at));

@@ -232,14 +232,14 @@ fn RecordingBar(key: DraftKey) -> impl IntoView {
             }
         });
     };
-    {
-        let check = check.clone();
-        Effect::new(move |_| {
-            c.panes.track();
-            check();
-        });
-    }
-    super::scoped_window_listener(ev::resize, move |_| check());
+    // Whatever moves the layout: a pane, the window's width, the widths of the sidebar and the thread.
+    Effect::new(move |_| {
+        c.panes.track();
+        c.win_w.track();
+        c.sidebar_w.track();
+        c.thread_w.track();
+        check();
+    });
     let ms = move || c.recording.with(|r| r.as_ref().map_or(0, |r| r.ms));
     let waiting = move || c.recording.with(|r| r.as_ref().is_none_or(|r| r.waiting));
     let bars = move || {

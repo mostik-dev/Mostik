@@ -817,6 +817,7 @@ async fn connect_inner(
 
     let shared = Arc::new(StdMutex::new(Shared {
         connection: CONNECTIONS.fetch_add(1, Ordering::SeqCst) + 1,
+        session: generation,
         early_files: Some(Vec::new()),
         ..Shared::default()
     }));

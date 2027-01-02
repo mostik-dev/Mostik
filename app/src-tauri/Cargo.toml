@@ -94,12 +94,12 @@ tokio = { version = "1", features = ["test-util"] }
 # GTK's (see window.rs).
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
-# Desktop notifications with sender photos: image_path and wait_for_response on Windows and macOS.
-notify-rust = "4.19"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # A second start shows the window of the running Mostik and exits (see instance.rs).
 tauri-plugin-single-instance = "2"
+# Notifications with the sender's photo in the place of the app's icon (see notify.rs).
+tauri-winrt-notification = "0.8"
 # Session cookies of the call window straight into WebView2 (see call.rs). Same versions as wry uses.
 webview2-com = "0.39"
 windows-core = "0.62"
@@ -128,6 +128,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Notifications with the sender's photo and the clicks on them (see notify.rs).
+notify-rust = "4.19"
 # WebKit's spell checking switch in the app's defaults (see webview.rs); the cookies of the login window
 # with their own domains (see login.rs); cookies, the page script's requests and the state of the call
 # window (see call.rs). Same versions as wry uses.

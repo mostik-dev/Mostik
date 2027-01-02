@@ -78,6 +78,8 @@ pub const SIGNED_OUT_EVENT: &str = "mostik://signed_out";
 struct Shared {
     /// The number of the connection.
     connection: u64,
+    /// The session (see [`connection::Session`]) the connection was made for.
+    session: u64,
     me: Option<UserId>,
     /// The attachments of messages pushed before the connection is installed: the files known
     /// (see [`files::KnownFiles`]) take them on with it. `None` once it is installed.

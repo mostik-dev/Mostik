@@ -642,12 +642,8 @@ pub fn App() -> impl IntoView {
         }
         // An emoji picker, a nested dialog or the search results close themselves, leaving the
         // dialog or pane under them open.
-        if document()
-            .query_selector(".emoji-picker, .modal-backdrop.nested, .search-results")
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        // Not ones kept hidden, as a dialog opened from channel details under a profile opened from them.
+        if crate::modal::visible(".emoji-picker, .modal-backdrop.nested, .search-results") {
             return;
         }
         if c.sticker_preview.with_untracked(Option::is_some) {

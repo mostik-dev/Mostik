@@ -132,15 +132,26 @@ pub fn holds_focus() -> bool {
     top_holder().is_some()
 }
 
+/// Whether a dialog that holds the focus lies over `el`, which is not in it.
+pub fn covers(el: &web_sys::Node) -> bool {
+    top_holder().is_some_and(|top| !top.contains(Some(el)))
+}
+
 /// Whether a dialog (any of [`Modal`]), the image viewer or an emoji picker is open over the window: what
-/// is under it does not open meanwhile. Not one kept in a `hidden` pane, as the details under a profile.
+/// is under it does not open meanwhile. Not one kept in a hidden pane, as the details under a profile.
 pub fn shown() -> bool {
-    let Ok(all) = document().query_selector_all(".modal-backdrop, .viewer, .emoji-picker") else {
+    visible(".modal-backdrop, .viewer, .emoji-picker")
+}
+
+/// Whether an element matching `selector` is rendered: not under `hidden` or `display: none`, as a pane
+/// the layout leaves out in a narrow window.
+pub fn visible(selector: &str) -> bool {
+    let Ok(all) = document().query_selector_all(selector) else {
         return false;
     };
     (0..all.length())
         .filter_map(|i| all.item(i)?.dyn_into::<Element>().ok())
-        .any(|el| el.closest("[hidden]").ok().flatten().is_none())
+        .any(|el| el.get_client_rects().length() > 0)
 }
 
 /// Keeps the focus in `panel` while it is the topmost dialog of its kind, and gives it back after: the dialog

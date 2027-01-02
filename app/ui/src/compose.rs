@@ -577,7 +577,10 @@ pub fn EmojiButton(
             let custom = untrack(|| crate::custom::for_chat(c, &c.current.get_untracked()));
             let close = Callback::new(move |_| {
                 picker.set(None);
-                if let Some(el) = field.area.get_untracked() {
+                // Not into a field under a dialog (closed by a resize with Preferences open): Enter would send.
+                if let Some(el) = field.area.get_untracked()
+                    && !crate::modal::covers(&el)
+                {
                     let _ = el.focus();
                     if let (Some(a), Some(b)) = sel {
                         editor::set_selection(&el, a, b);
@@ -588,8 +591,14 @@ pub fn EmojiButton(
             let original = expected.clone();
             let chat = c.current.get_untracked();
             let thread = c.thread.get_untracked();
+            // A pane opened or closed, as a profile that covers the chat in a narrow window, closes it too.
+            let panes = c.panes.get_untracked();
             Effect::new(move |_| {
-                if c.current.get() != chat || c.thread.get() != thread || stickers.and_then(|to| to.get()) != original {
+                if c.current.get() != chat
+                    || c.thread.get() != thread
+                    || c.panes.with(|p| *p != panes)
+                    || stickers.and_then(|to| to.get()) != original
+                {
                     picker.set(None);
                 }
             });

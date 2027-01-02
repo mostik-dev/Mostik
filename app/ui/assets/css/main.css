@@ -632,6 +632,8 @@ button.out-cancel:hover .out-ring-x { stroke: var(--text-strong); }
   padding: 8px 12px 0;
 }
 .pending-voice .voice { margin: 0; }
+.pending-voice .pf-remove { position: static; flex: none; background: var(--bg-hover); color: var(--text-muted); }
+.pending-voice .pf-remove:hover { color: var(--text-strong); }
 
 /* ── Stickers ──────────────────────────────────────────────────── */
 

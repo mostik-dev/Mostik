@@ -97,6 +97,17 @@ pub struct ThreadReadArgs {
 
 // Messages.
 
+/// A recorded voice message ([`crate::RecordedVoice`]) to send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendVoiceArgs {
+    pub send: TextSend,
+    pub chat_id: ChatId,
+    pub thread: Option<Timestamp>,
+    pub recording: u64,
+    pub reply: Option<ReplyRef>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendStickerArgs {
@@ -1293,6 +1304,8 @@ commands! {
     // Messages.
     SendMessage = "send_message", SendArgs => crate::SentText;
     SendSticker = "send_sticker", SendStickerArgs => Sent;
+    /// Uploads a recorded voice message and sends it; the recording is forgotten once it is sent.
+    SendVoice = "send_voice", SendVoiceArgs => Sent;
     StickerPacks = "sticker_packs", Vec<String> => Vec<StickerPack>;
     GetStickerList = "get_sticker_list", () => Option<StickerList>;
     SetStickerPack = "set_sticker_pack", StickerPackArgs => StickerList;
@@ -1345,6 +1358,14 @@ commands! {
     PlayVoice = "play_voice", VoiceArgs => u64;
     /// Stops the voice message playing; returns where it stopped, in milliseconds.
     StopVoice = "stop_voice", () => Option<u64>;
+    /// Starts recording a voice message from the microphone; `mostik://recording` tells its loudness.
+    StartRecording = "start_recording", () => ();
+    /// Stops the recording and keeps it, to listen to (as voice message `rec:<id>`) and to send.
+    StopRecording = "stop_recording", () => Option<crate::RecordedVoice>;
+    /// Stops the recording and throws it away.
+    CancelRecording = "cancel_recording", () => ();
+    /// Forgets a kept recording that will not be sent.
+    DiscardRecording = "discard_recording", u64 => ();
 
     // People and chats.
     UserProfile = "user_profile", GuidArgs => mostik_core::UserProfile;

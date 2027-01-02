@@ -256,6 +256,26 @@ pub struct VoiceEnded {
     pub file_id: String,
 }
 
+/// The loudness of the voice message being recorded and its length so far (`mostik://recording`), several
+/// times a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingLevel {
+    /// 0 to 15.
+    pub level: u8,
+    pub ms: u64,
+}
+
+/// A recorded voice message, kept by the backend until it is sent or thrown away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedVoice {
+    pub id: u64,
+    pub duration_ms: u64,
+    /// Loudness levels 0 to 15 of its bars.
+    pub levels: Vec<u8>,
+}
+
 /// Maximum attachments in one message or composer draft.
 pub const ATTACHMENTS_PER_MESSAGE: usize = 10;
 

@@ -498,6 +498,37 @@ pub async fn send_sticker(
     sent_from_reply(&push(&live, msg).await?)
 }
 
+/// Uploads recorded voice message `recording` to Telemost and sends it, as the web client does: the file
+/// to `voice_upload`, then the message with its length and bars. The recording is forgotten once sent.
+#[tauri::command]
+pub async fn send_voice(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::SendVoice>,
+) -> Result<Out<cmd::SendVoice>, String> {
+    let target = target_chat(&args.chat_id.0, args.thread)?;
+    let recording =
+        super::voice::recording(state.session.current(), args.recording).ok_or("the recording is not kept any more")?;
+    let live = live(&state).await?;
+    let mut web = live.web.clone_light();
+    let bytes = bytes::Bytes::from(recording.ogg.clone());
+    let file_id = web.upload_voice(&target, bytes).await.map_err(|e| super::web_error(&app, e))?;
+    let mut msg = wire::voice(
+        &target,
+        &args.send.payload(0),
+        &file_id,
+        recording.ogg.len(),
+        recording.duration_ms,
+        &recording.levels,
+    );
+    if let Some(reply) = args.reply {
+        msg = wire::with_reply(msg, &target, reply.ts, reply.quote.as_deref());
+    }
+    let sent = sent_from_reply(&push(&live, msg).await?)?;
+    super::voice::forget_recording(args.recording);
+    Ok(sent)
+}
+
 /// Edits the text of a message. `whole`: the message has images, files, forwarded messages or the
 /// "Important" mark, so the edit resends all of it with the new text; a text-only edit would drop them.
 #[tauri::command]

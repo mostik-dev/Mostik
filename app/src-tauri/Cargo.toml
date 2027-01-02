@@ -50,7 +50,7 @@ mostik-yandex.workspace = true
 rmcp = { version = "~3.12", default-features = false, features = ["server", "transport-io"] }
 # Notification sounds, played here rather than in the webview: WebKitGTK plays audio through
 # GStreamer, which the AppImage does not carry, and may hold back audio of a hidden window.
-rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "recording", "wav"] }
 # Voice messages are Ogg Opus: read here and played through rodio, for the same reason. Pure Rust,
 # no libopus to build or bundle on each system. opus-rs is young and full of `unsafe`: pinned, and
 # run only in a decoder process of its own (see voice.rs, #64); a new version is taken on purpose.

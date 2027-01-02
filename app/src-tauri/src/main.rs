@@ -17,6 +17,7 @@ mod instance;
 mod login;
 mod mcp;
 mod package;
+mod recorder;
 mod ring;
 mod sound;
 mod spelling;
@@ -569,6 +570,11 @@ fn main() {
             backend::messages::mark_read,
             backend::messages::send_message,
             backend::messages::send_sticker,
+            backend::messages::send_voice,
+            backend::voice::start_recording,
+            backend::voice::stop_recording,
+            backend::voice::cancel_recording,
+            backend::voice::discard_recording,
             backend::chats::sticker_packs,
             backend::chats::get_sticker_list,
             backend::chats::set_sticker_pack,

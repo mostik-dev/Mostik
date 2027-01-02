@@ -805,6 +805,25 @@ impl WebClient {
         progress: Arc<dyn Fn(u64) + Send + Sync>,
     ) -> Result<String, WebError> {
         let url = media_upload_url(chat_id, message_id, filename)?;
+        self.upload_to(url, content_type, bytes, progress).await
+    }
+
+    /// A voice message's Ogg Opus file: `POST voice_upload/{chatId}?recognized=false`, as the web client
+    /// sends one its own speech recognition did not read, so that Telemost makes the text. Returns the
+    /// `file_id` for `Voice.FileInfo`.
+    pub async fn upload_voice(&mut self, chat_id: &str, ogg: bytes::Bytes) -> Result<String, WebError> {
+        let url = voice_upload_url(chat_id)?;
+        self.upload_to(url, VOICE_TYPE, ogg, Arc::new(|_| {})).await
+    }
+
+    /// Uploads `bytes` to the Messenger storage at `url`, with the session's cookies and CSRF token.
+    async fn upload_to(
+        &mut self,
+        url: reqwest::Url,
+        content_type: &str,
+        bytes: bytes::Bytes,
+        progress: Arc<dyn Fn(u64) + Send + Sync>,
+    ) -> Result<String, WebError> {
         let mut retried = false;
         let (status, body) = loop {
             let csrf = self.csrf_token().await?;
@@ -1348,6 +1367,19 @@ fn file_url(file_id: &str, size: Option<&str>) -> Result<reqwest::Url, WebError>
 /// Address a file goes to for message `message_id` of chat `chat_id`:
 /// `media_upload/<chat>/<message>/<name>`. As with `encodeURI` in the web client, the chat goes in
 /// with its slashes, only the file name is encoded, so a `/` in it cannot break the path.
+/// The type of a voice message file, as the web client uploads it.
+pub const VOICE_TYPE: &str = "audio/ogg;codecs=opus";
+
+fn voice_upload_url(chat_id: &str) -> Result<reqwest::Url, WebError> {
+    if !valid_file_id(chat_id) {
+        return Err(WebError::BadChatId);
+    }
+    reqwest::Url::parse(&service_url(&format!(
+        "https://{FILES_HOST}/voice_upload/{chat_id}?recognized=false"
+    )))
+    .map_err(|e| WebError::BadResponse(e.to_string()))
+}
+
 fn media_upload_url(chat_id: &str, message_id: &str, filename: &str) -> Result<reqwest::Url, WebError> {
     if !valid_file_id(chat_id) || !valid_file_id(message_id) || message_id.contains('/') {
         return Err(WebError::BadChatId);
@@ -2613,6 +2645,20 @@ mod tests {
             url("x", Some("a&b=c")).unwrap(),
             "https://files.messenger.yandex.ru/file_shortterm/x?size=a%26b%3Dc"
         );
+    }
+
+    /// A voice message goes to `voice_upload/<chat>`, for Telemost to make its text; no other chat
+    /// gets into the path or the query.
+    #[test]
+    fn a_voice_upload_stays_in_its_path() {
+        for chat in ["0/0/abc-1", "aa_bb", "110/0/aa_bb_17"] {
+            let url = voice_upload_url(chat).unwrap();
+            assert_eq!(url.path(), format!("/voice_upload/{chat}"));
+            assert_eq!(url.query(), Some("recognized=false"));
+        }
+        for bad in ["", "../../x", "0//x", "a?b", "a#b", "a%2e", "a\\b", "a\nb"] {
+            assert!(matches!(voice_upload_url(bad), Err(WebError::BadChatId)), "{bad:?}");
+        }
     }
 
     /// An upload stays in `media_upload/<chat>/<message>/<name>`, whatever the chat and the file

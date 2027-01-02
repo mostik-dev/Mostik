@@ -3,12 +3,57 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use mostik_ipc::VoiceEnded;
 use mostik_ipc::cmd::{self, Args, Out, VoiceArgs};
+use mostik_ipc::{RecordedVoice, RecordingLevel, VoiceEnded};
 use tauri::{AppHandle, Emitter};
 
 use super::{AppState, live, web_error};
+use crate::recorder::{self, Recording};
 use crate::voice::{self, Audio};
+
+/// The loudness of the voice message being recorded: [`RecordingLevel`].
+pub const RECORDING_EVENT: &str = "mostik://recording";
+/// The recording reached Telemost's ten minutes (or its test sound ended): the interface stops it.
+pub const RECORDING_LIMIT_EVENT: &str = "mostik://recording-limit";
+
+/// The voice message a recording plays as before it is sent: `rec:<id>`.
+const RECORDING_PREFIX: &str = "rec:";
+
+/// How many recordings are kept for sending: one in each field, more than anyone keeps.
+const KEPT_RECORDINGS: usize = 8;
+
+/// The recordings not sent yet, the latest last, each with the session it was made in.
+static RECORDINGS: Mutex<Vec<(u64, u64, Arc<Recording>)>> = Mutex::new(Vec::new());
+
+/// The id of the next recording.
+static NEXT_RECORDING: AtomicU64 = AtomicU64::new(1);
+
+/// Recording `id` of session `generation`, if it is still kept.
+pub(super) fn recording(generation: u64, id: u64) -> Option<Arc<Recording>> {
+    let all = RECORDINGS.lock().ok()?;
+    all.iter().find(|(g, i, _)| *g == generation && *i == id).map(|(.., r)| r.clone())
+}
+
+fn keep_recording(generation: u64, recording: Recording) -> u64 {
+    let id = NEXT_RECORDING.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut all) = RECORDINGS.lock() {
+        all.push((generation, id, Arc::new(recording)));
+        let over = all.len().saturating_sub(KEPT_RECORDINGS);
+        all.drain(..over);
+    }
+    id
+}
+
+/// Forgets recording `id`: sent, or thrown away.
+pub(super) fn forget_recording(id: u64) {
+    if let Ok(mut all) = RECORDINGS.lock() {
+        all.retain(|(_, i, _)| *i != id);
+    }
+    if let Ok(mut all) = KEPT_AUDIO.lock() {
+        let name = format!("{RECORDING_PREFIX}{id}");
+        all.retain(|(_, file, _)| *file != name);
+    }
+}
 
 /// A voice message played to its end, or that could not play: [`VoiceEnded`].
 pub const VOICE_EVENT: &str = "mostik://voice";
@@ -69,6 +114,54 @@ pub(super) fn forget() {
     if let Ok(mut all) = KEPT_AUDIO.lock() {
         all.clear();
     }
+    recorder::cancel();
+    if let Ok(mut all) = RECORDINGS.lock() {
+        all.clear();
+    }
+}
+
+/// Starts recording a voice message, stopping the one playing.
+#[tauri::command]
+pub fn start_recording(app: AppHandle) -> Result<Out<cmd::StartRecording>, String> {
+    CLICKS.fetch_add(1, Ordering::SeqCst);
+    voice::stop();
+    let levels = app.clone();
+    recorder::start(
+        move |level, ms| {
+            let _ = levels.emit(RECORDING_EVENT, RecordingLevel { level, ms });
+        },
+        move || {
+            let _ = app.emit(RECORDING_LIMIT_EVENT, ());
+        },
+    )
+}
+
+/// Stops the recording and keeps it for listening and sending; `None` when none was going on.
+#[tauri::command]
+pub fn stop_recording(state: tauri::State<'_, AppState>) -> Result<Out<cmd::StopRecording>, String> {
+    let Some(recording) = recorder::stop() else {
+        return Ok(None);
+    };
+    let recording = recording?;
+    let (duration_ms, levels) = (recording.duration_ms, recording.levels.clone());
+    let id = keep_recording(state.session.current(), recording);
+    Ok(Some(RecordedVoice {
+        id,
+        duration_ms,
+        levels,
+    }))
+}
+
+/// Stops the recording and throws it away.
+#[tauri::command]
+pub fn cancel_recording() -> Out<cmd::CancelRecording> {
+    recorder::cancel();
+}
+
+/// Forgets a recording that will not be sent.
+#[tauri::command]
+pub fn discard_recording(args: Args<cmd::DiscardRecording>) -> Out<cmd::DiscardRecording> {
+    forget_recording(args);
 }
 
 /// Plays voice message `file_id` from `from_ms`, stopping the one playing. Returns its length in
@@ -93,11 +186,20 @@ pub async fn play_voice(
     let (audio, fresh) = match kept(generation, &file_id) {
         Some(audio) => (audio, false),
         None => {
-            let (bytes, _) = live
-                .web
-                .fetch_file(&file_id, None, VOICE_LIMIT)
-                .await
-                .map_err(|e| web_error(&app, e))?;
+            // A recording not sent yet plays from the file kept, the rest are downloaded.
+            let bytes = match file_id.strip_prefix(RECORDING_PREFIX) {
+                Some(id) => {
+                    let id = id.parse().map_err(|_| "no such recording")?;
+                    recording(generation, id).ok_or("no such recording")?.ogg.clone()
+                }
+                None => {
+                    live.web
+                        .fetch_file(&file_id, None, VOICE_LIMIT)
+                        .await
+                        .map_err(|e| web_error(&app, e))?
+                        .0
+                }
+            };
             // No more than the message says it lasts, with a margin; ten minutes if it says nothing.
             let max_ms = match duration_ms {
                 0 => voice::MAX_MS,

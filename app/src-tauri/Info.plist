@@ -5,6 +5,6 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Камера нужна для созвонов, чтобы вас видели. / The camera is for calls, so that others can see you.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Микрофон нужен для созвонов, чтобы вас слышали. / The microphone is for calls, so that others can hear you.</string>
+	<string>Микрофон нужен для созвонов и голосовых сообщений. / The microphone is for calls and voice messages.</string>
 </dict>
 </plist>

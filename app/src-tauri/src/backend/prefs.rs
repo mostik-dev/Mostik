@@ -30,13 +30,19 @@ pub fn set_zoom(app: AppHandle, args: Args<cmd::SetZoom>) -> Result<Out<cmd::Set
     window.set_zoom(scale.clamp(0.5, 2.0)).map_err(|e| e.to_string())
 }
 
+/// The title bar mode the running main window was created with.
+#[tauri::command]
+pub fn window_frame(app: AppHandle) -> Out<cmd::WindowFrame> {
+    crate::window_frame::applied(&app)
+}
+
 /// Settings from the UI that the backend needs: notifications, previews and language.
 #[tauri::command]
 pub fn set_preferences(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     args: Args<cmd::SetPreferences>,
-) -> Out<cmd::SetPreferences> {
+) -> Result<Out<cmd::SetPreferences>, String> {
     let PrefsArgs {
         notify,
         preview,
@@ -45,11 +51,21 @@ pub fn set_preferences(
         tray_icon,
         spell_check,
         close_to_tray,
+        titlebar,
     } = args;
     let english = lang == "en";
     if let Some(main) = app.get_webview_window("main") {
         crate::webview::spell_check(&main, spell_check);
     }
+    // The running window keeps the frame it was created with; the chosen mode is applied on the
+    // next start.
+    let (_, save) = crate::window_frame::on_preference_change(
+        crate::window_frame::applied(&app),
+        crate::window_frame::load(&app),
+        titlebar,
+    );
+    // Said after all else is applied: the UI shows it in place of "Applies after Mostik restarts".
+    let frame_saved = save.is_none_or(|titlebar| crate::window_frame::save(&app, titlebar));
     let (mut restyle, mut other_language) = (false, false);
     if let Ok(mut p) = state.prefs.lock() {
         restyle = p.tray_icon != tray_icon;
@@ -81,5 +97,10 @@ pub fn set_preferences(
             "Мостик | неофициальный клиент Телемост",
             "Mostik | unofficial Telemost client",
         )));
+    }
+    if frame_saved {
+        Ok(())
+    } else {
+        Err(cmd::FRAME_NOT_SAVED.into())
     }
 }

@@ -486,19 +486,27 @@ pub struct Sticker {
     pub set_id: String,
 }
 
+/// Telemost's public file host: sender photos, stickers and reaction pictures, no login needed. The one
+/// place it is named, for the interface that shows them and the backend that fetches photos.
+pub const PUBLIC_FILES_HOST: &str = "files.messenger.yandex.net";
+
+/// Address of a picture on Telemost's public file host: a sender photo or a sticker, by its
+/// `AvatarId` or sticker `id` and `size` (`small`, `middle`). `None` for an id or size that is not
+/// a plain path, so it cannot lead elsewhere.
+pub fn photo_url(id: &str, size: &str) -> Option<String> {
+    let plain = |s: &str| {
+        !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    (id.len() <= 256 && id.split('/').all(plain) && plain(size))
+        .then(|| format!("https://{PUBLIC_FILES_HOST}/{id}?size={size}"))
+}
+
 impl Sticker {
     /// The picture of the sticker at `size` (`small`, `middle`), as the web client loads it:
     /// `https://files.messenger.yandex.net/<id>?size=<size>`, no login needed. `None` for an id
     /// that is not a plain path, so it cannot lead elsewhere.
     pub fn url(&self, size: &str) -> Option<String> {
-        let plain = |s: &str| {
-            !s.is_empty()
-                && s != "."
-                && s != ".."
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        };
-        (self.id.len() <= 256 && self.id.split('/').all(plain) && plain(size))
-            .then(|| format!("https://files.messenger.yandex.net/{}?size={size}", self.id))
+        photo_url(&self.id, size)
     }
 }
 
@@ -955,6 +963,9 @@ pub struct Snapshot {
     /// Telemost chat folders listing their chats by hand, of every organization.
     #[serde(default)]
     pub folders: Vec<ChatFolder>,
+    /// The ordered list, not the catalogue or pictures.
+    #[serde(default)]
+    pub stickers: crate::stickers::StickerSettings,
     /// Settings for thread chats, which arrive separately from the chat list.
     #[serde(default)]
     pub thread_mutings: BTreeMap<ChatId, NotifyLevel>,
@@ -1510,6 +1521,10 @@ impl Chat {
         self.can(if thread { Right::WriteToThread } else { Right::Write })
     }
 
+    pub fn can_send_stickers(&self, thread: bool) -> bool {
+        self.can_post(thread) && self.can(Right::SendStickers)
+    }
+
     /// A role that came now (a push): taken unless the known one is newer.
     pub fn take_role(&mut self, role: MyRole) {
         if self.role.is_none_or(|old| !old.newer_than(&role)) {
@@ -2052,6 +2067,7 @@ mod tests {
             deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
+            stickers: Default::default(),
             paused: None,
         }
     }
@@ -2574,6 +2590,7 @@ mod tests {
             deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
+            stickers: Default::default(),
             paused: None,
         }
     }
@@ -2862,6 +2879,7 @@ mod tests {
             deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
+            stickers: Default::default(),
             paused: None,
         };
         let active: Vec<_> = snap.active_calls().into_iter().map(|(c, u)| (c.0, u)).collect();

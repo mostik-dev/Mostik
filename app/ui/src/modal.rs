@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use leptos::{ev, html, prelude::*};
@@ -21,6 +21,99 @@ const HOLDS: &str = "[data-holds-focus]";
 thread_local! {
     /// What had the focus before the first dialog that holds it, with its caret or selection.
     static BEFORE: RefCell<Option<(HtmlElement, Option<Range>)>> = const { RefCell::new(None) };
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+static OVERLAYS: AtomicUsize = AtomicUsize::new(0);
+/// Of [`OVERLAYS`], those kept but hidden, such as channel details under a profile opened from them.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+static HIDDEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether dialogs cover the window: more of them than are hidden.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn overlays_shown(overlays: usize, hidden: usize) -> bool {
+    overlays > hidden
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn sync_overlay() {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(root) = document().document_element() {
+        if overlays_shown(OVERLAYS.load(Ordering::SeqCst), HIDDEN.load(Ordering::SeqCst)) {
+            let _ = root.set_attribute("data-overlay", "");
+        } else {
+            let _ = root.remove_attribute("data-overlay");
+        }
+    }
+}
+
+/// Marks a dialog, the image viewer or a picker over the window: the in-app title bar leaves only its
+/// window controls and drag area active while one is shown. One in a part kept hidden
+/// ([`hide_overlays_while`]) counts only while that part shows.
+pub fn mark_overlay() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        OVERLAYS.fetch_add(1, Ordering::SeqCst);
+        sync_overlay();
+        on_cleanup(|| {
+            OVERLAYS.fetch_sub(1, Ordering::SeqCst);
+            sync_overlay();
+        });
+        if let Some(HiddenPart(hidden)) = use_context::<HiddenPart>() {
+            count_hidden_while(hidden);
+        }
+    }
+}
+
+/// A part of the page kept, not closed, while hidden: channel details and the dialogs opened from them
+/// under a profile opened from them.
+#[derive(Clone, Copy)]
+struct HiddenPart(Signal<bool>);
+
+/// While `hidden` holds, the dialogs made under this owner, nested ones too, do not cover the window.
+pub fn hide_overlays_while(hidden: Signal<bool>) {
+    provide_context(HiddenPart(hidden));
+}
+
+/// Whether the dialog made here is in a part kept hidden just now: its keys are not for it then.
+pub fn kept_hidden() -> impl Fn() -> bool + Copy {
+    let part = use_context::<HiddenPart>();
+    move || part.is_some_and(|HiddenPart(hidden)| hidden.get_untracked())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn count_hidden_while(hidden: Signal<bool>) {
+    {
+        let counted = StoredValue::new(false);
+        let set = move |on: bool| {
+            if counted.get_value() != on {
+                counted.set_value(on);
+                if on {
+                    HIDDEN.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    HIDDEN.fetch_sub(1, Ordering::SeqCst);
+                }
+                sync_overlay();
+            }
+        };
+        Effect::new(move |_| set(hidden.get()));
+        on_cleanup(move || {
+            if counted.try_get_value() == Some(true) {
+                HIDDEN.fetch_sub(1, Ordering::SeqCst);
+                sync_overlay();
+            }
+        });
+    }
+}
+
+/// The height of the in-app title bar over the page, in CSS pixels; 0 with the system one.
+pub fn frame_top() -> f64 {
+    let root = document().document_element();
+    let value = root
+        .and_then(|r| window().get_computed_style(&r).ok().flatten())
+        .and_then(|st| st.get_property_value("--frame-top").ok())
+        .unwrap_or_default();
+    value.trim().trim_end_matches("px").parse().unwrap_or(0.0)
 }
 
 /// The topmost dialog that holds the focus.
@@ -44,15 +137,32 @@ pub fn holds_focus() -> bool {
     top_holder().is_some()
 }
 
-/// Whether a dialog (any of [`Modal`]) or the image viewer is open over the window: what is under
-/// it does not open meanwhile. Not one kept in a `hidden` pane, as the details under a profile.
-pub fn shown() -> bool {
+/// Whether a dialog or the image viewer on screen lies over `el`, which is not in it. Preferences too, which
+/// do not hold the focus.
+pub fn covers(el: &web_sys::Node) -> bool {
     let Ok(all) = document().query_selector_all(".modal-backdrop, .viewer") else {
         return false;
     };
     (0..all.length())
         .filter_map(|i| all.item(i)?.dyn_into::<Element>().ok())
-        .any(|el| el.closest("[hidden]").ok().flatten().is_none())
+        .any(|over| over.get_client_rects().length() > 0 && !over.contains(Some(el)))
+}
+
+/// Whether a dialog (any of [`Modal`]), the image viewer or an emoji picker is open over the window: what
+/// is under it does not open meanwhile. Not one kept in a hidden pane, as the details under a profile.
+pub fn shown() -> bool {
+    visible(".modal-backdrop, .viewer, .emoji-picker")
+}
+
+/// Whether an element matching `selector` is rendered: not under `hidden` or `display: none`, as a pane
+/// the layout leaves out in a narrow window.
+pub fn visible(selector: &str) -> bool {
+    let Ok(all) = document().query_selector_all(selector) else {
+        return false;
+    };
+    (0..all.length())
+        .filter_map(|i| all.item(i)?.dyn_into::<Element>().ok())
+        .any(|el| el.get_client_rects().length() > 0)
 }
 
 /// Keeps the focus in `panel` while it is the topmost dialog of its kind, and gives it back after: the dialog
@@ -170,6 +280,7 @@ pub fn Modal(
     };
     let root = NodeRef::<html::Div>::new();
     let pressed = Arc::new(AtomicBool::new(false));
+    mark_overlay();
     let shown = js_sys::Date::now();
     if holds {
         hold_focus(root, pressed.clone());
@@ -195,5 +306,17 @@ pub fn Modal(
                 {children()}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Channel details kept under a profile opened from them leave the top bar usable; any other dialog does not.
+    #[test]
+    fn hidden_dialogs_do_not_cover_the_window() {
+        assert!(!super::overlays_shown(0, 0));
+        assert!(super::overlays_shown(1, 0));
+        assert!(!super::overlays_shown(1, 1));
+        assert!(super::overlays_shown(2, 1));
     }
 }

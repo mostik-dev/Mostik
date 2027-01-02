@@ -264,6 +264,9 @@ fn handle_event(c: Ctx, ev: LiveEvent) {
                 ch.member_count = n;
             }
         }),
+        LiveEvent::StickerPacks { list } => {
+            c.snap.maybe_update(|s| s.stickers.accept(list));
+        }
         LiveEvent::Folders { folders } => {
             if c.snap.with_untracked(|s| s.folders != folders) {
                 c.snap.update(|s| s.folders = folders);

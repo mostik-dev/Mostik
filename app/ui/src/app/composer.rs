@@ -208,6 +208,73 @@ fn reveal_editor(area: &web_sys::HtmlElement) {
     }
 }
 
+/// The bar over a field while a voice message is recorded for it, as Slack shows a clip being recorded: the
+/// time, the loudness as it comes, "Delete recording" and "Done".
+#[component]
+fn RecordingBar(key: DraftKey) -> impl IntoView {
+    let c = ctx();
+    // Out of sight with its field (another chat, the files or pins of this one): the recording stops.
+    {
+        let key = key.clone();
+        on_cleanup(move || ops::recording::left(c, &key));
+    }
+    // Or hidden by the layout: a thread or a profile over the chat in a narrow window.
+    let bar = NodeRef::<leptos::html::Div>::new();
+    let check = move || {
+        let key = key.clone();
+        request_animation_frame(move || {
+            let hidden = bar
+                .try_get_untracked()
+                .flatten()
+                .is_some_and(|el| el.get_client_rects().length() == 0);
+            if hidden {
+                ops::recording::left(c, &key);
+            }
+        });
+    };
+    // Whatever moves the layout: a pane, the window's width, the widths of the sidebar and the thread.
+    Effect::new(move |_| {
+        c.panes.track();
+        c.win_w.track();
+        c.sidebar_w.track();
+        c.thread_w.track();
+        check();
+    });
+    let ms = move || c.recording.with(|r| r.as_ref().map_or(0, |r| r.ms));
+    let waiting = move || c.recording.with(|r| r.as_ref().is_none_or(|r| r.waiting));
+    let bars = move || {
+        let levels = c
+            .recording
+            .with(|r| r.as_ref().map(|r| r.levels.clone()).unwrap_or_default());
+        // The latest on the right, the bar filling up from there.
+        let blank = ops::recording::LIVE_BARS.saturating_sub(levels.len());
+        std::iter::repeat_n(0u8, blank)
+            .chain(levels)
+            .map(|level| {
+                let height = f64::from(level.max(1)) / 15.0 * 20.0;
+                view! { <span class="rec-bar-level" style:height=format!("{height:.1}px")></span> }
+            })
+            .collect_view()
+    };
+    view! {
+        <div class="rec-bar" node_ref=bar role="status" aria-label=tr().voice_recording>
+            <span class="rec-dot" aria-hidden="true"></span>
+            <span class="rec-time">{move || super::voice::clock(ms())}</span>
+            <div class="rec-wave" aria-hidden="true">{bars}</div>
+            <button class="cb" title=tr().voice_discard
+                on:mousedown=|e: ev::MouseEvent| e.prevent_default()
+                on:click=move |_| ops::recording::cancel(c)>
+                <Icon icon=I::Trash size=16/>
+            </button>
+            <button class="btn small primary" disabled=waiting
+                on:mousedown=|e: ev::MouseEvent| e.prevent_default()
+                on:click=move |_| ops::recording::stop(c)>
+                {tr().voice_done}
+            </button>
+        </div>
+    }
+}
+
 /// The message field of the open chat, or with `thread` of its open thread; in a chat where the
 /// user may not write (a channel they only read), a line that says so instead. It is not a
 /// `composer-wrap`, so files dropped there are not taken either.
@@ -325,6 +392,22 @@ fn MessageField(thread: bool) -> impl IntoView {
             .and_then(|key| c.drafts.with(|d| d.get(&key).map(|d| d.options)))
             .unwrap_or_default()
     });
+    let sticker_target = Memo::new(move |_| {
+        let key = field_key.get()?;
+        (!waits() && c.snap.with(|s| ops::stickers::allowed(s, &key))).then_some(key)
+    });
+    let sticker_bar = crate::stickers::SuggestBar::new(c, sticker_target);
+    // A voice message being recorded for this field, and one recorded and kept in it to send.
+    let recording_here = Memo::new(move |_| {
+        let key = field_key.get();
+        c.recording
+            .with(|r| r.as_ref().is_some_and(|r| Some(&r.key) == key.as_ref()))
+    });
+    let voice_here = Memo::new(move |_| {
+        let key = field_key.get()?;
+        c.pending_voice.with(|all| all.get(&key).cloned())
+    });
+    let can_record = Memo::new(move |_| c.live && !waits() && c.recording.with(Option::is_none));
     let toggle = move |change: fn(&mut bridge::SendOptions)| {
         if let Some(key) = field_key.get_untracked() {
             drafts::change_options(c, &key, change);
@@ -483,7 +566,31 @@ fn MessageField(thread: bool) -> impl IntoView {
         }
         let typed = draft.get_untracked().trim().to_owned();
         let with_files = ops::has_attachments(c, &c.current.get_untracked(), parent());
-        if (typed.is_empty() && !with_files) || running_here.get_untracked() || scheduling_here.get_untracked() {
+        // Nothing goes while a voice message is being recorded or stopped for this field: the one kept there
+        // is about to give way to it.
+        if running_here.get_untracked() || scheduling_here.get_untracked() || recording_here.get_untracked() {
+            return;
+        }
+        // A recorded voice message goes first, with the reply and the options; the text and files follow it,
+        // with the same options.
+        if let Some(key) = field_key.get_untracked()
+            && voice_here.with_untracked(Option::is_some)
+        {
+            let options = c
+                .drafts
+                .with_untracked(|d| d.get(&key).map(|d| d.options))
+                .unwrap_or_default();
+            let (silent, important) = (can_silent.get_untracked(), can_important.get_untracked());
+            ops::send_voice(c, &key, allowed_options(options, silent, important));
+            // Sent alone, as a message is: its options are over.
+            if typed.is_empty() && !with_files {
+                drafts::change_options(c, &key, |o| {
+                    o.silent = false;
+                    o.important = false;
+                });
+            }
+        }
+        if typed.is_empty() && !with_files {
             return;
         }
         // Telemost has no commands: any other `/text` goes as it is, and `//text` as `/text`. A
@@ -648,6 +755,12 @@ fn MessageField(thread: bool) -> impl IntoView {
                 _ => {}
             }
         }
+        // Closes only the sticker suggestions, not the reply bar.
+        if ev.key() == "Escape" && sticker_bar.is_shown() {
+            ev.prevent_default();
+            ev.stop_propagation();
+            return sticker_bar.hide();
+        }
         match ev.key().as_str() {
             "Enter" if crate::keys::enter_sends_message(&ev, enter_sends()) => {
                 ev.prevent_default();
@@ -717,6 +830,20 @@ fn MessageField(thread: bool) -> impl IntoView {
                     <OfferBar offer=o offers=offers still=offers_still insert=Callback::new(insert_offer)/>
                 </For>
                 {move || reply.get().map(|r| view! { <ReplyBar target=r/> })}
+                <crate::stickers::Suggestions bar=sticker_bar/>
+                {move || recording_here.get().then(|| field_key.get_untracked().map(|key| view! { <RecordingBar key/> }))}
+                {move || voice_here.get().map(|v| {
+                    let voice = ops::recording::as_voice(&v);
+                    view! {
+                        <div class="pending-voice">
+                            <super::voice::VoiceCard voice/>
+                            <button class="pf-remove" title=tr().voice_remove
+                                on:click=move |_| if let Some(key) = field_key.get_untracked() { ops::recording::discard(c, &key) }>
+                                <Icon icon=I::X size=12/>
+                            </button>
+                        </div>
+                    }
+                })}
                 <Show when=move || !files().is_empty()>
                     <div class="pending-files">
                         // An overwritten file refreshes its own card (#74), not its neighbours.
@@ -845,7 +972,22 @@ fn MessageField(thread: bool) -> impl IntoView {
                             });
                         }><Icon icon=I::Plus size=16/></button>
                     </Show>
-                    <crate::compose::EmojiButton field class="cb" size=18/>
+                    <crate::compose::EmojiButton field class="cb" size=18 stickers=sticker_target/>
+                    // As Slack's "Record audio clip": again, it stops the recording and keeps it.
+                    <Show when=move || can_record.get() || recording_here.get()>
+                        <button class="cb" class:on=move || recording_here.get() aria-pressed=move || recording_here.get().to_string()
+                            title=move || if recording_here.get() { tr().voice_done } else { tr().voice_record }
+                            on:mousedown=|e: ev::MouseEvent| e.prevent_default()
+                            on:click=move |_| {
+                                if recording_here.get_untracked() {
+                                    ops::recording::stop(c);
+                                } else if let Some(key) = field_key.get_untracked() {
+                                    ops::recording::start(c, key);
+                                }
+                            }>
+                            <Icon icon=I::Mic size=16/>
+                        </button>
+                    </Show>
                     // Pressing them keeps the caret in the field.
                     <Show when=move || can_silent.get()>
                         <button class="cb" class:on=move || options.get().silent aria-pressed=move || options.get().silent.to_string()
@@ -876,7 +1018,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                         if enter_sends { tr().hint_newline(&newline) } else { tr().hint_send(&send) }
                     }}</span>
                     <div class="spacer"></div>
-                    <div class=move || if (draft.with(|d| d.trim().is_empty()) && files().is_empty()) || waits() { "send-group empty" } else { "send-group" }>
+                    <div class=move || if (draft.with(|d| d.trim().is_empty()) && files().is_empty() && voice_here.with(Option::is_none)) || waits() { "send-group empty" } else { "send-group" }>
                         <button class="send" title=tr().send on:click=move |_| submit()><Icon icon=I::Send size=16/></button>
                         // "Send later" for the text of a chat's field.
                         {move || (!thread && ops::scheduled::offered(c)).then(|| super::scheduled::send_later_button(

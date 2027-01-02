@@ -942,8 +942,10 @@ fn AddPeopleDialog(
 ) -> impl IntoView {
     let people: RwSignal<Vec<UserProfile>> = RwSignal::new(vec![]);
     // Esc closes this dialog, not the details under it (the App handler leaves nested dialogs alone).
+    // Not while kept hidden under a profile, nor with the same Esc that closed that profile.
+    let kept_hidden = crate::modal::kept_hidden();
     scoped_window_listener(ev::keydown, move |e| {
-        if e.key() == "Escape" {
+        if e.key() == "Escape" && !e.default_prevented() && !kept_hidden() {
             on_close.run(());
         }
     });

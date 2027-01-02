@@ -15,7 +15,7 @@ use wasm_bindgen::closure::Closure;
 use crate::i18n::Lang;
 #[cfg(feature = "demo")]
 use crate::ops;
-use crate::settings::Settings;
+use crate::settings::{Settings, Titlebar};
 use crate::{bridge, folders, hidden, order, storage, time};
 
 use super::preferences::PrefTab;
@@ -149,6 +149,10 @@ pub struct Ctx {
     /// The "Browse channels" dialog.
     pub browsing: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
+    /// The title bar mode the running window was created with, once the backend has told it.
+    pub window_frame: RwSignal<Option<Titlebar>>,
+    /// The title bar mode chosen could not be saved for the next start.
+    pub frame_unsaved: RwSignal<bool>,
     pub status_dialog: RwSignal<bool>,
     /// Files attached to each composer (picked in the dialog, dropped or pasted), by chat and the
     /// thread's parent (`None` for the chat's own field): a file attached in one chat or thread
@@ -227,12 +231,18 @@ pub struct Ctx {
     pub custom: RwSignal<Vec<mostik_core::custom_emoji::EmojiSet>>,
     /// The "Add custom emoji" dialog, opened from the emoji picker as in Slack.
     pub adding_emoji: RwSignal<bool>,
+    pub sticker_catalog: RwSignal<crate::ops::stickers::Catalog>,
+    pub sticker_preview: RwSignal<Option<String>>,
     /// The own message whose readers and reactions the "Who read it" window shows.
     pub audience: RwSignal<Option<Message>>,
     /// The voice message playing or paused.
     pub voice: RwSignal<Option<super::voice::VoiceNow>>,
     /// Ticks while a voice message plays, to move its player on.
     pub voice_clock: RwSignal<f64>,
+    /// The voice message being recorded, and for which field.
+    pub recording: RwSignal<Option<crate::ops::Recording>>,
+    /// Recorded voice messages waiting in their fields to be sent.
+    pub pending_voice: RwSignal<std::collections::HashMap<super::drafts::DraftKey, mostik_ipc::RecordedVoice>>,
     /// The installed plugins, as the backend last told.
     pub plugins: RwSignal<bridge::PluginsState>,
     /// The look of the messages, once the plugin the user turned on for it has told ([`super::look`]); without one, it is
@@ -623,6 +633,11 @@ pub(super) fn apply_settings(st: &Settings) {
     if let Some(root) = document().document_element() {
         let _ = root.set_attribute("lang", st.lang.code());
         let _ = root.set_attribute("data-theme", &st.theme);
+        let style = wasm_bindgen::JsCast::unchecked_ref::<web_sys::HtmlElement>(&root).style();
+        let _ = style.set_property(
+            "--traffic-lights-left",
+            &format!("{:.1}px", super::titlebar::traffic_lights_left(st.zoom)),
+        );
     }
     apply_mode(st);
     // Zoom: in the app it is the webview zoom (mouse coordinates stay correct), in the demo it is CSS zoom.
@@ -770,6 +785,7 @@ pub(super) fn empty_snapshot() -> Snapshot {
         deleted: vec![],
         folders: vec![],
         thread_mutings: Default::default(),
+        stickers: Default::default(),
         paused: None,
     }
 }

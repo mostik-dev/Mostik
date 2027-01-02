@@ -17,12 +17,14 @@ mod instance;
 mod login;
 mod mcp;
 mod package;
+mod recorder;
 mod ring;
 mod sound;
 mod spelling;
 mod update;
 mod voice;
 mod webview;
+mod window_frame;
 mod window_size;
 
 use mostik_app::store;
@@ -30,7 +32,6 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
-use tauri_plugin_notification::NotificationExt;
 
 /// Shows, unminimizes and focuses the main window.
 pub(crate) fn show_main(app: &AppHandle) {
@@ -41,35 +42,29 @@ pub(crate) fn show_main(app: &AppHandle) {
 
 /// A click on a message notification shows the main window on that message (see
 /// [`webview::raise`] for how it gets in front, or asks for attention where it cannot).
-fn open_from_notification(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.notification().on_action(move |performed| {
-        if performed.action_id() != "tap" {
-            return;
-        }
-        // Of a plugin's own chat: that chat.
-        let plugin = performed
-            .notification()
-            .and_then(|n| n.extra().get("plugin")?.as_str().map(str::to_owned));
-        if let Some(plugin_id) = plugin {
-            let app = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                show_main(&app);
-                let _ = app.emit(
-                    backend::plugins::PLUGINS_EVENT,
-                    mostik_ipc::plugins::PluginEvent::OpenChat { plugin_id },
-                );
-            });
-            return;
-        }
-        let Some(target) = performed.notification().and_then(|n| backend::open_target(n.extra())) else {
-            return;
-        };
-        let app = handle.clone();
+pub(crate) fn notification_tapped(app: &AppHandle, extra: &serde_json::Map<String, serde_json::Value>) {
+    // Of a plugin's own chat: that chat.
+    let plugin = extra.get("plugin").and_then(|v| v.as_str()).map(str::to_owned);
+    if let Some(plugin_id) = plugin {
+        let handle = app.clone();
+        let runner = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            show_main(&app);
-            let _ = app.emit(backend::OPEN_EVENT, &target);
+            show_main(&runner);
+            let _ = runner.emit(
+                backend::plugins::PLUGINS_EVENT,
+                mostik_ipc::plugins::PluginEvent::OpenChat { plugin_id },
+            );
         });
+        return;
+    }
+    let Some(target) = backend::open_target(extra) else {
+        return;
+    };
+    let handle = app.clone();
+    let runner = handle.clone();
+    let _ = handle.run_on_main_thread(move || {
+        show_main(&runner);
+        let _ = runner.emit(backend::OPEN_EVENT, &target);
     });
 }
 
@@ -232,6 +227,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     };
     let min = (config.min_width.unwrap_or(0.0), config.min_height.unwrap_or(0.0));
     let saved = window_size::load(app, min);
+    let saved_titlebar = window_frame::load(app);
     let mut builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(debug_assertions)]
     if let Some(origin) = mostik_yandex::endpoints::stand_origin() {
@@ -239,6 +235,20 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     }
     if let Some(size) = saved {
         builder = builder.inner_size(size.width, size.height);
+    }
+    if saved_titlebar == mostik_ipc::cmd::Titlebar::Custom {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            builder = builder.decorations(false).visible(false);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Keep the native traffic lights over our top bar, without a separate title bar.
+            builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::<f64>::new(14.0, 26.0));
+        }
     }
     let window = builder
         .on_navigation(|url| {
@@ -258,6 +268,11 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
+    window_frame::set_applied(app, saved_titlebar);
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if saved_titlebar == mostik_ipc::cmd::Titlebar::Custom {
+        let _ = window.show();
+    }
     // Maximized as it was closed, or when the saved size does not fit this screen any more.
     let too_big = || {
         let monitor = window.current_monitor().ok().flatten()?;
@@ -380,10 +395,10 @@ fn main() {
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     builder
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(backend::AppState::default())
+        .manage(window_frame::Applied::default())
         .manage(call::CallState::default())
         .manage(ring::RingState::default())
         .manage(update::UpdateState::default())
@@ -535,9 +550,6 @@ fn main() {
                     .permission("core:event:allow-emit"),
             )?;
             create_main_window(app.handle())?;
-            // Before anything can notify: clicks are reported only for notifications shown
-            // after a handler exists.
-            open_from_notification(app.handle());
             // The tray is optional: without an app indicator in the desktop environment we simply run without it.
             if let Err(e) = setup_tray(app.handle()) {
                 eprintln!("tray icon unavailable: {e}");
@@ -557,6 +569,15 @@ fn main() {
             backend::messages::history,
             backend::messages::mark_read,
             backend::messages::send_message,
+            backend::messages::send_sticker,
+            backend::messages::send_voice,
+            backend::voice::start_recording,
+            backend::voice::stop_recording,
+            backend::voice::cancel_recording,
+            backend::voice::discard_recording,
+            backend::chats::sticker_packs,
+            backend::chats::get_sticker_list,
+            backend::chats::set_sticker_pack,
             backend::messages::edit_message,
             backend::service::custom_emoji,
             backend::service::pick_emoji_image,
@@ -605,6 +626,7 @@ fn main() {
             backend::threads::followed_threads,
             backend::threads::mark_thread_read,
             backend::prefs::set_preferences,
+            backend::prefs::window_frame,
             backend::prefs::set_zoom,
             backend::speller::check_spelling,
             backend::speller::spelling_suggestions,
@@ -725,7 +747,17 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert_eq!(
             capability["permissions"],
-            serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten", "app-commands"])
+            serde_json::json!([
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:window:allow-close",
+                "core:window:allow-internal-toggle-maximize",
+                "core:window:allow-is-maximized",
+                "core:window:allow-minimize",
+                "core:window:allow-start-dragging",
+                "core:window:allow-toggle-maximize",
+                "app-commands"
+            ])
         );
     }
 

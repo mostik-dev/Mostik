@@ -2,6 +2,7 @@
 
 pub use mostik_core::event::LiveEvent;
 use mostik_core::scheduled::{ScheduledHint, ScheduledMessage};
+use mostik_core::stickers::{StickerList, StickerPack};
 use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ChatLinkArgs, PluginGive, ReplyRef, SearchFilter, SendOptions};
@@ -218,6 +219,22 @@ pub async fn send_message(
     call::<cmd::SendMessage>(args).await
 }
 
+pub async fn send_sticker(args: cmd::SendStickerArgs) -> Result<Sent, String> {
+    call::<cmd::SendSticker>(args).await
+}
+
+pub async fn sticker_packs(ids: Vec<String>) -> Result<Vec<StickerPack>, String> {
+    call::<cmd::StickerPacks>(ids).await
+}
+
+pub async fn get_sticker_list() -> Result<Option<StickerList>, String> {
+    call::<cmd::GetStickerList>(()).await
+}
+
+pub async fn set_sticker_pack(id: String, add: bool) -> Result<StickerList, String> {
+    call::<cmd::SetStickerPack>(cmd::StickerPackArgs { id, add }).await
+}
+
 pub async fn edit_message(m: &Message, text: &str, whole: bool) -> Result<(), String> {
     let args = cmd::EditArgs {
         chat_id: m.chat_id.clone(),
@@ -321,7 +338,7 @@ fn attachment_url(route: &str, id: &str, size: Option<&str>) -> String {
 
 /// Passes to the backend what affects notifications and the tray.
 pub async fn set_preferences(s: &crate::settings::Settings) -> Result<(), String> {
-    use crate::settings::{NotifyMode, TrayIcon};
+    use crate::settings::{NotifyMode, Titlebar, TrayIcon};
     let notify = match s.notify {
         NotifyMode::All => cmd::NotifyMode::All,
         NotifyMode::DirectAndMentions => cmd::NotifyMode::Direct,
@@ -338,8 +355,56 @@ pub async fn set_preferences(s: &crate::settings::Settings) -> Result<(), String
         },
         spell_check: s.spell_check,
         close_to_tray: s.close_to_tray,
+        titlebar: match s.titlebar {
+            Titlebar::System => cmd::Titlebar::System,
+            Titlebar::Custom => cmd::Titlebar::Custom,
+        },
     };
     call::<cmd::SetPreferences>(args).await
+}
+
+/// The title bar mode the running window was created with.
+pub async fn window_frame() -> Result<crate::settings::Titlebar, String> {
+    use crate::settings::Titlebar;
+    let frame = call::<cmd::WindowFrame>(()).await?;
+    Ok(match frame {
+        cmd::Titlebar::System => Titlebar::System,
+        cmd::Titlebar::Custom => Titlebar::Custom,
+    })
+}
+
+async fn window_command(cmd: &str) -> Result<(), String> {
+    if !available() {
+        return Err(format!("{cmd}: no Tauri backend"));
+    }
+    let args = js_sys::Object::new();
+    tauri_invoke(cmd, args.into())
+        .await
+        .map(|_| ())
+        .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+}
+
+pub async fn window_minimize() -> Result<(), String> {
+    window_command("plugin:window|minimize").await
+}
+
+pub async fn window_toggle_maximize() -> Result<(), String> {
+    window_command("plugin:window|toggle_maximize").await
+}
+
+pub async fn window_close() -> Result<(), String> {
+    window_command("plugin:window|close").await
+}
+
+pub async fn window_is_maximized() -> Result<bool, String> {
+    if !available() {
+        return Err("is_maximized: no Tauri backend".into());
+    }
+    let args = js_sys::Object::new();
+    let value = tauri_invoke("plugin:window|is_maximized", args.into())
+        .await
+        .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
+    value.as_bool().ok_or_else(|| "is_maximized: not a boolean".into())
 }
 
 /// Who read own message `m` and who reacted to it.
@@ -369,6 +434,36 @@ pub async fn play_voice(file_id: &str, from_ms: u64, duration_ms: u64) -> Result
 /// Stops the voice message playing; returns where it stopped, in milliseconds.
 pub async fn stop_voice() -> Result<Option<u64>, String> {
     call::<cmd::StopVoice>(()).await
+}
+
+/// The loudness of the voice message being recorded: [`mostik_ipc::RecordingLevel`].
+pub const RECORDING_EVENT: &str = "mostik://recording";
+/// The recording reached Telemost's ten minutes: it is to be stopped.
+pub const RECORDING_LIMIT_EVENT: &str = "mostik://recording-limit";
+
+/// Starts recording a voice message from the microphone.
+pub async fn start_recording() -> Result<(), String> {
+    call::<cmd::StartRecording>(()).await
+}
+
+/// Stops the recording; the backend keeps it for listening (`rec:<id>`) and sending.
+pub async fn stop_recording() -> Result<Option<mostik_ipc::RecordedVoice>, String> {
+    call::<cmd::StopRecording>(()).await
+}
+
+/// Stops the recording and throws it away.
+pub async fn cancel_recording() -> Result<(), String> {
+    call::<cmd::CancelRecording>(()).await
+}
+
+/// Forgets a kept recording that will not be sent.
+pub async fn discard_recording(id: u64) -> Result<(), String> {
+    call::<cmd::DiscardRecording>(id).await
+}
+
+/// Uploads a kept recording and sends it as a voice message.
+pub async fn send_voice(args: cmd::SendVoiceArgs) -> Result<mostik_ipc::SentVoice, String> {
+    call::<cmd::SendVoice>(args).await
 }
 
 /// Application window title (document.title does not affect the window in WebKitGTK).
@@ -1173,12 +1268,16 @@ mod tests {
     use mostik_ipc::cmd;
 
     /// Public functions here that are not the wrapper of a JSON command, and why.
-    const NOT_WRAPPERS: [(&str, &str); 2] = [
+    const NOT_WRAPPERS: [(&str, &str); 6] = [
         ("listen", "subscribes to an event, calls no command"),
         (
             "keep_file",
             "sends raw bytes with cmd::KeepFile::NAME, not call::<cmd::KeepFile>",
         ),
+        ("window_minimize", "calls the core window plugin directly"),
+        ("window_toggle_maximize", "calls the core window plugin directly"),
+        ("window_close", "calls the core window plugin directly"),
+        ("window_is_maximized", "calls the core window plugin directly"),
     ];
 
     fn snake(ty: &str) -> String {

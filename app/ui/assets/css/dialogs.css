@@ -2,7 +2,7 @@
 
 .modal-backdrop {
   position: fixed;
-  inset: 0;
+  inset: var(--frame-top, 0px) 0 0 0;
   z-index: 10;
   display: grid;
   place-items: center;
@@ -79,7 +79,7 @@
    dialog with many people picked; the people found push the rest down instead of covering it, to
    stay in reach as it scrolls. */
 .modal.bug-report,
-.modal.with-people { max-height: calc(100vh - 32px); overflow-y: auto; }
+.modal.with-people { max-height: calc(100vh - 32px - var(--frame-top, 0px)); overflow-y: auto; }
 /* Over the channel details and the dialogs nested in them (presence.css), under a ringing call. */
 .modal-backdrop.call-invite-backdrop { z-index: 12; }
 .modal.with-people .picker-results { position: static; margin-top: 4px; }
@@ -346,7 +346,7 @@
 @keyframes new-bar-in { from { opacity: 0; } }
 
 /* "Jump to a specific date": a month of days. */
-.modal.date-picker { width: min(360px, calc(100vw - 32px)); }
+.modal.date-picker { width: min(360px, calc(100vw - 32px)); max-height: calc(100vh - 32px - var(--frame-top, 0px)); overflow-y: auto; }
 .cal-nav { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
 .cal-month { color: var(--text-strong); font-weight: 700; }
 .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
@@ -618,7 +618,7 @@
    themes. A click outside the picture and the controls closes it. */
 .viewer {
   position: fixed;
-  inset: 0;
+  inset: var(--frame-top, 0px) 0 0 0;
   z-index: 30;
   padding: 8px;
   background: rgba(0, 0, 0, 0.35);
@@ -783,7 +783,7 @@
 
 /* The same height for every section, as in Slack: switching sections does not resize the dialog,
    and a long section (say, many custom emoji) scrolls inside it. */
-.modal.prefs { width: min(760px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px)); display: flex; flex-direction: column; }
+.modal.prefs { width: min(760px, calc(100vw - 32px)); height: min(640px, calc(100vh - 32px - var(--frame-top, 0px))); display: flex; flex-direction: column; }
 .prefs-body { display: flex; gap: 24px; margin-top: 16px; min-height: 0; flex: 1 1 auto; }
 .modal.prefs .prefs-section, .modal.prefs .prefs-nav { overflow-y: auto; }
 /* As wide as its longest item (Russian ones are longer), so that no item wraps. */

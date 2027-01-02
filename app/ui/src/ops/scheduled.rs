@@ -611,7 +611,11 @@ fn failed(c: Ctx, what: &str, why: &str) {
 /// The text of the field of `chat`, as it would be sent, or why it cannot be scheduled. Only the
 /// chat's own field schedules: the web client does not schedule in threads.
 fn field_text(c: Ctx, chat: &ChatId, draft: &Draft) -> Result<String, String> {
-    if super::has_attachments(c, chat, None) {
+    // A voice message kept in the field is sent as a file is, not scheduled.
+    if super::has_attachments(c, chat, None)
+        || c.pending_voice
+            .with_untracked(|all| all.contains_key(&DraftKey::Chat(chat.clone())))
+    {
         return Err(tr().schedule_no_files.to_owned());
     }
     // A send of this text went without an answer: it may be in the chat already.

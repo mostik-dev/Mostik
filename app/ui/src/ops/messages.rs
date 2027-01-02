@@ -108,47 +108,101 @@ pub fn start_reply(c: Ctx, msg: Message, quote: Option<String>) {
 }
 
 /// Send exactly one frozen part. Its echo may arrive before the command answers.
-async fn send_text(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, String> {
+async fn send_part(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, String> {
     let (chat, thread, options) = (&out.chat, out.thread, out.options);
     let reply = &out.reply;
-    let Some(text) = out
-        .parts
-        .front()
-        .filter(|s| split::utf16_len(s) <= split::MESSAGE_LIMIT)
-    else {
-        return Err(mostik_ipc::cmd::MESSAGE_TOO_LONG.into());
-    };
     let me = c.snap.with_untracked(|s| s.me.clone());
     let reply_ref = reply.as_ref().map(|r| bridge::ReplyRef {
         ts: r.msg.ts,
         quote: r.quote.clone(),
     });
-    let mut message = if c.live {
-        bridge::send_message(send, &chat.0, text, thread, reply_ref, options)
+    let local = |sent: bridge::Sent, text: String| Message {
+        chat_id: chat.clone(),
+        ts: sent.ts,
+        author: me,
+        text,
+        thread_parent: thread,
+        edited: false,
+        important: options.important,
+        reactions: vec![],
+        thread: None,
+        seq_no: sent.seq_no,
+        attachments: vec![],
+        forwarded: vec![],
+        call: None,
+        system: None,
+        media: out
+            .sticker
+            .clone()
+            .map(Media::Sticker)
+            .or_else(|| out.voice.as_ref().map(|v| Media::Voice(super::recording::as_voice(v)))),
+        personal_mention: false,
+        reads: None,
+    };
+    let demo = || bridge::Sent {
+        ts: now_mcs(),
+        seq_no: 0,
+    };
+    let mut message = if let Some(sticker) = &out.sticker {
+        // The user may have lost the right while this waited behind another message or a retry.
+        if !sticker.sendable() || !c.snap.with_untracked(|s| super::stickers::allowed(s, &out.key())) {
+            return Err(tr().stickers_denied.into());
+        }
+        let sent = if c.live {
+            bridge::send_sticker(mostik_ipc::cmd::SendStickerArgs {
+                send,
+                chat_id: chat.clone(),
+                thread,
+                reply: reply_ref,
+                sticker: sticker.clone(),
+            })
             .await?
-            .messages
-            .into_iter()
-            .next()
-            .ok_or(super::DELIVERY_UNKNOWN)?
+        } else {
+            demo()
+        };
+        local(sent, String::new())
+    } else if let Some(voice) = &out.voice {
+        // The file Telemost keeps it in: the recording itself is forgotten once sent.
+        let (sent, file_id) = if c.live {
+            let sent = bridge::send_voice(mostik_ipc::cmd::SendVoiceArgs {
+                send,
+                chat_id: chat.clone(),
+                thread,
+                recording: voice.id,
+                reply: reply_ref,
+                options,
+            })
+            .await?;
+            (
+                bridge::Sent {
+                    ts: sent.ts,
+                    seq_no: sent.seq_no,
+                },
+                sent.file_id,
+            )
+        } else {
+            (demo(), super::recording::file_id(voice.id))
+        };
+        let mut message = local(sent, String::new());
+        if let Some(Media::Voice(v)) = message.media.as_mut() {
+            v.file_id = file_id;
+        }
+        message
     } else {
-        Message {
-            chat_id: chat.clone(),
-            ts: now_mcs(),
-            author: me,
-            text: text.clone(),
-            thread_parent: thread,
-            edited: false,
-            important: options.important,
-            reactions: vec![],
-            thread: None,
-            seq_no: 0,
-            attachments: vec![],
-            forwarded: vec![],
-            call: None,
-            system: None,
-            media: None,
-            personal_mention: false,
-            reads: None,
+        let text = out
+            .parts
+            .front()
+            .filter(|s| split::utf16_len(s) <= split::MESSAGE_LIMIT)
+            .ok_or(mostik_ipc::cmd::MESSAGE_TOO_LONG)?;
+        if c.live {
+            bridge::send_message(send, &chat.0, text, thread, reply_ref, options)
+                .await?
+                .messages
+                .into_iter()
+                .next()
+                .ok_or(super::DELIVERY_UNKNOWN)?
+        } else {
+            local(demo(), text.clone())
         }
     };
     if let Some(r) = reply {
@@ -176,7 +230,7 @@ fn named_beside(c: Ctx, text: &str, picked: &Picks) -> (String, Picks) {
     (text, named.into_iter().map(|(name, id)| (name, UserId(id))).collect())
 }
 
-/// One pending or failed send. Only its text is saved across restarts ([`Outgoing::saved_texts`]).
+/// One pending or failed send. Text and stickers are saved across restarts ([`Outgoing::saved_texts`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outgoing {
     /// Stable across retries. Identifies text parts, upload progress and cancellations.
@@ -184,9 +238,15 @@ pub struct Outgoing {
     pub chat: ChatId,
     pub thread: Option<Timestamp>,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticker: Option<Sticker>,
+    /// A recorded voice message. The backend keeps its file while the app runs only: not saved
+    /// across restarts.
+    #[serde(skip)]
+    pub voice: Option<mostik_ipc::RecordedVoice>,
     #[serde(skip)]
     pub files: Vec<OutFile>,
-    /// First unsent text part. None for the upload stage, including its captions.
+    /// First unsent text part, or zero for a sticker. None for the upload stage, including its captions.
     text_part: Option<u32>,
     /// Exact wire parts remaining. Display text may have different separators and mentions.
     #[serde(default)]
@@ -255,6 +315,8 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
     });
     let out = Outgoing {
         id,
+        sticker: None,
+        voice: None,
         text_part: text_first.then_some(part),
         parts,
         chat,
@@ -280,6 +342,66 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
     start_send(c, out);
 }
 
+/// Sends the voice message kept in field `key`, with the field's reply. The text stays for the caller to
+/// send after it.
+pub fn send_voice(c: Ctx, key: &DraftKey, options: bridge::SendOptions) -> bool {
+    let thread = match key {
+        DraftKey::Chat(_) => None,
+        DraftKey::Thread(_, parent) => Some(*parent),
+        DraftKey::Edit(..) => return false,
+    };
+    let Some(voice) = super::recording::take(c, key) else {
+        return false;
+    };
+    let reply = drafts::take_sticker_reply(c, key);
+    let mut out = Outgoing::voice(
+        format!("up-{:x}", super::random_u64()),
+        now_mcs(),
+        key.chat().clone(),
+        thread,
+        voice,
+        reply,
+    );
+    out.options = options;
+    super::dates::to_recent_for(c, &out.chat, out.thread);
+    super::threads::to_latest_for(c, &out.chat, out.thread);
+    start_send(c, out);
+    true
+}
+
+/// Send the sticker by itself. Only the reply belongs to this send. In particular
+/// pending attachments, the text and its selection stay with the composer.
+pub fn send_sticker(c: Ctx, key: &DraftKey, sticker: Sticker) -> bool {
+    let Some(out) = prepare_sticker(c, key, sticker, format!("up-{:x}", super::random_u64()), now_mcs()) else {
+        return false;
+    };
+    super::dates::to_recent_for(c, &out.chat, out.thread);
+    super::threads::to_latest_for(c, &out.chat, out.thread);
+    start_send(c, out);
+    true
+}
+
+fn prepare_sticker(c: Ctx, key: &DraftKey, sticker: Sticker, id: String, ts: Timestamp) -> Option<Outgoing> {
+    if !sticker.sendable()
+        || !c.snap.with_untracked(|s| super::stickers::allowed(s, key))
+        || key.chat() != &c.current.get_untracked()
+    {
+        return None;
+    }
+    let thread = match key {
+        DraftKey::Chat(_) => None,
+        DraftKey::Thread(_, parent) if Some(*parent) == c.thread.get_untracked() => Some(*parent),
+        _ => return None,
+    };
+    if c.drafts
+        .with_untracked(|d| d.get(key).is_some_and(drafts::Draft::blocks_stickers))
+    {
+        return None;
+    }
+    let reply = drafts::take_sticker_reply(c, key);
+    Some(Outgoing::sticker(id, ts, key.chat().clone(), thread, sticker, reply))
+}
+
 /// Sends the invitation `text` to `chat` through the queue of its field, as if typed there and
 /// sent: shown at once, confirmed by its echo. One that fails leaves the queue and is said with the
 /// others of its "Invite" (see `fail_text`): it is not retried. It goes as it is, one message, with no `@Name` read in it; the caller checks its length. The files
@@ -294,6 +416,8 @@ fn invitation(id: String, ts: Timestamp, chat: ChatId, text: String, tag: super:
     Outgoing {
         id,
         text_part: Some(0),
+        sticker: None,
+        voice: None,
         parts: VecDeque::from([text.clone()]),
         chat,
         thread: None,
@@ -381,7 +505,7 @@ fn start_send(c: Ctx, mut out: Outgoing) {
             if out.invite.is_some() {
                 STARTED.with_borrow_mut(|s| s.insert(out.id.clone()));
             }
-            let result = send_text(c, &out, send).await;
+            let result = send_part(c, &out, send).await;
             if out.invite.is_some() {
                 STARTED.with_borrow_mut(|s| s.remove(&out.id));
             }
@@ -446,7 +570,18 @@ fn escaped_text(c: Ctx, text: &str) -> String {
 /// The first of the command answer and the author's echo confirms a part. A late echo after a
 /// timeout may also confirm an unchanged retry in the composer.
 pub(super) fn acknowledge(c: Ctx, key: &DraftKey, payload: &str) {
-    if c.outbox.with_untracked(|o| o.iter().any(|m| m.matches(key, payload))) {
+    if let Some((sticker, voice)) = c.outbox.with_untracked(|o| {
+        o.iter()
+            .find(|m| m.matches(key, payload))
+            .map(|m| (m.sticker.clone(), m.voice.as_ref().map(|v| v.id)))
+    }) {
+        if let Some(sticker) = sticker {
+            super::stickers::remember(c, sticker);
+        }
+        // Confirmed by its echo or the history, the command's answer lost: the backend forgets it too.
+        if let Some(id) = voice {
+            super::recording::forget(c, id);
+        }
         let upload_id = c
             .outbox
             .try_update(|o| confirm_pending(o, key, payload, |s| named_text(c, s)))
@@ -578,7 +713,7 @@ pub(super) fn check_unconfirmed(c: Ctx) {
                         break;
                     }
                 };
-                confirm_found(c, &key, &page.sent);
+                confirm_failed(c, &key, &page.sent);
                 next = look_on(request, &page, asked).filter(|_| unconfirmed(c).contains_key(&key));
             }
         }
@@ -614,11 +749,24 @@ fn unconfirmed(c: Ctx) -> HashMap<DraftKey, Option<Timestamp>> {
 
 /// The user's messages with the payload ids `sent` are in the history of field `key`, as a page of it says: what
 /// waited there for them is confirmed, part by part.
+/// The page's messages go into the feed, so a sticker still on its way is confirmed too: its command may
+/// yet fail though the sticker came.
 pub(super) fn confirm_found(c: Ctx, key: &DraftKey, sent: &[String]) {
+    confirm(c, key, sent, true);
+}
+
+/// Of a page only looked into ([`check_unconfirmed`]): what is on its way stays for the push answer or the
+/// echo, which bring the message into the feed.
+fn confirm_failed(c: Ctx, key: &DraftKey, sent: &[String]) {
+    confirm(c, key, sent, false);
+}
+
+fn confirm(c: Ctx, key: &DraftKey, sent: &[String], in_feed: bool) {
     loop {
         let row = c.outbox.with_untracked(|rows| {
-            let failed = rows.iter().filter(|m| m.failed.is_some() && m.key() == *key);
-            failed.filter_map(|m| m.found_in(sent)).next()
+            let waiting = |m: &&Outgoing| m.failed.is_some() || (in_feed && (m.sticker.is_some() || m.voice.is_some()));
+            let rows = rows.iter().filter(|m| m.key() == *key).filter(waiting);
+            rows.filter_map(|m| m.found_in(sent)).next()
         });
         let found = row.or_else(|| {
             let payload = c
@@ -682,9 +830,67 @@ async fn upload(c: Ctx, id: String) {
 }
 
 impl Outgoing {
+    fn sticker(
+        id: String,
+        ts: Timestamp,
+        chat: ChatId,
+        thread: Option<Timestamp>,
+        sticker: Sticker,
+        reply: Option<ReplyTarget>,
+    ) -> Self {
+        Self {
+            id,
+            ts,
+            chat,
+            thread,
+            sticker: Some(sticker),
+            voice: None,
+            reply,
+            text: String::new(),
+            files: vec![],
+            text_part: Some(0),
+            parts: VecDeque::new(),
+            failed: None,
+            attempts: 1,
+            options: Default::default(),
+            picked: Default::default(),
+            invite: None,
+            captioned: false,
+        }
+    }
+
+    fn voice(
+        id: String,
+        ts: Timestamp,
+        chat: ChatId,
+        thread: Option<Timestamp>,
+        voice: mostik_ipc::RecordedVoice,
+        reply: Option<ReplyTarget>,
+    ) -> Self {
+        Self {
+            id,
+            ts,
+            chat,
+            thread,
+            sticker: None,
+            voice: Some(voice),
+            reply,
+            text: String::new(),
+            files: vec![],
+            text_part: Some(0),
+            parts: VecDeque::new(),
+            failed: None,
+            attempts: 1,
+            options: Default::default(),
+            picked: Default::default(),
+            invite: None,
+            captioned: false,
+        }
+    }
+
     /// Freeze mention ids and split once, before the first push. Older saved drafts have no parts.
     fn prepare_parts(&mut self, wire: impl FnOnce(&str) -> String, names: impl FnOnce() -> markup::MentionNames) {
-        if !self.parts.is_empty() {
+        if self.sticker.is_some() || self.voice.is_some() || !self.parts.is_empty() {
             return;
         }
         let text = wire(&self.text);
@@ -729,12 +935,13 @@ impl Outgoing {
         }
     }
 
-    /// The texts of `outbox` for the next page, after a restart or a session that expired: those going with
+    /// The stickers and texts of `outbox` for the next page, after a restart or a session that expired: those going with
     /// files too, without them. The page knows nothing of the files after, and does not send them.
     pub fn saved_texts(outbox: &[Self]) -> Vec<Self> {
         outbox
             .iter()
-            .filter(|m| m.invite.is_none() && !m.text.trim().is_empty())
+            // A voice message is not kept: its file is gone with the app.
+            .filter(|m| m.invite.is_none() && m.voice.is_none() && (m.sticker.is_some() || !m.text.trim().is_empty()))
             .cloned()
             .map(Self::without_files)
             .collect()
@@ -777,7 +984,7 @@ impl Outgoing {
 
     /// Whether it is a text by itself.
     pub fn is_text(&self) -> bool {
-        self.text_part.is_some() && self.files.is_empty()
+        self.sticker.is_none() && self.voice.is_none() && self.text_part.is_some() && self.files.is_empty()
     }
 
     /// Whether it can go back into its field: a text by itself, and nothing there now.
@@ -793,6 +1000,12 @@ impl Outgoing {
 
     pub fn draft_preview(&self) -> Option<String> {
         self.failed.as_ref()?;
+        if self.sticker.is_some() {
+            return Some(tr().sticker.into());
+        }
+        if self.voice.is_some() {
+            return Some(tr().voice_message.into());
+        }
         let files = self
             .files
             .iter()
@@ -885,6 +1098,9 @@ pub fn drop_upload(c: Ctx, id: &str) {
 }
 
 fn discard(c: Ctx, gone: Outgoing) {
+    if let Some(voice) = &gone.voice {
+        super::recording::forget(c, voice.id);
+    }
     if gone.text_part.is_some() && gone.files.is_empty() {
         return;
     }
@@ -909,6 +1125,28 @@ pub fn forget_outgoing(c: Ctx, gone: impl Fn(&ChatId, Option<Timestamp>) -> bool
     });
     for file in removed.into_iter().flatten() {
         forget_attachment(c, file.path);
+    }
+    let voices = c.pending_voice.try_update(|all| {
+        all.extract_if(|key, _| match key {
+            DraftKey::Chat(chat) => gone(chat, None),
+            DraftKey::Thread(chat, parent) => gone(chat, Some(*parent)),
+            DraftKey::Edit(..) => false,
+        })
+        .map(|(_, voice)| voice.id)
+        .collect::<Vec<_>>()
+    });
+    for id in voices.into_iter().flatten() {
+        super::recording::forget(c, id);
+    }
+    let recording_gone = c.recording.with_untracked(|r| {
+        r.as_ref().is_some_and(|r| match &r.key {
+            DraftKey::Chat(chat) => gone(chat, None),
+            DraftKey::Thread(chat, parent) => gone(chat, Some(*parent)),
+            DraftKey::Edit(..) => false,
+        })
+    });
+    if recording_gone {
+        super::recording::cancel(c);
     }
     if c.outbox.with_untracked(Vec::is_empty) {
         return;
@@ -1950,6 +2188,8 @@ mod tests {
     fn outgoing() -> Outgoing {
         Outgoing {
             id: "one".into(),
+            sticker: None,
+            voice: None,
             text_part: Some(0),
             parts: ["same".into()].into(),
             chat: ChatId("c".into()),
@@ -1965,6 +2205,134 @@ mod tests {
             invite: None,
             captioned: false,
         }
+    }
+
+    #[test]
+    fn sticker_takes_only_its_fields_reply_after_rechecking_the_destination_and_switches() {
+        let c = crate::ops::test_ctx();
+        let chat = ChatId("dev".into());
+        c.snap.set(mostik_core::mock::demo(0));
+        c.current.set(chat.clone());
+        c.panes.set(vec![crate::app::Pane::Thread(5)]);
+        let key = DraftKey::Thread(chat.clone(), 5);
+        let other = DraftKey::Chat(chat.clone());
+        let reply = ReplyTarget {
+            msg: c.snap.with_untracked(|s| s.messages[0].clone()),
+            quote: Some("quote".into()),
+        };
+        let draft = drafts::Draft {
+            text: "draft".into(),
+            caret: Some(2),
+            reply: Some(reply.clone()),
+            ..Default::default()
+        };
+        drafts::put(c, &key, draft.clone());
+        drafts::put(c, &other, draft.clone());
+        c.pending_files.update(|all| {
+            all.insert((chat.clone(), Some(5)), vec![file("test.jpg", 10, 1)]);
+        });
+        let prepare = || {
+            prepare_sticker(
+                c,
+                &key,
+                Sticker {
+                    id: "st/1".into(),
+                    set_id: "p".into(),
+                },
+                "id".into(),
+                1,
+            )
+        };
+        c.panes.set(vec![crate::app::Pane::Thread(6)]);
+        assert!(prepare().is_none());
+        c.panes.set(vec![crate::app::Pane::Thread(5)]);
+        drafts::change_options(c, &key, |o| o.silent = true);
+        assert!(prepare().is_none());
+        drafts::change_options(c, &key, |o| o.silent = false);
+        assert_eq!(drafts::get(c, &key), draft);
+        let out = prepare().unwrap();
+        assert_eq!(out.reply, Some(reply));
+        assert_eq!(out.key(), key);
+        assert!(out.files.is_empty() && out.text.is_empty());
+        assert_eq!(drafts::get(c, &other), draft);
+        assert_eq!(drafts::get(c, &key), drafts::Draft { reply: None, ..draft });
+        assert!(has_attachments(c, &chat, Some(5)));
+        assert!(prepare().unwrap().reply.is_none());
+    }
+
+    #[test]
+    fn sticker_history_in_the_feed_confirms_it_on_its_way_a_mere_check_only_when_failed() {
+        let c = crate::ops::test_ctx();
+        crate::storage::forget_account();
+        let item = Sticker {
+            id: "st/1".into(),
+            set_id: "p".into(),
+        };
+        let out = Outgoing::sticker("one".into(), 1, ChatId("dev".into()), None, item.clone(), None);
+        let key = out.key();
+        let payload = out.text_send().unwrap().payload(0);
+        c.outbox.set(vec![out]);
+        assert!(super::super::stickers::recent(c).is_empty());
+        confirm_failed(c, &key, std::slice::from_ref(&payload));
+        assert_eq!(c.outbox.with_untracked(Vec::len), 1);
+        c.outbox.update(|o| o[0].failed = Some("timeout".into()));
+        confirm_failed(c, &key, std::slice::from_ref(&payload));
+        assert!(c.outbox.with_untracked(Vec::is_empty));
+        // A page going into the feed confirms one still on its way.
+        c.outbox.set(vec![Outgoing::sticker(
+            "two".into(),
+            2,
+            ChatId("dev".into()),
+            None,
+            item.clone(),
+            None,
+        )]);
+        let second = c.outbox.with_untracked(|o| o[0].text_send().unwrap().payload(0));
+        confirm_found(c, &key, std::slice::from_ref(&second));
+        assert!(c.outbox.with_untracked(Vec::is_empty));
+        acknowledge(c, &key, &payload);
+        assert_eq!(super::super::stickers::recent(c), [item]);
+        crate::storage::forget_account();
+    }
+
+    #[test]
+    fn sticker_survives_restart_retry_and_confirmation_without_becoming_text() {
+        let mut rows = Vec::new();
+        let mut busy = HashSet::new();
+        let item = Sticker {
+            id: "st/1".into(),
+            set_id: "pack".into(),
+        };
+        let mut first = Outgoing::sticker("one".into(), 1, ChatId("c".into()), Some(5), item.clone(), None);
+        first.prepare_parts(|_| panic!(), || panic!());
+        let key = enqueue_text(&mut rows, &mut busy, first).unwrap();
+        let payload = next_text(&rows, &key).unwrap().1.payload(0);
+        let second = Outgoing::sticker("two".into(), 2, ChatId("c".into()), Some(5), item, None);
+        assert!(enqueue_text(&mut rows, &mut busy, second).is_none());
+        let json = serde_json::to_string(&Outgoing::saved_texts(&rows)).unwrap();
+        let mut restored: Vec<Outgoing> = serde_json::from_str(&json).unwrap();
+        for row in &mut restored {
+            row.recover();
+        }
+        assert!(next_text(&restored, &key).is_none());
+        let mut retry = take_failed(&mut restored, "one").unwrap();
+        assert_eq!(retry.draft_preview().as_deref(), Some(tr().sticker));
+        assert!(!retry.can_restore(&Default::default(), false));
+        retry.failed = None;
+        restored.push(retry);
+        assert_eq!(next_text(&restored, &key).unwrap().1.payload(0), payload);
+        assert_eq!(
+            restored[1].found_in(std::slice::from_ref(&payload)),
+            Some(payload.clone())
+        );
+        for _ in 0..2 {
+            assert_eq!(confirm_pending(&mut restored, &key, &payload, |_| panic!()), None);
+        }
+        assert_eq!(restored.len(), 1);
+        assert_ne!(restored[0].text_send().unwrap().payload(0), payload);
+        let legacy = serde_json::to_string(&outgoing()).unwrap();
+        assert!(!legacy.contains("sticker"));
+        assert_eq!(serde_json::from_str::<Outgoing>(&legacy).unwrap(), outgoing());
     }
 
     /// An invitation to a call goes as it is, in one part: a link with `@Name` in it is not made a

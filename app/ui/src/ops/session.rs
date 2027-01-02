@@ -613,6 +613,13 @@ fn count_sessions(phase: RwSignal<Phase>) {
 pub fn subscribe(c: Ctx) {
     super::calls::count_moves(c.current, c.view, c.phase, c.panes, c.chat_tab);
     count_sessions(c.phase);
+    let clear = ImmediateEffect::new_isomorphic(move || {
+        if c.phase.with(|p| *p != Phase::Ready) {
+            c.sticker_catalog.set(Default::default());
+            c.sticker_preview.set(None);
+        }
+    });
+    on_cleanup(move || clear.dispose());
     spawn_local(async move {
         bridge::listen(bridge::EVENT, move |pushed: Pushed| receive(c, pushed)).await;
         // Early: a command waits for it.
@@ -664,6 +671,11 @@ pub fn subscribe(c: Ctx) {
             crate::app::voice_ended(c, &v.file_id)
         })
         .await;
+        bridge::listen(bridge::RECORDING_EVENT, move |heard: mostik_ipc::RecordingLevel| {
+            super::recording::level(c, heard)
+        })
+        .await;
+        bridge::listen(bridge::RECORDING_LIMIT_EVENT, move |_: ()| super::recording::stop(c)).await;
         bridge::listen(bridge::RING_EVENT, move |ring: Option<bridge::Ring>| {
             heard.set(true);
             c.ring.set(ring)
@@ -802,6 +814,11 @@ fn merge_fresh(
     deleted: &std::collections::VecDeque<(ChatId, Timestamp)>,
     kept: &super::KeptUnread,
 ) {
+    if s.me == fresh.me
+        && let Some(list) = s.stickers.list.take()
+    {
+        fresh.stickers.accept(list);
+    }
     let old = std::mem::take(&mut s.messages);
     // The snapshot has no presence (everyone is offline in it): known people keep theirs
     // until the poll, otherwise every dot turns gray after each reconnection.

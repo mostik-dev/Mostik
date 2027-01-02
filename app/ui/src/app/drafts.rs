@@ -124,6 +124,10 @@ fn said(text: &str, picked: &Picks) -> String {
 }
 
 impl Draft {
+    pub fn blocks_stickers(&self) -> bool {
+        self.options.silent || self.options.important
+    }
+
     fn wanted(&self) -> Wanted {
         Wanted {
             text: said(&self.text, &self.picked),
@@ -270,6 +274,17 @@ pub fn pick_everyone(c: Ctx, key: &DraftKey) {
             d.change(|d| d.reword(|d| d.picked.retain(|name, _| !is_all(name))));
         });
     }
+}
+
+/// A sticker consumes the reply, leaving even an unconfirmed text's payload ids intact.
+pub fn take_sticker_reply(c: Ctx, key: &DraftKey) -> Option<ReplyTarget> {
+    let mut reply = None;
+    if c.drafts
+        .with_untracked(|all| all.get(key).is_some_and(|d| d.reply.is_some()))
+    {
+        update(c, key, |d| d.change(|d| reply = d.reply.take()));
+    }
+    reply
 }
 
 /// Starts or ends the reply of field `key`.

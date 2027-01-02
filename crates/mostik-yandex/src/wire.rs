@@ -215,7 +215,68 @@ pub fn reply(
     source_ts: u64,
     quote: Option<&str>,
 ) -> Value {
-    let mut msg = plain_text(chat_id, payload_id, text);
+    with_reply(plain_text(chat_id, payload_id, text), source_chat, source_ts, quote)
+}
+
+/// A sticker is the entire content of Plain. Telemost web 3.12.6 sends no Text or uploaded file.
+pub fn sticker(chat_id: &str, payload_id: &str, sticker: &mostik_core::Sticker) -> Option<Value> {
+    sticker.sendable().then(|| {
+        json!({"Plain": {
+            "ChatId": chat_id,
+            "PayloadId": payload_id,
+            "Sticker": { "Id": sticker.id, "SetId": sticker.set_id }
+        }})
+    })
+}
+
+/// The file name of a voice message, as the web client uploads it.
+pub const VOICE_NAME: &str = "voice.ogg";
+
+/// A voice message: the uploaded file (`file_id` from `voice_upload`, `size` bytes), its length and the
+/// loudness of its bars. As the web client 3.12.6 sends one its own speech recognition did not read:
+/// `WasRecognized` false and no text, so Telemost makes the text.
+pub fn voice(chat_id: &str, payload_id: &str, file_id: &str, size: usize, duration_ms: u64, levels: &[u8]) -> Value {
+    json!({"Plain": {
+        "ChatId": chat_id,
+        "PayloadId": payload_id,
+        "Voice": {
+            "FileInfo": file_info(file_id, VOICE_NAME, size),
+            "Duration": duration_ms,
+            "Waveform": waveform(levels),
+            "Text": "",
+            "WasRecognized": false,
+            "DisableRecognition": false,
+        }
+    }})
+}
+
+/// `Voice.Waveform`: loudness levels 0 to 15, two to a byte, the high half first, in base64, as the
+/// web client writes it (and `convert` reads it).
+pub fn waveform(levels: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = levels
+        .chunks(2)
+        .map(|pair| (pair[0].min(15) << 4) | pair.get(1).map_or(0, |l| (*l).min(15)))
+        .collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Attach the same reply (and optional quote) to text or a sticker.
+pub fn with_reply(mut msg: Value, source_chat: &str, source_ts: u64, quote: Option<&str>) -> Value {
     msg["Plain"]["ForwardedMessageRefs"] = json!([{ "ChatId": source_chat, "Timestamp": source_ts }]);
     if let Some(q) = quote.map(str::trim).filter(|q| !q.is_empty()) {
         msg["Plain"]["ForwardedMessageStyles"] = json!([{ "Quote": q }]);
@@ -332,6 +393,25 @@ pub fn end_personal_meeting(meeting_id: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// A voice message as the web client sends it, its bars readable back, an odd count too.
+    #[test]
+    fn a_voice_message_as_the_web_client_sends_it() {
+        let msg = voice("c", "p", "f1", 1234, 3456, &[15, 0, 7, 8, 1]);
+        assert_eq!(
+            msg,
+            json!({"Plain": {"ChatId": "c", "PayloadId": "p", "Voice": {
+                "FileInfo": {"Id2": "f1", "Name": "voice.ogg", "Size": 1234},
+                "Duration": 3456, "Waveform": "8HgQ", "Text": "", "WasRecognized": false,
+                "DisableRecognition": false
+            }}})
+        );
+        // As the web client's encoder: [15,0,7,8,1] → bytes F0 78 10 → "8HgQ".
+        assert_eq!(waveform(&[]), "");
+        assert_eq!(waveform(&[1, 2]), "Eg==");
+        assert_eq!(waveform(&[1, 2, 3, 4]), "EjQ=");
+        assert_eq!(waveform(&[20, 20]), "/w==");
+    }
+
     #[test]
     fn a_file_message_says_where_the_file_is_and_what_a_video_is() {
         let hint = json!({"VideoPreview": {"Width": 540, "Height": 960, "DurationMs": 30_000}});

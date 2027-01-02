@@ -39,6 +39,7 @@ pub async fn followed_threads(
     }
     let v = threads_answer(v)?;
     let (threads, users) = remember_threads(&state, &live, &v);
+    super::notify::sync_read_threads(&threads);
     Ok(Threads { threads, users })
 }
 
@@ -201,8 +202,9 @@ fn tell_waiting(
     // thread out of this list or reaches the UI after it.
     if let Ok(sh) = shared.lock() {
         let threads: Vec<_> = threads
-            .into_iter()
+            .iter()
             .filter(|t| !sh.left.contains(&(t.parent.chat_id.0.clone(), t.parent.ts)))
+            .cloned()
             .collect();
         emit_live(app, sh.connection, LiveEvent::Threads { threads, users });
     }
@@ -214,6 +216,8 @@ fn tell_waiting(
             notify(app, shared, &m, author.as_ref(), alert);
         }
     }
+    // After them: one may have been read while it waited.
+    super::notify::sync_read_threads(&threads);
 }
 
 /// `(chat, parent)` of a thread reply.
@@ -281,6 +285,7 @@ pub async fn mark_thread_read(
     } = args;
     let live = live(&state).await?;
     let thread = target_chat(&chat_id, Some(parent))?;
+    super::notify::dismiss_read_thread(&chat_id, parent, ts, seq_no);
     push(&live, wire::seen_marker(&thread, ts, seq_no)).await.map(|_| ())
 }
 

@@ -21,6 +21,7 @@ pub mod receipts;
 pub mod scheduled;
 pub mod spelling;
 pub mod split;
+pub mod stickers;
 #[cfg(test)]
 pub mod testing;
 

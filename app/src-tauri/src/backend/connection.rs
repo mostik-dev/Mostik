@@ -388,6 +388,7 @@ async fn forget_local_data(app: &AppHandle, generation: u64) {
     // Only while the sign-out's session is the current one: an account that signed in meanwhile
     // keeps its plugins' data.
     super::plugins::forget_account(app, Some(generation)).await;
+    super::avatars::forget(app);
 }
 
 fn err_json(e: impl ToString) -> Value {
@@ -429,6 +430,7 @@ async fn connect(
             match install(app, state, generation, live, &snapshot.messages).await {
                 // The UI starts afresh with this chat list: nothing in it is news to notify of.
                 Installed::Yes => {
+                    super::notify::sync_read_chats(&snapshot.chats);
                     if let Ok(mut gap) = state.gap.lock() {
                         *gap = None;
                     }
@@ -609,6 +611,7 @@ async fn reconnect(app: &AppHandle, state: &AppState, generation: u64, after: u6
                     Installed::Overtaken => return true,
                     Installed::Ended => return false,
                 }
+                super::notify::sync_read_chats(&snapshot.chats);
                 let connection = number_of(&shared);
                 emit_live(app, connection, LiveEvent::Connection { online: true });
                 let read = read_up_to(&snapshot);
@@ -816,6 +819,7 @@ async fn connect_inner(
 
     let shared = Arc::new(StdMutex::new(Shared {
         connection: CONNECTIONS.fetch_add(1, Ordering::SeqCst) + 1,
+        session: generation,
         early_files: Some(Vec::new()),
         ..Shared::default()
     }));
@@ -964,6 +968,7 @@ async fn connect_inner(
         &unknown,
         &mut snapshot.chats,
     );
+    snapshot.stickers = page.stickers.clone();
     match web.buckets().await {
         Ok(b) => {
             convert::apply_buckets(&mut snapshot, &b);

@@ -272,6 +272,7 @@ mod tests {
             deleted: vec![],
             folders: vec![],
             thread_mutings: Default::default(),
+            stickers: Default::default(),
             paused: None,
         }
     }

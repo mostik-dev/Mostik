@@ -75,6 +75,8 @@ pub struct Settings {
     /// Notification sound, one of [`mostik_core::NOTIFICATION_SOUNDS`].
     pub sound: String,
     pub inline_media: bool,
+    /// Stickers of the user's packs above a message field that holds one emoji. Off unless turned on.
+    pub sticker_suggestions: bool,
     pub clock24: bool,
     /// The calendar's weeks begin on Sunday instead of Monday.
     pub week_from_sunday: bool,
@@ -96,9 +98,21 @@ pub struct Settings {
     pub spell_check: bool,
     /// Closing the window hides it to the tray (Linux and Windows; macOS always does).
     pub close_to_tray: bool,
+    /// How the main window is framed; applied on the next start.
+    pub titlebar: Titlebar,
     /// The user's own keys of shortcuts, by [`crate::keys::Action::id`]; an action without an
     /// entry has its standard keys.
     pub shortcuts: BTreeMap<String, String>,
+}
+
+/// How the main window is framed; System is the native title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Titlebar {
+    #[default]
+    System,
+    /// The Leptos UI draws the title bar, as VS Code or Zed does.
+    Custom,
 }
 
 /// The tray icon from "Preferences → Appearance" on Linux and Windows; macOS always shows the white one,
@@ -165,6 +179,7 @@ impl Default for Settings {
             notify_preview: true,
             sound: "marimba".to_owned(),
             inline_media: true,
+            sticker_suggestions: false,
             clock24: true,
             week_from_sunday: false,
             mark_read_on_open: true,
@@ -178,6 +193,7 @@ impl Default for Settings {
             tray_icon: TrayIcon::default(),
             spell_check: true,
             close_to_tray: false,
+            titlebar: Titlebar::System,
             shortcuts: BTreeMap::new(),
         }
     }
@@ -240,4 +256,27 @@ pub fn motion_query() -> Option<web_sys::MediaQueryList> {
     web_sys::window()?
         .match_media("(prefers-reduced-motion: reduce)")
         .ok()?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_use_the_system_titlebar() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.titlebar, Titlebar::System);
+    }
+
+    #[test]
+    fn titlebar_modes_serialize_stably() {
+        let settings = Settings {
+            titlebar: Titlebar::Custom,
+            ..Settings::default()
+        };
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["titlebar"], "custom");
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.titlebar, Titlebar::Custom);
+    }
 }

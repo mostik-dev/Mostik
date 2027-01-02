@@ -277,6 +277,12 @@ fn run_decoder(mut command: Command, ogg: Vec<u8>, max_ms: u64, timeout: Duratio
     Ok(Audio { samples })
 }
 
+/// [`decode`] for the tests of other modules: what they make decodes.
+#[cfg(test)]
+pub fn decode_for_test(ogg: &[u8]) -> Result<Vec<i16>, String> {
+    decode(ogg, MAX_MS)
+}
+
 /// A decoded voice message from a sample on, for the output: it reads the kept samples where
 /// they are, so a play, a pause or a seek does not copy them.
 struct Samples {

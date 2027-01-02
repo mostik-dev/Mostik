@@ -40,6 +40,7 @@ mod sight;
 mod state;
 mod text;
 mod timers;
+mod titlebar;
 mod topbar;
 mod typing;
 mod unread;
@@ -62,7 +63,7 @@ use crate::settings::Settings;
 use crate::{bridge, folders, hidden, ops, order, storage};
 
 // Paths the rest of the UI uses as `crate::app::…`.
-pub(crate) use avatar::{Avatar, display_title};
+pub(crate) use avatar::{Avatar, display_title, public_file};
 pub(crate) use downloads::progress as download_progress;
 #[cfg(test)]
 pub(crate) use feed::just_sent;
@@ -94,6 +95,7 @@ use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
     follow_system, pane_layout, set_locale, store_width, stored_width,
 };
+use titlebar::{TitleBarStrip, is_custom};
 use topbar::TopBar;
 pub(crate) use views::on_resize;
 use views::{DraftsView, ThreadPane, ThreadsView};
@@ -199,6 +201,8 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         pane_under: pane.under,
         browsing: RwSignal::new(false),
         settings,
+        window_frame: RwSignal::new(None),
+        frame_unsaved: RwSignal::new(false),
         status_dialog: RwSignal::new(false),
         pending_files: RwSignal::new(std::collections::HashMap::new()),
         sending: RwSignal::new(HashSet::new()),
@@ -255,9 +259,13 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         folder_edit: RwSignal::new(None),
         custom: RwSignal::new(vec![]),
         adding_emoji: RwSignal::new(false),
+        sticker_catalog: RwSignal::new(Default::default()),
+        sticker_preview: RwSignal::new(None),
         audience: RwSignal::new(None),
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
+        recording: RwSignal::new(None),
+        pending_voice: RwSignal::new(Default::default()),
         plugins: RwSignal::new(Default::default()),
         look: RwSignal::default(),
         backdrop: RwSignal::default(),
@@ -288,6 +296,23 @@ pub fn App() -> impl IntoView {
     painted::paint_as_it_changes(c);
     look::ask_as_it_changes(c);
     backdrop::ask_as_it_changes(c);
+    if live {
+        spawn_local(async move {
+            if let Ok(frame) = bridge::window_frame().await {
+                c.window_frame.set(Some(frame));
+            }
+        });
+    }
+    Effect::new(move |_| titlebar::mark_document(c));
+    // The reactions picker of a pane replaced by another (a thread by a profile) is gone with it; its
+    // state must not come back with the pane nor take the next Esc.
+    Effect::new(move |was: Option<Vec<Pane>>| {
+        let now = c.panes.get();
+        if was.is_some_and(|was| was != now) {
+            c.picker.set(None);
+        }
+        now
+    });
     // Preferences: save, apply the language, time format and theme, and pass them to the backend.
     Effect::new(move |_| {
         let st = c.settings.get();
@@ -295,7 +320,9 @@ pub fn App() -> impl IntoView {
         apply_settings(&st);
         if c.live {
             spawn_local(async move {
-                let _ = bridge::set_preferences(&st).await;
+                let saved = bridge::set_preferences(&st).await;
+                c.frame_unsaved
+                    .set(matches!(&saved, Err(e) if e == mostik_ipc::cmd::FRAME_NOT_SAVED));
                 let _ = bridge::set_auto_update(st.auto_update).await;
             });
         }
@@ -626,15 +653,13 @@ pub fn App() -> impl IntoView {
         }
         // An emoji picker, a nested dialog or the search results close themselves, leaving the
         // dialog or pane under them open.
-        if document()
-            .query_selector(".emoji-picker, .modal-backdrop.nested, .search-results")
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        // Not ones kept hidden, as a dialog opened from channel details under a profile opened from them.
+        if crate::modal::visible(".emoji-picker, .modal-backdrop.nested, .search-results") {
             return;
         }
-        if c.adding_emoji.get_untracked() {
+        if c.sticker_preview.with_untracked(Option::is_some) {
+            c.sticker_preview.set(None);
+        } else if c.adding_emoji.get_untracked() {
             c.adding_emoji.set(false);
         } else if scheduled::close_dialog(c) {
         } else if c.confirm_meeting.with_untracked(Option::is_some) {
@@ -697,11 +722,19 @@ pub fn App() -> impl IntoView {
             .and_then(|el| el.closest(sel).ok().flatten())
             .is_some()
     };
-    scoped_window_listener(ev::mousedown, move |e| {
-        if !inside(&e, ".ctx-menu") {
+    let close_menu = move |e: &web_sys::Event| {
+        if !inside(e, ".ctx-menu") {
             c.ctx_menu.set(None);
         }
-        // The avatar menu too; its own button toggles it.
+    };
+    // In the bubble phase, so that a menu's own button, which stops the press, toggles it.
+    scoped_window_listener(ev::mousedown, move |e| close_menu(&e));
+    scoped_window_listener_capture(ev::mousedown, move |e| {
+        // A press on the drag area of the in-app title bar never bubbles: Tauri's drag script stops it.
+        if titlebar::drag_press(&e) {
+            close_menu(&e);
+        }
+        // The avatar menu on any press outside it, also one whose button stops it; its own button toggles it.
         if c.me_menu.get_untracked() && !inside(&e, ".me-menu, .rail-me") {
             c.me_menu.set(false);
         }
@@ -784,7 +817,10 @@ pub fn App() -> impl IntoView {
             let covered = move || c.panes.with(|p| !matches!(p.last(), Some(Pane::Details(_))));
             move || {
                 c.current.track();
-                open.get().then(|| view! { <div hidden=covered><ChannelDetailsDialog/></div> })
+                open.get().then(|| {
+                    crate::modal::hide_overlays_while(Signal::derive(covered));
+                    view! { <div hidden=covered><ChannelDetailsDialog/></div> }
+                })
             }
         }
         // Over the details: "Invite" comes from the call window, whatever the main one shows.
@@ -803,6 +839,7 @@ pub fn App() -> impl IntoView {
         {move || c.scheduled_edit.get().map(|msg| view! { <scheduled::ScheduledTextDialog msg=msg/> })}
         {move || c.scheduled_delete.get().map(|msg| view! { <scheduled::DeleteScheduledDialog msg=msg/> })}
         {move || c.folder_edit.get().map(|edit| view! { <FolderDialog edit=edit/> })}
+        {move || c.sticker_preview.get().map(|id| view! { <crate::stickers::PackDialog id/> })}
         {move || c.adding_emoji.get().then(|| view! { <AddEmojiDialog/> })}
         {move || c.confirm_meeting.get().map(|url| view! { <text::ConfirmMeetingDialog url=url/> })}
         {move || {
@@ -858,8 +895,12 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn Splash(text: &'static str) -> impl IntoView {
+    let c = ctx();
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="splash">
                 <div class="spinner"></div>
                 <p>{text}</p>
@@ -879,6 +920,9 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
     };
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>
@@ -919,6 +963,9 @@ fn OfflineScreen() -> impl IntoView {
     });
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>
@@ -1045,4 +1092,30 @@ where
 {
     let handle = leptos::__reexports::send_wrapper::SendWrapper::new(window_event_listener(event, cb));
     on_cleanup(move || handle.take().remove());
+}
+
+/// A window event listener in the capture phase: it sees presses before the drag region stops them.
+pub(crate) fn scoped_window_listener_capture<E: ev::EventDescriptor + 'static>(
+    event: E,
+    cb: impl Fn(E::EventType) + 'static,
+) where
+    E::EventType: wasm_bindgen::JsCast,
+{
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast as _;
+        let name = event.name().to_string();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            cb(event.unchecked_into::<E::EventType>());
+        });
+        let _ = window().add_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        let handle = leptos::__reexports::send_wrapper::SendWrapper::new((closure, name));
+        on_cleanup(move || {
+            let (closure, name) = handle.take();
+            let _ =
+                window().remove_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (event, cb);
 }

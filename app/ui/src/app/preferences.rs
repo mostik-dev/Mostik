@@ -10,7 +10,7 @@ use crate::icons::{I, Icon};
 use crate::keys::{self, Action};
 use crate::modal::Modal;
 use crate::settings::{
-    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_mac,
+    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, Titlebar, TrayIcon, on_mac,
 };
 use crate::{bridge, ops};
 
@@ -19,6 +19,7 @@ use super::org::current_org;
 use super::plugin_page::PrefPluginPage;
 use super::plugins::{PrefPlugins, has_page, icon_of};
 use super::state::{Ctx, ctx};
+use super::titlebar::restart_note;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum PrefTab {
@@ -186,10 +187,17 @@ fn PrefNotifications() -> impl IntoView {
     // The system hides the example in its "Do not disturb" without a word: the page says so for it.
     let sent = RwSignal::new(false);
     let waiting = StoredValue::new(None::<TimeoutHandle>);
+    // Only the answer to the latest example counts.
+    let asked = StoredValue::new(0u64);
     // A sound is heard as it will be, with a notification.
     let choose = move |id: String| {
         c.settings.update(|s| s.sound.clone_from(&id));
         sent.set(false);
+        // From the choice on, the answers to the examples before it are old.
+        let mine = asked.try_update_value(|n| {
+            *n += 1;
+            *n
+        });
         // The arrow keys pass other sounds on the way to the one wanted, and may come back to it.
         if let Some(earlier) = waiting.try_update_value(Option::take).flatten() {
             earlier.clear();
@@ -199,9 +207,16 @@ fn PrefNotifications() -> impl IntoView {
         }
         let example = move || {
             spawn_local(async move {
-                match bridge::test_notification(&id).await {
+                let result = bridge::test_notification(&id).await;
+                if asked.try_get_value() != mine {
+                    return;
+                }
+                match result {
                     Ok(()) => _ = sent.try_set(true),
-                    Err(e) => c.error.set(Some(e)),
+                    Err(e) => {
+                        sent.try_set(false);
+                        c.error.set(Some(e));
+                    }
                 }
             });
         };
@@ -258,6 +273,18 @@ fn PrefAppearance() -> impl IntoView {
                 }).collect_view()}
             </div>
             {checkbox(c, tr().p_close_to_tray, |s| s.close_to_tray, |s, v| s.close_to_tray = v)}
+        })}
+        {c.live.then(|| view! {
+            <h3 class="pref-h">{tr().p_titlebar}</h3>
+            <div class="pref-row">
+                {radio(c, "titlebar", tr().titlebar_system, Titlebar::System, |s| s.titlebar, |s, v| s.titlebar = v)}
+                {radio(c, "titlebar", tr().titlebar_custom, Titlebar::Custom, |s| s.titlebar, |s, v| s.titlebar = v)}
+            </div>
+            <Show when=move || c.frame_unsaved.get() || restart_note(c.window_frame.get(), c.settings.with(|s| s.titlebar))>
+                <p class="pref-hint">
+                    {move || if c.frame_unsaved.get() { tr().titlebar_unsaved } else { tr().titlebar_restart }}
+                </p>
+            </Show>
         })}
     }
 }
@@ -383,6 +410,8 @@ fn PrefMessages() -> impl IntoView {
         <h3>{tr().p_messages_media}</h3>
         {checkbox(c, tr().p_inline_media, |s| s.inline_media, |s, v| s.inline_media = v)}
         <p class="pref-hint">{tr().p_inline_media_hint}</p>
+        {checkbox(c, tr().p_sticker_suggestions, |s| s.sticker_suggestions, |s, v| s.sticker_suggestions = v)}
+        <p class="pref-hint">{tr().p_sticker_suggestions_hint}</p>
         <h3 class="pref-h">{tr().p_clock}</h3>
         {checkbox(c, tr().p_clock24, |s| s.clock24, |s, v| s.clock24 = v)}
     }

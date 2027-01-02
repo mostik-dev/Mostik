@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use mostik_core::custom_emoji::EmojiSet;
 use mostik_core::scheduled::{ScheduledHint, ScheduledId, ScheduledMessage};
+use mostik_core::stickers::{StickerList, StickerPack};
 use mostik_core::{
     Chat, ChatFolder, ChatId, ChatMember, Message, NotifyLevel, PresenceInfo, Timestamp, UnreadBadge, UserId,
 };
@@ -95,6 +96,35 @@ pub struct ThreadReadArgs {
 }
 
 // Messages.
+
+/// A recorded voice message ([`crate::RecordedVoice`]) to send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendVoiceArgs {
+    pub send: TextSend,
+    pub chat_id: ChatId,
+    pub thread: Option<Timestamp>,
+    pub recording: u64,
+    pub reply: Option<ReplyRef>,
+    #[serde(default)]
+    pub options: SendOptions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendStickerArgs {
+    pub send: TextSend,
+    pub chat_id: ChatId,
+    pub thread: Option<Timestamp>,
+    pub sticker: mostik_core::Sticker,
+    pub reply: Option<ReplyRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerPackArgs {
+    pub id: String,
+    pub add: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -456,6 +486,10 @@ pub const NOT_RETURNED: &str = "Telemost did not return ";
 /// How an error starts when Telemost refused a request; `: ` and Telemost's own words follow, when
 /// it gave any.
 pub const REQUEST_REJECTED: &str = "Telemost rejected the request";
+/// `start_recording`: as many recordings wait unsent as are kept; one of them is to be sent or removed first.
+pub const RECORDINGS_FULL: &str = "too many voice messages wait to be sent";
+/// `set_preferences`: all else applied, the title bar mode for the next start could not be saved.
+pub const FRAME_NOT_SAVED: &str = "the window title bar mode could not be saved";
 
 /// How the error of a spare page ([`HistoryArgs::spare`]) not asked for starts: Telemost wants fewer
 /// requests for a while; the seconds left follow.
@@ -797,6 +831,21 @@ pub struct PrefsArgs {
     /// macOS always hides it).
     #[serde(default)]
     pub close_to_tray: bool,
+    /// How the main window is framed; applied on the next start.
+    #[serde(default)]
+    pub titlebar: Titlebar,
+}
+
+/// How the main window is framed, from "Preferences".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Titlebar {
+    /// The desktop's native title bar/frame.
+    #[default]
+    System,
+    /// The title bar is drawn with the app: without the native frame on Linux and Windows, over
+    /// the native traffic lights on macOS.
+    Custom,
 }
 
 /// The tray icon from "Preferences".
@@ -1258,6 +1307,12 @@ commands! {
 
     // Messages.
     SendMessage = "send_message", SendArgs => crate::SentText;
+    SendSticker = "send_sticker", SendStickerArgs => Sent;
+    /// Uploads a recorded voice message and sends it; the recording is forgotten once it is sent.
+    SendVoice = "send_voice", SendVoiceArgs => crate::SentVoice;
+    StickerPacks = "sticker_packs", Vec<String> => Vec<StickerPack>;
+    GetStickerList = "get_sticker_list", () => Option<StickerList>;
+    SetStickerPack = "set_sticker_pack", StickerPackArgs => StickerList;
     EditMessage = "edit_message", EditArgs => ();
     DeleteMessage = "delete_message", MsgArgs => ();
     /// Who read an own message and who reacted to it.
@@ -1307,6 +1362,14 @@ commands! {
     PlayVoice = "play_voice", VoiceArgs => u64;
     /// Stops the voice message playing; returns where it stopped, in milliseconds.
     StopVoice = "stop_voice", () => Option<u64>;
+    /// Starts recording a voice message from the microphone; `mostik://recording` tells its loudness.
+    StartRecording = "start_recording", () => ();
+    /// Stops the recording and keeps it, to listen to (as voice message `rec:<id>`) and to send.
+    StopRecording = "stop_recording", () => Option<crate::RecordedVoice>;
+    /// Stops the recording and throws it away.
+    CancelRecording = "cancel_recording", () => ();
+    /// Forgets a kept recording that will not be sent.
+    DiscardRecording = "discard_recording", u64 => ();
 
     // People and chats.
     UserProfile = "user_profile", GuidArgs => mostik_core::UserProfile;
@@ -1357,6 +1420,8 @@ commands! {
     // Preferences, notifications and the window.
     SetPreferences = "set_preferences", PrefsArgs => ();
     TestNotification = "test_notification", SoundArgs => ();
+    /// The title bar mode the running main window was created with.
+    WindowFrame = "window_frame", () => Titlebar;
     SetWindowTitle = "set_window_title", TitleArgs => ();
     SetUnreadBadge = "set_unread_badge", BadgeArgs => ();
     SetZoom = "set_zoom", ZoomArgs => ();
@@ -1481,12 +1546,19 @@ mod tests {
             tray_icon: TrayIcon::App,
             spell_check: true,
             close_to_tray: true,
+            titlebar: Titlebar::Custom,
         };
         pinned(
             args,
             json!({ "notify": "direct", "preview": true, "lang": "en", "sound": "bell", "trayIcon": "app", "spellCheck": true,
-                    "closeToTray": true }),
+                    "closeToTray": true, "titlebar": "custom" }),
         );
+        let old: PrefsArgs = serde_json::from_value(json!({
+            "notify": "all", "preview": true, "lang": "ru", "sound": "bell",
+            "trayIcon": "white", "spellCheck": true, "closeToTray": false,
+        }))
+        .unwrap();
+        assert_eq!(old.titlebar, Titlebar::System);
         let args = ThreadReadArgs {
             chat_id: ChatId("c1".into()),
             parent: 1,

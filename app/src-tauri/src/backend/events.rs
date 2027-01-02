@@ -156,6 +156,10 @@ pub(super) fn handle_incoming(
                     _ => {}
                 }
             }
+            // Learnt as it comes, also for a message held for its chat: a later one may bring newer.
+            if let LiveEvent::Upsert { author, .. } = &ev {
+                learn_author(shared, author.as_ref());
+            }
             if !early && waits_for_chat(app, shared, &ev) {
                 return;
             }
@@ -262,6 +266,7 @@ fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: serde_json::Value
         }
         LiveEvent::Seen { chat_id, seq_no, ts } => {
             sh.early.retain(|e| !e.read(chat_id, None, *seq_no, *ts));
+            sh.read_held(chat_id, None, (*ts, *seq_no));
             return false;
         }
         LiveEvent::ThreadSeen {
@@ -271,6 +276,7 @@ fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: serde_json::Value
             ts,
         } => {
             sh.early.retain(|e| !e.read(chat_id, Some(*parent), *seq_no, *ts));
+            sh.read_held(chat_id, Some(*parent), (*ts, *seq_no));
             return false;
         }
         _ => return false,
@@ -293,6 +299,7 @@ fn note_early_settings(shared: &StdMutex<Shared>, ev: &LiveEvent) {
         }
         LiveEvent::Mutings { .. }
         | LiveEvent::Paused { .. }
+        | LiveEvent::StickerPacks { .. }
         | LiveEvent::Folders { .. }
         | LiveEvent::Starred { .. } => &|e| std::mem::discriminant(e) == std::mem::discriminant(ev),
         _ => return,
@@ -300,6 +307,14 @@ fn note_early_settings(shared: &StdMutex<Shared>, ev: &LiveEvent) {
     if let Ok(mut sh) = shared.lock()
         && !sh.in_place
     {
+        if let LiveEvent::StickerPacks { list } = ev
+            && sh
+                .early_settings
+                .iter()
+                .any(|e| matches!(e, LiveEvent::StickerPacks { list: old } if old.version >= list.version))
+        {
+            return;
+        }
         sh.early_settings.retain(|e| !same(e));
         sh.early_settings.push(ev.clone());
     }
@@ -464,6 +479,20 @@ fn sync_shared(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) 
             sh.joined.remove(&key);
             sh.not_followed.insert(key.clone());
             sh.left.insert(key);
+            true
+        }
+        // Read on another device (or echoed from here): the chat's notification is no longer news.
+        LiveEvent::Seen { chat_id, ts, seq_no } => {
+            super::notify::dismiss_read_chat(&chat_id.0, *ts, *seq_no);
+            true
+        }
+        LiveEvent::ThreadSeen {
+            chat_id,
+            parent,
+            ts,
+            seq_no,
+        } => {
+            super::notify::dismiss_read_thread(&chat_id.0, *parent, *ts, *seq_no);
             true
         }
         LiveEvent::Paused { pause } => {
@@ -646,8 +675,14 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
         for ev in &held {
             emit_live(&app, sh.connection, ev.clone());
         }
-        held
+        let reads: Vec<_> = sh
+            .read_while_pending
+            .extract_if(.., |(chat, _), _| *chat == chat_id)
+            .map(|((_, thread), mark)| (thread, mark))
+            .collect();
+        (held, reads)
     };
+    let (held, reads) = held;
     // It may be in a section a plugin has access to.
     super::plugins::note_chat(&app);
     for ev in held {
@@ -661,8 +696,22 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
         } = &ev
         {
             learn_mentions(&app, &shared, message, mentioned);
-            notify_pushed(&app, &shared, message, author.as_ref(), *alert, *changed);
+            // Read on another device while its chat was being fetched.
+            let read = reads.iter().any(|(thread, mark)| {
+                *thread == message.thread_parent && super::reaches(*mark, (message.ts, message.seq_no))
+            });
+            if !read {
+                notify_pushed(&app, &shared, message, author.as_ref(), *alert, *changed);
+            }
         }
+    }
+}
+
+/// The name and photo a pushed message brings of its author: the next notification of theirs shows them,
+/// also one pushed without them.
+fn learn_author(shared: &StdMutex<Shared>, author: Option<&User>) {
+    if let (Some(author), Ok(mut sh)) = (author, shared.lock()) {
+        sh.learn_names(std::iter::once(author));
     }
 }
 
@@ -992,6 +1041,21 @@ mod tests {
         };
         take_edit(&mut m, edited);
         assert_eq!((m.text.as_str(), m.personal_mention), ("never mind", false));
+    }
+
+    #[test]
+    fn early_sticker_lists_keep_the_highest_version() {
+        let shared = StdMutex::new(Shared::default());
+        let packs = |version| LiveEvent::StickerPacks {
+            list: mostik_core::stickers::StickerList {
+                version,
+                ids: vec![version.to_string()],
+            },
+        };
+        for version in [2, 8, 3] {
+            note_early_settings(&shared, &packs(version));
+        }
+        assert_eq!(shared.lock().unwrap().early_settings, [packs(8)]);
     }
 
     /// A setting pushed before the UI has its snapshot is kept for after it, the latest of each kind.

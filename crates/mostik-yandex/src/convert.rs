@@ -1267,6 +1267,9 @@ fn state_sync(sync: &Value) -> Option<LiveEvent> {
         "user_bucket" => {
             let value = &d["bucket_value"];
             match s(d, &["bucket_name"])? {
+                crate::stickers::BUCKET => Some(LiveEvent::StickerPacks {
+                    list: crate::stickers::list(d)?,
+                }),
                 // What is no list of folders says nothing of them.
                 "folders" => value.is_object().then(|| LiveEvent::Folders {
                     folders: chat_folders(value),
@@ -1476,6 +1479,7 @@ pub fn snapshot(me: User, organization: String, mut data: HistoryData) -> Snapsh
         deleted: data.deleted,
         folders: vec![],
         thread_mutings: Default::default(),
+        stickers: Default::default(),
         paused: None,
     }
 }
@@ -1791,6 +1795,9 @@ pub fn has_folders(buckets: &Value) -> bool {
 /// section, muted chats set `Chat::muted`, a notification pause sets `Snapshot::paused`.
 pub fn apply_buckets(snapshot: &mut Snapshot, buckets: &Value) {
     let value = |name: &str| bucket(buckets, name).map(|b| &b["bucket_value"]);
+    if let Ok(list) = crate::stickers::from_buckets(buckets) {
+        snapshot.stickers.accept_read(list);
+    }
     snapshot.folders = value("folders").map(chat_folders).unwrap_or_default();
     snapshot.paused = value("status").and_then(pause);
     if let Some(mutings) = value("chat_mutings") {
@@ -3013,6 +3020,82 @@ pub(crate) mod tests {
         );
         // Empty lists are left out of the answer.
         assert_eq!(audience(&json!({})), AudiencePage::default());
+    }
+
+    #[test]
+    fn sticker_round_trip_through_push_and_history() {
+        use crate::wire;
+        let item = Sticker {
+            id: "st/1".into(),
+            set_id: "pack".into(),
+        };
+        let target = "100/0/c_42";
+        let msg = wire::sticker(target, "stable", &item).unwrap();
+        assert_eq!(
+            msg,
+            json!({"Plain":{"ChatId":target,"PayloadId":"stable","Sticker":{"Id":"st/1","SetId":"pack"}}})
+        );
+        let quoted = wire::with_reply(msg.clone(), target, 6, Some(" example "));
+        assert_eq!(
+            quoted["Plain"]["ForwardedMessageRefs"],
+            json!([{"ChatId":target,"Timestamp":6}])
+        );
+        assert_eq!(quoted["Plain"]["ForwardedMessageStyles"], json!([{"Quote":"example"}]));
+        let mut sm = json!(wire::PushRequest::new("sub", "test", msg));
+        sm["ServerMessageInfo"] = json!({"Timestamp":7,"SeqNo":1,"From":{"Guid":"me"}});
+        let me = UserId("me".into());
+        let Some(LiveEvent::Upsert { message, .. }) = from_push(&sm, Some(&me)) else {
+            panic!()
+        };
+        assert_eq!(message.media, Some(Media::Sticker(item.clone())));
+        let page = json!({"Chats":[{"ChatId":target,"Messages":[{"ServerMessage":sm}]}]});
+        assert_eq!(own_payloads(&page, &me), ["stable"]);
+        assert_eq!(from_history(&page, Some(&me)).messages[0].media, message.media);
+        sm["ClientMessage"]["Plain"]["Sticker"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SetId");
+        let Some(LiveEvent::Upsert { message, .. }) = from_push(&sm, None) else {
+            panic!()
+        };
+        let Some(Media::Sticker(old)) = message.media else {
+            panic!()
+        };
+        assert!(old.url("middle").is_some());
+        assert!(wire::sticker(target, "id", &old).is_none());
+        assert!(
+            wire::sticker(
+                target,
+                "id",
+                &Sticker {
+                    id: "../bad".into(),
+                    ..item
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn sticker_list_in_a_synced_setting() {
+        let data = json!({"bucket_name":"sticker_packs","version":8,"bucket_value":{"sticker_packs":["b","a"]}});
+        let push = sync_push(json!({"type":"user_bucket","data":data}));
+        let Some(LiveEvent::StickerPacks { list }) = from_push(&push, None) else {
+            panic!()
+        };
+        assert_eq!(list.version, 8);
+        assert_eq!(list.ids, ["b", "a"]);
+        let mut snapshot = mostik_core::mock::demo(0);
+        snapshot.stickers.list = None;
+        apply_buckets(&mut snapshot, &json!({"data":{"buckets":[data]}}));
+        assert_eq!(snapshot.stickers.list, Some(list.clone()));
+        for older in [
+            json!({"bucket_name":"sticker_packs","version":4,"bucket_value":{"sticker_packs":[]}}),
+            json!({"bucket_name":"sticker_packs","version":9,"bucket_value":{"sticker_packs":null}}),
+        ] {
+            apply_buckets(&mut snapshot, &json!({"data":{"buckets":[older]}}));
+            assert_eq!(snapshot.stickers.list.as_ref(), Some(&list));
+        }
     }
 
     /// A sticker is a picture, with no text of its own.

@@ -114,8 +114,7 @@ pub(super) fn MessageRow(
         if text.with(|(t, edited)| !t.trim().is_empty() || *edited) {
             return Content::Words;
         }
-        let shown = |s: &Sticker| sticker_url(c, s).is_some() || !c.live;
-        let sticker = media.with(|m| matches!(m, Some(Media::Sticker(s)) if shown(s)));
+        let sticker = media.with(|m| matches!(m, Some(Media::Sticker(s)) if sticker_picture(c, s).is_some()));
         let pictures = c.inline_media.get()
             && media.with(Option::is_none)
             && attachments.with(|a| !a.is_empty() && a.iter().all(|a| a.kind == AttachmentKind::Image));
@@ -208,15 +207,17 @@ pub(super) fn MessageRow(
         view! { <span class=class data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span> }
     };
     // The lines of a look at `spot`: the name, the time and the mark.
+    // Share the captured handlers: copying them into the header and both ends of the text
+    // overflows the debug Wasm stack when Leptos builds a feed row.
     let lines = {
         let name = name.clone();
-        move |form: &Form, spot: Spot| {
+        std::sync::Arc::new(move |form: &Form, spot: Spot| {
             form.drawn(spot, |piece| match piece {
                 Piece::Name { authors } => name(if authors { form.names } else { 0 }).into_any(),
                 Piece::Time { hover } => time(if hover { "msg-time on-hover" } else { "msg-time" }).into_any(),
                 Piece::Check => view! { <Check mark=mark/> }.into_any(),
             })
-        }
+        })
     };
     let header = {
         let lines = lines.clone();
@@ -743,18 +744,47 @@ fn MediaView(media: Media) -> impl IntoView {
 #[component]
 fn StickerView(sticker: Sticker) -> impl IntoView {
     let c = ctx();
-    move || match sticker_url(c, &sticker) {
-        Some(src) => {
-            view! { <img class="sticker" src=src alt=tr().sticker title=tr().sticker loading="lazy"/> }.into_any()
+    move || {
+        let picture = match sticker_picture(c, &sticker) {
+            Some(StickerPicture::Image(src)) => {
+                view! { <img class="sticker" src=src alt=tr().sticker title=tr().sticker loading="lazy"/> }.into_any()
+            }
+            Some(StickerPicture::Demo) => {
+                view! { <span class="sticker stand-in" title=tr().sticker>{crate::stickers::demo_glyph(&sticker)}</span> }
+                    .into_any()
+            }
+            None => return view! { <div class="msg-text sticker-word">{format!("🖼 {}", tr().sticker)}</div> }.into_any(),
+        };
+        if sticker.sendable() && !c.snap.with_untracked(|s| s.stickers.disabled) {
+            let set_id = sticker.set_id.clone();
+            view! { <button class="sticker-open" title=tr().sticker_pack aria-label=tr().sticker_pack on:click=move |e| {
+                e.stop_propagation();
+                c.sticker_preview.set(Some(set_id.clone()));
+            }>{picture}</button> }
+            .into_any()
+        } else {
+            picture
         }
-        _ if !c.live => view! { <div class="sticker stand-in" title=tr().sticker>"🐱"</div> }.into_any(),
-        _ => view! { <div class="msg-text sticker-word">{format!("🖼 {}", tr().sticker)}</div> }.into_any(),
     }
 }
 
-/// The address of the picture of `sticker`, where it is shown as one.
-fn sticker_url(c: Ctx, sticker: &Sticker) -> Option<String> {
-    sticker.url("middle").filter(|_| c.live && c.inline_media.get())
+enum StickerPicture {
+    Image(String),
+    Demo,
+}
+
+/// The look and the view must agree on whether a sticker is shown as a picture.
+fn sticker_picture(c: Ctx, sticker: &Sticker) -> Option<StickerPicture> {
+    if !c.inline_media.get() {
+        None
+    } else if c.live {
+        sticker
+            .url("middle")
+            .map(super::avatar::public_file)
+            .map(StickerPicture::Image)
+    } else {
+        Some(StickerPicture::Demo)
+    }
 }
 
 /// [`Media`] in one line of a list.
@@ -1151,6 +1181,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pending_sticker_uses_the_media_slot_and_respects_inline_images() {
+        let c = ops::test_ctx();
+        provide_context(c);
+        let out: ops::Outgoing = serde_json::from_value(serde_json::json!({
+            "id": "a", "chat": "chat", "text": "", "text_part": 0,
+            "sticker": {"id": "pack/1", "set_id": "pack"}, "attempts": 1, "ts": 1, "options": {}
+        }))
+        .unwrap();
+        let render = || outgoing_content(c, out.clone(), "Me", None).to_html();
+        c.settings.update(|s| s.inline_media = true);
+        let shown = render();
+        let (_, media) = shown.split_once(&place(Part::Voice)).unwrap();
+        let (media, _) = media.split_once(&place(Part::Files)).unwrap();
+        assert!(media.contains("sticker-open") && media.contains("stand-in"));
+        c.settings.update(|s| s.inline_media = false);
+        let hidden = render();
+        assert!(hidden.contains("sticker-word") && !hidden.contains("sticker-open"));
+    }
+
+    #[test]
     fn pending_row_tracks_its_id_through_updates_and_removals() {
         Owner::new().with(|| {
             let mut first: ops::Outgoing = serde_json::from_value(serde_json::json!({
@@ -1383,7 +1433,13 @@ fn OutgoingRow(id: String) -> impl IntoView {
     let direct = c.snap.with_untracked(|s| look::is_direct(s, &chat));
     let drawn = Memo::new(move |_| {
         let content = row.with(|out| match out {
-            Some(out) if out.text.trim().is_empty() => Content::Other,
+            Some(out) if out.text.trim().is_empty() => {
+                if out.sticker.as_ref().is_some_and(|s| sticker_picture(c, s).is_some()) {
+                    Content::Pictures
+                } else {
+                    Content::Other
+                }
+            }
             _ => Content::Words,
         });
         Drawn::sending(c.look.with(|l| l.now.clone()), direct).row(false, true, true, content)
@@ -1520,6 +1576,10 @@ fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str, form: Option<&Form>)
         <div class="msg-content">
             {head}
             <div class=place(Part::Text)>{lead}{text}{tail}</div>
+            <div class=place(Part::Voice)>
+                {out.sticker.map(|sticker| view! { <StickerView sticker/> })}
+                {out.voice.as_ref().map(|v| view! { <super::voice::VoiceCard voice=ops::recording::as_voice(v)/> })}
+            </div>
             <div class=place(Part::Files)>{(!files.is_empty()).then(|| view! { <div class="attachments">{files}</div> })}</div>
             // There is no thread yet: its place is the last.
             <div class=place(Part::Thread)>{actions}</div>

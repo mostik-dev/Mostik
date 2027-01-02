@@ -524,6 +524,13 @@ pub fn demo(now: Timestamp) -> Snapshot {
         deleted: vec![],
         folders: vec![],
         thread_mutings: Default::default(),
+        stickers: crate::stickers::StickerSettings {
+            list: Some(crate::stickers::StickerList {
+                version: 1,
+                ids: vec!["demo".into(), "garden".into(), "space".into()],
+            }),
+            ..Default::default()
+        },
         paused: None,
     }
 }

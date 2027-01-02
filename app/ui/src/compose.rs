@@ -11,6 +11,7 @@ use mostik_core::{ChatId, Timestamp};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
+use crate::app::drafts::{Draft, DraftKey};
 use crate::app::{Ctx, on_resize, place_caret, scoped_window_listener, selection, wrap_selection};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
@@ -552,7 +553,12 @@ type PickerAt = ((f64, f64), (Option<u32>, Option<u32>));
 /// An emoji button for a message field: opens the picker and inserts the emoji where the caret or
 /// selection was when it opened, then gives the focus back to the field.
 #[component]
-pub fn EmojiButton(field: Field, class: &'static str, size: u32) -> impl IntoView {
+pub fn EmojiButton(
+    field: Field,
+    class: &'static str,
+    size: u32,
+    #[prop(optional)] stickers: Option<Memo<Option<DraftKey>>>,
+) -> impl IntoView {
     let picker: RwSignal<Option<PickerAt>> = RwSignal::new(None);
     let open_picker = move |e: ev::MouseEvent| {
         if let Some(el) = field.area.get_untracked() {
@@ -569,15 +575,47 @@ pub fn EmojiButton(field: Field, class: &'static str, size: u32) -> impl IntoVie
             // Read once: the picker would be built again, losing what is typed in its search, at
             // every change of the snapshot or the emoji sets.
             let custom = untrack(|| crate::custom::for_chat(c, &c.current.get_untracked()));
+            let close = Callback::new(move |_| {
+                picker.set(None);
+                // Not into a field under a dialog (closed by a resize with Preferences open): Enter would send.
+                if let Some(el) = field.area.get_untracked()
+                    && !crate::modal::covers(&el)
+                {
+                    let _ = el.focus();
+                    if let (Some(a), Some(b)) = sel {
+                        editor::set_selection(&el, a, b);
+                    }
+                }
+            });
+            let expected = stickers.and_then(|to| to.get_untracked());
+            let original = expected.clone();
+            let chat = c.current.get_untracked();
+            let thread = c.thread.get_untracked();
+            Effect::new(move |_| {
+                if c.current.get() != chat || c.thread.get() != thread || stickers.and_then(|to| to.get()) != original {
+                    picker.set(None);
+                }
+            });
+            // Followed while open: a failed text may come back into the field as important.
+            let blocked = {
+                let key = expected.clone();
+                // A memo: other drafts changing do not build the picker again.
+                Memo::new(move |_| {
+                    key.as_ref().is_some_and(|key| c.drafts.with(|all| all.get(key).is_some_and(Draft::blocks_stickers)))
+                })
+            };
+            let on_sticker = expected.map(|key| Callback::new(move |item| {
+                if picker.with_untracked(Option::is_some)
+                    && stickers.and_then(|to| to.get_untracked()).as_ref() == Some(&key)
+                    && crate::ops::send_sticker(c, &key, item)
+                {
+                    close.run(());
+                }
+            }));
             view! {
                 <crate::emoji::EmojiPicker source=crate::emoji::Source::Text anchor=(at.0 + 324.0, at.1)
                     custom=custom can_add=c.live
-                    on_close=Callback::new(move |_| {
-                        picker.set(None);
-                        if let Some(el) = field.area.get_untracked() {
-                            let _ = el.focus();
-                        }
-                    })
+                    on_close=close on_dismiss=Callback::new(move |_| picker.set(None)) on_sticker blocked
                     on_pick=Callback::new(move |glyph: String| {
                         picker.set(None);
                         field.insert_at(&glyph, sel);

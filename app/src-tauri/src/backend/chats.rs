@@ -13,9 +13,9 @@ use mostik_ipc::cmd::{
 };
 use mostik_ipc::{ChatDetails, DirectoryHits, FoundMessages, LinkAnswer, LinkedChat};
 use mostik_yandex::clock;
-use mostik_yandex::convert;
 use mostik_yandex::web::{WebClient, WebError};
 use mostik_yandex::wire::HistoryRequest;
+use mostik_yandex::{convert, stickers};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
@@ -877,7 +877,7 @@ fn folder_save_error(error: BucketError) -> String {
 async fn update_bucket(
     live: &Live,
     name: &str,
-    change: impl Fn(&mut Value) -> bool,
+    change: impl Fn(&mut Value, Option<u64>) -> bool,
 ) -> Result<(Value, bool), BucketError> {
     let mut web = live.web.clone_light();
     for _ in 0..3 {
@@ -889,17 +889,14 @@ async fn update_bucket(
             .cloned()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
-        let version = bucket
-            .and_then(|b| b.get("version"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if !change(&mut value) {
+        let version = bucket.and_then(|b| b.get("version")).and_then(Value::as_u64);
+        if !change(&mut value, version) {
             return Ok((value, false));
         }
         let (status, reply) = web
             .rpc_with_status(
                 "set_bucket",
-                json!({ "bucket_name": name, "bucket_value": value, "version": version }),
+                json!({ "bucket_name": name, "bucket_value": value, "version": version.unwrap_or(0) }),
             )
             .await
             .map_err(BucketError::Web)?;
@@ -909,6 +906,55 @@ async fn update_bucket(
         return Ok((value, true));
     }
     Err(BucketError::Contended)
+}
+
+#[tauri::command]
+pub async fn sticker_packs(
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::StickerPacks>,
+) -> Result<Out<cmd::StickerPacks>, String> {
+    let live = live(&state).await?;
+    live.web.sticker_packs(&args).await.map_err(|e| e.to_string())
+}
+
+async fn read_sticker_list(live: &Live) -> Result<Out<cmd::GetStickerList>, String> {
+    let buckets = live.web.clone_light().buckets().await.map_err(|e| e.to_string())?;
+    rpc_ok(&buckets)?;
+    stickers::from_buckets(&buckets).map_err(String::from)
+}
+
+#[tauri::command]
+pub async fn get_sticker_list(state: tauri::State<'_, AppState>) -> Result<Out<cmd::GetStickerList>, String> {
+    let live = live(&state).await?;
+    read_sticker_list(&live).await
+}
+
+/// Change membership only. A concurrent edit gets a fresh base on every attempt.
+#[tauri::command]
+pub async fn set_sticker_pack(
+    state: tauri::State<'_, AppState>,
+    args: Args<cmd::SetStickerPack>,
+) -> Result<Out<cmd::SetStickerPack>, String> {
+    let live = live(&state).await?;
+    if !mostik_core::stickers::valid_pack_id(&args.id)
+        || live
+            .web
+            .page
+            .as_ref()
+            .is_some_and(|p| p.stickers.disabled || p.stickers.override_ids.is_some())
+    {
+        return Err(cmd::REQUEST_REJECTED.into());
+    }
+    update_bucket(&live, stickers::BUCKET, |v, version| {
+        stickers::edit_sticker_list(v, version, &args.id, args.add)
+    })
+    .await?;
+    // Do not guess the new version or overwrite a newer push with the local edit.
+    let now = read_sticker_list(&live).await?.ok_or(cmd::REQUEST_REJECTED)?;
+    if now.ids.contains(&args.id) != args.add {
+        return Err(cmd::REQUEST_REJECTED.into());
+    }
+    Ok(now)
 }
 
 /// A version conflict allows another read of the bucket. Other server errors leave the
@@ -950,7 +996,7 @@ pub async fn set_notify_level(
 pub(super) async fn put_notify_level(live: &Live, chat_id: &str, level: NotifyLevel) -> Result<(), String> {
     let id = chat_id.to_owned();
     let (mute, mute_mentions) = level.flags();
-    update_bucket(live, "chat_mutings", move |v| {
+    update_bucket(live, "chat_mutings", move |v, _| {
         v[&id] = json!({ "mute": mute, "mute_mentions": mute_mentions });
         true
     })
@@ -974,7 +1020,7 @@ pub async fn save_chat_folders(
     let live = live(&state).await?;
     // Looked at before: the change comes back as an event, which may be here first.
     let moved = super::plugins::chats_moved(&live, &org, &folders);
-    let (value, saved) = update_bucket(&live, "folders", |v| edit_folders(v, &org, &base, &folders))
+    let (value, saved) = update_bucket(&live, "folders", |v, _| edit_folders(v, &org, &base, &folders))
         .await
         .map_err(folder_save_error)?;
     let now = convert::chat_folders(&value);
@@ -1058,7 +1104,7 @@ pub async fn set_starred(
         starred,
     } = args;
     let live = live(&state).await?;
-    let (value, _) = update_bucket(&live, "pinned_chats", move |v| {
+    let (value, _) = update_bucket(&live, "pinned_chats", move |v, _| {
         let mut list: Vec<Value> = v
             .get("pinned_chats")
             .and_then(Value::as_array)

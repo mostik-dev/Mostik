@@ -255,14 +255,20 @@ pub(super) fn availability_label(u: &User) -> &'static str {
 /// Photo URL by `AvatarId`: the public file host of the Messenger (`publicAvatarUrl`).
 pub(super) fn avatar_url(id: &str, size: u32) -> String {
     let size = if size > 48 { "middle" } else { "small" };
-    let base = "https://files.messenger.yandex.net";
+    public_file(mostik_core::photo_url(id, size).unwrap_or_default())
+}
+
+/// A picture on the public file host (a photo, a sticker). A debug build on the stand takes it from the
+/// stand, so nothing leaves the machine.
+pub(crate) fn public_file(url: String) -> String {
     #[cfg(debug_assertions)]
-    let stand = js_sys::Reflect::get(&js_sys::global(), &"__MOSTIK_STAND_ORIGIN__".into())
+    if let Some(base) = js_sys::Reflect::get(&js_sys::global(), &"__MOSTIK_STAND_ORIGIN__".into())
         .ok()
-        .and_then(|value| value.as_string());
-    #[cfg(debug_assertions)]
-    let base = stand.as_deref().unwrap_or(base);
-    format!("{base}/{id}?size={size}")
+        .and_then(|value| value.as_string())
+    {
+        return url.replacen(&format!("https://{}", mostik_core::PUBLIC_FILES_HOST), &base, 1);
+    }
+    url
 }
 
 /// How long after a photo failed to load it is asked for again, each time it fails; then it is given

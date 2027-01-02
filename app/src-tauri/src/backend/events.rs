@@ -477,7 +477,7 @@ fn sync_shared(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) 
         }
         // Read on another device (or echoed from here): the chat's notification is no longer news.
         LiveEvent::Seen { chat_id, ts, seq_no } => {
-            super::notify::dismiss_read_chat(app, &chat_id.0, *ts, *seq_no);
+            super::notify::dismiss_read_chat(&chat_id.0, *ts, *seq_no);
             true
         }
         LiveEvent::ThreadSeen {
@@ -486,7 +486,7 @@ fn sync_shared(app: &AppHandle, shared: &Arc<StdMutex<Shared>>, ev: &LiveEvent) 
             ts,
             seq_no,
         } => {
-            super::notify::dismiss_read_thread(app, &chat_id.0, *parent, *ts, *seq_no);
+            super::notify::dismiss_read_thread(&chat_id.0, *parent, *ts, *seq_no);
             true
         }
         LiveEvent::Paused { pause } => {

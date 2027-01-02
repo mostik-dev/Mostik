@@ -176,17 +176,24 @@ struct EarlyPush {
     edited: Option<Value>,
 }
 
+/// Time and number of a message, 0 where not known.
+type Mark = (Timestamp, u64);
+
+/// Whether a read marker at message `seq` of time `ts` reads message `own` of time `at`. One that does not say how far
+/// reads all there was.
+fn reaches((ts, seq): Mark, (at, own): Mark) -> bool {
+    match (own, seq) {
+        (_, 0) if ts == 0 => true,
+        (0, _) | (_, 0) => at <= ts,
+        (own, seq) => own <= seq,
+    }
+}
+
 impl EarlyPush {
     /// Whether it is a message of `chat`, or of its thread `thread`, that a marker at message `seq` of time
-    /// `ts` reads. One that does not say how far reads all there was.
+    /// `ts` reads.
     fn read(&self, chat: &ChatId, thread: Option<Timestamp>, seq: u64, ts: Timestamp) -> bool {
-        self.chat == *chat
-            && self.thread == thread
-            && self.ts.is_some_and(|at| match (self.seq, seq) {
-                (_, 0) if ts == 0 => true,
-                (0, _) | (_, 0) => at <= ts,
-                (own, seq) => own <= seq,
-            })
+        self.chat == *chat && self.thread == thread && self.ts.is_some_and(|at| reaches((ts, seq), (at, self.seq)))
     }
 }
 
@@ -715,6 +722,20 @@ fn rpc_ok(v: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_marker_reads_what_is_not_after_it() {
+        assert!(reaches((100, 5), (100, 5)));
+        assert!(!reaches((90, 4), (100, 5)));
+        // By the numbers where both have one.
+        assert!(!reaches((0, 4), (100, 5)));
+        assert!(reaches((0, 5), (100, 5)));
+        // By the times where one has none.
+        assert!(!reaches((90, 0), (100, 5)));
+        assert!(reaches((100, 5), (100, 0)));
+        // One that does not say how far.
+        assert!(reaches((0, 0), (100, 5)));
+    }
 
     /// A message without a number does not move the read marker, but counts as received.
     #[test]

@@ -355,7 +355,6 @@ pub(super) async fn history_page(
 /// decided on: one may have come meanwhile that the user has not seen.
 #[tauri::command]
 pub async fn mark_read(
-    app: AppHandle,
     state: tauri::State<'_, AppState>,
     args: Args<cmd::MarkRead>,
 ) -> Result<Out<cmd::MarkRead>, String> {
@@ -364,7 +363,7 @@ pub async fn mark_read(
         up_to,
     } = args;
     let live = live(&state).await?;
-    let mark = live.shared.lock().ok().and_then(|mut sh| {
+    let Some((ts, seq)) = live.shared.lock().ok().and_then(|mut sh| {
         let last = sh.last.get(&chat_id).copied();
         let mark = read_mark(
             up_to.map(|m| (m.ts, m.seq_no)),
@@ -373,13 +372,10 @@ pub async fn mark_read(
         )?;
         sh.seen_sent.insert(chat_id.clone(), mark);
         Some(mark)
-    });
-    if let Some((ts, seq_no)) = mark {
-        super::notify::dismiss_read_chat(&app, &chat_id, ts, seq_no);
-    }
-    let Some((ts, seq)) = mark else {
+    }) else {
         return Ok(());
     };
+    super::notify::dismiss_read_chat(&chat_id, ts, seq);
     let sent = push(&live, wire::seen_marker(&chat_id, ts, seq)).await.map(|_| ());
     if sent.is_err()
         && let Ok(mut sh) = live.shared.lock()

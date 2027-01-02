@@ -98,8 +98,6 @@ rfd = { version = "0.17", default-features = false, features = ["common-controls
 [target.'cfg(target_os = "windows")'.dependencies]
 # A second start shows the window of the running Mostik and exits (see instance.rs).
 tauri-plugin-single-instance = "2"
-# Notifications with the sender's photo in the place of the app's icon (see notify.rs).
-tauri-winrt-notification = "0.8"
 # Session cookies of the call window straight into WebView2 (see call.rs). Same versions as wry uses.
 webview2-com = "0.39"
 windows-core = "0.62"
@@ -107,8 +105,10 @@ windows-core = "0.62"
 # The registry for the Windows version in a bug report. The clipboard for the call link (see clipboard.rs).
 # The pipe agents' bridges connect to, and whose processes they are (see mcp/pipe.rs); the time zone of
 # plugins' calls. The job object that bounds the voice decoder (see voice.rs). Whether "Do not disturb" is on
-# (see dnd.rs).
+# (see dnd.rs). Notifications (see notify/windows.rs).
 windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
+    "Foundation",
     "UI_Notifications",
     "Win32_Foundation",
     "Win32_Security_Authorization",
@@ -128,13 +128,15 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Notifications with the sender's photo and the clicks on them (see notify.rs).
-notify-rust = "4.19"
+# Lets Mostik without its bundle, as in development, show notifications (see notify/macos.rs).
+mac-notification-sys = "0.6"
 # WebKit's spell checking switch in the app's defaults (see webview.rs); the cookies of the login window
 # with their own domains (see login.rs); cookies, the page script's requests and the state of the call
 # window (see call.rs). Same versions as wry uses.
 block2 = "0.6"
 objc2 = "0.6"
+# The sender's photo in a notification.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage"] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
@@ -147,7 +149,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSURL",
     "NSURLRequest",
     "NSURLResponse",
+    "NSUUID",
     "NSUserDefaults",
+    "NSUserNotification",
     "NSValue",
 ] }
 objc2-web-kit = { version = "0.3", default-features = false, features = [
@@ -186,3 +190,7 @@ zbus = { version = "6.11.0", default-features = false, features = ["default-rt"]
 webkit2gtk = "=2.0.2"
 # Same version as tao uses: the clipboard for the call link (see clipboard.rs).
 gtk = "0.18"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A notification server for the tests, without a bus.
+zbus = { version = "6.11.0", default-features = false, features = ["default-rt", "p2p", "service"] }

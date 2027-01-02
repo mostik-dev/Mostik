@@ -151,6 +151,8 @@ pub struct Ctx {
     pub settings: RwSignal<Settings>,
     /// The title bar mode the running window was created with, once the backend has told it.
     pub window_frame: RwSignal<Option<Titlebar>>,
+    /// The title bar mode chosen could not be saved for the next start.
+    pub frame_unsaved: RwSignal<bool>,
     pub status_dialog: RwSignal<bool>,
     /// Files attached to each composer (picked in the dialog, dropped or pasted), by chat and the
     /// thread's parent (`None` for the chat's own field): a file attached in one chat or thread

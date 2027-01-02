@@ -140,6 +140,24 @@ pub(super) fn TitleBarStrip() -> impl IntoView {
     }
 }
 
+/// Whether press `e` starts a window drag: on an element of the drag region, not one it leaves out
+/// (`data-tauri-drag-region="false"`), and not on a control.
+pub(crate) fn drag_press(e: &web_sys::Event) -> bool {
+    let Some(el) = e
+        .target()
+        .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+    else {
+        return false;
+    };
+    let control = el
+        .closest("button, a, input, textarea, select, [role=button], [contenteditable]")
+        .ok()
+        .flatten()
+        .is_some();
+    let region = el.closest("[data-tauri-drag-region]").ok().flatten();
+    !control && region.is_some_and(|r| r.get_attribute("data-tauri-drag-region").as_deref() != Some("false"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

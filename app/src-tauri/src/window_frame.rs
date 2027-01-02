@@ -89,14 +89,14 @@ pub fn load<R: Runtime>(app: &AppHandle<R>) -> Titlebar {
     path(app).map_or(Titlebar::System, |path| load_path(&path))
 }
 
-/// Saves the chosen title bar mode for the next start.
-pub fn save<R: Runtime>(app: &AppHandle<R>, titlebar: Titlebar) {
+/// Saves the chosen title bar mode for the next start; false when it could not.
+pub fn save<R: Runtime>(app: &AppHandle<R>, titlebar: Titlebar) -> bool {
     let Some(path) = path(app) else {
-        return;
+        return false;
     };
-    if let Err(e) = save_path(&path, titlebar) {
-        eprintln!("could not save the window frame setting: {e}");
-    }
+    save_path(&path, titlebar)
+        .inspect_err(|e| eprintln!("could not save the window frame setting: {e}"))
+        .is_ok()
 }
 
 #[cfg(test)]

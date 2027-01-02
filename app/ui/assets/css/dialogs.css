@@ -346,7 +346,7 @@
 @keyframes new-bar-in { from { opacity: 0; } }
 
 /* "Jump to a specific date": a month of days. */
-.modal.date-picker { width: min(360px, calc(100vw - 32px)); }
+.modal.date-picker { width: min(360px, calc(100vw - 32px)); max-height: calc(100vh - 32px - var(--frame-top, 0px)); overflow-y: auto; }
 .cal-nav { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
 .cal-month { color: var(--text-strong); font-weight: 700; }
 .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }

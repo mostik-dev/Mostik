@@ -42,7 +42,7 @@ pub fn set_preferences(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     args: Args<cmd::SetPreferences>,
-) -> Out<cmd::SetPreferences> {
+) -> Result<Out<cmd::SetPreferences>, String> {
     let PrefsArgs {
         notify,
         preview,
@@ -64,9 +64,8 @@ pub fn set_preferences(
         crate::window_frame::load(&app),
         titlebar,
     );
-    if let Some(titlebar) = save {
-        crate::window_frame::save(&app, titlebar);
-    }
+    // Said after all else is applied: the UI shows it in place of "Applies after Mostik restarts".
+    let frame_saved = save.is_none_or(|titlebar| crate::window_frame::save(&app, titlebar));
     let (mut restyle, mut other_language) = (false, false);
     if let Ok(mut p) = state.prefs.lock() {
         restyle = p.tray_icon != tray_icon;
@@ -98,5 +97,10 @@ pub fn set_preferences(
             "Мостик | неофициальный клиент Телемост",
             "Mostik | unofficial Telemost client",
         )));
+    }
+    if frame_saved {
+        Ok(())
+    } else {
+        Err(cmd::FRAME_NOT_SAVED.into())
     }
 }

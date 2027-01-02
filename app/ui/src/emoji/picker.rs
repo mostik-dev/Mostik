@@ -211,10 +211,12 @@ fn place(anchor: (f64, f64)) -> (String, String) {
         .and_then(|v| v.as_f64())
         .unwrap_or(800.0);
     let left = (anchor.0 - W).clamp(8.0, (iw - W - 8.0).max(8.0));
-    let top = if anchor.1 - H - 6.0 >= 8.0 {
+    // Below the in-app title bar, which stays over everything.
+    let min_top = crate::modal::frame_top() + 8.0;
+    let top = if anchor.1 - H - 6.0 >= min_top {
         anchor.1 - H - 6.0
     } else {
-        (anchor.1 + 34.0).min(ih - H - 8.0).max(8.0)
+        (anchor.1 + 34.0).min(ih - H - 8.0).max(min_top)
     };
     (format!("{left:.0}px"), format!("{top:.0}px"))
 }
@@ -243,6 +245,8 @@ pub fn EmojiPicker(
     let deleting: RwSignal<Option<ce::CustomEmoji>> = RwSignal::new(None);
     let busy = RwSignal::new(false);
     let ctx = expect_context::<crate::app::Ctx>();
+    // The top bar's buttons would open their dialogs under it.
+    crate::modal::mark_overlay();
     // The organization's disableRecentStickersAndEmoji: no recent emoji shown ([`remember`] keeps none).
     let recent = if super::recent_hidden() {
         vec![]

@@ -473,6 +473,8 @@ pub const NOT_RETURNED: &str = "Telemost did not return ";
 /// How an error starts when Telemost refused a request; `: ` and Telemost's own words follow, when
 /// it gave any.
 pub const REQUEST_REJECTED: &str = "Telemost rejected the request";
+/// `set_preferences`: all else applied, the title bar mode for the next start could not be saved.
+pub const FRAME_NOT_SAVED: &str = "the window title bar mode could not be saved";
 
 /// How the error of a spare page ([`HistoryArgs::spare`]) not asked for starts: Telemost wants fewer
 /// requests for a while; the seconds left follow.

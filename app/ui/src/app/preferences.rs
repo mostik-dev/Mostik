@@ -267,7 +267,9 @@ fn PrefAppearance() -> impl IntoView {
                 {radio(c, "titlebar", tr().titlebar_custom, Titlebar::Custom, |s| s.titlebar, |s, v| s.titlebar = v)}
             </div>
             <Show when=move || restart_note(c.window_frame.get(), c.settings.with(|s| s.titlebar))>
-                <p class="pref-hint">{tr().titlebar_restart}</p>
+                <p class="pref-hint">
+                    {move || if c.frame_unsaved.get() { tr().titlebar_unsaved } else { tr().titlebar_restart }}
+                </p>
             </Show>
         })}
     }

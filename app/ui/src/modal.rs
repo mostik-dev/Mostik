@@ -23,28 +23,80 @@ thread_local! {
     static BEFORE: RefCell<Option<(HtmlElement, Option<Range>)>> = const { RefCell::new(None) };
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 static OVERLAYS: AtomicUsize = AtomicUsize::new(0);
+/// Of [`OVERLAYS`], those kept but hidden, such as channel details under a profile opened from them.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+static HIDDEN: AtomicUsize = AtomicUsize::new(0);
 
-/// Marks a dialog or the image viewer over the window: the in-app title bar leaves only its window
-/// controls and drag area active while one is shown.
+/// Whether dialogs cover the window: more of them than are hidden.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn overlays_shown(overlays: usize, hidden: usize) -> bool {
+    overlays > hidden
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn sync_overlay() {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(root) = document().document_element() {
+        if overlays_shown(OVERLAYS.load(Ordering::SeqCst), HIDDEN.load(Ordering::SeqCst)) {
+            let _ = root.set_attribute("data-overlay", "");
+        } else {
+            let _ = root.remove_attribute("data-overlay");
+        }
+    }
+}
+
+/// Marks a dialog, the image viewer or a picker over the window: the in-app title bar leaves only its
+/// window controls and drag area active while one is shown.
 pub fn mark_overlay() {
     #[cfg(target_arch = "wasm32")]
     {
-        if OVERLAYS.fetch_add(1, Ordering::SeqCst) == 0
-            && let Some(root) = document().document_element()
-        {
-            let _ = root.set_attribute("data-overlay", "");
-        }
+        OVERLAYS.fetch_add(1, Ordering::SeqCst);
+        sync_overlay();
         on_cleanup(|| {
-            if OVERLAYS.fetch_sub(1, Ordering::SeqCst) == 1
-                && let Some(root) = document().document_element()
-            {
-                let _ = root.remove_attribute("data-overlay");
+            OVERLAYS.fetch_sub(1, Ordering::SeqCst);
+            sync_overlay();
+        });
+    }
+}
+
+/// While `hidden` holds, one dialog under it (kept, not closed) does not count as covering the window.
+pub fn hide_overlay_while(hidden: Signal<bool>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let counted = StoredValue::new(false);
+        let set = move |on: bool| {
+            if counted.get_value() != on {
+                counted.set_value(on);
+                if on {
+                    HIDDEN.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    HIDDEN.fetch_sub(1, Ordering::SeqCst);
+                }
+                sync_overlay();
+            }
+        };
+        Effect::new(move |_| set(hidden.get()));
+        on_cleanup(move || {
+            if counted.try_get_value() == Some(true) {
+                HIDDEN.fetch_sub(1, Ordering::SeqCst);
+                sync_overlay();
             }
         });
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = &OVERLAYS;
+    let _ = hidden;
+}
+
+/// The height of the in-app title bar over the page, in CSS pixels; 0 with the system one.
+pub fn frame_top() -> f64 {
+    let root = document().document_element();
+    let value = root
+        .and_then(|r| window().get_computed_style(&r).ok().flatten())
+        .and_then(|st| st.get_property_value("--frame-top").ok())
+        .unwrap_or_default();
+    value.trim().trim_end_matches("px").parse().unwrap_or(0.0)
 }
 
 /// The topmost dialog that holds the focus.
@@ -220,5 +272,17 @@ pub fn Modal(
                 {children()}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Channel details kept under a profile opened from them leave the top bar usable; any other dialog does not.
+    #[test]
+    fn hidden_dialogs_do_not_cover_the_window() {
+        assert!(!super::overlays_shown(0, 0));
+        assert!(super::overlays_shown(1, 0));
+        assert!(!super::overlays_shown(1, 1));
+        assert!(super::overlays_shown(2, 1));
     }
 }

@@ -302,6 +302,15 @@ pub fn App() -> impl IntoView {
         });
     }
     Effect::new(move |_| titlebar::mark_document(c));
+    // The reactions picker of a pane replaced by another (a thread by a profile) is gone with it; its
+    // state must not come back with the pane nor take the next Esc.
+    Effect::new(move |was: Option<Vec<Pane>>| {
+        let now = c.panes.get();
+        if was.is_some_and(|was| was != now) {
+            c.picker.set(None);
+        }
+        now
+    });
     // Preferences: save, apply the language, time format and theme, and pass them to the backend.
     Effect::new(move |_| {
         let st = c.settings.get();

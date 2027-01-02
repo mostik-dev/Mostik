@@ -227,6 +227,10 @@ pub fn EmojiPicker(
     anchor: (f64, f64),
     on_pick: Callback<String>,
     on_close: Callback<()>,
+    /// Closes it without giving the focus back, when a resize or another pane takes it away: the focus
+    /// is where the user put it, as in a thread just opened. `on_close` when not given.
+    #[prop(optional)]
+    on_dismiss: Option<Callback<()>>,
     /// Custom emoji to offer as well (not where only a character fits, like a section icon).
     #[prop(default = None)]
     custom: Option<EmojiSet>,
@@ -249,11 +253,12 @@ pub fn EmojiPicker(
     crate::modal::mark_overlay();
     // A narrower window or another pane, as a profile over the chat, may hide what it was opened in; it would
     // go on covering the top bar.
-    crate::app::scoped_window_listener(leptos::ev::resize, move |_| on_close.run(()));
+    let dismiss = on_dismiss.unwrap_or(on_close);
+    crate::app::scoped_window_listener(leptos::ev::resize, move |_| dismiss.run(()));
     let panes = ctx.panes.get_untracked();
     Effect::new(move |_| {
         if ctx.panes.with(|p| *p != panes) {
-            on_close.run(());
+            dismiss.run(());
         }
     });
     // The organization's disableRecentStickersAndEmoji: no recent emoji shown ([`remember`] keeps none).

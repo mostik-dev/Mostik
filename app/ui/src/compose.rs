@@ -615,7 +615,7 @@ pub fn EmojiButton(
             view! {
                 <crate::emoji::EmojiPicker source=crate::emoji::Source::Text anchor=(at.0 + 324.0, at.1)
                     custom=custom can_add=c.live
-                    on_close=close on_sticker blocked
+                    on_close=close on_dismiss=Callback::new(move |_| picker.set(None)) on_sticker blocked
                     on_pick=Callback::new(move |glyph: String| {
                         picker.set(None);
                         field.insert_at(&glyph, sel);

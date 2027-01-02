@@ -9,7 +9,7 @@ use crate::icons::{I, Icon};
 use crate::modal::Modal;
 use crate::{bridge, ops, time};
 
-use super::avatar::{Avatar, availability_label, presence_class, status_icon, status_text};
+use super::avatar::{Avatar, availability_label, last_seen, presence_class, status_icon, status_text};
 use super::menus::{closes_submenus, submenu};
 use super::org::org_name;
 use super::state::ctx;
@@ -927,6 +927,23 @@ fn seconds_until_midnight(now: Timestamp) -> u64 {
     seconds_to(time::local_midnight(y, m, d + 1), now).max(1)
 }
 
+/// A custom availability (e.g. do not disturb) stays visible alongside last seen.
+#[component]
+fn ProfilePresence(user: User) -> impl IntoView {
+    let dot = presence_class(&user);
+    let label = availability_label(&user);
+    let separate = user.availability != Availability::Default;
+    let seen = last_seen(ctx(), user.id);
+    view! {
+        <div class="profile-line"><span class=dot></span>
+            {move || if separate { label.to_owned() } else { seen.get().unwrap_or_else(|| label.to_owned()) }}
+        </div>
+        {move || separate.then(|| seen.get()).flatten().map(|text| view! {
+            <div class="profile-line"><Icon icon=I::Clock size=16/>{text}</div>
+        })}
+    }
+}
+
 /// "Profile" panel, as in Slack: a large photo, name, title, buttons, contacts.
 #[component]
 pub(super) fn ProfilePane() -> impl IntoView {
@@ -978,9 +995,7 @@ pub(super) fn ProfilePane() -> impl IntoView {
                             {user.as_ref().and_then(|u| u.status.clone()).map(|st| view! {
                                 <div class="profile-line"><span class="preset-emoji">{status_icon(&st, 18)}</span>{status_text(&st)}</div>
                             })}
-                            {user.clone().map(|u| view! {
-                                <div class="profile-line"><span class=presence_class(&u)></span>{availability_label(&u)}</div>
-                            })}
+                            {user.map(|u| view! { <ProfilePresence user=u/> })}
                             {me.then(|| view! {
                                 <div class="profile-line"><Icon icon=I::Clock size=16/>
                                     {local_time}

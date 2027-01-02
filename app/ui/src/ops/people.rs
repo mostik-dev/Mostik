@@ -1,5 +1,8 @@
 //! People: profiles, direct messages, presence and the user's own status.
 
+mod heartbeats;
+
+pub use heartbeats::Heartbeats;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use mostik_core::*;
@@ -18,11 +21,23 @@ pub fn open_profile(c: Ctx, user: UserId) {
     if !c.live || c.profiles.with_untracked(|p| p.contains_key(&user)) {
         return;
     }
+    let session = super::session::session();
     spawn_local(async move {
-        match bridge::user_profile(&user.0).await {
-            Ok(p) => c.profiles.update(|m| {
-                m.insert(user, p);
-            }),
+        let profile = bridge::user_profile(&user.0).await;
+        if !super::session::goes_on_in(c, session) {
+            return;
+        }
+        match profile {
+            Ok(p) => {
+                // A forwarded author may not be in the snapshot yet. Once the directory
+                // confirms the person, the open profile can subscribe to their presence.
+                if p.id == user && c.snap.with_untracked(|s| s.user(&user).is_none()) {
+                    show_members(c, vec![User::named(user.clone(), p.display_name.clone())]);
+                }
+                c.profiles.update(|m| {
+                    m.insert(user, p);
+                });
+            }
             Err(e) => failed(c, tr().err_profile, e),
         }
     });
@@ -97,19 +112,14 @@ pub(super) fn add_direct_chat(c: Ctx, dm: mostik_ipc::DirectChat) -> ChatId {
     id
 }
 
-/// How long after their last `Heartbeat` a person stays online. Phones send it less often than once
-/// a minute, so a short window would make the dot blink.
-const ONLINE_WINDOW_MS: f64 = 10.0 * 60.0 * 1000.0;
-
-/// How often the presence of the people in view is asked for. Between the pushes the last heartbeat is
-/// known from these polls alone, so two of them fit into [`ONLINE_WINDOW_MS`], should one fail. The
-/// subscription they renew, without which no heartbeats are pushed, lives 10 minutes.
+/// Renew the ten-minute subscriptions of people in view before they expire, even
+/// if one renewal fails. Heartbeats arrive as pushes between polls.
 pub const PRESENCE_EVERY: std::time::Duration = std::time::Duration::from_secs(4 * 60);
+/// Confirm the open profile once a minute, as in Telemost, without increasing the
+/// request rate for the whole sidebar or a list of members.
+pub const PROFILE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 thread_local! {
-    /// When the last `Heartbeat` of each person was (local time, ms), pushed or found by a poll.
-    static LAST_HEARTBEAT: std::cell::RefCell<std::collections::HashMap<UserId, f64>> =
-        Default::default();
     /// Who the polls of presence have asked about, and who they are still to ask.
     static POLLS: std::cell::RefCell<Polls> = Default::default();
     /// The people whose dot or status is in view ([`watch_person`]), with in how many places.
@@ -157,32 +167,12 @@ fn own_told<'a>(list: &'a [PresenceInfo], me: &UserId) -> Option<&'a PresenceInf
     list.iter().find(|p| p.user == *me && !p.status_unknown)
 }
 
-/// Records what a poll found, unless a push has brought a newer heartbeat. Its time is the one the
-/// backend reckoned when the age came, or `now` less the age, whichever is earlier: the clock set back
-/// meanwhile makes the backend's time look younger than the age.
-fn note_polled(last: &mut std::collections::HashMap<UserId, f64>, list: &[PresenceInfo], now: f64) {
-    for p in list {
-        if let Some(ago) = p.heartbeat_ago_ms {
-            let when = p
-                .heartbeat_at_ms
-                .map_or(now - ago as f64, |at| (at as f64).min(now - ago as f64));
-            let at = last.entry(p.user.clone()).or_insert(f64::MIN);
-            *at = at.max(when);
-        }
-    }
-}
-
 /// Shows online those of `ids` whose last heartbeat, as `last` remembers it, is fresh `now`: a poll
 /// that heard them before they came into the snapshot (with a new direct chat) had no one to show.
-fn recall_heartbeats(
-    s: &mut Snapshot,
-    last: &std::collections::HashMap<UserId, f64>,
-    ids: &[UserId],
-    now: f64,
-) -> bool {
+fn recall_heartbeats(s: &mut Snapshot, last: &Heartbeats, ids: &[UserId], now: u64) -> bool {
     let mut changed = false;
     for id in ids {
-        if *id != s.me && last.get(id).is_some_and(|t| now - t < ONLINE_WINDOW_MS) {
+        if *id != s.me && last.online(id, now) {
             changed |= set_online(s, id);
         }
     }
@@ -201,7 +191,7 @@ struct Polls {
     queued: std::collections::VecDeque<UserId>,
     /// Those asked about since the poll began: the request is on its way or has answered.
     asked: std::collections::HashSet<UserId>,
-    /// Of `asked`, those Telemost has told about, with when (local time, ms).
+    /// Of `asked`, those Telemost has told about, with the time of the request (local ms).
     answered: std::collections::HashMap<UserId, f64>,
     /// Of `asked`, those asked about at once ([`Self::now`]) whose request has not gone yet, with the
     /// number of the asking that is to send it: one asking anew for them (an open profile, others come
@@ -309,20 +299,23 @@ impl Polls {
         }
     }
 
-    /// Of `asked`, Telemost told about `ids` at `now`.
-    fn told(&mut self, ids: &[UserId], now: f64) {
+    /// The request for `ids` made at `asked_at` has answered.
+    fn told(&mut self, ids: &[UserId], asked_at: f64) {
         for id in ids.iter().filter(|id| self.asked.contains(id)) {
-            self.answered.insert(id.clone(), now);
+            self.answered.insert(id.clone(), asked_at);
         }
     }
 
-    /// Those told about longer than [`PRESENCE_EVERY`] ago, `now`, or by a clock set back since, may be
-    /// asked about again: the computer slept, or the timer of a hidden window stood. Not those whose
-    /// request is on its way.
-    fn forget_old(&mut self, now: f64) {
+    /// Ask again after the refresh interval or a clock change, leaving in-flight requests alone.
+    fn forget_old(&mut self, now: f64, profile: Option<&UserId>) {
         let asked = &mut self.asked;
         self.answered.retain(|id, told| {
-            let recent = (0.0..PRESENCE_EVERY.as_millis() as f64).contains(&(now - *told));
+            let every = if Some(id) == profile {
+                PROFILE_EVERY
+            } else {
+                PRESENCE_EVERY
+            };
+            let recent = (0.0..every.as_millis() as f64).contains(&(now - *told));
             if !recent {
                 asked.remove(id);
             }
@@ -386,9 +379,15 @@ impl Backoff {
 }
 
 /// Records freshness even when a heartbeat changes nothing the UI displays.
-pub(super) fn heartbeat(snap: RwSignal<Snapshot>, user: UserId, now: f64) {
-    LAST_HEARTBEAT.with_borrow_mut(|m| m.insert(user.clone(), now));
-    snap.try_maybe_update(|s| (set_online(s, &user), ()));
+pub(super) fn heartbeat(c: Ctx, user: UserId, at_ms: u64, online_for_secs: Option<u32>, now: u64) {
+    if at_ms == 0 || at_ms > now {
+        return;
+    }
+    c.heartbeats
+        .update(|m| m.record(&user, at_ms, online_for_secs, next_status_rev(), now));
+    if c.heartbeats.with_untracked(|m| m.online(&user, now)) {
+        c.snap.try_maybe_update(|s| (set_online(s, &user), ()));
+    }
 }
 
 fn set_online(s: &mut Snapshot, user: &UserId) -> bool {
@@ -418,10 +417,12 @@ fn apply_told(c: Ctx, mut list: Vec<PresenceInfo>, rev: u64, here: bool) {
     if !here && own_told(&list, &me).is_some_and(|p| p.availability != Availability::DoNotDisturb) {
         pause_over(c, now_mcs() + ECHO_SLACK);
     }
-    let now = js_sys::Date::now();
-    LAST_HEARTBEAT.with_borrow_mut(|m| {
-        note_polled(m, &list, now);
-        let fresh = |user: &UserId| m.get(user).is_some_and(|t| now - t < ONLINE_WINDOW_MS);
+    let now = js_sys::Date::now() as u64;
+    if list.iter().any(|p| !p.heartbeat_unknown) {
+        c.heartbeats.update(|m| m.note_polled(&list, rev, now));
+    }
+    c.heartbeats.with_untracked(|m| {
+        let fresh = |user: &UserId| m.online(user, now);
         c.snap
             .try_maybe_update(|s| (update_presence_as(s, list, fresh, here), ()));
     });
@@ -468,15 +469,12 @@ fn update_presence_as(s: &mut Snapshot, list: Vec<PresenceInfo>, fresh: impl Fn(
                 forget_superseded(p.status.as_ref(), p.status_at);
             }
         }
-        let presence = match p.heartbeat_ago_ms {
-            Some(_) if u.id != s.me => {
-                if fresh(&u.id) {
-                    Presence::Online
-                } else {
-                    Presence::Offline
-                }
-            }
-            _ => u.presence,
+        let presence = if p.heartbeat_unknown || u.id == s.me {
+            u.presence
+        } else if fresh(&u.id) {
+            Presence::Online
+        } else {
+            Presence::Offline
         };
         if (u.presence, u.availability, &u.status) != (presence, p.availability, &p.status) {
             (u.presence, u.availability, u.status) = (presence, p.availability, p.status);
@@ -486,34 +484,26 @@ fn update_presence_as(s: &mut Snapshot, list: Vec<PresenceInfo>, fresh: impl Fn(
     changed
 }
 
-/// Turns gray the people whose last `Heartbeat` is older than the online window: going offline is
-/// not pushed. Only those the polls ask about: the others are asked about as they come into view, and
-/// would blink gray till the answer.
-pub fn expire_presence(c: Ctx) {
-    let now = js_sys::Date::now();
-    let stale: Vec<UserId> = LAST_HEARTBEAT.with_borrow(|m| {
-        m.iter()
-            .filter(|(u, t)| now - **t >= ONLINE_WINDOW_MS && wanted(c, u))
-            .map(|(u, _)| u.clone())
-            .collect()
-    });
-    if stale.is_empty() {
+/// Going offline is not pushed. Expire every dot, including those out of view, so
+/// returning to a chat or restoring the window never shows yesterday's online state.
+pub fn expire_presence(c: Ctx, now: u64) {
+    let went_back = now < c.now.get_untracked() as u64;
+    let due = c.heartbeats.try_maybe_update(|m| (went_back, m.due(now, went_back)));
+    if due != Some(true) {
         return;
     }
-    LAST_HEARTBEAT.with_borrow_mut(|m| m.retain(|u, _| !stale.contains(u)));
-    let gone = c.snap.with_untracked(|s| {
-        s.users
-            .iter()
-            .any(|u| u.id != s.me && u.presence == Presence::Online && stale.contains(&u.id))
-    });
-    if gone {
-        c.snap.update(|s| {
-            let me = s.me.clone();
-            for u in s.users.iter_mut().filter(|u| u.id != me && stale.contains(&u.id)) {
-                u.presence = Presence::Offline;
+    c.heartbeats.with_untracked(|m| {
+        c.snap.try_maybe_update(|s| {
+            let mut changed = false;
+            for u in &mut s.users {
+                if u.id != s.me && u.presence == Presence::Online && !m.online(&u.id, now) {
+                    u.presence = Presence::Offline;
+                    changed = true;
+                }
             }
+            (changed, ())
         });
-    }
+    });
 }
 
 /// The people in view.
@@ -611,6 +601,7 @@ struct Asked {
 /// a request that failed, and those Telemost refused to tell about, are left to be asked about again.
 async fn ask_presence(c: Ctx, ids: &[UserId]) -> Asked {
     let rev = next_status_rev();
+    let asked_at = js_sys::Date::now();
     // Of the poll asked about then: a poll begun meanwhile has its own count of who was asked.
     let number = POLLS.with_borrow(|p| p.number);
     let of_poll = move |change: &dyn Fn(&mut Polls)| {
@@ -620,11 +611,16 @@ async fn ask_presence(c: Ctx, ids: &[UserId]) -> Asked {
             }
         })
     };
-    match bridge::presence(ids.iter().map(|id| id.0.clone()).collect()).await {
+    let session = super::session::session();
+    let answer = bridge::presence(ids.iter().map(|id| id.0.clone()).collect()).await;
+    if !super::session::goes_on_in(c, session) {
+        return Asked::default();
+    }
+    match answer {
         Ok(mostik_ipc::cmd::PresenceAnswer { people, too_many }) => {
             let refused = refused(ids, &people);
             of_poll(&|p| {
-                p.told(ids, js_sys::Date::now());
+                p.told(ids, asked_at);
                 p.failed(&refused);
             });
             let own = c.snap.with_untracked(|s| own_told(&people, &s.me).is_some());
@@ -707,21 +703,15 @@ pub fn ask_shown(c: Ctx) {
     // A poll may have heard them before they were in the snapshot: it had no one to show online.
     let now = js_sys::Date::now();
     let all: Vec<UserId> = shown.iter().chain(&profile).cloned().collect();
-    LAST_HEARTBEAT.with_borrow(|last| c.snap.try_maybe_update(|s| (recall_heartbeats(s, last, &all, now), ())));
+    c.heartbeats.with_untracked(|last| {
+        c.snap
+            .try_maybe_update(|s| (recall_heartbeats(s, last, &all, now as u64), ()))
+    });
     let new = POLLS.with_borrow_mut(|p| {
-        p.forget_old(now);
+        p.forget_old(now, profile.as_ref());
         p.now(shown, profile)
     });
     ask_now(c, new);
-}
-
-/// Asks at once about a person whose profile opens: they would look offline until the next poll.
-pub fn watch_people_shown(c: Ctx) {
-    Effect::new(move |_| {
-        c.profile.track();
-        c.phase.track();
-        ask_shown(c);
-    });
 }
 
 /// Asks about `new` at once, request after request, those still in view when their request goes
@@ -1408,6 +1398,7 @@ fn lapsed(change: StatusChange, now: Timestamp) -> StatusChange {
 
 /// A session begins, its snapshot with no statuses: the own one is not known till Telemost tells it.
 pub(super) fn new_session(c: Ctx) {
+    c.heartbeats.set(Heartbeats::default());
     let me = c.snap.with_untracked(|s| s.me.clone());
     STATUS_AT.with_borrow_mut(|told| told.remove(&me));
 }
@@ -1483,10 +1474,12 @@ fn send_reckoned(c: Ctx, change: StatusChange, now: Timestamp, done: Done) {
                 user: me.clone(),
                 heartbeat_ago_ms: None,
                 heartbeat_at_ms: None,
+                online_for_secs: None,
+                heartbeat_hidden: false,
                 availability,
                 status: status.clone(),
                 status_unknown: false,
-                heartbeat_unknown: false,
+                heartbeat_unknown: true,
                 status_at: None,
             }],
             next_status_rev(),
@@ -1550,10 +1543,12 @@ pub(crate) fn confirm(s: &mut Snapshot, Pending(out): Pending) {
         user: s.me.clone(),
         heartbeat_ago_ms: None,
         heartbeat_at_ms: None,
+        online_for_secs: None,
+        heartbeat_hidden: false,
         availability: out.availability,
         status: out.status,
         status_unknown: false,
-        heartbeat_unknown: false,
+        heartbeat_unknown: true,
         status_at: None,
     };
     update_presence_as(s, vec![info], |_| false, true);
@@ -1668,6 +1663,8 @@ mod tests {
                 user: s.me.clone(),
                 heartbeat_ago_ms: None,
                 heartbeat_at_ms: None,
+                online_for_secs: None,
+                heartbeat_hidden: false,
                 availability,
                 status,
                 status_unknown: false,
@@ -1734,6 +1731,8 @@ mod tests {
                 user: s.me.clone(),
                 heartbeat_ago_ms: None,
                 heartbeat_at_ms: None,
+                online_for_secs: None,
+                heartbeat_hidden: false,
                 availability,
                 status,
                 status_unknown: false,
@@ -2252,6 +2251,8 @@ mod tests {
             user: s.me.clone(),
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability,
             status,
             status_unknown: false,
@@ -2386,6 +2387,8 @@ mod tests {
             user: s.me.clone(),
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Default,
             status: None,
             status_unknown: true,
@@ -2551,7 +2554,9 @@ mod tests {
     #[test]
     fn duplicate_and_unknown_heartbeats_refresh_without_recomputing_snapshot_subscribers() {
         Owner::new().with(|| {
-            let snap = RwSignal::new(mostik_core::mock::demo(0));
+            let c = crate::app::new_ctx(true, 1280.0, 0.0);
+            let snap = c.snap;
+            snap.set(mostik_core::mock::demo(0));
             let user = UserId("gleb".into());
             let unknown = UserId("unknown".into());
             let reads = std::sync::Arc::new(AtomicUsize::new(0));
@@ -2564,18 +2569,18 @@ mod tests {
                 })
             };
             assert_eq!(observed.get(), Presence::Offline);
-            heartbeat(snap, user.clone(), 1.0);
+            heartbeat(c, user.clone(), 1, None, 1);
             assert_eq!(observed.get(), Presence::Online);
             for now in 2..=1001 {
-                heartbeat(snap, user.clone(), f64::from(now));
+                heartbeat(c, user.clone(), now, None, now);
                 assert_eq!(observed.get(), Presence::Online);
             }
-            heartbeat(snap, unknown.clone(), 1002.0);
+            heartbeat(c, unknown.clone(), 1002, None, 1002);
             assert_eq!(observed.get(), Presence::Online);
             assert_eq!(reads.load(Ordering::Relaxed), 2);
-            LAST_HEARTBEAT.with_borrow(|m| {
-                assert_eq!(m.get(&user), Some(&1001.0));
-                assert_eq!(m.get(&unknown), Some(&1002.0));
+            c.heartbeats.with_untracked(|m| {
+                assert_eq!(m.last_seen_ms(&user), Some(1001));
+                assert_eq!(m.last_seen_ms(&unknown), Some(1002));
             });
         });
     }
@@ -2588,42 +2593,113 @@ mod tests {
             user: user.clone(),
             heartbeat_ago_ms: ago,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Default,
             status: None,
             status_unknown: false,
             heartbeat_unknown: false,
             status_at: None,
         };
-        let pushed = 1_000.0;
-        let mut last = std::collections::HashMap::from([(user.clone(), pushed)]);
-        let now = pushed + ONLINE_WINDOW_MS + 60_000.0;
-        note_polled(&mut last, &[poll(None)], now);
-        assert_eq!(last[&user], pushed);
-        note_polled(&mut last, &[poll(Some(20_000))], now);
-        assert_eq!(last[&user], now - 20_000.0);
+        let mut last = Heartbeats::default();
+        let now = 1_000_000;
+        last.record(&user, now - 480_000, None, 1, now);
+        assert!(!last.online(&user, now));
+        last.note_polled(&[poll(Some(20_000))], 3, now);
+        assert_eq!(last.last_seen_ms(&user), Some(now - 20_000));
+        assert!(last.online(&user, now));
         // A poll answered late does not take a newer heartbeat back.
-        note_polled(&mut last, &[poll(Some(90_000))], now);
-        assert_eq!(last[&user], now - 20_000.0);
-        // The next poll comes before that heartbeat grows old, even if one fails.
-        assert!(2.0 * PRESENCE_EVERY.as_millis() as f64 + 90_000.0 < ONLINE_WINDOW_MS);
-        // The time the backend reckoned holds, however late the answer comes: the computer may have
-        // slept meanwhile.
+        last.note_polled(&[poll(Some(90_000)), poll(None)], 2, now);
+        assert_eq!(last.last_seen_ms(&user), Some(now - 20_000));
+        assert!(last.online(&user, now + 39_999));
+        assert!(!last.online(&user, now + 40_000));
+        // A refusal or status push leaves the time alone. An authoritative empty
+        // answer clears it, even if a stale poll follows.
+        last.note_polled(
+            &[PresenceInfo {
+                heartbeat_unknown: true,
+                ..poll(None)
+            }],
+            4,
+            now,
+        );
+        assert_eq!(last.last_seen_ms(&user), Some(now - 20_000));
+        last.note_polled(&[poll(None)], 5, now);
+        last.note_polled(&[poll(Some(5_000))], 4, now);
+        assert_eq!(last.last_seen_ms(&user), None);
+        assert!(!last.online(&user, now));
+        // Sleep after the backend received the answer does not extend a deadline.
         let slept = PresenceInfo {
             heartbeat_at_ms: Some(1_000),
             ..poll(Some(20_000))
         };
-        let mut last = std::collections::HashMap::new();
-        note_polled(&mut last, &[slept], 1_000.0 + 20_000.0 + ONLINE_WINDOW_MS);
-        assert_eq!(last[&user], 1_000.0);
-        // The clock set back an hour after the backend reckoned the time: the age still holds.
-        let minute = 60_000.0;
+        last.note_polled(&[slept], 6, now);
+        assert_eq!(last.last_seen_ms(&user), Some(1_000));
+        assert!(!last.online(&user, now));
+        // The clock moved back an hour between receiving and applying the answer.
+        let minute = 60_000;
         let set_back = PresenceInfo {
-            heartbeat_at_ms: Some((705.0 * minute) as u64),
-            ..poll(Some((15.0 * minute) as u64))
+            heartbeat_at_ms: Some(705 * minute),
+            ..poll(Some(15 * minute))
         };
-        let mut last = std::collections::HashMap::new();
-        note_polled(&mut last, &[set_back], 660.0 * minute);
-        assert_eq!(last[&user], 645.0 * minute);
+        last.note_polled(&[set_back], 7, 660 * minute);
+        assert_eq!(last.last_seen_ms(&user), Some(645 * minute));
+    }
+
+    #[test]
+    fn denied_activity_stays_hidden_until_confirmed_again() {
+        let user = UserId("peer".into());
+        let mut last = Heartbeats::default();
+        let answer = |hidden: bool| PresenceInfo {
+            user: user.clone(),
+            heartbeat_ago_ms: (!hidden).then_some(10_000),
+            heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: hidden,
+            availability: Availability::Default,
+            status: None,
+            status_unknown: true,
+            heartbeat_unknown: false,
+            status_at: None,
+        };
+        let now = 1_000_000;
+        last.record(&user, now, None, 3, now);
+        last.note_polled(&[answer(true)], 2, now);
+        last.record(&user, now, None, 4, now);
+        last.note_polled(&[answer(false)], 1, now);
+        assert_eq!(last.last_seen_ms(&user), None);
+        assert!(!last.online(&user, now));
+        last.note_polled(&[answer(false)], 5, now);
+        assert_eq!(last.last_seen_ms(&user), Some(now - 10_000));
+        assert!(last.online(&user, now));
+    }
+
+    #[test]
+    fn a_delayed_push_does_not_restart_the_online_interval_and_expiry_keeps_last_seen() {
+        let c = super::super::test_ctx();
+        c.snap.set(mostik_core::mock::demo(0));
+        let user = UserId("gleb".into());
+        let dot = || c.snap.with_untracked(|s| s.user(&user).unwrap().presence);
+        let last = || c.heartbeats.with_untracked(|h| h.last_seen_ms(&user));
+        let now = 1_000_000;
+        heartbeat(c, user.clone(), now - 480_000, None, now);
+        assert_eq!(dot(), Presence::Offline);
+        assert_eq!(last(), Some(now - 480_000));
+        heartbeat(c, user.clone(), now, None, now);
+        expire_presence(c, now + 59_999);
+        assert_eq!(dot(), Presence::Online);
+        expire_presence(c, now + 60_000);
+        assert_eq!(dot(), Presence::Offline);
+        assert_eq!(last(), Some(now));
+        heartbeat(c, user.clone(), now + 70_000, Some(90), now + 70_000);
+        heartbeat(c, user.clone(), now + 80_000, Some(15), now + 80_000);
+        expire_presence(c, now + 159_999);
+        assert_eq!(dot(), Presence::Online);
+        expire_presence(c, now + 160_000);
+        assert_eq!(dot(), Presence::Offline);
+        assert_eq!(last(), Some(now + 80_000));
+        new_session(c);
+        assert_eq!(last(), None);
     }
 
     /// A poll asks one request after another. The open profile is asked about at once, before its turn,
@@ -2792,18 +2868,33 @@ mod tests {
         assert_eq!(polls.next(number, &all).len(), 3);
         polls.told(&ids[..1], 1_000.0);
         polls.told(&ids[1..2], 2_000.0);
-        polls.forget_old(every);
+        polls.forget_old(every, None);
         assert!(polls.now(ids.to_vec(), None).1.is_empty());
-        polls.forget_old(1_000.0 + every);
+        polls.forget_old(1_000.0 + every, None);
         let (asking, new) = polls.now(ids.to_vec(), None);
         assert_eq!(new, ids[..1]);
         // Asked about again, and on its way now: not once more.
         assert_eq!(polls.take_pending(asking, &mut new.into_iter(), &all), ids[..1]);
-        polls.forget_old(1_500.0 + every);
+        polls.forget_old(1_500.0 + every, None);
         assert!(polls.now(ids.to_vec(), None).1.is_empty());
         // The clock set back since the answer.
-        polls.forget_old(0.0);
+        polls.forget_old(0.0, None);
         assert_eq!(polls.now(ids.to_vec(), None).1, ids[1..2]);
+    }
+
+    #[test]
+    fn a_profile_rechecks_just_that_person_and_only_once_while_pending() {
+        let ids = ["first", "second"].map(|u| UserId(u.into()));
+        let mut polls = Polls::default();
+        let number = polls.begin(ids.to_vec());
+        polls.next(number, &all);
+        polls.told(&ids, 0.0);
+        let profile = Some(ids[0].clone());
+        polls.forget_old(60_000.0, profile.as_ref());
+        let (asking, new) = polls.now(ids.to_vec(), profile.clone());
+        assert_eq!(polls.take_pending(asking, &mut new.into_iter(), &all), ids[..1]);
+        polls.forget_old(120_000.0, profile.as_ref());
+        assert!(polls.now(ids.to_vec(), profile).1.is_empty());
     }
 
     /// The own status is not asked for by itself while the polls wait after a refusal, nor before its time.
@@ -2826,6 +2917,8 @@ mod tests {
             user: UserId(user.into()),
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Default,
             status: None,
             status_unknown: false,
@@ -2844,9 +2937,10 @@ mod tests {
         let mut s = mostik_core::mock::demo(0);
         let person = s.users.iter().find(|u| u.id != s.me).unwrap().clone();
         let (ben, old) = (UserId("ben".into()), UserId("old".into()));
-        let now = 1_000_000.0;
-        let last =
-            std::collections::HashMap::from([(ben.clone(), now - 60_000.0), (old.clone(), now - ONLINE_WINDOW_MS)]);
+        let now = 1_000_000;
+        let mut last = Heartbeats::default();
+        last.record(&ben, now - 59_999, None, 1, now);
+        last.record(&old, now - 60_000, None, 1, now);
         assert!(!recall_heartbeats(&mut s, &last, std::slice::from_ref(&ben), now));
         for id in [&ben, &old] {
             s.learn_users(vec![User {
@@ -2872,6 +2966,8 @@ mod tests {
             user: me.clone(),
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::DoNotDisturb,
             status: None,
             status_unknown: false,
@@ -2902,6 +2998,8 @@ mod tests {
             user: user.clone(),
             heartbeat_ago_ms: Some(1_000),
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Default,
             status: None,
             status_unknown,
@@ -2932,6 +3030,8 @@ mod tests {
             user: me.clone(),
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Default,
             status: None,
             status_unknown,
@@ -2999,8 +3099,8 @@ mod tests {
         }
         b.answered(now);
         assert_eq!(b.refused(now), Some(30_000.0));
-        // The people shown are asked about again before their dots grow old.
-        const { assert!(BACKOFF_MOST < ONLINE_WINDOW_MS) };
+        // Even the longest backoff is shorter than the subscription lifetime.
+        const { assert!(BACKOFF_MOST < 600_000.0) };
     }
 
     /// A poll that answers after a push, or after a poll asked later, does not bring an older status back.
@@ -3011,6 +3111,8 @@ mod tests {
             user: anna.clone(),
             heartbeat_ago_ms: Some(1_000),
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability,
             status: None,
             status_unknown: false,
@@ -3057,6 +3159,8 @@ mod tests {
             user: user.clone(),
             heartbeat_ago_ms: Some(3_600_000),
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Default,
             status,
             status_unknown: false,
@@ -3067,6 +3171,8 @@ mod tests {
             user: s.me.clone(),
             heartbeat_ago_ms: Some(3_600_000),
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Default,
             status: s.user(&s.me).unwrap().status.clone(),
             status_unknown: false,
@@ -3077,6 +3183,7 @@ mod tests {
         assert!(update_presence(&mut s, vec![poll.clone()], |_| false));
         assert_eq!(s.user(&user).unwrap().presence, Presence::Offline);
         poll.heartbeat_ago_ms = None;
+        poll.heartbeat_unknown = true;
         poll.availability = Availability::Away;
         assert!(update_presence(&mut s, vec![poll.clone()], |_| true));
         assert_eq!(s.user(&user).unwrap().presence, Presence::Offline);

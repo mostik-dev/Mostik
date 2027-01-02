@@ -103,9 +103,13 @@ pub enum LiveEvent {
         #[serde(default)]
         seq_no: u64,
     },
-    /// A person came online (their `Heartbeat` arrived).
+    /// A heartbeat. Its delivery can be later than the end of the online interval.
     Online {
         user: UserId,
+        /// When the person was last seen (Unix ms).
+        at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        online_for_secs: Option<u32>,
     },
     /// A person changed their availability or custom status.
     Status(PresenceInfo),
@@ -339,6 +343,8 @@ mod tests {
             user: UserId("u1".into()),
             heartbeat_ago_ms: Some(1000),
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Availability::Away,
             status: None,
             status_unknown: false,
@@ -364,6 +370,8 @@ mod tests {
                 user: UserId("u1".into()),
                 heartbeat_ago_ms: Some(1000),
                 heartbeat_at_ms: None,
+                online_for_secs: None,
+                heartbeat_hidden: false,
                 availability: Availability::DoNotDisturb,
                 status: Some(CustomStatus {
                     until: None,

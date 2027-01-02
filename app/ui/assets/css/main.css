@@ -53,7 +53,10 @@
   font-weight: 900;
 }
 .ch-kind { display: grid; flex: none; place-items: center; color: var(--text); }
-.ch-person > :not(.fit-name) { flex: none; }
+.ch-person > :not(.fit-name, .ch-person-info) { flex: none; }
+.ch-person-info { display: flex; flex-direction: column; min-width: 0; text-align: left; }
+.ch-person-name { display: flex; align-items: center; gap: 4px; line-height: 21px; }
+.ch-last-seen { font-size: 12px; line-height: 15px; font-weight: 400; color: var(--text-muted); }
 
 .ch-actions { margin-left: auto; flex: none; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 

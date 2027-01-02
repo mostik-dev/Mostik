@@ -252,6 +252,26 @@ pub(super) fn availability_label(u: &User) -> &'static str {
     }
 }
 
+/// Follow the live presence independently of the stable face in the chat header.
+/// Only the text depends on the clock, so a tick does not rebuild the avatar.
+pub(super) fn last_seen(c: super::Ctx, id: UserId) -> Memo<Option<String>> {
+    let at = Memo::new(move |_| {
+        let offline = c.snap.with(|s| {
+            s.me != id
+                && s.user(&id)
+                    .is_some_and(|u| !u.is_robot && u.presence == Presence::Offline)
+        });
+        if !offline {
+            return None;
+        }
+        c.heartbeats.with(|h| h.last_seen_ms(&id))
+    });
+    Memo::new(move |_| {
+        let ts = at.get()? * 1000;
+        Some(crate::time::last_seen(ts, (c.now.get() * 1000.0) as Timestamp))
+    })
+}
+
 /// Photo URL by `AvatarId`: the public file host of the Messenger (`publicAvatarUrl`).
 pub(super) fn avatar_url(id: &str, size: u32) -> String {
     let size = if size > 48 { "middle" } else { "small" };

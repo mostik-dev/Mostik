@@ -200,7 +200,11 @@ fn handle_event(c: Ctx, ev: LiveEvent) {
             reads,
         } => peer_seen(c, chat_id, user, ts, reads),
         LiveEvent::Typing { chat_id, user } => crate::app::note_typer(c, chat_id, user, js_sys::Date::now()),
-        LiveEvent::Online { user } => heartbeat(c.snap, user, js_sys::Date::now()),
+        LiveEvent::Online {
+            user,
+            at_ms,
+            online_for_secs,
+        } => heartbeat(c, user, at_ms, online_for_secs, js_sys::Date::now() as u64),
         LiveEvent::Status(p) => apply_presence(c, vec![p]),
         LiveEvent::Pinned { chat_id, ts } => set_pinned(c, &chat_id, ts),
         LiveEvent::ChatAdded {

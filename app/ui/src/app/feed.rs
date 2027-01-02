@@ -15,7 +15,7 @@ use crate::icons::{I, Icon};
 use crate::ops::call_activity::in_call;
 use crate::{ops, time};
 
-use super::avatar::{Avatar, Mark, chat_face, display_title, kind_icon, status_badge};
+use super::avatar::{Avatar, Mark, chat_face, display_title, kind_icon, last_seen, status_badge};
 use super::dates::JumpBar;
 use super::fit_name::FitName;
 use super::look::{Drawing, Drawn, Heights};
@@ -51,11 +51,16 @@ pub(super) fn ChannelHeader() -> impl IntoView {
                         Some(u) => {
                             let id = u.id.clone();
                             let status = status_badge(&u);
+                            let seen = last_seen(c, id.clone());
                             view! {
                                 <button class="ch-person" on:click=move |_| ops::open_profile(c, id.clone())>
                                     <span class="ch-face"><Avatar user=u size=24 presence=true/></span>
-                                    <FitName name=title/>
-                                    {status}
+                                    <span class="ch-person-info">
+                                        <span class="ch-person-name"><FitName name=title/>{status}</span>
+                                        {move || seen.get().map(|text| view! {
+                                            <span class="ch-last-seen truncate" title=text>{text.clone()}</span>
+                                        })}
+                                    </span>
                                 </button>
                             }
                             .into_any()

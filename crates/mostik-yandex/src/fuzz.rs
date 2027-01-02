@@ -297,7 +297,7 @@ fn read_all(v: &Value) {
     convert::thread_total(v);
     convert::own_user_status(v, &me);
     assert_the_ui_can_read(&convert::statuses_from_subscribe(v));
-    convert::heartbeat_ago_ms(v);
+    convert::heartbeat_from_subscribe(v);
     convert::own_guid(v);
     convert::visibility(v, &Default::default());
     assert_the_ui_can_read(&convert::members(v));

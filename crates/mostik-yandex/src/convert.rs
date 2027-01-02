@@ -1106,8 +1106,17 @@ pub fn from_push(body: &Value, me: Option<&UserId>) -> Option<LiveEvent> {
         return Some(LiveEvent::Typing { chat_id, user });
     }
     let from = s(sm, &["ServerMessageInfo", "From", "Guid"]).map(|g| UserId(g.to_owned()));
-    if cm.get("Heartbeat").is_some() {
-        return Some(LiveEvent::Online { user: from? });
+    if let Some(heartbeat) = cm.get("Heartbeat") {
+        heartbeat.as_object()?;
+        let at_ms = match sm.pointer("/ServerMessageInfo/Timestamp") {
+            Some(ts) => heartbeat_ms(ts)?,
+            None => crate::clock::now_ms(),
+        };
+        return Some(LiveEvent::Online {
+            user: from?,
+            at_ms,
+            online_for_secs: online_for_secs(heartbeat),
+        });
     }
     if let Some(us) = cm.get("UserStatus") {
         let (availability, status) = user_status(us, sm, crate::clock::now_mcs())?;
@@ -1115,10 +1124,12 @@ pub fn from_push(body: &Value, me: Option<&UserId>) -> Option<LiveEvent> {
             user: from?,
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability,
             status,
             status_unknown: false,
-            heartbeat_unknown: false,
+            heartbeat_unknown: true,
             status_at: n(sm, &["ServerMessageInfo", "Timestamp"]),
         }));
     }
@@ -1548,22 +1559,64 @@ pub fn statuses_from_subscribe(v: &Value) -> Vec<PresenceInfo> {
                 user,
                 heartbeat_ago_ms: None,
                 heartbeat_at_ms: None,
+                online_for_secs: None,
+                heartbeat_hidden: false,
                 availability,
                 status,
                 status_unknown: false,
-                heartbeat_unknown: false,
+                heartbeat_unknown: true,
                 status_at: n(m, &["ServerMessageInfo", "Timestamp"]),
             })
         })
         .collect()
 }
 
-/// How many milliseconds ago the last `Heartbeat` was, from the `subscribe` response with
-/// `MessageBodyType: 2` (`LastMessage` and `CurrentTime`).
-pub fn heartbeat_ago_ms(v: &Value) -> Option<u64> {
-    let last = n(v, &["LastMessage", "ServerMessageInfo", "Timestamp"])?;
-    let now = n(v, &["CurrentTime"])?;
-    Some(now.saturating_sub(last) / 1000)
+/// Telemost web 3.12.6 (`app.js`, UserHeartbeatSubscriptionController) uses the same
+/// timestamp and lifetime for pushes and subscriptions. Despite the name, OnlineUntil
+/// is a duration in seconds. Missing or zero means the default lifetime.
+fn online_for_secs(heartbeat: &Value) -> Option<u32> {
+    let seconds = u32::try_from(heartbeat.get("OnlineUntil")?.as_u64()?).ok()?;
+    (seconds > 0).then_some(seconds)
+}
+
+fn heartbeat_ms(timestamp: &Value) -> Option<u64> {
+    let ms = uint(timestamp)?.saturating_add(500) / 1000;
+    (ms > 0).then_some(ms)
+}
+
+/// The last heartbeat in a `subscribe` answer for `MessageBodyType: 2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heartbeat {
+    Hidden,
+    Empty,
+    Seen {
+        at_ms: u64,
+        ago_ms: u64,
+        online_for_secs: Option<u32>,
+    },
+}
+
+pub fn heartbeat_from_subscribe(v: &Value) -> Heartbeat {
+    if v.get("HeartbeatAccessGranted")
+        .is_some_and(|access| access.as_bool() != Some(true))
+    {
+        return Heartbeat::Hidden;
+    }
+    let msg = &v["LastMessage"];
+    let at = msg.pointer("/ServerMessageInfo/Timestamp").and_then(heartbeat_ms);
+    let now = v.get("CurrentTime").and_then(heartbeat_ms);
+    let Some((at_ms, now)) = at.zip(now).filter(|(at, now)| at <= now) else {
+        return if v["HeartbeatAccessGranted"] == true {
+            Heartbeat::Empty
+        } else {
+            Heartbeat::Hidden
+        };
+    };
+    Heartbeat::Seen {
+        at_ms,
+        ago_ms: now - at_ms,
+        online_for_secs: msg.pointer("/ClientMessage/Heartbeat").and_then(online_for_secs),
+    }
 }
 
 /// `get_users_data` answers about at most this many people: the rest of a longer list is
@@ -3274,12 +3327,52 @@ pub(crate) mod tests {
             (v[0].availability, v[1].availability),
             (Availability::Default, Availability::Away)
         );
-        let hb = |ago: u64| json!({"CurrentTime": 10_000_000_000u64, "LastMessage": {"ServerMessageInfo": {"Timestamp": 10_000_000_000u64 - ago}}});
-        assert_eq!(heartbeat_ago_ms(&hb(60_000_000)), Some(60_000));
-        // Nothing heard from this person yet: no `LastMessage`.
+    }
+
+    #[test]
+    fn heartbeat_times_and_lifetimes_match_across_push_and_subscribe() {
+        let mut v = json!({
+            "CurrentTime": 10_000_000_000u64,
+            "LastMessage": {
+                "ClientMessage": {"Heartbeat": {"Type": 2}},
+                "ServerMessageInfo": {"From": {"Guid": "u"}, "Timestamp": 9_939_999_600u64}
+            }
+        });
+        for (duration, online_for_secs) in [
+            (json!(90), Some(90)),
+            (json!(0), None),
+            (json!(-1), None),
+            (json!(u64::MAX), None),
+            (json!("unknown"), None),
+        ] {
+            v["LastMessage"]["ClientMessage"]["Heartbeat"]["OnlineUntil"] = duration;
+            assert_eq!(
+                heartbeat_from_subscribe(&v),
+                Heartbeat::Seen {
+                    at_ms: 9_940_000,
+                    ago_ms: 60_000,
+                    online_for_secs
+                }
+            );
+            assert_eq!(
+                from_push(&v["LastMessage"], None),
+                Some(LiveEvent::Online {
+                    user: UserId("u".into()),
+                    at_ms: 9_940_000,
+                    online_for_secs
+                })
+            );
+        }
+        v["HeartbeatAccessGranted"] = json!(false);
+        assert_eq!(heartbeat_from_subscribe(&v), Heartbeat::Hidden);
+        v["HeartbeatAccessGranted"] = json!(true);
+        for bad in [json!(null), json!(0), json!(-1), json!(u64::MAX)] {
+            v["LastMessage"]["ServerMessageInfo"]["Timestamp"] = bad;
+            assert_eq!(heartbeat_from_subscribe(&v), Heartbeat::Empty);
+        }
         assert_eq!(
-            heartbeat_ago_ms(&json!({"CurrentTime": 1, "HeartbeatAccessGranted": true})),
-            None
+            heartbeat_from_subscribe(&json!({"CurrentTime": 10_000_000, "HeartbeatAccessGranted": true})),
+            Heartbeat::Empty
         );
     }
 
@@ -3621,12 +3714,9 @@ pub(crate) mod tests {
         assert!(matches!(from_push(&edited, Some(&me)), Some(LiveEvent::Upsert { message, .. }) if message.edited));
         let heartbeat =
             json!({"ClientMessage": {"Heartbeat": {"Type": 1}}, "ServerMessageInfo": {"From": {"Guid": "u1"}}});
-        assert_eq!(
-            from_push(&heartbeat, Some(&me)),
-            Some(LiveEvent::Online {
-                user: UserId("u1".into())
-            })
-        );
+        assert!(matches!(from_push(&heartbeat, Some(&me)),
+            Some(LiveEvent::Online { user, at_ms, online_for_secs: None }) if user.0 == "u1" && at_ms > 0
+        ));
         let status = json!({"ClientMessage": {"UserStatus": {"Availability": 3, "CustomStatus": {"Emoji": "🏖", "Text": "Vacation"}}}, "ServerMessageInfo": {"From": {"Guid": "u1"}}});
         match from_push(&status, Some(&me)) {
             Some(LiveEvent::Status(p)) => {

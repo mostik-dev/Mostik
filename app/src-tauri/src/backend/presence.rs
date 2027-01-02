@@ -89,7 +89,7 @@ pub async fn presence(
                     .ok()?;
                 let v = live.xiva.call("subscribe", &body, 20).await.ok()?;
                 // Of an error answer nothing is known, not that there has been no heartbeat.
-                let told = answered(&v).then(|| (g, convert::heartbeat_ago_ms(&v), clock::now_ms()));
+                let told = answered(&v).then(|| (g, convert::heartbeat_from_subscribe(&v), clock::now_ms()));
                 Some((told, refused_as_too_many(&v)))
             }
         });
@@ -119,7 +119,8 @@ fn refused_as_too_many(v: &Value) -> bool {
 /// Whether a `subscribe` answer is one: Telemost's time is in it, and no error status, as with
 /// `{"Status": 8, "MessageInfo": {}, …}` for too many requests at once.
 fn answered(v: &Value) -> bool {
-    v.get("CurrentTime").is_some() && v.get("Status").and_then(Value::as_u64).is_none_or(|s| s == 0)
+    v.get("CurrentTime").and_then(Value::as_u64).is_some_and(|t| t > 0)
+        && v.get("Status").is_none_or(|s| s.as_u64() == Some(0))
 }
 
 /// What an error answer says, for the log.
@@ -137,10 +138,10 @@ fn refusal(v: &Value) -> String {
 fn with_heartbeats(
     mut out: BTreeMap<String, mostik_core::PresenceInfo>,
     unknown: &BTreeSet<String>,
-    heard: impl Iterator<Item = (String, Option<u64>, u64)>,
+    heard: impl Iterator<Item = (String, convert::Heartbeat, u64)>,
 ) -> Vec<mostik_core::PresenceInfo> {
     let mut known = BTreeSet::new();
-    for (g, ago, told) in heard {
+    for (g, heartbeat, told) in heard {
         known.insert(g.clone());
         let p = out.entry(g.clone()).or_insert(mostik_core::PresenceInfo {
             status_unknown: unknown.contains(&g),
@@ -149,10 +150,24 @@ fn with_heartbeats(
             user: UserId(g),
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: Default::default(),
             status: None,
         });
-        (p.heartbeat_ago_ms, p.heartbeat_at_ms) = (ago, ago.map(|ms| told.saturating_sub(ms)));
+        match heartbeat {
+            convert::Heartbeat::Seen {
+                at_ms,
+                ago_ms,
+                online_for_secs,
+            } => {
+                p.heartbeat_ago_ms = Some(ago_ms);
+                p.heartbeat_at_ms = Some(at_ms.min(told.saturating_sub(ago_ms)));
+                p.online_for_secs = online_for_secs;
+            }
+            convert::Heartbeat::Hidden => p.heartbeat_hidden = true,
+            convert::Heartbeat::Empty => {}
+        }
     }
     for (g, p) in &mut out {
         p.heartbeat_unknown = !known.contains(g);
@@ -295,6 +310,8 @@ mod tests {
             user: UserId("anna".into()),
             heartbeat_ago_ms: None,
             heartbeat_at_ms: None,
+            online_for_secs: None,
+            heartbeat_hidden: false,
             availability: mostik_core::Availability::Away,
             status: None,
             status_unknown: false,
@@ -308,9 +325,26 @@ mod tests {
         let out = BTreeMap::from([("anna".to_owned(), status.clone()), ("gleb".to_owned(), gleb)]);
         let unknown = BTreeSet::from(["boris".to_owned()]);
         let heard = [
-            ("anna".to_owned(), Some(20_000), 1_000_000),
-            ("boris".to_owned(), Some(1_000), 1_180_000),
-            ("vera".to_owned(), None, 1_180_000),
+            (
+                "anna".to_owned(),
+                convert::Heartbeat::Seen {
+                    at_ms: 980_000,
+                    ago_ms: 20_000,
+                    online_for_secs: Some(90),
+                },
+                1_000_000,
+            ),
+            (
+                "boris".to_owned(),
+                convert::Heartbeat::Seen {
+                    at_ms: 1_180_000,
+                    ago_ms: 1_000,
+                    online_for_secs: None,
+                },
+                1_180_000,
+            ),
+            ("vera".to_owned(), convert::Heartbeat::Empty, 1_180_000),
+            ("hidden".to_owned(), convert::Heartbeat::Hidden, 1_180_000),
         ];
         let list = with_heartbeats(out, &unknown, heard.into_iter());
         let of = |id: &str| list.iter().find(|p| p.user.0 == id).unwrap();
@@ -319,6 +353,7 @@ mod tests {
             &mostik_core::PresenceInfo {
                 heartbeat_ago_ms: Some(20_000),
                 heartbeat_at_ms: Some(980_000),
+                online_for_secs: Some(90),
                 ..status
             }
         );
@@ -329,6 +364,8 @@ mod tests {
             (vera.heartbeat_at_ms, vera.status_unknown, vera.heartbeat_unknown),
             (None, false, false)
         );
+        assert!(!vera.heartbeat_hidden);
+        assert!(of("hidden").heartbeat_hidden && !of("hidden").heartbeat_unknown);
         let gleb = of("gleb");
         assert_eq!(
             (gleb.heartbeat_ago_ms, gleb.availability, gleb.heartbeat_unknown),
@@ -368,6 +405,8 @@ mod tests {
     fn an_error_answer_tells_nothing() {
         assert!(!answered(&json!({"Status": 8, "MessageInfo": {}, "DebugInfo": {}})));
         assert!(!answered(&json!({"Status": 7, "CurrentTime": 5})));
+        assert!(!answered(&json!({"Status": "8", "CurrentTime": 5})));
+        assert!(!answered(&json!({"CurrentTime": null})));
         assert!(!answered(&json!({"RequestId": "r"})));
         assert!(answered(&json!({"CurrentTime": 5, "LastMessages": []})));
         assert!(answered(&json!({"CurrentTime": 5, "RequestId": "r"})));

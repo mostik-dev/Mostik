@@ -292,6 +292,49 @@ pub fn relative(ts: Timestamp) -> String {
     tr.day_at(&day, &hm(ts))
 }
 
+/// The activity line in a profile or direct chat. Yesterday starts at the preceding local
+/// midnight, including across daylight saving changes and New Year.
+pub fn last_seen(ts: Timestamp, now: Timestamp) -> String {
+    let today @ (y, m, d) = ymd(now);
+    let yesterday = ymd(local_midnight(y, m, d - 1));
+    let minutes = (now.saturating_sub(ts) / 60_000_000) as u32;
+    last_seen_in(format(), today, yesterday, (ymd(ts), local_hm(ts)), minutes)
+}
+
+fn last_seen_in(
+    (lang, clock24): (Lang, bool),
+    today: Ymd,
+    yesterday: Ymd,
+    (day, (h, min)): End,
+    minutes: u32,
+) -> String {
+    let tr = crate::i18n::for_lang(lang);
+    let clock = || clock_in(h, min, clock24);
+    if day == today {
+        return if minutes < 60 {
+            format!("{} {}", tr.last_seen, tr.minutes_ago(minutes))
+        } else {
+            tr.day_at(tr.last_seen, &clock())
+        };
+    }
+    let when = if day == yesterday {
+        tr.day_at(tr.yesterday_in_text, &clock())
+    } else {
+        let (year, month, day) = day;
+        let date = match lang {
+            Lang::Ru if year == today.0 => format!("{day:02}.{:02}", month + 1),
+            Lang::Ru => format!("{day:02}.{:02}.{year}", month + 1),
+            Lang::En => short_day(lang, (year, month, day), today.0),
+        };
+        if year == today.0 {
+            tr.day_at(&date, &clock())
+        } else {
+            date
+        }
+    };
+    format!("{} {when}", tr.last_seen)
+}
+
 /// Short date for lists: the time today, "Yesterday", otherwise "Nov 9" (or the Russian short form).
 pub fn short_date(ts: Timestamp) -> String {
     let d = date(ts);
@@ -582,6 +625,53 @@ pub fn when_ahead(ts: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_seen_switches_from_whole_minutes_to_local_time_at_one_hour() {
+        let today = (2027, 1, 16);
+        let ago = |lang, minutes| last_seen_in((lang, true), today, (2027, 1, 15), (today, (9, 5)), minutes);
+        for (minutes, expected) in [
+            (0, "меньше минуты назад"),
+            (1, "1 минуту назад"),
+            (2, "2 минуты назад"),
+            (8, "8 минут назад"),
+            (11, "11 минут назад"),
+            (21, "21 минуту назад"),
+            (59, "59 минут назад"),
+            (60, "в 09:05"),
+            (119, "в 09:05"),
+            (660, "в 09:05"),
+        ] {
+            assert_eq!(ago(Lang::Ru, minutes), format!("был(а) {expected}"));
+        }
+        assert_eq!(ago(Lang::En, 1), "Last seen 1 minute ago");
+        assert_eq!(ago(Lang::En, 8), "Last seen 8 minutes ago");
+        assert_eq!(ago(Lang::En, 60), "Last seen at 09:05");
+        assert_eq!(
+            last_seen_in((Lang::En, false), today, (2027, 1, 15), (today, (14, 30)), 120),
+            "Last seen at 2:30 PM"
+        );
+    }
+
+    #[test]
+    fn last_seen_prefers_yesterday_even_across_a_year_boundary() {
+        let seen = |lang, day| last_seen_in((lang, true), (2027, 2, 1), (2027, 1, 28), (day, (14, 30)), 1200);
+        assert_eq!(seen(Lang::Ru, (2027, 1, 28)), "был(а) вчера в 14:30");
+        assert_eq!(seen(Lang::Ru, (2027, 1, 5)), "был(а) 05.02 в 14:30");
+        assert_eq!(seen(Lang::En, (2027, 1, 15)), "Last seen Feb 15 at 14:30");
+        assert_eq!(seen(Lang::Ru, (2025, 1, 15)), "был(а) 15.02.2025");
+        assert_eq!(seen(Lang::En, (2025, 1, 15)), "Last seen Feb 15, 2025");
+        let dec = (2026, 11, 31);
+        let jan = (2027, 0, 1);
+        assert_eq!(
+            last_seen_in((Lang::Ru, true), jan, dec, (dec, (23, 58)), 3),
+            "был(а) вчера в 23:58"
+        );
+        assert_eq!(
+            last_seen_in((Lang::En, false), jan, dec, (dec, (14, 30)), 1200),
+            "Last seen yesterday at 2:30 PM"
+        );
+    }
 
     #[test]
     fn a_month_fills_whole_weeks_from_its_first_weekday() {

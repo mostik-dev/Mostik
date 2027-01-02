@@ -675,6 +675,7 @@ pub struct Tr {
     pub write_to_colleague: &'static str,
     pub edit_profile: &'static str,
     pub local_time: &'static str,
+    pub last_seen: &'static str,
     pub add_channels: &'static str,
     pub create_channel: &'static str,
     pub channel_name: &'static str,
@@ -1536,6 +1537,7 @@ pub static RU: Tr = Tr {
     write_to_colleague: "Написать коллеге",
     edit_profile: "Изменить",
     local_time: "местное время",
+    last_seen: "был(а)",
     add_channels: "Добавить каналы",
     create_channel: "Создать канал",
     channel_name: "Название",
@@ -2394,6 +2396,7 @@ pub static EN: Tr = Tr {
     write_to_colleague: "Message a colleague",
     edit_profile: "Edit",
     local_time: "local time",
+    last_seen: "Last seen",
     add_channels: "Add channels",
     create_channel: "Create a channel",
     channel_name: "Name",
@@ -2769,6 +2772,17 @@ impl Tr {
         match self.lang {
             Lang::Ru => format!("{day} в {time}"),
             Lang::En => format!("{day} at {time}"),
+        }
+    }
+
+    /// Time since the last activity, in whole minutes.
+    pub fn minutes_ago(&self, minutes: u32) -> String {
+        match (self.lang, minutes) {
+            (Lang::Ru, 0) => "меньше минуты назад".to_owned(),
+            (Lang::En, 0) => "less than a minute ago".to_owned(),
+            (Lang::Ru, _) => format!("{minutes} {} назад", ru_plural(minutes, "минуту", "минуты", "минут")),
+            (Lang::En, 1) => "1 minute ago".to_owned(),
+            (Lang::En, _) => format!("{minutes} minutes ago"),
         }
     }
 

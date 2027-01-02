@@ -176,6 +176,8 @@ pub struct Ctx {
     /// The profile the right pane shows (over the thread, if one is open) and the loaded profiles.
     pub profile: Memo<Option<UserId>>,
     pub profiles: RwSignal<std::collections::HashMap<UserId, UserProfile>>,
+    /// Session-local activity times for presence dots and profiles.
+    pub heartbeats: RwSignal<crate::ops::Heartbeats>,
     pub pref_tab: RwSignal<PrefTab>,
     /// The plugin whose page Preferences open at, with the chats that may be of use to its agent.
     pub hinted: RwSignal<Option<String>>,
@@ -499,7 +501,10 @@ pub(super) fn selected_in_message(ts: Timestamp) -> Option<String> {
 /// with `#dev` open.
 #[cfg(feature = "demo")]
 pub(super) fn show_demo(c: Ctx) {
-    let mut demo = mostik_core::mock::demo((js_sys::Date::now() * 1000.0) as Timestamp);
+    let now = js_sys::Date::now() as u64;
+    let mut demo = mostik_core::mock::demo(now * 1000);
+    c.heartbeats
+        .update(|h| h.record(&UserId("gleb".into()), now - 8 * 60_000, None, 1, now));
     demo.read_chat(&ChatId("dev".into()));
     c.snap.set(demo);
     c.phase.set(Phase::Ready);

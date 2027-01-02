@@ -120,20 +120,25 @@ impl Availability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceInfo {
     pub user: UserId,
-    /// How long ago the last `Heartbeat` was, by Telemost's clock. `None` means nothing is known
-    /// about the presence.
+    /// How long ago the last `Heartbeat` was, by Telemost's clock.
     pub heartbeat_ago_ms: Option<u64>,
-    /// When the last `Heartbeat` was by the local wall clock (ms since the Unix epoch), as estimated when
-    /// its age came: unlike the age, it does not get younger while the answer waits, the computer asleep.
+    /// When the last `Heartbeat` was (Unix ms), limited by its age when received. Unlike the
+    /// age, it does not get younger while the answer waits, the computer asleep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat_at_ms: Option<u64>,
+    /// How long this heartbeat keeps the person online, if specified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_for_secs: Option<u32>,
+    /// Telemost withheld access. Discard any previous time and wait for confirmation
+    /// before accepting pushes again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heartbeat_hidden: bool,
     pub availability: Availability,
     pub status: Option<CustomStatus>,
     /// The availability and the status are not known, only the heartbeat: they stay as they were.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub status_unknown: bool,
-    /// The heartbeat is not known: Telemost refused to tell it. Unlike `heartbeat_ago_ms` of `None`,
-    /// not that there has been none, but that the person is to be asked about again.
+    /// A status-only update or a failed request says nothing about the heartbeat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub heartbeat_unknown: bool,
     /// When Telemost was told the status (µs, Telemost's clock), if known.

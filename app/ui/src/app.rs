@@ -215,6 +215,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         drafts: RwSignal::new(drafts::load()),
         profile,
         profiles: RwSignal::new(std::collections::HashMap::new()),
+        heartbeats: RwSignal::new(Default::default()),
         pref_tab: RwSignal::new(PrefTab::Notifications),
         hinted: RwSignal::new(None),
         sidebar_w,
@@ -329,7 +330,13 @@ pub fn App() -> impl IntoView {
     timers::visual_interval(
         move || visible.get(),
         Duration::from_secs(1),
-        move || c.now.set(js_sys::Date::now()),
+        move || {
+            let now = js_sys::Date::now();
+            if c.live {
+                ops::expire_presence(c, now as u64);
+            }
+            c.now.set(now);
+        },
     );
     typing::watch(c.typing, visible);
     voice::watch(c, visible);
@@ -351,8 +358,12 @@ pub fn App() -> impl IntoView {
         },
         ops::PRESENCE_EVERY,
     );
-    set_interval(move || ops::expire_presence(c), Duration::from_secs(60));
-    ops::watch_people_shown(c);
+    // Ask immediately on opening a profile and keep it current even if a push is missed.
+    timers::visual_interval(
+        move || c.live && visible.get() && c.phase.get() == Phase::Ready && c.profile.with(Option::is_some),
+        ops::PROFILE_EVERY,
+        move || ops::ask_shown(c),
+    );
     // Back from the tray: those shown whose turn passed meanwhile are asked about at once.
     timers::on_visibility(move |shown| {
         if shown {

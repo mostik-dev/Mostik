@@ -49,9 +49,9 @@ pub use nav::{
     page_over_panes, show_page, take_search, thread_spot, unmeasured, visible_thread,
 };
 pub use people::{
-    OWN_STATUS_EVERY, Opened, PRESENCE_EVERY, STATUS_MAX_CHARS, StatusChange, ask_shown, check_own_status,
-    expire_presence, message_user, open_profile, opened, refresh_me, refresh_presence, sent_status, set_status,
-    set_status_then, show_members, watch_people_shown, watch_person,
+    Heartbeats, OWN_STATUS_EVERY, Opened, PRESENCE_EVERY, PROFILE_EVERY, STATUS_MAX_CHARS, StatusChange, ask_shown,
+    check_own_status, expire_presence, message_user, open_profile, opened, refresh_me, refresh_presence, sent_status,
+    set_status, set_status_then, show_members, watch_person,
 };
 #[cfg(test)]
 pub(crate) use people::{StatusQueue, confirm, prepare, restart, same_kind, send_now, send_now_with};

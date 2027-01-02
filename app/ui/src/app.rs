@@ -715,21 +715,21 @@ pub fn App() -> impl IntoView {
             .and_then(|el| el.closest(sel).ok().flatten())
             .is_some()
     };
-    let close_menus = move |e: &web_sys::Event| {
+    let close_menu = move |e: &web_sys::Event| {
         if !inside(e, ".ctx-menu") {
             c.ctx_menu.set(None);
         }
-        // The avatar menu too; its own button toggles it.
-        if c.me_menu.get_untracked() && !inside(e, ".me-menu, .rail-me") {
-            c.me_menu.set(false);
-        }
     };
     // In the bubble phase, so that a menu's own button, which stops the press, toggles it.
-    scoped_window_listener(ev::mousedown, move |e| close_menus(&e));
-    // A press on the drag area of the in-app title bar never bubbles: Tauri's drag script stops it.
+    scoped_window_listener(ev::mousedown, move |e| close_menu(&e));
     scoped_window_listener_capture(ev::mousedown, move |e| {
+        // A press on the drag area of the in-app title bar never bubbles: Tauri's drag script stops it.
         if titlebar::drag_press(&e) {
-            close_menus(&e);
+            close_menu(&e);
+        }
+        // The avatar menu on any press outside it, also one whose button stops it; its own button toggles it.
+        if c.me_menu.get_untracked() && !inside(&e, ".me-menu, .rail-me") {
+            c.me_menu.set(false);
         }
     });
     scoped_window_listener(ev::wheel, move |e| {
@@ -811,7 +811,7 @@ pub fn App() -> impl IntoView {
             move || {
                 c.current.track();
                 open.get().then(|| {
-                    crate::modal::hide_overlay_while(Signal::derive(covered));
+                    crate::modal::hide_overlays_while(Signal::derive(covered));
                     view! { <div hidden=covered><ChannelDetailsDialog/></div> }
                 })
             }

@@ -48,7 +48,8 @@ fn sync_overlay() {
 }
 
 /// Marks a dialog, the image viewer or a picker over the window: the in-app title bar leaves only its
-/// window controls and drag area active while one is shown.
+/// window controls and drag area active while one is shown. One in a part kept hidden
+/// ([`hide_overlays_while`]) counts only while that part shows.
 pub fn mark_overlay() {
     #[cfg(target_arch = "wasm32")]
     {
@@ -58,12 +59,25 @@ pub fn mark_overlay() {
             OVERLAYS.fetch_sub(1, Ordering::SeqCst);
             sync_overlay();
         });
+        if let Some(HiddenPart(hidden)) = use_context::<HiddenPart>() {
+            count_hidden_while(hidden);
+        }
     }
 }
 
-/// While `hidden` holds, one dialog under it (kept, not closed) does not count as covering the window.
-pub fn hide_overlay_while(hidden: Signal<bool>) {
-    #[cfg(target_arch = "wasm32")]
+/// A part of the page kept, not closed, while hidden: channel details and the dialogs opened from them
+/// under a profile opened from them.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct HiddenPart(Signal<bool>);
+
+/// While `hidden` holds, the dialogs made under this owner, nested ones too, do not cover the window.
+pub fn hide_overlays_while(hidden: Signal<bool>) {
+    provide_context(HiddenPart(hidden));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn count_hidden_while(hidden: Signal<bool>) {
     {
         let counted = StoredValue::new(false);
         let set = move |on: bool| {
@@ -85,8 +99,6 @@ pub fn hide_overlay_while(hidden: Signal<bool>) {
             }
         });
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = hidden;
 }
 
 /// The height of the in-app title bar over the page, in CSS pixels; 0 with the system one.
@@ -120,10 +132,10 @@ pub fn holds_focus() -> bool {
     top_holder().is_some()
 }
 
-/// Whether a dialog (any of [`Modal`]) or the image viewer is open over the window: what is under
-/// it does not open meanwhile. Not one kept in a `hidden` pane, as the details under a profile.
+/// Whether a dialog (any of [`Modal`]), the image viewer or an emoji picker is open over the window: what
+/// is under it does not open meanwhile. Not one kept in a `hidden` pane, as the details under a profile.
 pub fn shown() -> bool {
-    let Ok(all) = document().query_selector_all(".modal-backdrop, .viewer") else {
+    let Ok(all) = document().query_selector_all(".modal-backdrop, .viewer, .emoji-picker") else {
         return false;
     };
     (0..all.length())

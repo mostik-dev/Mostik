@@ -242,6 +242,8 @@ fn whole(page: Page, shape: Shape) -> impl IntoView {
         // Whole here: its card shows two lines of it.
         {(!shape.description.is_empty()).then(|| view! { <p class="plugin-page-desc">{shape.description}</p> })}
         {move || page.error.get().map(|e| view! { <p class="pref-error">{e}</p> })}
+        <super::preferences::PrefLook plugin=page.id()/>
+        <super::preferences::PrefBackdrop plugin=page.id()/>
         {switches}
         {tools}
         {prompts}

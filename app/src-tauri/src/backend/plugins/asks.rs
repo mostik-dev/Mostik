@@ -407,7 +407,7 @@ pub(super) fn reserve(
     let a = &w.ask;
     let goes = a.is_of(id, install)
         && Instant::now() < w.until
-        && super::stopped_by(state, plugins, id, install, a.generation, Some(&a.agent)).is_none();
+        && super::going(state, plugins, id, install, a.generation, Some(&a.agent)).is_ok();
     if !goes {
         return None;
     }

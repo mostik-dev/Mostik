@@ -10,9 +10,10 @@ use std::sync::Mutex as StdMutex;
 use futures_util::StreamExt;
 use mostik_core::Timestamp;
 use tauri::AppHandle;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use zbus::Variant;
 
-use super::{PendingNotice, system_plays};
+use super::{PendingNotice, notification_icon, system_plays};
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
@@ -39,114 +40,87 @@ struct Active {
     marker: Option<(Timestamp, u64)>,
 }
 
-static CHANNEL: StdMutex<Option<tokio::sync::mpsc::UnboundedSender<Request>>> = StdMutex::new(None);
+static CHANNEL: StdMutex<Option<UnboundedSender<Request>>> = StdMutex::new(None);
 
-/// Shows a notification with the sound `id` of the preferences, downloading the avatar already
-/// done. The notification request is handled by the one worker of the process.
-pub(super) fn show(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) {
+/// Hands a notification with the photo at `image_path` to the one worker of the process.
+pub(super) fn show(app: &AppHandle, notice: PendingNotice, image_path: Option<String>) -> Result<(), String> {
     let PendingNotice {
         title,
         body,
-        app_icon,
-        avatar: _,
         sound,
         extra,
         key,
         marker,
     } = notice;
-    send(
-        Some(app),
-        Request::Show(Show {
-            title,
-            body,
-            app_icon,
-            image_path,
-            sound,
-            extra,
-            key,
-            marker,
-        }),
-    );
+    let request = Request::Show(Show {
+        title,
+        body,
+        app_icon: notification_icon(app),
+        image_path,
+        sound,
+        extra,
+        key,
+        marker,
+    });
+    let mut slot = CHANNEL.lock().unwrap_or_else(|e| e.into_inner());
+    let request = match slot.as_ref() {
+        Some(worker) => match worker.send(request) {
+            Ok(()) => return Ok(()),
+            // The worker stopped (for example, the session bus restarted): another one takes its place.
+            Err(unsent) => unsent.0,
+        },
+        None => request,
+    };
+    let worker = start(app.clone()).map_err(|e| e.to_string())?;
+    let sent = worker.send(request).map_err(|e| e.to_string());
+    *slot = Some(worker);
+    sent
 }
 
 /// Closes the Linux notification of `key` if the shown message is not newer than the read marker.
 pub(super) fn dismiss(key: String, ts: Timestamp, seq: u64) {
-    send(None, Request::Dismiss { key, marker: (ts, seq) });
-}
-
-fn send(app: Option<&AppHandle>, request: Request) {
-    let mut slot = CHANNEL.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        let Some(app) = app else { return };
-        *slot = start(app.clone());
-    }
-    let Some(sender) = slot.clone() else {
-        eprintln!("notifications: could not start the Linux notification worker");
-        return;
-    };
-    if let Err(error) = sender.send(request) {
-        // The previous worker stopped (for example, the session bus restarted). Start another
-        // one and try this notification once more.
-        *slot = match app {
-            Some(app) => start(app.clone()),
-            None => None,
-        };
-        if let Some(sender) = slot.as_ref() {
-            if sender.send(error.0).is_err() {
-                eprintln!("notifications: could not send the notification");
-            }
-        } else if app.is_some() {
-            eprintln!("notifications: could not start the Linux notification worker");
-        }
+    let slot = CHANNEL.lock().unwrap_or_else(|e| e.into_inner());
+    // Without a worker nothing is shown.
+    if let Some(worker) = slot.as_ref() {
+        let _ = worker.send(Request::Dismiss { key, marker: (ts, seq) });
     }
 }
 
-fn start(app: AppHandle) -> Option<tokio::sync::mpsc::UnboundedSender<Request>> {
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Request>();
-    let spawned = std::thread::Builder::new()
+fn start(app: AppHandle) -> std::io::Result<UnboundedSender<Request>> {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<Request>();
+    std::thread::Builder::new()
         .name("notifications-linux".into())
         .spawn(move || {
-            let result = zbus::block_on(async move {
-                let connection = zbus::Connection::session().await?;
-                let rule = zbus::MatchRule::builder()
-                    .msg_type(zbus::message::Type::Signal)
-                    .path(OBJECT_PATH)
-                    .interface(INTERFACE)
-                    .build()?;
-                let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-                let mut shown: HashMap<u32, serde_json::Map<String, serde_json::Value>> = HashMap::new();
-                let mut active: HashMap<String, Active> = HashMap::new();
-                loop {
-                    tokio::select! {
-                        message = signals.next() => {
-                            match message {
-                                Some(Ok(message)) => on_signal(&message, &mut shown, &mut active, |extra| {
-                                    crate::notification_tapped(&app, extra);
-                                }),
-                                Some(Err(e)) => {
-                                    eprintln!("notifications: {e}");
-                                    break;
-                                }
-                                None => break,
-                            }
-                        }
-                        request = receiver.recv() => {
-                            let Some(request) = request else { break };
-                            handle_request(&connection, request, &mut shown, &mut active).await;
-                        }
-                    }
-                }
-                Ok::<(), zbus::Error>(())
-            });
-            if let Err(e) = result {
+            if let Err(e) = zbus::block_on(run(app, receiver)) {
                 eprintln!("notifications: {e}");
             }
-        });
-    match spawned {
-        Ok(_) => Some(sender),
-        Err(e) => {
-            eprintln!("notifications: {e}");
-            None
+        })?;
+    Ok(sender)
+}
+
+/// Shows the notifications asked for and hands on the clicks on them, until the session bus goes away.
+async fn run(app: AppHandle, mut receiver: UnboundedReceiver<Request>) -> zbus::Result<()> {
+    let connection = zbus::Connection::session().await?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .path(OBJECT_PATH)
+        .interface(INTERFACE)
+        .build()?;
+    let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+    let mut shown: HashMap<u32, serde_json::Map<String, serde_json::Value>> = HashMap::new();
+    let mut active: HashMap<String, Active> = HashMap::new();
+    loop {
+        tokio::select! {
+            message = signals.next() => match message {
+                Some(message) => on_signal(&message?, &mut shown, &mut active, |extra| {
+                    crate::notification_tapped(&app, extra)
+                }),
+                None => return Ok(()),
+            },
+            request = receiver.recv() => match request {
+                Some(request) => handle_request(&connection, request, &mut shown, &mut active).await,
+                None => return Ok(()),
+            },
         }
     }
 }

@@ -62,7 +62,7 @@
 /* Channel details have a fixed height, as in Slack; the member list scrolls. */
 .modal.details {
   width: min(620px, calc(100vw - 32px));
-  height: min(640px, calc(100vh - 64px));
+  height: min(640px, calc(100vh - 64px - var(--frame-top, 0px)));
   display: flex;
   flex-direction: column;
   padding-bottom: 16px;

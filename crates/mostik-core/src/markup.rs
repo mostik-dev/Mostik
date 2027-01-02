@@ -235,8 +235,10 @@ fn map_inline_mentions(text: &str, f: &mut dyn FnMut(&str) -> Option<(String, us
 pub(crate) fn mention_ranges(text: &str, who: &Mentionable) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     for (at, _) in text.match_indices('@') {
+        // Another mention may follow one at once, as in `map_mentions`.
+        let after_one = out.last().is_some_and(|r| r.end == at);
         let word_start = text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        if word_start
+        if (word_start || after_one)
             && out.last().is_none_or(|r| r.end <= at)
             && let Some((_, len)) = who.find(&text[at + 1..])
         {
@@ -263,10 +265,27 @@ pub fn mentioned_ids(text: &str) -> Vec<String> {
 /// For editing: `@<guid>` of known people becomes `@Name`. Returns the text and the people it
 /// named as `(name, id)`, so [`names_to_ids`] can turn them back.
 pub fn ids_to_names(text: &str, who: &Mentionable) -> (String, Vec<(String, String)>) {
+    name_ids(text, who, |_, _| true)
+}
+
+/// [`ids_to_names`] for a text to turn back: of several people of one name the first mentioned is named, and
+/// the others stay `@<guid>`, as [`names_to_ids`] knows one person of a name.
+pub fn ids_to_distinct_names(text: &str, who: &Mentionable) -> (String, Vec<(String, String)>) {
+    name_ids(text, who, |named, (name, id)| {
+        named.iter().all(|(n, i)| n != name || i == id)
+    })
+}
+
+/// [`ids_to_names`] of the people `(name, id)` that `may` be named after those named so far.
+fn name_ids(
+    text: &str,
+    who: &Mentionable,
+    may: impl Fn(&[(String, String)], (&str, &str)) -> bool,
+) -> (String, Vec<(String, String)>) {
     let mut named = Vec::new();
     let out = map_mentions(text, |after| {
         let id = guid_at(after)?;
-        let name = who.name_of(id)?;
+        let name = who.name_of(id).filter(|name| may(&named, (name, id)))?;
         named.push((name.to_owned(), id.to_owned()));
         Some((name.to_owned(), id.len()))
     });
@@ -1795,6 +1814,24 @@ mod tests {
         assert!(mentioned_ids(&format!("a lone ` before ```\n@{ANNA}\n```")).is_empty());
     }
 
+    /// Two people of one name in a text to edit: the first is named, the other stays an id, and the text turns
+    /// back into the same mentions.
+    #[test]
+    fn people_of_one_name_stay_apart_through_an_edit() {
+        let ids = [(ANNA, "Anna"), (IVAN, "Anna")];
+        let who = Mentionable {
+            ids: &ids,
+            ..Default::default()
+        };
+        let text = format!("@{ANNA}, @{IVAN} and @{ANNA}");
+        let (shown, named) = ids_to_distinct_names(&text, &who);
+        assert_eq!(shown, format!("@Anna, @{IVAN} and @Anna"));
+        assert!(named.iter().all(|(name, id)| name == "Anna" && id == ANNA));
+        assert_eq!(names_to_ids(&shown, &named), text);
+        // To read, both are named.
+        assert_eq!(ids_to_names(&text, &who).0, "@Anna, @Anna and @Anna");
+    }
+
     /// The mentions of a row with nothing between them are all told and turned, as they are shown.
     #[test]
     fn mentions_in_a_row_all_count() {
@@ -1809,6 +1846,11 @@ mod tests {
         );
         assert_eq!(names_to_ids("@all@Anna", &known), format!("@all@{ANNA}"));
         assert_eq!(mentioned_ids(&format!("@all@{ANNA}")), [ANNA]);
+        let who = Mentionable {
+            people: &["Anna"],
+            ..Default::default()
+        };
+        assert_eq!(mention_ranges("a@Anna @all@Anna", &who), [7..11, 11..16]);
         let ids = [(ANNA, "Anna")];
         let who = Mentionable { ids: &ids, ..NONE };
         assert_eq!(

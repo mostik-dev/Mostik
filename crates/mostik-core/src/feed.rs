@@ -10,6 +10,8 @@ pub struct FeedLine {
     /// The line continues the group above it (same author, a few minutes apart, same day):
     /// it shows no avatar and name.
     pub grouped: bool,
+    /// The last line of its group: the next one does not continue it, or there is none.
+    pub last: bool,
     /// A call line: the note of the call's end once it ended. A paired end note has no line.
     pub call_end: Option<Message>,
     /// A call line of the latest call in the feed, the only one that may offer "Join".
@@ -29,7 +31,9 @@ pub struct FeedDay<D> {
 /// A call is one line, as in Slack: its start note shows the end too (how it went, how long it
 /// lasted), and the end note itself is not shown. An end without a start in the list (a direct
 /// call in the history, whose ringing Telemost does not keep) is a line itself.
-pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D) -> Vec<FeedDay<D>> {
+///
+/// The messages of an author in a row are one group while less than `window` is between two of them, within a day.
+pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D, window: Timestamp) -> Vec<FeedDay<D>> {
     let mut ends: std::collections::HashMap<Timestamp, &Message> = Default::default();
     let mut paired: std::collections::HashSet<Timestamp> = Default::default();
     let mut open: std::collections::HashMap<&str, Timestamp> = Default::default();
@@ -57,7 +61,7 @@ pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D) -> V
         }
         let d = day(m.ts);
         let new_day = out.last().is_none_or(|last| last.day != d);
-        let grouped = !new_day && continues_group(prev, m);
+        let grouped = !new_day && continues_group(prev, m, window);
         let (call_end, live_call) = match &m.call {
             Some(CallNote::Ended { .. }) => (Some(m.clone()), false),
             Some(_) => {
@@ -70,11 +74,17 @@ pub fn layout<D: PartialEq>(list: &[Message], day: impl Fn(Timestamp) -> D) -> V
         let line = FeedLine {
             msg: m.clone(),
             grouped,
+            last: true,
             call_end,
             live_call,
         };
         match out.last_mut() {
-            Some(last) if !new_day => last.lines.push(line),
+            Some(last) if !new_day => {
+                if let Some(before) = last.lines.last_mut() {
+                    before.last = !grouped;
+                }
+                last.lines.push(line);
+            }
             _ => out.push(FeedDay {
                 day: d,
                 lines: vec![line],
@@ -160,7 +170,7 @@ mod tests {
             msg("u2", 2 * DAY),
             msg("u2", 2 * DAY + MIN),
         ];
-        let days = layout(&list, by_day);
+        let days = layout(&list, by_day, GROUPING_WINDOW_MCS);
         assert_eq!(days.iter().map(|d| d.day).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(
             shape(&days),
@@ -177,6 +187,31 @@ mod tests {
     }
 
     #[test]
+    fn a_group_by_author_ends_with_the_author_the_day_or_a_call() {
+        let list = [
+            msg("u1", DAY),
+            msg("u1", DAY + 30 * MIN),
+            msg("u2", DAY + 31 * MIN),
+            call(DAY + 32 * MIN, "x", true),
+            msg("u2", DAY + 33 * MIN),
+            msg("u2", 2 * DAY),
+        ];
+        // `(grouped, last)` of every line.
+        let shape = |window| -> Vec<(bool, bool)> {
+            let days = layout(&list, by_day, window);
+            days.iter()
+                .flat_map(|d| &d.lines)
+                .map(|l| (l.grouped, l.last))
+                .collect()
+        };
+        let own = (false, true);
+        assert_eq!(shape(DAY), [(false, false), (true, true), own, own, own, own]);
+        assert_eq!(shape(GROUPING_WINDOW_MCS), [own; 6]);
+        // Each on its own.
+        assert_eq!(shape(0), [own; 6]);
+    }
+
+    #[test]
     fn a_call_is_one_line_with_its_end() {
         let list = [
             call(DAY, "a", true),
@@ -186,7 +221,7 @@ mod tests {
             call(DAY + 3 * MIN, "b", false),
             call(DAY + 4 * MIN, "c", true),
         ];
-        let days = layout(&list, by_day);
+        let days = layout(&list, by_day, GROUPING_WINDOW_MCS);
         let lines = &days[0].lines;
         assert_eq!(
             lines.iter().map(|l| l.msg.ts).collect::<Vec<_>>(),
@@ -205,7 +240,7 @@ mod tests {
     #[test]
     fn the_first_call_of_a_call_chat_starts_without_a_link() {
         let list = [call(DAY, "", true), call(DAY + MIN, "a", false)];
-        let days = layout(&list, by_day);
+        let days = layout(&list, by_day, GROUPING_WINDOW_MCS);
         assert_eq!(days[0].lines.len(), 1);
         assert_eq!(days[0].lines[0].call_end.as_ref().map(|e| e.ts), Some(DAY + MIN));
     }
@@ -213,7 +248,7 @@ mod tests {
     #[test]
     fn lines_are_found_by_time() {
         let list = [msg("u1", DAY), msg("u1", DAY + MIN), msg("u2", 3 * DAY)];
-        let days = layout(&list, by_day);
+        let days = layout(&list, by_day, GROUPING_WINDOW_MCS);
         assert_eq!(find_line(&days, 3 * DAY).map(|l| l.msg.author.0.as_str()), Some("u2"));
         assert_eq!(find_line(&days, DAY + MIN).map(|l| l.grouped), Some(true));
         assert!(find_line(&days, 2 * DAY).is_none());

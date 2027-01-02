@@ -781,21 +781,6 @@ async fn connect_probed(
     result
 }
 
-/// The chat list from Telemost's answer `list`. An error answer (`{"Status": 13, "Details": …}`) has no
-/// chats: taken for the list, it would leave the sidebar empty, so the connection is tried again instead.
-fn chat_list_answer(list: Value) -> Result<Value, String> {
-    let chats = list.get("Chats").and_then(Value::as_array);
-    let status = list.get("Status").and_then(Value::as_u64).is_some_and(|s| s > 1);
-    let errors = list
-        .get("ErrorInfos")
-        .and_then(Value::as_array)
-        .is_some_and(|errors| !errors.is_empty());
-    if (status || errors) && chats.is_none_or(Vec::is_empty) {
-        return Err(shape(&list).to_string());
-    }
-    Ok(list)
-}
-
 fn check_session(jar: &CookieJar) -> Result<(), ConnectError> {
     jar.has_session().then_some(()).ok_or(ConnectError::Unauthorized)
 }
@@ -834,6 +819,7 @@ async fn connect_inner(
 
     let shared = Arc::new(StdMutex::new(Shared {
         connection: CONNECTIONS.fetch_add(1, Ordering::SeqCst) + 1,
+        session: generation,
         early_files: Some(Vec::new()),
         ..Shared::default()
     }));
@@ -860,7 +846,8 @@ async fn connect_inner(
     probe["history"] = list.as_ref().map(id_patterns).unwrap_or_else(err_json);
     let list = list
         .map_err(|e| e.to_string())
-        .and_then(chat_list_answer)
+        // An error for the list would leave the sidebar empty: the connection is tried again instead.
+        .and_then(|v| convert::chats_answer(v).map_err(|v| shape(&v).to_string()))
         .map_err(|e| ConnectError::Other(format!("Telemost did not return the chat list: {e}")))?;
 
     // Without `whoami` every direct chat would show its first member, often yourself: take the
@@ -981,6 +968,7 @@ async fn connect_inner(
         &unknown,
         &mut snapshot.chats,
     );
+    snapshot.stickers = page.stickers.clone();
     match web.buckets().await {
         Ok(b) => {
             convert::apply_buckets(&mut snapshot, &b);
@@ -1116,7 +1104,7 @@ mod tests {
 
     #[test]
     fn an_error_answer_is_no_chat_list() {
-        let taken = |v| super::chat_list_answer(v).is_ok();
+        let taken = |v| mostik_yandex::convert::chats_answer(v).is_ok();
         assert!(taken(json!({"Chats": [{"ChatId": "0/0/a"}]})));
         assert!(taken(json!({"Chats": []})));
         assert!(taken(json!({})));

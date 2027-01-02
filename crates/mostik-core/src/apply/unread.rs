@@ -19,13 +19,14 @@ pub fn add_new(s: &mut Snapshot, m: &Message, viewing: bool, start: Option<Times
 /// (which starts at `start` when known) stays out of the feed. Returns whether the message was
 /// added.
 pub fn add_message(s: &mut Snapshot, m: &Message, viewing: bool, start: Option<Timestamp>, change: bool) -> bool {
-    let oldest = s
-        .messages
-        .iter()
-        .filter(|x| x.chat_id == m.chat_id && x.thread_parent == m.thread_parent)
-        .map(|x| x.ts)
-        .min();
-    if start.or(oldest).is_some_and(|from| m.ts < from) {
+    let oldest = || {
+        s.messages
+            .iter()
+            .filter(|x| x.chat_id == m.chat_id && x.thread_parent == m.thread_parent)
+            .map(|x| x.ts)
+            .min()
+    };
+    if start.or_else(oldest).is_some_and(|from| m.ts < from) {
         return false;
     }
     let mine = m.author == s.me;
@@ -35,17 +36,23 @@ pub fn add_message(s: &mut Snapshot, m: &Message, viewing: bool, start: Option<T
     let counts =
         !mine && !viewing && !change && m.thread_parent.is_none() && !m.is_ringing() && past_seen(seen, m.seq_no);
     let mention = counts && s.mentions_me(&m.text);
+    let mut latest = false;
     if let Some(parent) = m.thread_parent {
         if !change && let Some(p) = s.messages.iter_mut().find(|x| x.chat_id == m.chat_id && x.ts == parent) {
+            // The parent's page may have come first, with this reply, its last one, in the count.
+            let counted = p.thread.as_ref().is_some_and(|t| t.last_reply_ts == m.ts);
             let t = p.thread.get_or_insert(ThreadSummary {
                 reply_count: 0,
                 last_reply_ts: m.ts,
                 participants: vec![],
             });
-            t.reply_count = t.reply_count.saturating_add(1);
+            if !counted {
+                t.reply_count = t.reply_count.saturating_add(1);
+            }
             t.replied(&m.author, m.ts);
         }
     } else if let Some(ch) = s.chats.iter_mut().find(|ch| ch.id == m.chat_id) {
+        latest = m.ts > ch.last_ts;
         ch.last_ts = ch.last_ts.max(m.ts);
         ch.last_seq = ch.last_seq.max(m.seq_no);
         // Not counted, so no unread one to delete later (see `Snapshot::among_unread`): the user's
@@ -74,7 +81,10 @@ pub fn add_message(s: &mut Snapshot, m: &Message, viewing: bool, start: Option<T
         }
     }
     s.messages.push(m.clone());
-    sort_sections(s);
+    // Only a newer last message moves a chat in its section.
+    if latest {
+        sort_sections(s);
+    }
     true
 }
 
@@ -84,6 +94,7 @@ pub fn unread_counts<'a>(
     s: &Snapshot,
     messages: impl Iterator<Item = &'a Message>,
 ) -> (u32, BTreeSet<Timestamp>, BTreeSet<Timestamp>) {
+    let mentions_me = s.mention_check();
     let mut unread = 0;
     let mut others = BTreeSet::new();
     let mut personal = BTreeSet::new();
@@ -94,7 +105,7 @@ pub fn unread_counts<'a>(
                 .is_some_and(|ch| ch.personal_mentions.contains(&m.ts))
         {
             personal.insert(m.ts);
-        } else if s.mentions_me(&m.text) {
+        } else if mentions_me(&m.text) {
             others.insert(m.ts);
         }
     }
@@ -176,6 +187,34 @@ mod tests {
         assert!(!add_new(&mut s, &numbered(50, 4, "anna"), false, None));
         assert!(!add_new(&mut s, &numbered(150, 9, "anna"), false, Some(200)));
         assert_eq!(s.messages.len(), 4);
+    }
+
+    /// The push of a reply the parent's page counts already, its last one, adds none; another one does.
+    #[test]
+    fn a_reply_the_page_counts_is_not_counted_again() {
+        let mut s = read_to(Some(5));
+        let parent = Message {
+            thread: Some(ThreadSummary {
+                reply_count: 4,
+                last_reply_ts: 400,
+                participants: vec![],
+            }),
+            ..numbered(90, 5, "anna")
+        };
+        s.messages.push(parent);
+        let mut comes = |ts| {
+            let reply = Message {
+                thread_parent: Some(90),
+                ..numbered(ts, 0, "anna")
+            };
+            assert!(add_new(&mut s, &reply, false, Some(0)));
+            let t = s.messages[0].thread.as_ref().unwrap();
+            (t.reply_count, t.last_reply_ts, t.participants.len())
+        };
+        assert_eq!(comes(400), (4, 400, 1));
+        assert_eq!(comes(500), (5, 500, 1));
+        // One missed before.
+        assert_eq!(comes(450), (6, 500, 1));
     }
 
     /// A message changed after it was sent (marked important or not), though not shown as edited,

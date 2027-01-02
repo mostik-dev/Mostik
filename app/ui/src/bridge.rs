@@ -2,14 +2,15 @@
 
 pub use mostik_core::event::LiveEvent;
 use mostik_core::scheduled::{ScheduledHint, ScheduledMessage};
+use mostik_core::stickers::{StickerList, StickerPack};
 use mostik_core::{ChatId, Message, Timestamp, UnreadBadge, UserId};
 use mostik_ipc::cmd::{self, Command};
 pub use mostik_ipc::cmd::{ChatLinkArgs, PluginGive, ReplyRef, SearchFilter, SendOptions};
 pub use mostik_ipc::plugins::{
-    AccessAsk, AccessHint, ActionDecl, AgentAsk, AnswerState, AuditEntry, CatalogPlugin, ChatGrant, ChatRight,
-    MAX_GRANT_CHATS, MAX_GRANT_HOURS, MAX_PREFIX, MAX_SECTIONS, Outgoing, OutgoingAnswer, Permission, PluginChat,
-    PluginEvent, PluginInfo, PluginPost, PluginTool, PluginToolParam, PluginsState, PostAuthor, PostPart,
-    RequestsLimit, SectionGrant, SectionRef, Slash, Writes, cleaned, may_read_all, slash,
+    AccessAsk, AccessHint, ActionDecl, AgentAsk, AnswerState, AuditEntry, Backdrop, CatalogPlugin, ChatGrant,
+    ChatRight, Look, MAX_GRANT_CHATS, MAX_GRANT_HOURS, MAX_PREFIX, MAX_SECTIONS, Outgoing, OutgoingAnswer, Permission,
+    PluginChat, PluginEvent, PluginInfo, PluginPost, PluginTool, PluginToolParam, PluginsState, PostAuthor, PostPart,
+    RequestsLimit, Scene, SectionGrant, SectionRef, Slash, Writes, cleaned, look, may_read_all, scene, slash,
 };
 pub use mostik_ipc::{
     Audience, Boot, CallAction, CallInfo, CallRequest, ChatDetails, DownloadProgress, Dropped, FoundMessages,
@@ -17,6 +18,8 @@ pub use mostik_ipc::{
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
+
+use crate::i18n::Lang;
 
 #[wasm_bindgen]
 extern "C" {
@@ -216,6 +219,22 @@ pub async fn send_message(
     call::<cmd::SendMessage>(args).await
 }
 
+pub async fn send_sticker(args: cmd::SendStickerArgs) -> Result<Sent, String> {
+    call::<cmd::SendSticker>(args).await
+}
+
+pub async fn sticker_packs(ids: Vec<String>) -> Result<Vec<StickerPack>, String> {
+    call::<cmd::StickerPacks>(ids).await
+}
+
+pub async fn get_sticker_list() -> Result<Option<StickerList>, String> {
+    call::<cmd::GetStickerList>(()).await
+}
+
+pub async fn set_sticker_pack(id: String, add: bool) -> Result<StickerList, String> {
+    call::<cmd::SetStickerPack>(cmd::StickerPackArgs { id, add }).await
+}
+
 pub async fn edit_message(m: &Message, text: &str, whole: bool) -> Result<(), String> {
     let args = cmd::EditArgs {
         chat_id: m.chat_id.clone(),
@@ -319,7 +338,7 @@ fn attachment_url(route: &str, id: &str, size: Option<&str>) -> String {
 
 /// Passes to the backend what affects notifications and the tray.
 pub async fn set_preferences(s: &crate::settings::Settings) -> Result<(), String> {
-    use crate::settings::{NotifyMode, TrayIcon};
+    use crate::settings::{NotifyMode, Titlebar, TrayIcon};
     let notify = match s.notify {
         NotifyMode::All => cmd::NotifyMode::All,
         NotifyMode::DirectAndMentions => cmd::NotifyMode::Direct,
@@ -336,8 +355,56 @@ pub async fn set_preferences(s: &crate::settings::Settings) -> Result<(), String
         },
         spell_check: s.spell_check,
         close_to_tray: s.close_to_tray,
+        titlebar: match s.titlebar {
+            Titlebar::System => cmd::Titlebar::System,
+            Titlebar::Custom => cmd::Titlebar::Custom,
+        },
     };
     call::<cmd::SetPreferences>(args).await
+}
+
+/// The title bar mode the running window was created with.
+pub async fn window_frame() -> Result<crate::settings::Titlebar, String> {
+    use crate::settings::Titlebar;
+    let frame = call::<cmd::WindowFrame>(()).await?;
+    Ok(match frame {
+        cmd::Titlebar::System => Titlebar::System,
+        cmd::Titlebar::Custom => Titlebar::Custom,
+    })
+}
+
+async fn window_command(cmd: &str) -> Result<(), String> {
+    if !available() {
+        return Err(format!("{cmd}: no Tauri backend"));
+    }
+    let args = js_sys::Object::new();
+    tauri_invoke(cmd, args.into())
+        .await
+        .map(|_| ())
+        .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+}
+
+pub async fn window_minimize() -> Result<(), String> {
+    window_command("plugin:window|minimize").await
+}
+
+pub async fn window_toggle_maximize() -> Result<(), String> {
+    window_command("plugin:window|toggle_maximize").await
+}
+
+pub async fn window_close() -> Result<(), String> {
+    window_command("plugin:window|close").await
+}
+
+pub async fn window_is_maximized() -> Result<bool, String> {
+    if !available() {
+        return Err("is_maximized: no Tauri backend".into());
+    }
+    let args = js_sys::Object::new();
+    let value = tauri_invoke("plugin:window|is_maximized", args.into())
+        .await
+        .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
+    value.as_bool().ok_or_else(|| "is_maximized: not a boolean".into())
 }
 
 /// Who read own message `m` and who reacted to it.
@@ -1126,6 +1193,36 @@ pub async fn run_plugin_action(id: &str, action: &str, thread: Option<Timestamp>
     call::<cmd::RunPluginAction>(args).await
 }
 
+/// How a plugin, as it was installed, draws the messages in the colours of `theme`.
+pub async fn plugin_look((id, install): (String, u64), theme: scene::Theme, lang: Lang) -> Result<Look, String> {
+    let lang = lang.into();
+    call::<cmd::PluginLook>(cmd::PluginLookArgs {
+        id,
+        install,
+        theme,
+        lang,
+    })
+    .await
+}
+
+/// What a plugin, as it was installed, has behind the messages now, in the colours of `theme`; `calm` where the system
+/// asks for less motion.
+pub async fn plugin_backdrop(
+    (id, install): (String, u64),
+    theme: scene::Theme,
+    calm: bool,
+    lang: Lang,
+) -> Result<Backdrop, String> {
+    call::<cmd::PluginBackdrop>(cmd::PluginBackdropArgs {
+        id,
+        install,
+        theme,
+        calm,
+        lang: lang.into(),
+    })
+    .await
+}
+
 /// A preview scoped to this file selection.
 pub fn local_file_url(file: &PendingFile, size: Option<&str>) -> String {
     attachment_url("local", &file.path, size)
@@ -1141,12 +1238,16 @@ mod tests {
     use mostik_ipc::cmd;
 
     /// Public functions here that are not the wrapper of a JSON command, and why.
-    const NOT_WRAPPERS: [(&str, &str); 2] = [
+    const NOT_WRAPPERS: [(&str, &str); 6] = [
         ("listen", "subscribes to an event, calls no command"),
         (
             "keep_file",
             "sends raw bytes with cmd::KeepFile::NAME, not call::<cmd::KeepFile>",
         ),
+        ("window_minimize", "calls the core window plugin directly"),
+        ("window_toggle_maximize", "calls the core window plugin directly"),
+        ("window_close", "calls the core window plugin directly"),
+        ("window_is_maximized", "calls the core window plugin directly"),
     ];
 
     fn snake(ty: &str) -> String {

@@ -232,6 +232,7 @@ impl Before {
 #[component]
 pub(crate) fn Viewer() -> impl IntoView {
     let c = ctx();
+    crate::modal::mark_overlay();
     let root = NodeRef::<html::Div>::new();
     let stage = NodeRef::<html::Div>::new();
     // Where the focus was, with the caret: it goes back there when the viewer closes.

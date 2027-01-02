@@ -42,9 +42,23 @@ pub fn message_user(c: Ctx, user: UserId) {
     if !c.live {
         return;
     }
+    let session = super::session::session();
+    // Of two people asked for one after the other the last one opens.
+    super::calls::moved_on();
+    let moves = super::calls::moves();
     spawn_local(async move {
-        match bridge::open_dm(&user.0).await {
-            Ok(dm) => open_chat(c, add_direct_chat(c, dm)),
+        let opened = bridge::open_dm(&user.0).await;
+        if !super::session::goes_on_in(c, session) {
+            return;
+        }
+        match opened {
+            Ok(dm) => {
+                let id = add_direct_chat(c, dm);
+                // Where the user is now, if they have gone elsewhere meanwhile, stays.
+                if super::calls::moves() == moves {
+                    open_chat(c, id);
+                }
+            }
             Err(e) => failed(c, tr().err_open_dm, e),
         }
     });

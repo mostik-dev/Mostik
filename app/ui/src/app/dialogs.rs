@@ -42,6 +42,25 @@ impl PickerSearch {
     }
 }
 
+/// The people picked with [`PeoplePicker`], each with a button to take them off. The dialog around it is
+/// `with-people`: it scrolls once there are many.
+#[component]
+fn PickedPeople(people: RwSignal<Vec<UserProfile>>) -> impl IntoView {
+    view! {
+        <div class="chips">
+            {move || people.get().into_iter().map(|p| {
+                let id = p.id.clone();
+                // Namesakes told apart by their title, as in the search results.
+                view! {
+                    <span class="chip" title=p.position.clone().or(p.email.clone())><Avatar user=profile_face(&p) size=20/>{p.display_name.clone()}
+                        <button on:click=move |_| people.update(|v| v.retain(|x| x.id != id))><Icon icon=I::X size=12/></button>
+                    </span>
+                }
+            }).collect_view()}
+        </div>
+    }
+}
+
 /// People search field with drop-down results; `on_pick` is called for the chosen one.
 #[component]
 fn PeoplePicker(
@@ -235,16 +254,12 @@ pub(super) fn BrowseChannelsDialog() -> impl IntoView {
             });
             let id = id.clone();
             spawn_local(async move {
-                match bridge::join_chat(&id.0).await {
-                    Ok(chat) => {
-                        let cid = ops::add_joined_channel(c.snap, c.kept, chat);
-                        // Only if this dialog is still open, not one opened again after it was closed.
-                        if !joining.is_disposed() {
-                            close();
-                        }
-                        ops::open_chat(c, cid);
+                if let Some(chat) = ops::join(c, id.clone()).await {
+                    // Only if this dialog is still open, not one opened again after it was closed.
+                    if !joining.is_disposed() {
+                        close();
                     }
-                    Err(e) => ops::failed(c, tr().err_join, e),
+                    ops::open_chat(c, chat);
                 }
                 joining.try_update(|j| j.remove(&id));
             });
@@ -489,6 +504,11 @@ pub(super) fn CreateChannelDialog(to: NewChannel) -> impl IntoView {
             match bridge::create_channel(&n, &d, members, public).await {
                 Ok(chat) => {
                     let id = chat.id.clone();
+                    // Telemost takes the description and "public" apart, once the channel is there.
+                    let open = matches!(chat.kind, ChatKind::Group { public: true });
+                    if public && !open || !d.trim().is_empty() && chat.description.is_none() {
+                        ops::report(c, tr().channel_incomplete.into());
+                    }
                     c.snap.update(|s| ops::add_channel(s, chat));
                     if let Some(folder) = folder {
                         let id = id.clone();
@@ -521,7 +541,7 @@ pub(super) fn CreateChannelDialog(to: NewChannel) -> impl IntoView {
         }
     };
     view! {
-        <Modal on_close=Callback::new(move |_| close())>
+        <Modal class="with-people" on_close=Callback::new(move |_| close())>
             <header>
                 <h2 class="truncate" title=heading>{heading}</h2>
                 <button class="icon-btn" title=tr().close on:click=move |_| close()><Icon icon=I::X/></button>
@@ -553,16 +573,7 @@ pub(super) fn CreateChannelDialog(to: NewChannel) -> impl IntoView {
             } else {
                 view! {
                     <PeoplePicker exclude=exclude on_pick=Callback::new(move |p: UserProfile| people.update(|v| v.push(p)))/>
-                    <div class="chips">
-                        {move || people.get().into_iter().map(|p| {
-                            let id = p.id.clone();
-                            view! {
-                                <span class="chip"><Avatar user=profile_face(&p) size=20/>{p.display_name.clone()}
-                                    <button on:click=move |_| people.update(|v| v.retain(|x| x.id != id))><Icon icon=I::X size=12/></button>
-                                </span>
-                            }
-                        }).collect_view()}
-                    </div>
+                    <PickedPeople people/>
                     <div class="modal-actions">
                         <button class="btn" on:click=move |_| step.set(1)>{tr().back}</button>
                         <button class="btn primary" disabled=move || busy.get() on:click=move |_| create()>
@@ -943,22 +954,13 @@ fn AddPeopleDialog(
     });
     let heading = move || format!("{} #{}", tr().add_people_to, title.get());
     view! {
-        <Modal nested=true on_close=on_close>
+        <Modal class="with-people" nested=true on_close=on_close>
             <header>
                 <h2 class="truncate" title=heading>{heading}</h2>
                 <button class="icon-btn" title=tr().close on:click=move |_| on_close.run(())><Icon icon=I::X/></button>
             </header>
             <PeoplePicker chat_id=chat_id exclude=all_excluded on_pick=Callback::new(move |p: UserProfile| people.update(|v| v.push(p)))/>
-            <div class="chips">
-                {move || people.get().into_iter().map(|p| {
-                    let id = p.id.clone();
-                    view! {
-                        <span class="chip"><Avatar user=profile_face(&p) size=20/>{p.display_name.clone()}
-                            <button on:click=move |_| people.update(|v| v.retain(|x| x.id != id))><Icon icon=I::X size=12/></button>
-                        </span>
-                    }
-                }).collect_view()}
-            </div>
+            <PickedPeople people/>
             <div class="modal-actions">
                 <button class="btn primary" disabled=move || people.with(Vec::is_empty)
                     on:click=move |_| on_add.run(people.get_untracked().into_iter().map(|p| p.id).collect())>{tr().add_btn}</button>
@@ -1389,24 +1391,14 @@ pub(super) fn CallInviteDialog(to: CallInvite) -> impl IntoView {
         }
     });
     view! {
-        <Modal class="call-invite" backdrop_class="call-invite-backdrop" on_close=Callback::new(move |_| close())>
+        <Modal class="call-invite with-people" backdrop_class="call-invite-backdrop" on_close=Callback::new(move |_| close())>
             <header>
                 <h2>{tr().call_invite_title}</h2>
                 <button class="icon-btn" title=tr().close on:click=move |_| close()><Icon icon=I::X/></button>
             </header>
             {not_admin.then(|| view! { <p>{tr().call_invite_not_admin}</p> })}
             <PeoplePicker in_org=true exclude=all_excluded on_pick=Callback::new(move |p: UserProfile| people.update(|v| v.push(p)))/>
-            <div class="chips">
-                {move || people.get().into_iter().map(|p| {
-                    let id = p.id.clone();
-                    // Namesakes told apart by their title, as in the search results.
-                    view! {
-                        <span class="chip" title=p.position.clone().or(p.email.clone())><Avatar user=profile_face(&p) size=20/>{p.display_name.clone()}
-                            <button on:click=move |_| people.update(|v| v.retain(|x| x.id != id))><Icon icon=I::X size=12/></button>
-                        </span>
-                    }
-                }).collect_view()}
-            </div>
+            <PickedPeople people/>
             <p class="muted">{tr().call_invite_hint}</p>
             {move || (copied.get() == Some(false)).then(|| view! {
                 <p>{tr().call_link_not_copied}</p>

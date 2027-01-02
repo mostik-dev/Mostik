@@ -492,6 +492,14 @@ fn PluginCard(
             Some(tr().agents_summary(on, tools().count(), agents))
         })
     };
+    // What it draws, once the user turns that on.
+    let draws = move || {
+        let (look, backdrop) = info.with(|p| p.as_ref().map_or((false, false), |p| (p.look, p.backdrop)));
+        [(look, tr().look_offered), (backdrop, tr().backdrop_offered)]
+            .into_iter()
+            .filter(|(has, _)| *has)
+            .map(|(_, text)| text.to_owned())
+    };
     let paged = Memo::new(move |_| info.with(|p| p.as_ref().is_some_and(has_page)));
     let update = move || info.with(|p| p.as_ref().and_then(|p| p.update.clone()));
     let adds = move || {
@@ -512,7 +520,7 @@ fn PluginCard(
             {move || info.get().map(|p| plugin_about(c, p, info, busy, error))}
             // What it has for agents and in chats, in one line.
             {move || {
-                let line: Vec<String> = agents().into_iter().chain(access()).collect();
+                let line: Vec<String> = agents().into_iter().chain(access()).chain(draws()).collect();
                 (!line.is_empty()).then(|| view! { <p class="plugin-line">{line.join(" · ")}</p> })
             }}
             {adds}
@@ -550,7 +558,8 @@ fn PluginCard(
 /// AI agents, or chats to read.
 pub(super) fn has_page(p: &PluginInfo) -> bool {
     let asks = p.permissions.contains(&Permission::Agents);
-    p.enabled && (!p.settings.is_empty() || !p.tools.is_empty() || has_chats(p) || asks)
+    let draws = p.look || p.backdrop;
+    p.enabled && (!p.settings.is_empty() || !p.tools.is_empty() || draws || has_chats(p) || asks)
 }
 
 /// Whether plugin `p` is on and may read or write in the chats the user lets it. One that reads all chats has

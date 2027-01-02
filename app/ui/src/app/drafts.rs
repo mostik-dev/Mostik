@@ -108,6 +108,8 @@ pub struct TextRetry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unedited {
     text: String,
+    #[serde(default, skip_serializing_if = "Picks::is_empty")]
+    picked: Picks,
     follows: bool,
 }
 
@@ -115,11 +117,20 @@ fn default_options(options: &SendOptions) -> bool {
     *options == SendOptions::default()
 }
 
+/// What `text` says with the people `picked` for it, without the spaces around it.
+fn said(text: &str, picked: &Picks) -> String {
+    let picked = picked.iter().map(|(name, user)| (name.clone(), user.0.clone()));
+    mostik_core::markup::names_to_ids(text.trim(), &picked.collect::<Vec<_>>())
+}
+
 impl Draft {
+    pub fn blocks_stickers(&self) -> bool {
+        self.options.silent || self.options.important
+    }
+
     fn wanted(&self) -> Wanted {
-        let picked = self.picked.iter().map(|(name, user)| (name.clone(), user.0.clone()));
         Wanted {
-            text: mostik_core::markup::names_to_ids(self.text.trim(), &picked.collect::<Vec<_>>()),
+            text: said(&self.text, &self.picked),
             reply: self.reply.as_ref().map(|r| (r.msg.ts, r.quote.clone())),
             silent: self.options.silent,
             important: self.options.important,
@@ -149,26 +160,33 @@ impl Draft {
         self.schedule_was = None;
     }
 
-    /// The user types `text`. Another text is another message, but the failed one typed back is itself again:
-    /// it may have come, and under a new id would come twice (#145). So it is with other spaces around it, which
-    /// do not go. A field cleared begins anew.
+    /// The user types `text`. A field cleared begins anew.
     fn retype(&mut self, text: &str) {
         if text.trim().is_empty() {
             self.edited();
             self.forget_attempt();
         }
-        let same = |was: &Unedited| was.text.trim() == text.trim();
+        self.reword(|d| text.clone_into(&mut d.text));
+    }
+
+    /// The user changes the text, or whom its names mean, with `change`. Another text is another message, but the
+    /// failed one typed back is itself again: it may have come, and under a new id would come twice (#145). So it is
+    /// with other spaces around it, which do not go.
+    fn reword(&mut self, change: impl FnOnce(&mut Self)) {
         let before = self.retry.as_mut().map(|retry| {
             retry.before.take().unwrap_or_else(|| Unedited {
-                text: std::mem::take(&mut self.text),
+                text: self.text.clone(),
+                picked: self.picked.clone(),
                 follows: self.options.follows,
             })
         });
+        change(self);
+        let same = |was: &Unedited| said(&was.text, &was.picked) == said(&self.text, &self.picked);
         self.options.follows = before.as_ref().is_some_and(|was| was.follows && same(was));
+        let before = before.filter(|was| !same(was));
         if let Some(retry) = &mut self.retry {
-            retry.before = before.filter(|was| !same(was));
+            retry.before = before;
         }
-        text.clone_into(&mut self.text);
     }
 
     /// The failed send this draft still is, to go under the same ids.
@@ -233,8 +251,17 @@ pub fn set_text(c: Ctx, key: &DraftKey, text: &str, caret: Option<u32>) {
 /// `user` was picked from the suggestions for field `key`, which has `@name` in its text now.
 pub fn pick(c: Ctx, key: &DraftKey, name: String, user: UserId) {
     update(c, key, |d| {
-        d.change(|d| _ = d.picked.insert(name, user));
+        d.change(|d| d.reword(|d| _ = d.picked.insert(name, user)));
     });
+}
+
+/// The names in the editor of field `key`, whose draft there is, mean `picked`.
+pub fn set_picked(c: Ctx, key: &DraftKey, picked: &Picks) {
+    if c.drafts
+        .with_untracked(|d| d.get(key).is_some_and(|d| d.picked != *picked))
+    {
+        update(c, key, |d| d.picked.clone_from(picked));
+    }
 }
 
 /// Everyone was picked for field `key`: its `@all` is no longer a person called so.
@@ -243,8 +270,21 @@ pub fn pick_everyone(c: Ctx, key: &DraftKey) {
     if c.drafts
         .with_untracked(|d| d.get(key).is_some_and(|d| d.picked.keys().any(is_all)))
     {
-        update(c, key, |d| d.change(|d| d.picked.retain(|name, _| !is_all(name))));
+        update(c, key, |d| {
+            d.change(|d| d.reword(|d| d.picked.retain(|name, _| !is_all(name))));
+        });
     }
+}
+
+/// A sticker consumes the reply, leaving even an unconfirmed text's payload ids intact.
+pub fn take_sticker_reply(c: Ctx, key: &DraftKey) -> Option<ReplyTarget> {
+    let mut reply = None;
+    if c.drafts
+        .with_untracked(|all| all.get(key).is_some_and(|d| d.reply.is_some()))
+    {
+        update(c, key, |d| d.change(|d| reply = d.reply.take()));
+    }
+    reply
 }
 
 /// Starts or ends the reply of field `key`.
@@ -762,6 +802,46 @@ mod tests {
             (anew.schedule_retry, anew.schedule_at, anew.schedule_was),
             (None, None, None)
         );
+    }
+
+    /// The text of a failed message typed back is that message again, but not with another person of the name picked.
+    #[test]
+    fn another_person_picked_makes_a_failed_text_another_message() {
+        let c = crate::ops::test_ctx();
+        let key = DraftKey::Chat(ChatId("0/0/a".into()));
+        let failed = Draft {
+            text: "@Ann".into(),
+            picked: [("Ann".to_owned(), UserId("ann-1".into()))].into(),
+            retry: Some(TextRetry {
+                send: TextSend {
+                    id: "up-1".into(),
+                    part: 0,
+                },
+                parts: ["@ann-1".to_owned()].into(),
+                before: None,
+            }),
+            ..Draft::default()
+        };
+        put(c, &key, failed.clone());
+        // Each way, and back to the first one.
+        for (user, same) in [("ann-1", true), ("ann-2", false), ("ann-1", true)] {
+            set_text(c, &key, "@An", None);
+            // One not in the failed text changes nothing.
+            pick(c, &key, "Bob".into(), UserId("bob".into()));
+            pick(c, &key, "Ann".into(), UserId(user.into()));
+            set_text(c, &key, "@Ann ", None);
+            assert_eq!(get(c, &key).same_retry().is_some(), same, "{user}");
+        }
+        // Everyone in place of a person called so.
+        let all = Draft {
+            text: "@all".into(),
+            picked: [("all".to_owned(), UserId("all-1".into()))].into(),
+            ..failed
+        };
+        put(c, &key, all);
+        assert!(get(c, &key).same_retry().is_some());
+        pick_everyone(c, &key);
+        assert!(get(c, &key).same_retry().is_none());
     }
 
     /// Two people of one name picked in two drafts stay apart, between runs too; the text emptied

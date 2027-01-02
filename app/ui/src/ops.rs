@@ -15,6 +15,7 @@ pub(crate) mod scheduled;
 mod session;
 mod sidebar;
 mod snapshot;
+pub(crate) mod stickers;
 mod thread_check;
 mod thread_faces;
 mod thread_pages;
@@ -28,23 +29,24 @@ use crate::app::Ctx;
 
 pub use calls::{call_request, call_user, focus_call, invite_to_call, leave_call, start_call};
 pub use chats::{
-    Front, drop_resume, front, front_changed, history_loaded, history_start, in_history, in_view, jump_pending,
+    Front, drop_resume, front, front_changed, history_loaded, history_start, in_feed, in_view, jump_pending,
     jump_placed, jump_thread, jump_to_message, last_jump, leave_chat, load_older, mark_chat_read, navigate, open_chat,
     pinned_message, read_end, recount_soon, resume_feed, saw_first_new, stop_older, take_renewed, track_front,
     uncovered,
 };
-pub use dates::{jump_to_date, jump_to_recent, load_newer};
-pub use links::{JoinOffer, join_offered, joining_link, message_link, open_release, open_url};
+pub use dates::{jump_to_date, jump_to_recent, load_newer, stretch_of};
+pub use links::{JoinOffer, join, join_offered, joining_link, message_link, open_release, open_url};
 pub use messages::{
     Aside, EditBase, KeptUnread, Outgoing, Picks, ReplyTarget, attach_files, attach_picked, can_edit_failed,
-    cancel_file, delete, detach_file, drop_upload, edit, edit_failed, edit_saving, forget_outgoing, forward,
-    has_attachments, mark_unread, on_their_way, picked_error, pin_message, remove_failed_file, retry_upload, send,
-    sent_aside, start_reply, toggle_important, toggle_reaction, typing, upload_progress,
+    cancel_file, delete, detach_file, drop_upload, edit, edit_failed, edit_text, forget_outgoing, forward,
+    has_attachments, mark_unread, names_another, on_their_way, picked_error, pin_message, remove_failed_file,
+    retry_upload, send, send_sticker, sent_aside, start_reply, toggle_important, toggle_reaction, typing,
+    upload_progress,
 };
 pub use nav::{
-    Found, Search, Spot, close_details, close_profile, close_thread, feed_spot, keep_feed_spot, keep_members,
-    keep_search, keep_short_of_end, keep_thread_spot, members_view, on_leaving, open_details, page_over_panes,
-    show_page, take_search, thread_spot, unmeasured, visible_thread,
+    Found, Search, Spot, close_details, close_profile, close_thread, feed_at_end, feed_spot, keep_feed_spot,
+    keep_members, keep_search, keep_short_of_end, keep_thread_spot, members_view, on_leaving, open_details,
+    page_over_panes, show_page, take_search, thread_spot, unmeasured, visible_thread,
 };
 pub use people::{
     OWN_STATUS_EVERY, Opened, PRESENCE_EVERY, STATUS_MAX_CHARS, StatusChange, ask_shown, check_own_status,
@@ -128,6 +130,9 @@ pub fn in_own_words(why: &str) -> String {
             None => format!(" ({method})"),
         };
         return format!("{prefix}{}{of}", crate::i18n::tr().bad_answer);
+    }
+    if let Some(file) = why.strip_suffix(mostik_ipc::cmd::SESSION_EXPIRED) {
+        return format!("{file}{}", crate::i18n::tr().session_expired);
     }
     if let Some(most) = why.strip_prefix(mostik_ipc::cmd::COMMAND_TOO_LONG) {
         return crate::i18n::tr().command_too_long(most);
@@ -232,6 +237,10 @@ mod tests {
             assert_eq!(
                 in_own_words(&format!("{prefix}bad server response: get_buckets: answer too large")),
                 format!("{prefix}{reason} (get_buckets)")
+            );
+            assert_eq!(
+                in_own_words(&format!("{prefix}{}", mostik_ipc::cmd::SESSION_EXPIRED)),
+                format!("{prefix}{}", crate::i18n::tr().session_expired)
             );
         }
     }

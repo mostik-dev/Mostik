@@ -10,6 +10,7 @@ use mostik_ipc::cmd::{self, Args, Out, ThreadReadArgs};
 use mostik_yandex::convert::{self, LiveEvent};
 use mostik_yandex::diag::shape;
 use mostik_yandex::wire;
+use mostik_yandex::xiva_client::XivaError;
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
@@ -36,9 +37,20 @@ pub async fn followed_threads(
             entry
         });
     }
-    let (threads, users) = remember_threads(&state, &live, &v.map_err(|e| e.to_string())?);
+    let v = threads_answer(v)?;
+    let (threads, users) = remember_threads(&state, &live, &v);
     super::notify::sync_read_threads(&app, &threads);
     Ok(Threads { threads, users })
+}
+
+/// The list of followed threads, unless it is an error with none of them: that one says nothing of them, and with none
+/// followed their replies would not notify.
+fn threads_answer(v: Result<Value, XivaError>) -> Result<Value, String> {
+    let v = v.map_err(|e| e.to_string())?;
+    if convert::reports_error(&v) && convert::followed_threads(&v, None).0.is_empty() {
+        return Err(super::not_returned("the threads", &v));
+    }
+    Ok(v)
 }
 
 /// Parses the followed threads and records them as the ones whose replies notify, and their
@@ -68,36 +80,107 @@ fn remember_threads(state: &AppState, live: &Live, v: &Value) -> (Vec<mostik_cor
     (threads, users)
 }
 
+/// A reply that waits for the list of threads, with its author and how it is to notify.
+type Waiting = (Message, Option<User>, Alert);
+
+/// The replies that wait for the list of threads to be fetched again, and that fetch ([`refresh_threads`]).
+#[derive(Default)]
+pub(super) struct ThreadFetch {
+    /// Those that came since the list was asked for: it may be from before them, and they wait for the next.
+    waiting: Vec<Waiting>,
+    /// Those the list on its way is to tell of.
+    asked: Vec<Waiting>,
+    /// The list is wanted again, since it was asked for.
+    wanted: bool,
+    running: bool,
+}
+
+impl ThreadFetch {
+    /// The list is wanted again. Returns whether [`refresh_threads`] is to start: running already, it goes on.
+    pub(super) fn want(&mut self) -> bool {
+        self.wanted = true;
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    /// `reply` waits for the list. Returns what [`Self::want`] does.
+    pub(super) fn wait(&mut self, reply: Waiting) -> bool {
+        self.waiting.push(reply);
+        self.want()
+    }
+
+    /// The list is asked for now.
+    fn ask(&mut self) {
+        self.wanted = false;
+        self.asked.append(&mut self.waiting);
+    }
+
+    /// The list came, or did not: the replies it was asked for, and whether to ask again.
+    fn came(&mut self) -> (Vec<Waiting>, bool) {
+        self.running = self.wanted;
+        (std::mem::take(&mut self.asked), self.wanted)
+    }
+
+    /// The message of `chat` at `ts` is deleted: there is nothing to tell of.
+    pub(super) fn forget(&mut self, chat: &ChatId, ts: Timestamp) {
+        for replies in [&mut self.waiting, &mut self.asked] {
+            replies.retain(|(m, ..)| m.chat_id != *chat || m.ts != ts);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn times(&self) -> Vec<Timestamp> {
+        self.asked.iter().chain(&self.waiting).map(|(m, ..)| m.ts).collect()
+    }
+}
+
 /// Fetches the followed threads again a moment after a reply in a thread the list did not
 /// have (several replies wait for one fetch): Telemost may have subscribed the user to it,
 /// for example for a mention. The UI gets the new list, and the waiting replies notify if
-/// their thread is followed now.
+/// their thread is followed now. Those that come while it is on its way have a fetch of their own after it.
 pub(super) async fn refresh_threads(app: AppHandle, shared: Arc<StdMutex<Shared>>) {
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let fetched = match live(&app.state::<AppState>()).await {
-        Ok(live) if Arc::ptr_eq(&live.shared, &shared) => live
-            .xiva
-            .call("history", &wire::thread_list(0), 30)
-            .await
-            .map(|v| remember_threads(&app.state::<AppState>(), &live, &v))
-            .map_err(|e| eprintln!("threads: {e}"))
-            .ok(),
-        _ => None,
-    };
-    let waiting = {
-        let Ok(mut sh) = shared.lock() else { return };
-        let waiting = std::mem::take(&mut sh.thread_wait);
-        if fetched.is_some() {
-            for (m, ..) in &waiting {
-                if let Some(key) = thread_key(m)
-                    && !sh.follows(&key)
-                {
-                    sh.not_followed.insert(key);
+    loop {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let Ok(()) = shared.lock().map(|mut sh| sh.thread_fetch.ask()) else {
+            return;
+        };
+        let fetched = match live(&app.state::<AppState>()).await {
+            Ok(live) if Arc::ptr_eq(&live.shared, &shared) => {
+                threads_answer(live.xiva.call("history", &wire::thread_list(0), 30).await)
+                    .map(|v| remember_threads(&app.state::<AppState>(), &live, &v))
+                    .map_err(|e| eprintln!("threads: {e}"))
+                    .ok()
+            }
+            _ => None,
+        };
+        let (waiting, again) = {
+            let Ok(mut sh) = shared.lock() else { return };
+            let (waiting, again) = sh.thread_fetch.came();
+            if fetched.is_some() {
+                for (m, ..) in &waiting {
+                    if let Some(key) = thread_key(m)
+                        && !sh.follows(&key)
+                    {
+                        sh.not_followed.insert(key);
+                    }
                 }
             }
+            (waiting, again)
+        };
+        tell_waiting(&app, &shared, fetched, waiting);
+        if !again {
+            return;
         }
-        waiting
-    };
+    }
+}
+
+/// The list of threads came as `fetched`, or did not: the UI gets it, and the replies `waiting` for it notify if their
+/// thread is followed.
+fn tell_waiting(
+    app: &AppHandle,
+    shared: &Arc<StdMutex<Shared>>,
+    fetched: Option<(Vec<mostik_core::FollowedThread>, Vec<User>)>,
+    waiting: Vec<Waiting>,
+) {
     let Some((threads, users)) = fetched else {
         // Without the list only the threads Telemost said the user joined are known to notify.
         for (m, author, alert) in waiting {
@@ -105,7 +188,7 @@ pub(super) async fn refresh_threads(app: AppHandle, shared: Arc<StdMutex<Shared>
                 .lock()
                 .is_ok_and(|sh| thread_key(&m).is_some_and(|k| sh.follows(&k)))
             {
-                notify(&app, &shared, &m, author.as_ref(), alert);
+                notify(app, shared, &m, author.as_ref(), alert);
             }
         }
         return;
@@ -115,7 +198,7 @@ pub(super) async fn refresh_threads(app: AppHandle, shared: Arc<StdMutex<Shared>
         waiting.len(),
         threads.len()
     );
-    super::notify::sync_read_threads(&app, &threads);
+    super::notify::sync_read_threads(app, &threads);
     // Checked again and sent under the lock: a departure handled meanwhile either keeps its
     // thread out of this list or reaches the UI after it.
     if let Ok(sh) = shared.lock() {
@@ -123,14 +206,14 @@ pub(super) async fn refresh_threads(app: AppHandle, shared: Arc<StdMutex<Shared>
             .into_iter()
             .filter(|t| !sh.left.contains(&(t.parent.chat_id.0.clone(), t.parent.ts)))
             .collect();
-        emit_live(&app, sh.connection, LiveEvent::Threads { threads, users });
+        emit_live(app, sh.connection, LiveEvent::Threads { threads, users });
     }
     for (m, author, alert) in waiting {
         let followed = shared
             .lock()
             .is_ok_and(|sh| thread_key(&m).is_some_and(|k| sh.follows(&k)));
         if followed {
-            notify(&app, &shared, &m, author.as_ref(), alert);
+            notify(app, shared, &m, author.as_ref(), alert);
         }
     }
 }
@@ -162,7 +245,7 @@ pub(super) fn reply_notifies_now(
         sh.followed.insert(key);
         // The UI dropped a thread the user left and cannot bring it back without its parent:
         // it gets the list fetched again.
-        if revived && sh.ready && sh.thread_wait.is_empty() {
+        if revived && sh.ready && sh.thread_fetch.want() {
             let (app, shared) = (app.clone(), shared.clone());
             tauri::async_runtime::spawn(async move { refresh_threads(app, shared).await });
         }
@@ -178,9 +261,7 @@ pub(super) fn reply_notifies_now(
     if m.edited || !sh.ready || (sh.not_followed.contains(&key) && !m.personal_mention) {
         return false;
     }
-    let first = sh.thread_wait.is_empty();
-    sh.thread_wait.push((m.clone(), author.cloned(), alert));
-    if first {
+    if sh.thread_fetch.wait((m.clone(), author.cloned(), alert)) {
         let (app, shared) = (app.clone(), shared.clone());
         tauri::async_runtime::spawn(async move { refresh_threads(app, shared).await });
     }
@@ -205,4 +286,53 @@ pub async fn mark_thread_read(
     let thread = target_chat(&chat_id, Some(parent))?;
     super::notify::dismiss_read_thread(&app, &chat_id, parent, ts, seq_no);
     push(&live, wire::seen_marker(&thread, ts, seq_no)).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A reply that comes while the list is on its way waits for the next one, asked for by the same run: this list
+    /// may be from before it, and would say its thread is not followed.
+    #[test]
+    fn a_reply_waits_for_a_list_asked_for_after_it() {
+        let reply = |ts| (crate::backend::notify::tests::msg("a", ts, "ann"), None, Alert::Default);
+        let times = |replies: Vec<Waiting>| replies.iter().map(|(m, ..)| m.ts).collect::<Vec<_>>();
+        let mut fetch = ThreadFetch::default();
+        assert!(fetch.wait(reply(10)));
+        assert!(!fetch.wait(reply(20)));
+        fetch.ask();
+        // Deleted while the list is on its way.
+        fetch.forget(&ChatId("a".into()), 10);
+        assert!(!fetch.wait(reply(30)));
+        let (told, again) = fetch.came();
+        assert_eq!((times(told), again), (vec![20], true));
+        fetch.ask();
+        let (told, again) = fetch.came();
+        assert_eq!((times(told), again), (vec![30], false));
+        // With none left, the next one starts the run again.
+        assert!(fetch.want());
+    }
+
+    #[test]
+    fn an_error_without_threads_is_not_their_list() {
+        let taken = |v: Value| threads_answer(Ok(v)).is_ok();
+        assert!(taken(json!({"Chats": []})));
+        assert!(!taken(json!({"Status": 13, "Chats": []})));
+        // It may name the chat it is about.
+        let about = json!({"ChatId": "100/0/a_1", "Messages": []});
+        assert!(!taken(
+            json!({"Status": 2, "Chats": [about], "ErrorInfos": [{"Message": "busy"}]})
+        ));
+        let with = |parent: Value| {
+            let thread = json!({"ChatId": "100/0/a_1", "ThreadParentMessage": parent});
+            taken(json!({"Status": 2, "Chats": [thread], "ErrorInfos": [{"Message": "busy"}]}))
+        };
+        assert!(!with(json!({})));
+        assert!(with(
+            json!({"ClientMessage": {"Plain": {"ChatId": "0/0/a", "Text": {"MessageText": "plan"}}},
+            "ServerMessageInfo": {"Timestamp": 1, "SeqNo": 1, "From": {"Guid": "u1"}}})
+        ));
+    }
 }

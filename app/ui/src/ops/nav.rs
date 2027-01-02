@@ -453,7 +453,7 @@ pub fn keep_short_of_end(id: &ChatId, short: bool) {
 
 /// Whether the feed of chat `id` is at its bottom: what comes shows at once, and what is there has been
 /// in view.
-pub(super) fn feed_at_end(id: &ChatId) -> bool {
+pub fn feed_at_end(id: &ChatId) -> bool {
     feed_spot(id).is_none() && SHORT_OF_END.with_borrow(|s| s.as_ref() != Some(id))
 }
 

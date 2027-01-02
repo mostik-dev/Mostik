@@ -69,32 +69,37 @@ impl Shown {
     /// What `el` shows; `still_ms` is how long it has been where it is.
     fn of(el: &web_sys::HtmlVideoElement, hinted: Option<f64>, still_ms: f64) -> Self {
         let at = el.current_time();
-        let ranges = el.buffered();
-        let loaded = (0..ranges.length())
-            .filter_map(|i| Some((ranges.start(i).ok()?, ranges.end(i).ok()?)))
-            .find(|&(from, to)| from <= at + 0.1 && at <= to)
-            .map_or(at, |(_, to)| to);
         Self {
             paused: el.paused(),
             loading: short_of_bytes(el) && loads(el.played().length() > 0, still_ms),
             at,
             total: total(el.duration(), hinted),
-            loaded,
+            loaded: loaded_to(el).unwrap_or(at),
             volume: if el.muted() { 0.0 } else { el.volume() },
             speed: el.playback_rate(),
         }
     }
 }
 
-/// Whether the player has nothing to go on with, or to show.
-fn short_of_bytes(el: &web_sys::HtmlVideoElement) -> bool {
-    waits(el.ready_state(), el.seeking(), plays(el)) && !el.ended()
+/// Up to where the video is loaded from its place on; `None` when that place is not loaded.
+fn loaded_to(el: &web_sys::HtmlVideoElement) -> Option<f64> {
+    let (at, ranges) = (el.current_time(), el.buffered());
+    (0..ranges.length())
+        .filter_map(|i| Some((ranges.start(i).ok()?, ranges.end(i).ok()?)))
+        .find(|&(from, to)| from <= at + 0.1 && at <= to)
+        .map(|(_, to)| to)
 }
 
-/// Whether a player that is `ready` this far waits for bytes: one that is to play, and one that seeks, paused
-/// too and whatever it says, for WebKitGTK 2.54 says it has enough till the storage answers.
-fn waits(ready: u16, seeking: bool, plays: bool) -> bool {
-    seeking || plays && ready < 3
+/// Whether the player has nothing to go on with, or to show.
+fn short_of_bytes(el: &web_sys::HtmlVideoElement) -> bool {
+    waits(el.ready_state(), el.seeking(), plays(el), loaded_to(el).is_some()) && !el.ended()
+}
+
+/// Whether a player that is `ready` this far, with its place `loaded` or not, waits for bytes: one that is to play,
+/// and one that seeks, paused too. What it says is not all: WebKitGTK 2.54 says it has enough till the storage
+/// answers, and one that plays, that it has sought already.
+fn waits(ready: u16, seeking: bool, plays: bool, loaded: bool) -> bool {
+    seeking || plays && (ready < 3 || !loaded)
 }
 
 /// Whether a video short of bytes loads: before it has begun, or once it stands still.
@@ -603,11 +608,14 @@ mod tests {
 
     #[test]
     fn a_seek_waits_for_bytes_whatever_the_player_says() {
-        assert!(waits(4, true, true));
-        assert!(waits(4, true, false));
-        assert!(waits(2, false, true));
-        assert!(!waits(2, false, false));
-        assert!(!waits(3, false, true));
+        assert!(waits(4, true, true, true));
+        assert!(waits(4, true, false, true));
+        assert!(waits(2, false, true, true));
+        assert!(!waits(2, false, false, true));
+        assert!(!waits(3, false, true, true));
+        // Taken to a place not loaded, it says it has all it needs, and stands still.
+        assert!(waits(4, false, true, false));
+        assert!(!waits(4, false, false, false));
         // A seek within what is loaded is over before the wheel comes.
         assert!(!loads(true, 200.0));
     }

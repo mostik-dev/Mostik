@@ -11,6 +11,7 @@ use mostik_core::{ChatId, Timestamp};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
+use crate::app::drafts::{Draft, DraftKey};
 use crate::app::{Ctx, on_resize, place_caret, scoped_window_listener, selection, wrap_selection};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
@@ -36,8 +37,11 @@ pub struct Field {
 
 /// The text of field `el` and where its caret is.
 fn state_of(el: &web_sys::HtmlElement) -> undo::State {
-    let text = editor::value(el);
-    let caret = selection(el).1.unwrap_or_else(|| utf16_len(&text));
+    state(editor::value(el), selection(el))
+}
+
+fn state(text: String, selected: editor::Selected) -> undo::State {
+    let caret = selected.1.unwrap_or_else(|| utf16_len(&text));
     undo::State { text, caret }
 }
 
@@ -60,9 +64,12 @@ impl Field {
 
     /// Records the change of field `el` from `before` to what it shows now.
     fn note(self, el: &web_sys::HtmlElement, before: undo::State, kind: Kind) {
-        let after = state_of(el);
+        self.record(before, &state_of(el), kind);
+    }
+
+    fn record(self, before: undo::State, after: &undo::State, kind: Kind) {
         self.history
-            .update_value(|h| h.record(before, &after, kind, js_sys::Date::now()));
+            .update_value(|h| h.record(before, after, kind, js_sys::Date::now()));
     }
 
     /// Ctrl+Z (`back`) or its redo: the field as it was before the last step, or after the step
@@ -414,7 +421,7 @@ pub fn FieldArea(
                     let text = editor::tidy(&el, &crate::custom::lookup(c));
                     set_spellable(&el, editor::spellable(&text));
                     if let Some((before, kind)) = field.pending.try_update_value(Option::take).flatten() {
-                        field.note(&el, before, kind);
+                        field.record(before, &state(text.clone(), selection(&el)), kind);
                     }
                     on_input.run(text);
                     crate::spelling::refresh(&el);
@@ -432,8 +439,8 @@ pub fn FieldArea(
                         return field.travel(kind == "historyUndo");
                     }
                     // Typing over a selection replaces it: a step of its own.
-                    let (start, end) = selection(&el);
-                    let kind = if start != end {
+                    let (text, selected) = (editor::value(&el), selection(&el));
+                    let kind = if selected.0 != selected.1 {
                         Kind::Other
                     } else if kind.starts_with("insertText") || kind == "insertCompositionText" {
                         Kind::Typing
@@ -442,12 +449,12 @@ pub fn FieldArea(
                     } else {
                         Kind::Other
                     };
-                    field.pending.set_value(Some((state_of(&el), kind)));
+                    field.pending.set_value(Some((state(text.clone(), selected), kind)));
                     // Before the browser puts the text in and checks the line it went into.
-                    if spellable.get_untracked() && !editor::spellable_after(&el, &e) {
+                    if spellable.get_untracked() && !editor::spellable_after(&text, &e) {
                         set_spellable(&el, false);
                     }
-                    editor::before_input(&el, &e, &crate::custom::lookup(c));
+                    editor::before_input(&el, &e, (&text, selected), &crate::custom::lookup(c));
                     // Made here, its `input` has come already; or nothing changed, only the caret
                     // moved. Either way no `input` is to come for it.
                     if e.default_prevented() {
@@ -546,7 +553,12 @@ type PickerAt = ((f64, f64), (Option<u32>, Option<u32>));
 /// An emoji button for a message field: opens the picker and inserts the emoji where the caret or
 /// selection was when it opened, then gives the focus back to the field.
 #[component]
-pub fn EmojiButton(field: Field, class: &'static str, size: u32) -> impl IntoView {
+pub fn EmojiButton(
+    field: Field,
+    class: &'static str,
+    size: u32,
+    #[prop(optional)] stickers: Option<Memo<Option<DraftKey>>>,
+) -> impl IntoView {
     let picker: RwSignal<Option<PickerAt>> = RwSignal::new(None);
     let open_picker = move |e: ev::MouseEvent| {
         if let Some(el) = field.area.get_untracked() {
@@ -563,15 +575,44 @@ pub fn EmojiButton(field: Field, class: &'static str, size: u32) -> impl IntoVie
             // Read once: the picker would be built again, losing what is typed in its search, at
             // every change of the snapshot or the emoji sets.
             let custom = untrack(|| crate::custom::for_chat(c, &c.current.get_untracked()));
+            let close = Callback::new(move |_| {
+                picker.set(None);
+                if let Some(el) = field.area.get_untracked() {
+                    let _ = el.focus();
+                    if let (Some(a), Some(b)) = sel {
+                        editor::set_selection(&el, a, b);
+                    }
+                }
+            });
+            let expected = stickers.and_then(|to| to.get_untracked());
+            let original = expected.clone();
+            let chat = c.current.get_untracked();
+            let thread = c.thread.get_untracked();
+            Effect::new(move |_| {
+                if c.current.get() != chat || c.thread.get() != thread || stickers.and_then(|to| to.get()) != original {
+                    picker.set(None);
+                }
+            });
+            // Followed while open: a failed text may come back into the field as important.
+            let blocked = {
+                let key = expected.clone();
+                // A memo: other drafts changing do not build the picker again.
+                Memo::new(move |_| {
+                    key.as_ref().is_some_and(|key| c.drafts.with(|all| all.get(key).is_some_and(Draft::blocks_stickers)))
+                })
+            };
+            let on_sticker = expected.map(|key| Callback::new(move |item| {
+                if picker.with_untracked(Option::is_some)
+                    && stickers.and_then(|to| to.get_untracked()).as_ref() == Some(&key)
+                    && crate::ops::send_sticker(c, &key, item)
+                {
+                    close.run(());
+                }
+            }));
             view! {
                 <crate::emoji::EmojiPicker source=crate::emoji::Source::Text anchor=(at.0 + 324.0, at.1)
                     custom=custom can_add=c.live
-                    on_close=Callback::new(move |_| {
-                        picker.set(None);
-                        if let Some(el) = field.area.get_untracked() {
-                            let _ = el.focus();
-                        }
-                    })
+                    on_close=close on_sticker blocked
                     on_pick=Callback::new(move |glyph: String| {
                         picker.set(None);
                         field.insert_at(&glyph, sel);

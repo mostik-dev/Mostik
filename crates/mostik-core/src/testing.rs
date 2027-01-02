@@ -22,6 +22,7 @@ pub fn snapshot(me: &str, chats: Vec<Chat>) -> Snapshot {
         deleted: vec![],
         folders: vec![],
         thread_mutings: Default::default(),
+        stickers: Default::default(),
         paused: None,
     }
 }

@@ -10,6 +10,7 @@ use crate::modal::Modal;
 use crate::{bridge, ops, time};
 
 use super::avatar::{Avatar, availability_label, presence_class, status_icon, status_text};
+use super::menus::{closes_submenus, submenu};
 use super::org::org_name;
 use super::state::ctx;
 
@@ -19,7 +20,6 @@ use super::state::ctx;
 pub(super) fn MeMenu() -> impl IntoView {
     let c = ctx();
     let me = Memo::new(move |_| c.snap.with(|s| s.user(&s.me).cloned()));
-    let pause_open = RwSignal::new(false);
     let close = move || c.me_menu.set(false);
     let set = move |availability: Availability, duration: Option<u64>| {
         close();
@@ -37,7 +37,7 @@ pub(super) fn MeMenu() -> impl IntoView {
         ]
     };
     view! {
-        <div class="me-menu" on:mouseleave=move |_| close()>
+        <div class="me-menu" on:mouseleave=move |_| close() on:scroll=closes_submenus()>
             {move || me.get().map(|u| {
                 let line = match (paused.get().and_then(|p| p.until), u.status.clone()) {
                     (Some(until), _) => format!("{} {}", tr().paused_until, time::hm(until)),
@@ -71,20 +71,11 @@ pub(super) fn MeMenu() -> impl IntoView {
                     {if dnd {
                         view! { <button on:click=move |_| set(Availability::Default, None)>{tr().resume_notifications}</button> }.into_any()
                     } else {
-                        view! {
-                            <div class="me-sub" on:mouseenter=move |_| pause_open.set(true) on:mouseleave=move |_| pause_open.set(false)>
-                                <button class="me-sub-btn" on:click=move |_| pause_open.set(true)>
-                                    <span>{tr().pause_for}</span><Icon icon=I::ChevronRight size=14/>
-                                </button>
-                                <Show when=move || pause_open.get()>
-                                    <div class="me-submenu" node_ref=super::menus::fitted_submenu()>
-                                        {pauses().into_iter().map(|(secs, label)| view! {
-                                            <button on:click=move |_| set(Availability::DoNotDisturb, Some(secs()))>{label}</button>
-                                        }).collect_view()}
-                                    </div>
-                                </Show>
-                            </div>
-                        }.into_any()
+                        submenu(tr().pause_for, None, move || {
+                            pauses().into_iter().map(|(secs, label)| view! {
+                                <button on:click=move |_| set(Availability::DoNotDisturb, Some(secs()))>{label}</button>
+                            }).collect_view().into_any()
+                        }).into_any()
                     }}
                 }
             }}

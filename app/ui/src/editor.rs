@@ -8,7 +8,7 @@
 
 use mostik_core::markup::{EditSpan, Mark, edit_spans};
 
-use crate::text_edit::{delete_shown, past_markers, replace_shown, utf16_len, utf16_to_byte};
+use crate::text_edit::{delete_shown, past_markers, replace_shown, type_shown, utf16_len, utf16_to_byte};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, Node};
 
@@ -99,18 +99,19 @@ fn is_line_break(kind: &str, data: Option<&str>) -> bool {
 }
 
 /// Whether the field may still check spelling once `ev` has put its text in: the longest line of
-/// the field and of the text together are within [`SPELL_LINE_MAX`]. An upper bound, as the
-/// text need not go into that line.
-pub fn spellable_after(el: &HtmlElement, ev: &web_sys::InputEvent) -> bool {
+/// the field, which shows `text`, and of the text put in together are within [`SPELL_LINE_MAX`]. An
+/// upper bound, as that text need not go into that line.
+pub fn spellable_after(text: &str, ev: &web_sys::InputEvent) -> bool {
     let added = ev
         .data()
         .or_else(|| ev.data_transfer().and_then(|d| d.get_data("text/plain").ok()))
         .map_or(0, |d| longest_line(&d));
-    longest_line(&value(el)) + added <= SPELL_LINE_MAX
+    longest_line(text) + added <= SPELL_LINE_MAX
 }
 
-/// Offset in the text of a DOM position inside the field.
-fn offset_of(el: &HtmlElement, node: &Node, offset: u32) -> Option<u32> {
+/// The text of the field before a DOM position inside it. Copies that part of the field, which takes a while in a
+/// long text with markup (#179): once for a key, not for each of those who ask about it.
+fn text_before(el: &HtmlElement, node: &Node, offset: u32) -> Option<String> {
     if !el.contains(Some(node)) {
         return None;
     }
@@ -120,7 +121,26 @@ fn offset_of(el: &HtmlElement, node: &Node, offset: u32) -> Option<u32> {
     let mut out = String::new();
     let fragment: Node = range.clone_contents().ok()?.into();
     text_of(&fragment, &mut out);
-    Some(utf16_len(&out))
+    Some(out)
+}
+
+/// Offset in the text of a DOM position inside the field.
+fn offset_of(el: &HtmlElement, node: &Node, offset: u32) -> Option<u32> {
+    text_before(el, node, offset).map(|text| utf16_len(&text))
+}
+
+/// The selection of the page, wherever it is.
+fn selected_range() -> Option<web_sys::Range> {
+    web_sys::window()
+        .and_then(|w| w.get_selection().ok().flatten())
+        .filter(|s| s.range_count() > 0)
+        .and_then(|s| s.get_range_at(0).ok())
+}
+
+/// The text of the field before the caret (the start of the selection); `None` when that is not in the field.
+pub fn before_caret(el: &HtmlElement) -> Option<String> {
+    let range = selected_range()?;
+    text_before(el, &range.start_container().ok()?, range.start_offset().ok()?)
 }
 
 /// The text offsets of `range`, if it is in the field.
@@ -130,20 +150,20 @@ pub fn offsets(el: &HtmlElement, range: &web_sys::Range) -> Option<(u32, u32)> {
     Some((start, end))
 }
 
+/// The start and the end of a selection as text offsets; `None` where that is not in the field.
+pub type Selected = (Option<u32>, Option<u32>);
+
 /// The selection as text offsets; `None` when it is not in the field.
-pub fn selection(el: &HtmlElement) -> (Option<u32>, Option<u32>) {
-    let Some(range) = web_sys::window()
-        .and_then(|w| w.get_selection().ok().flatten())
-        .filter(|s| s.range_count() > 0)
-        .and_then(|s| s.get_range_at(0).ok())
-    else {
+pub fn selection(el: &HtmlElement) -> Selected {
+    let Some(range) = selected_range() else {
         return (None, None);
     };
     let at = |node: Option<Node>, offset: u32| node.and_then(|n| offset_of(el, &n, offset));
-    (
-        at(range.start_container().ok(), range.start_offset().unwrap_or(0)),
-        at(range.end_container().ok(), range.end_offset().unwrap_or(0)),
-    )
+    let start = at(range.start_container().ok(), range.start_offset().unwrap_or(0));
+    if range.collapsed() {
+        return (start, start);
+    }
+    (start, at(range.end_container().ok(), range.end_offset().unwrap_or(0)))
 }
 
 /// Class of the hidden markers: `**` of bold, the address of a link, the fences of a code block.
@@ -506,12 +526,11 @@ pub fn tidy(el: &HtmlElement, emoji: &dyn Fn(&str) -> Option<String>) -> String 
     text
 }
 
-/// The range a deletion of `unit` takes from the selection: the selection itself, or from the
-/// caret one `unit` back or forth. For a field where the browser gives no target range: Chromium
+/// The range a deletion of `unit` takes from the selection `selected`: the selection itself, or from
+/// the caret one `unit` back or forth. For a field where the browser gives no target range: Chromium
 /// gives none in a `plaintext-only` field.
-fn deletion_range(el: &HtmlElement, back: bool, unit: &str) -> Option<(u32, u32)> {
-    let (start, end) = selection(el);
-    let (start, end) = (start?, end?);
+fn deletion_range(el: &HtmlElement, selected: Selected, back: bool, unit: &str) -> Option<(u32, u32)> {
+    let (start, end) = (selected.0?, selected.1?);
     if start != end {
         return Some((start.min(end), start.max(end)));
     }
@@ -526,7 +545,7 @@ fn deletion_range(el: &HtmlElement, back: bool, unit: &str) -> Option<(u32, u32)
 
 /// The range of the field the input event changes, as the browser gives it, in UTF-16 offsets of
 /// the field's text.
-fn target_range(el: &HtmlElement, ev: &web_sys::InputEvent) -> Option<(Option<u32>, Option<u32>)> {
+fn target_range(el: &HtmlElement, ev: &web_sys::InputEvent) -> Option<Selected> {
     let range = ev.get_target_ranges().get(0).dyn_into::<web_sys::StaticRange>().ok()?;
     Some((
         offset_of(el, &range.start_container(), range.start_offset()),
@@ -537,8 +556,14 @@ fn target_range(el: &HtmlElement, ev: &web_sys::InputEvent) -> Option<(Option<u3
 /// Before the browser types or deletes text next to the hidden markers, the change is made here:
 /// a deletion would take the markers along and the markup would fall apart (a fragment with its
 /// first character deleted would show its closing `~~`), and text typed right after a link in the
-/// middle of a line would go into its caption. The field changes as if typed in.
-pub fn before_input(el: &HtmlElement, ev: &web_sys::InputEvent, emoji: &dyn Fn(&str) -> Option<String>) {
+/// middle of a line would go into its caption. The field changes as if typed in. Before the event it
+/// shows `text`, `selected` in it.
+pub fn before_input(
+    el: &HtmlElement,
+    ev: &web_sys::InputEvent,
+    (text, selected): (&str, Selected),
+    emoji: &dyn Fn(&str) -> Option<String>,
+) {
     let kind = ev.input_type();
     // Typed, pasted (Ctrl+V comes here when the paste handler leaves it to the field) or put in
     // by the spell checker over the word it replaces.
@@ -556,14 +581,19 @@ pub fn before_input(el: &HtmlElement, ev: &web_sys::InputEvent, emoji: &dyn Fn(&
             .then(|| target_range(el, ev))
             .flatten()
             .filter(|(start, end)| start.is_some() && end.is_some())
-            .unwrap_or_else(|| selection(el));
+            .unwrap_or(selected);
         let (Some(data), (Some(start), Some(end))) = (data, range) else {
             return;
         };
         if data.is_empty() {
             return;
         }
-        let Some((typed, caret)) = replace_shown(&value(el), start, end, &data) else {
+        let put = if kind == "insertText" {
+            type_shown
+        } else {
+            replace_shown
+        };
+        let Some((typed, caret)) = put(text, start, end, &data) else {
             return;
         };
         ev.prevent_default();
@@ -589,19 +619,18 @@ pub fn before_input(el: &HtmlElement, ev: &web_sys::InputEvent, emoji: &dyn Fn(&
         return;
     }
     let target = target_range(el, ev).and_then(|(start, end)| Some((start?, end?)));
-    let Some((start, end)) = target.or_else(|| deletion_range(el, back, unit)) else {
+    let Some((start, end)) = target.or_else(|| deletion_range(el, selected, back, unit)) else {
         return;
     };
-    let text = value(el);
-    let Some((mut shown, mut caret)) = delete_shown(&text, start, end) else {
+    let Some((mut shown, mut caret)) = delete_shown(text, start, end) else {
         return;
     };
     ev.prevent_default();
     // Nothing shown in the range, only markers or the zero-width space after them: the caret is
     // past formatted text, and the character before it (or after) is in that text.
     if shown == text {
-        let to = past_markers(&text, if back { start } else { end }, back);
-        let byte = |at: u32| utf16_to_byte(&text, Some(at));
+        let to = past_markers(text, if back { start } else { end }, back);
+        let byte = |at: u32| utf16_to_byte(text, Some(at));
         // Under a code block the caret is on a line of its own: going back takes it into the block.
         if text[byte(start.min(to))..byte(end.max(to))].contains("```") {
             if back {
@@ -616,7 +645,7 @@ pub fn before_input(el: &HtmlElement, ev: &web_sys::InputEvent, emoji: &dyn Fn(&
         set_caret(el, to);
         let _ = sel.modify("extend", if back { "backward" } else { "forward" }, unit);
         let deleted = match selection(el) {
-            (Some(start), Some(end)) => delete_shown(&text, start, end),
+            (Some(start), Some(end)) => delete_shown(text, start, end),
             _ => None,
         };
         match deleted {

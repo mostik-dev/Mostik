@@ -18,6 +18,7 @@ mod order;
 mod ring;
 mod settings;
 mod spelling;
+mod stickers;
 mod storage;
 mod text_edit;
 mod time;

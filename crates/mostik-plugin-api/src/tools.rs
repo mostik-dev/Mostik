@@ -119,6 +119,45 @@ pub struct Clock {
     pub utc_offset_min: i32,
 }
 
+/// The date and the time of the user's clock ([`Clock::local`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Local {
+    pub year: i64,
+    /// 1 to 12.
+    pub month: u8,
+    /// 1 to 31.
+    pub day: u8,
+    /// 0 to 23.
+    pub hour: u8,
+    pub minute: u8,
+}
+
+impl Clock {
+    /// The date and the time as the user's clock shows them.
+    pub fn local(self) -> Local {
+        let secs = (self.ts / 1_000_000) as i64 + i64::from(self.utc_offset_min) * 60;
+        let (days, of_day) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+        // Years from March, in eras of 400 of them: the leap day is the last of its year.
+        let z = days + 719_468;
+        let (era, of_era) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+        let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+        let of_year = of_era - (365 * year + year / 4 - year / 100);
+        let from_march = (5 * of_year + 2) / 153;
+        let month = if from_march < 10 {
+            from_march + 3
+        } else {
+            from_march - 9
+        };
+        Local {
+            year: era * 400 + year + i64::from(month <= 2),
+            month: month as u8,
+            day: (of_year - (153 * from_march + 2) / 5 + 1) as u8,
+            hour: (of_day / 3600) as u8,
+            minute: (of_day / 60 % 60) as u8,
+        }
+    }
+}
+
 /// The name of a tool, a prompt or a parameter: 1 to 32 lowercase Latin letters, digits and `_`,
 /// starting with a letter.
 pub(crate) fn tool_name_ok(s: &str) -> bool {
@@ -199,13 +238,7 @@ impl ParamDecl {
 
     fn checked(&self, value: Value) -> Result<Value, String> {
         let name = &self.name;
-        let text = |v: &Value| -> Result<String, String> {
-            let s = v.as_str().ok_or(format!("{name:?} must be a string"))?;
-            if s.chars().count() > MAX_ARGUMENT {
-                return Err(format!("{name:?} is over {MAX_ARGUMENT} characters"));
-            }
-            Ok(crate::cleaned(s, true, MAX_ARGUMENT))
-        };
+        let text = |v: &Value| text_argument(name, v);
         // Of choices, each once: counted once too.
         let list = |v: &Value, once: bool| -> Result<Vec<String>, String> {
             let mut items: Vec<String> = match v {
@@ -279,6 +312,16 @@ impl ParamDecl {
     }
 }
 
+/// The text given for parameter `name`: cleaned, and refused rather than cut when it is too long, or its end would
+/// be lost with no word of it.
+fn text_argument(name: &str, value: &Value) -> Result<String, String> {
+    let s = value.as_str().ok_or(format!("{name:?} must be a string"))?;
+    if s.chars().count() > MAX_ARGUMENT {
+        return Err(format!("{name:?} is over {MAX_ARGUMENT} characters"));
+    }
+    Ok(crate::cleaned(s, true, MAX_ARGUMENT))
+}
+
 impl PromptDecl {
     /// The prompt's text with what the user gave for its parameters.
     pub fn filled(&self, given: &Map<String, Value>) -> Result<String, String> {
@@ -288,8 +331,7 @@ impl PromptDecl {
         let value = |p: &PromptParam| -> Result<String, String> {
             let s = match given.get(&p.name) {
                 None | Some(Value::Null) => String::new(),
-                Some(Value::String(s)) => crate::cleaned(s, true, MAX_ARGUMENT),
-                Some(_) => return Err(format!("{:?} must be a string", p.name)),
+                Some(value) => text_argument(&p.name, value)?,
             };
             if p.required && s.trim().is_empty() {
                 return Err(format!("the parameter {:?} is required", p.name));
@@ -411,6 +453,25 @@ mod tests {
         v.as_object().cloned().unwrap()
     }
 
+    /// The date by the user's own clock, over the ends of days, months and leap years.
+    #[test]
+    fn a_clock_shows_the_users_date() {
+        let at = |secs: i64, utc_offset_min| {
+            let l = Clock {
+                ts: secs as u64 * 1_000_000,
+                utc_offset_min,
+            }
+            .local();
+            (l.year, l.month, l.day, l.hour, l.minute)
+        };
+        assert_eq!(at(0, 0), (1970, 1, 1, 0, 0));
+        assert_eq!(at(0, -90), (1969, 12, 31, 22, 30));
+        // 29 February 2024, 23:59 UTC: the first of March in Moscow.
+        assert_eq!(at(1_709_251_140, 0), (2024, 2, 29, 23, 59));
+        assert_eq!(at(1_709_251_140, 180), (2024, 3, 1, 2, 59));
+        assert_eq!(at(1_798_761_600, 0), (2027, 1, 1, 0, 0));
+    }
+
     #[test]
     fn a_long_text_is_taken_as_it_is_written_or_not_at_all() {
         let checked = |s: String| tool().checked(args(json!({ "query": "q", "text": s })));
@@ -511,6 +572,13 @@ mod tests {
         assert!(prompt.filled(&args(json!({}))).is_err());
         assert!(prompt.filled(&args(json!({"task": "x", "other": "y"}))).is_err());
         assert!(prompt.filled(&args(json!({"task": 1}))).is_err());
+        // Too long, it is refused: cut, it would lose its end with no word of it.
+        assert!(prompt.filled(&args(json!({"task": "x".repeat(MAX_ARGUMENT)}))).is_ok());
+        assert!(
+            prompt
+                .filled(&args(json!({"task": "x".repeat(MAX_ARGUMENT + 1)})))
+                .is_err()
+        );
         // However often it names a parameter, what it gets to is bounded.
         let many = PromptDecl {
             text: "{task}".repeat(1000),

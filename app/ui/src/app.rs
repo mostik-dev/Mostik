@@ -2,7 +2,9 @@
 //! splash or the workspace with the dialogs over it. The parts of the window are in the submodules.
 
 mod agent_ask;
+mod asked;
 mod avatar;
+mod backdrop;
 mod composer;
 mod dates;
 mod dialogs;
@@ -16,10 +18,12 @@ mod fit_name;
 mod hint_card;
 mod hover;
 mod info_sign;
+mod look;
 mod menus;
 mod message;
 mod org;
 mod outgoing;
+mod painted;
 mod plugin_access;
 mod plugin_chat;
 mod plugin_drafts;
@@ -36,6 +40,7 @@ mod sight;
 mod state;
 mod text;
 mod timers;
+mod titlebar;
 mod topbar;
 mod typing;
 mod unread;
@@ -45,7 +50,7 @@ pub(crate) mod viewer;
 mod views;
 mod voice;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::ev;
@@ -88,8 +93,9 @@ use rail::Rail;
 use sidebar::{Sidebar, chat_drag_to, chat_drop, section_drag_to, section_drop};
 use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
-    follow_system_mode, pane_layout, set_locale, store_width, stored_width,
+    follow_system, pane_layout, set_locale, store_width, stored_width,
 };
+use titlebar::{TitleBarStrip, is_custom};
 use topbar::TopBar;
 pub(crate) use views::on_resize;
 use views::{DraftsView, ThreadPane, ThreadsView};
@@ -167,7 +173,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         date_picker: RwSignal::new(None),
         editing: RwSignal::new(None),
         editing_in_thread: RwSignal::new(false),
-        saving_edits: RwSignal::new(HashSet::new()),
+        saving_edits: RwSignal::new(HashMap::new()),
         confirm_delete: RwSignal::new(None),
         confirm_leave: RwSignal::new(None),
         picker: RwSignal::new(None),
@@ -195,6 +201,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         pane_under: pane.under,
         browsing: RwSignal::new(false),
         settings,
+        window_frame: RwSignal::new(None),
         status_dialog: RwSignal::new(false),
         pending_files: RwSignal::new(std::collections::HashMap::new()),
         sending: RwSignal::new(HashSet::new()),
@@ -251,10 +258,17 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         folder_edit: RwSignal::new(None),
         custom: RwSignal::new(vec![]),
         adding_emoji: RwSignal::new(false),
+        sticker_catalog: RwSignal::new(Default::default()),
+        sticker_preview: RwSignal::new(None),
         audience: RwSignal::new(None),
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
         plugins: RwSignal::new(Default::default()),
+        look: RwSignal::default(),
+        backdrop: RwSignal::default(),
+        theme: RwSignal::default(),
+        calm: RwSignal::new(false),
+        inline_media: Memo::new(move |_| settings.with(|s| s.inline_media)),
         plugin_chat: RwSignal::new(None),
         plugin_chat_news: RwSignal::new(0),
         plugin_stream: RwSignal::new(Vec::new()),
@@ -275,7 +289,18 @@ pub fn App() -> impl IntoView {
     let c = new_ctx(live, window_width(), js_sys::Date::now());
     provide_context(c);
     apply_settings(&c.settings.get_untracked());
-    follow_system_mode(c.settings);
+    follow_system(c);
+    painted::paint_as_it_changes(c);
+    look::ask_as_it_changes(c);
+    backdrop::ask_as_it_changes(c);
+    if live {
+        spawn_local(async move {
+            if let Ok(frame) = bridge::window_frame().await {
+                c.window_frame.set(Some(frame));
+            }
+        });
+    }
+    Effect::new(move |_| titlebar::mark_document(c));
     // Preferences: save, apply the language, time format and theme, and pass them to the backend.
     Effect::new(move |_| {
         let st = c.settings.get();
@@ -622,7 +647,9 @@ pub fn App() -> impl IntoView {
         {
             return;
         }
-        if c.adding_emoji.get_untracked() {
+        if c.sticker_preview.with_untracked(Option::is_some) {
+            c.sticker_preview.set(None);
+        } else if c.adding_emoji.get_untracked() {
             c.adding_emoji.set(false);
         } else if scheduled::close_dialog(c) {
         } else if c.confirm_meeting.with_untracked(Option::is_some) {
@@ -679,29 +706,25 @@ pub fn App() -> impl IntoView {
     });
 
     // The right-click menu closes on a click outside it, on scroll and when the window loses focus.
-    scoped_window_listener(ev::mousedown, move |e| {
-        let inside = |sel: &str| {
-            e.target()
-                .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
-                .and_then(|el| el.closest(sel).ok().flatten())
-                .is_some()
-        };
-        if !inside(".ctx-menu") {
+    let inside = |e: &web_sys::Event, sel: &str| {
+        e.target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+            .and_then(|el| el.closest(sel).ok().flatten())
+            .is_some()
+    };
+    // Capture phase: the drag region of the in-app title bar stops clicks before they bubble.
+    scoped_window_listener_capture(ev::mousedown, move |e| {
+        if !inside(&e, ".ctx-menu") {
             c.ctx_menu.set(None);
         }
         // The avatar menu too; its own button toggles it.
-        if c.me_menu.get_untracked() && !inside(".me-menu, .rail-me") {
+        if c.me_menu.get_untracked() && !inside(&e, ".me-menu, .rail-me") {
             c.me_menu.set(false);
         }
     });
     scoped_window_listener(ev::wheel, move |e| {
-        // Its part of plugins scrolls.
-        let target = e
-            .target()
-            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
-        if c.ctx_menu.with_untracked(Option::is_some)
-            && target.is_none_or(|t| t.closest(".plugin-items").ok().flatten().is_none())
-        {
+        // Itself it scrolls, when it is taller than the window.
+        if c.ctx_menu.with_untracked(Option::is_some) && !inside(&e, ".ctx-menu") {
             c.ctx_menu.set(None);
         }
     });
@@ -719,7 +742,10 @@ pub fn App() -> impl IntoView {
         ops::read_end(c);
         ops::recount_soon(c);
     });
-    scoped_window_listener(ev::resize, move |_| c.ctx_menu.set(None));
+    scoped_window_listener(ev::resize, move |_| {
+        c.ctx_menu.set(None);
+        c.me_menu.set(false);
+    });
     screen_hold::follow_window_size(c);
     crate::spelling::set_names(move || {
         let mut names = c.snap.with_untracked(|s| s.mention_names());
@@ -793,6 +819,7 @@ pub fn App() -> impl IntoView {
         {move || c.scheduled_edit.get().map(|msg| view! { <scheduled::ScheduledTextDialog msg=msg/> })}
         {move || c.scheduled_delete.get().map(|msg| view! { <scheduled::DeleteScheduledDialog msg=msg/> })}
         {move || c.folder_edit.get().map(|edit| view! { <FolderDialog edit=edit/> })}
+        {move || c.sticker_preview.get().map(|id| view! { <crate::stickers::PackDialog id/> })}
         {move || c.adding_emoji.get().then(|| view! { <AddEmojiDialog/> })}
         {move || c.confirm_meeting.get().map(|url| view! { <text::ConfirmMeetingDialog url=url/> })}
         {move || {
@@ -848,8 +875,12 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn Splash(text: &'static str) -> impl IntoView {
+    let c = ctx();
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="splash">
                 <div class="spinner"></div>
                 <p>{text}</p>
@@ -869,6 +900,9 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
     };
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>
@@ -909,6 +943,9 @@ fn OfflineScreen() -> impl IntoView {
     });
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>
@@ -985,7 +1022,10 @@ fn Workspace() -> impl IntoView {
                                         {move || match c.chat_tab.get() {
                                             ChatTab::Pins => view! { <PinsView/> }.into_any(),
                                             ChatTab::Files => view! { <FilesView/> }.into_any(),
-                                            ChatTab::Messages => view! { <MessageList/><Composer/> }.into_any(),
+                                            // The backdrop goes behind the field too, which is over it.
+                                            ChatTab::Messages => view! {
+                                                <div class="chat-body"><backdrop::Behind/><MessageList/><Composer/></div>
+                                            }.into_any(),
                                         }}
                                     }.into_any()
                                 }}
@@ -1032,4 +1072,30 @@ where
 {
     let handle = leptos::__reexports::send_wrapper::SendWrapper::new(window_event_listener(event, cb));
     on_cleanup(move || handle.take().remove());
+}
+
+/// A window event listener in the capture phase: it sees presses before the drag region stops them.
+pub(crate) fn scoped_window_listener_capture<E: ev::EventDescriptor + 'static>(
+    event: E,
+    cb: impl Fn(E::EventType) + 'static,
+) where
+    E::EventType: wasm_bindgen::JsCast,
+{
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast as _;
+        let name = event.name().to_string();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            cb(event.unchecked_into::<E::EventType>());
+        });
+        let _ = window().add_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        let handle = leptos::__reexports::send_wrapper::SendWrapper::new((closure, name));
+        on_cleanup(move || {
+            let (closure, name) = handle.take();
+            let _ =
+                window().remove_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (event, cb);
 }

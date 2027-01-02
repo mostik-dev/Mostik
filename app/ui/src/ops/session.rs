@@ -225,15 +225,7 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
             replay_held(c, connection);
             // The chat open when Mostik closed, with its thread, if the user is still in it; else
             // the first one. Read before anything opens: opening saves what is open.
-            // Not one the user hid with "×": opening it would bring it back to the sidebar.
-            let (open, first) = c.snap.with_untracked(|s| {
-                let open = crate::opened::load_open().filter(|o| {
-                    s.chats
-                        .iter()
-                        .any(|ch| ch.id == o.chat && !c.hidden.with_untracked(|h| crate::hidden::hides(h, ch)))
-                });
-                (open, s.sections.iter().flat_map(|s| s.chats.first()).next().cloned())
-            });
+            let open = crate::opened::load_open().filter(|o| super::chats::in_sidebar(c, &o.chat));
             check_calls(c);
             refresh_presence(c);
             load_threads(c);
@@ -249,7 +241,7 @@ fn apply_boot_result(c: Ctx, boot: Result<bridge::Boot, String>, auto_retry: boo
                     }
                 }
                 None => {
-                    if let Some(id) = first {
+                    if let Some(id) = super::chats::first_chat(c) {
                         open_chat(c, id);
                     }
                 }
@@ -601,6 +593,11 @@ pub(super) fn session() -> u64 {
     SESSIONS.get()
 }
 
+/// Whether the interface is still in session `session`, with its chats shown.
+pub(super) fn goes_on_in(c: Ctx, asked_in: u64) -> bool {
+    c.phase.with_untracked(|p| *p == Phase::Ready) && session() == asked_in
+}
+
 /// Counts the sessions: one ends whenever the interface leaves `Phase::Ready` (signed out, the
 /// session expired, opened anew), and the next begins as it comes back.
 fn count_sessions(phase: RwSignal<Phase>) {
@@ -616,6 +613,13 @@ fn count_sessions(phase: RwSignal<Phase>) {
 pub fn subscribe(c: Ctx) {
     super::calls::count_moves(c.current, c.view, c.phase, c.panes, c.chat_tab);
     count_sessions(c.phase);
+    let clear = ImmediateEffect::new_isomorphic(move || {
+        if c.phase.with(|p| *p != Phase::Ready) {
+            c.sticker_catalog.set(Default::default());
+            c.sticker_preview.set(None);
+        }
+    });
+    on_cleanup(move || clear.dispose());
     spawn_local(async move {
         bridge::listen(bridge::EVENT, move |pushed: Pushed| receive(c, pushed)).await;
         // Early: a command waits for it.
@@ -731,6 +735,7 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
     c.profiles.update(|p| p.retain(|id, _| Some(id) == open.as_ref()));
     // A pause that ended while the computer slept: the fresh snapshot no longer tells of it.
     super::people::pause_over(c, super::now_mcs());
+    remove_deleted(c, &fresh);
     let deleted = c.deleted.get_untracked();
     // Chats the user is no longer in: nothing kept of them (their place, a search found in them).
     let gone: Vec<ChatId> = c.snap.with_untracked(|s| {
@@ -756,6 +761,20 @@ fn reconnected(c: Ctx, fresh: Snapshot) {
             load_thread(c, current.clone(), parent, false);
         }
         spawn_local(async move { load_latest(c, &current).await });
+    }
+}
+
+/// The last messages of chats that `fresh` tells were deleted while offline go as when the push of that comes:
+/// search would find them still.
+fn remove_deleted(c: Ctx, fresh: &Snapshot) {
+    let loaded = |chat: &ChatId, ts: Timestamp| {
+        c.snap
+            .with_untracked(|s| s.messages.iter().any(|m| m.chat_id == *chat && m.ts == ts))
+    };
+    for (chat, _, ts) in &fresh.deleted {
+        if loaded(chat, *ts) {
+            super::snapshot::remove(c, chat, *ts, None);
+        }
     }
 }
 
@@ -790,6 +809,11 @@ fn merge_fresh(
     deleted: &std::collections::VecDeque<(ChatId, Timestamp)>,
     kept: &super::KeptUnread,
 ) {
+    if s.me == fresh.me
+        && let Some(list) = s.stickers.list.take()
+    {
+        fresh.stickers.accept(list);
+    }
     let old = std::mem::take(&mut s.messages);
     // The snapshot has no presence (everyone is offline in it): known people keep theirs
     // until the poll, otherwise every dot turns gray after each reconnection.
@@ -858,14 +882,16 @@ fn count_newer(fresh: &mut Snapshot, s: &Snapshot) {
         .filter(|ch| ch.last_seq > 0)
         .map(|ch| (&ch.id, ch.last_seq))
         .collect();
+    let mentions_me = fresh.mention_check();
     let mut newer: std::collections::HashMap<ChatId, Vec<(&Message, bool)>> = Default::default();
     for m in &fresh.messages {
         let after = |last: &u64| m.seq_no > *last;
         if m.thread_parent.is_none() && !m.is_ringing() && listed.get(&m.chat_id).is_some_and(after) {
-            let mention = m.personal_mention || fresh.mentions_me(&m.text);
+            let mention = m.personal_mention || mentions_me(&m.text);
             newer.entry(m.chat_id.clone()).or_default().push((m, mention));
         }
     }
+    drop(mentions_me);
     if newer.is_empty() {
         return;
     }
@@ -1564,6 +1590,25 @@ mod tests {
         s.chats.iter_mut().for_each(|ch| ch.unread = 1);
         recount_loaded(&mut s);
         assert_eq!(counts(&s), Some((0, 0)));
+    }
+
+    /// The last message of a chat deleted while offline goes with the reconnection, before the chat is opened:
+    /// search finds what is loaded.
+    #[test]
+    fn a_message_deleted_while_offline_is_not_found_any_more() {
+        let c = crate::ops::test_ctx();
+        let general = ChatId("general".into());
+        let mut s = mostik_core::mock::demo(1_794_300_000_000_000);
+        s.messages = vec![message(800, 8, "there"), message(900, 9, "deleted")];
+        let mut fresh = s.clone();
+        c.snap.set(s);
+        fresh.messages = vec![];
+        fresh.deleted = vec![(general, 9, 900)];
+        remove_deleted(c, &fresh);
+        c.snap
+            .update(|s| merge_fresh(s, fresh, &c.deleted.get_untracked(), &Default::default()));
+        let texts = |s: &Snapshot| s.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+        assert_eq!(c.snap.with_untracked(texts), ["there"]);
     }
 
     /// A chat the user keeps unread here stays unread through a reconnection, though it was read

@@ -7,6 +7,7 @@ use leptos::prelude::*;
 use mostik_core::markup::Me;
 use mostik_core::*;
 
+use crate::bridge::look::{Content, Mark, Part};
 use crate::i18n::tr;
 use crate::icons::{I, Icon};
 use crate::{bridge, ops, time};
@@ -15,8 +16,9 @@ use super::avatar::{Avatar, display_title, status_badge};
 use super::composer::InlineEditor;
 use super::feed::{Touch, feed_names, feed_person, feed_role, touch_of};
 use super::file_kind::FileIcon;
+use super::look::{self, Drawing, Drawn, Form, Piece, Row, Spot, part_class};
 use super::state::{Ctx, CtxMenu, CtxTarget, close_menus, ctx, selected_in_message, wants_native_menu};
-use super::text::render_text;
+use super::text::{render_by_names, render_text};
 use super::viewer::{Gallery, Shown};
 
 /// Avatars under a message with a thread, as in Slack.
@@ -28,6 +30,9 @@ const MAX_THREAD_FACES: usize = 5;
 pub(super) fn MessageRow(
     #[prop(into)] msg: Signal<Message>,
     #[prop(into)] grouped: Signal<bool>,
+    /// It ends its group. By itself, a message does.
+    #[prop(optional, into)]
+    last: Option<Signal<bool>>,
     #[prop(optional)] in_thread: bool,
     /// A copy outside the loaded history (an old pinned message): it is only shown. What changes a
     /// message (reactions, the menu, its thread) works on the loaded ones, so it is not offered.
@@ -36,6 +41,9 @@ pub(super) fn MessageRow(
     /// What the user is at in it, as its feed tells.
     #[prop(optional, into)]
     touch: Option<Signal<Touch>>,
+    /// How the look draws it, as its feed tells.
+    #[prop(optional, into)]
+    drawn: Option<Signal<Drawn>>,
 ) -> impl IntoView {
     let c = ctx();
     let names = feed_names(c);
@@ -49,6 +57,11 @@ pub(super) fn MessageRow(
         )
     });
     let mine = author_id == me_id;
+    let drawn = drawn.unwrap_or_else(|| {
+        let drawing = Memo::new(move |_| Drawing::now(c, msg.with(|m| m.chat_id.clone())));
+        Signal::derive(move || drawing.with(|d| msg.with(|m| d.of(m))))
+    });
+    let last = move || last.is_none_or(|last| last.get());
     let key = (chat_id.clone(), ts);
     // Who sent the attachments and when: the image viewer's header.
     let from = (author_id.clone(), ts);
@@ -90,11 +103,48 @@ pub(super) fn MessageRow(
                 id: &me_id.0,
                 name: &me_name,
             };
-            !mine && text.with(|(t, _)| names.with(|n| n.with(|who| mostik_core::markup::mentions_me(t, who, me))))
+            let mentions = |t: &str| names.with(|n| n.with(|who| mostik_core::markup::mentions_me(t, who, me)));
+            // Most have no `@`: these do not follow the names (see [`render_by_names`]).
+            !mine && text.with(|(t, _)| t.contains('@') && mentions(t))
         })
     };
     let touch = touch.unwrap_or_else(|| touch_of(c, chat_id.clone(), ts, in_thread).into());
     let editing = Memo::new(move |_| touch.get().editing);
+    let content = Memo::new(move |_| {
+        if text.with(|(t, edited)| !t.trim().is_empty() || *edited) {
+            return Content::Words;
+        }
+        let sticker = media.with(|m| matches!(m, Some(Media::Sticker(s)) if sticker_picture(c, s).is_some()));
+        let pictures = c.inline_media.get()
+            && media.with(Option::is_none)
+            && attachments.with(|a| !a.is_empty() && a.iter().all(|a| a.kind == AttachmentKind::Image));
+        if (sticker || pictures) && replied.with(Option::is_none) && forwarded.with(Vec::is_empty) {
+            Content::Pictures
+        } else {
+            Content::Other
+        }
+    });
+    let bot = Memo::new(move |_| author.with(|u| u.as_ref().is_some_and(|u| u.is_robot)));
+    // How a look draws it: none in Mostik's own, as a message being edited is, whose editor takes the whole width.
+    let row = Memo::new(move |_| {
+        let first = !grouped.get();
+        if editing.get() || drawn.with(Drawn::own_look) {
+            return None;
+        }
+        let (bot, last, content) = (bot.get(), last(), content.get());
+        drawn.with(|d| d.row(bot, first, last, content))
+    });
+    // Each on its own: the picture and the names are not built again as the message is read.
+    let form = Memo::new(move |_| row.with(|r| r.as_ref().map(Row::form)));
+    let mark = Memo::new(move |_| row.with(|r| r.as_ref().and_then(Row::mark)));
+    // The size of the picture of the author, where there is one.
+    let face = Memo::new(move |_| {
+        let grouped = grouped.get();
+        form.with(|f| match f {
+            Some(f) => f.face,
+            None => (!grouped).then_some(36),
+        })
+    });
 
     let open_thread = move |_| ops::open_thread(c, ts);
     let show_profile = {
@@ -126,31 +176,70 @@ pub(super) fn MessageRow(
     let gutter = {
         let (show_profile, user_ctx) = (show_profile.clone(), user_ctx.clone());
         move || {
-            if grouped.get() {
-                return view! { <span class="msg-hover-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span> }.into_any();
-            }
+            let Some(size) = face.get() else {
+                return form.with(Option::is_none).then(|| {
+                    view! { <span class="msg-hover-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span> }
+                }).into_any();
+            };
             match author.get() {
-                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=36 status=true/></button> }.into_any(),
+                Some(u) => view! { <button class="face-btn" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()><Avatar user=u size=u32::from(size) status=true/></button> }.into_any(),
                 None => view! { <span class="avatar unknown"></span> }.into_any(),
             }
         }
     };
-    let header = move || {
-        (!grouped.get()).then(|| {
-            let author = author.get();
-            let name = author
-                .as_ref()
-                .map_or_else(|| tr().user.to_owned(), |u| u.display_name.clone());
-            let robot = author.as_ref().is_some_and(|u| u.is_robot);
-            view! {
-                <div class="msg-head">
-                    <button class="msg-author" on:click=show_profile.clone() on:contextmenu=user_ctx.clone()>{name}</button>
-                    {author.as_ref().and_then(status_badge)}
-                    {robot.then(|| view! { <span class="app-tag">{tr().bot}</span> })}
-                    <span class="msg-time" data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span>
-                </div>
-            }
+    // Who wrote it: their name, in their colour of `names`, their status and the mark of a bot.
+    let name = move |names: usize| {
+        let author = author.get();
+        let button = NodeRef::<html::Button>::new();
+        // With no face by the name, the status beside it is asked about as for the face.
+        if let Some(u) = author.as_ref().filter(|_| face.with_untracked(Option::is_none)) {
+            ops::watch_person(c, u.id.clone(), super::sight::follow(button));
+        }
+        let color = author.as_ref().map(|u| look::author_class(&u.id.0, names));
+        view! {
+            <button class=format!("msg-author{}", color.unwrap_or_default()) node_ref=button
+                on:click=show_profile.clone() on:contextmenu=user_ctx.clone()>{author_name(author.as_ref())}</button>
+            {author.as_ref().and_then(status_badge)}
+            {author.as_ref().is_some_and(|u| u.is_robot).then(|| view! { <span class="app-tag">{tr().bot}</span> })}
+        }
+    };
+    let time = move |class: &'static str| {
+        view! { <span class=class data-tip-delay="500" on:mouseover=time_tip>{time::hm(ts)}</span> }
+    };
+    // The lines of a look at `spot`: the name, the time and the mark.
+    // Share the captured handlers: copying them into the header and both ends of the text
+    // overflows the debug Wasm stack when Leptos builds a feed row.
+    let lines = {
+        let name = name.clone();
+        std::sync::Arc::new(move |form: &Form, spot: Spot| {
+            form.drawn(spot, |piece| match piece {
+                Piece::Name { authors } => name(if authors { form.names } else { 0 }).into_any(),
+                Piece::Time { hover } => time(if hover { "msg-time on-hover" } else { "msg-time" }).into_any(),
+                Piece::Check => view! { <Check mark=mark/> }.into_any(),
+            })
         })
+    };
+    let header = {
+        let lines = lines.clone();
+        move || {
+            let grouped = grouped.get();
+            form.with(|f| match f {
+                None => {
+                    (!grouped).then(|| view! { <div class="msg-head">{name(0)}{time("msg-time")}</div> }.into_any())
+                }
+                Some(f) => {
+                    // The side it is on tells whose it is to the eye only.
+                    let said = (!grouped && !f.named()).then(|| {
+                        view! { <span class="sr-only">{author.with(|u| author_name(u.as_ref()))}</span> }
+                    });
+                    Some(view! { {said}{lines(f, Spot::Cell)} }.into_any())
+                }
+            })
+        }
+    };
+    let beside = move |spot: Spot| {
+        let lines = lines.clone();
+        move || form.with(|f| f.as_ref().map(|f| lines(f, spot)))
     };
     let important_label = move || {
         important.get().then(|| {
@@ -188,7 +277,7 @@ pub(super) fn MessageRow(
                     id: &me_id.0,
                     name: &me_name,
                 };
-                let body = names.with(|n| n.with(|who| render_text(t, who, me, *edited)));
+                let body = render_by_names(t, names, me, *edited);
                 (!t.is_empty() || *edited).then(|| view! { <div class="msg-text">{body}</div> })
             })
         }
@@ -225,7 +314,7 @@ pub(super) fn MessageRow(
                             }
                         }).collect_view()}
                         {(!detached && can(Right::SendReactions)).then(|| view! {
-                            <button class="reaction add" title=tr().add_reaction on:click=move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some(key.clone())) }>
+                            <button class="reaction add" title=tr().add_reaction on:click=move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some((key.0.clone(), key.1, in_thread))) }>
                                 <Icon icon=I::SmilePlus size=16/>
                             </button>
                         })}
@@ -276,7 +365,7 @@ pub(super) fn MessageRow(
                     <Show when=move || can(Right::SendReactions)>
                         <button data-tip=tr().reaction aria-label=tr().reaction on:click={
                             let key = key.clone();
-                            move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some(key.clone())) }
+                            move |e| { c.picker_at.set(crate::emoji::anchor_of(&e)); c.picker.set(Some((key.0.clone(), key.1, in_thread))) }
                         }><Icon icon=I::SmilePlus size=16/></button>
                     </Show>
                     {reply_btn}
@@ -330,33 +419,42 @@ pub(super) fn MessageRow(
         <div class=move || {
             let mut cls = String::from("msg");
             let touch = touch.get();
-            if grouped.get() { cls.push_str(" grouped"); }
+            let grouped = grouped.get();
+            if grouped { cls.push_str(" grouped"); }
+            row.with(|r| r.iter().for_each(|r| cls.push_str(&r.class())));
             if mentions_me.get() { cls.push_str(" mention-me"); }
             if important.get() { cls.push_str(" important"); }
             if touch.editing { cls.push_str(" editing"); }
             if touch.picker || touch.menu { cls.push_str(" active"); }
             if touch.highlight { cls.push_str(" highlight"); }
             cls
-        } data-ts=ts.to_string() on:contextmenu=on_ctx
+        }
+            data-ts=ts.to_string() on:contextmenu=on_ctx
             on:mouseover=move |_| if !visited.get_untracked() { visited.set(true) }>
-            {important_label}
-            {pinned_label}
+            {move || form.with(|f| f.as_ref().map(panels))}
+            <div class=place(Part::Marks)>{important_label}{pinned_label}</div>
             <div class="msg-row">
                 <div class="msg-gutter">{gutter}</div>
                 <div class="msg-content">
                     {header}
-                    {reply_block}
+                    <div class=place(Part::Quote)>{reply_block}</div>
                     // The editor depends on `editing` only: changes of the message do not rebuild it.
-                    {move || if editing.get() {
-                        view! { <InlineEditor msg=msg.get_untracked()/> }.into_any()
-                    } else {
-                        body.clone().into_any()
-                    }}
-                    {move || media.get().map(|m| view! { <MediaView media=m/> })}
-                    {forwarded_blocks}
-                    {move || view! { <Attachments list=attachments.get() from=from.clone()/> }}
-                    {reactions_view}
-                    {thread_view}
+                    <div class=place(Part::Text)>
+                        {beside(Spot::Lead)}
+                        {move || if editing.get() {
+                            view! { <InlineEditor msg=msg.get_untracked()/> }.into_any()
+                        } else {
+                            body.clone().into_any()
+                        }}
+                        {beside(Spot::Tail)}
+                    </div>
+                    <div class=place(Part::Voice)>{move || media.get().map(|m| view! { <MediaView media=m/> })}</div>
+                    <div class=place(Part::Forwarded)>{forwarded_blocks}</div>
+                    <div class=place(Part::Files)>
+                        {move || view! { <Attachments list=attachments.get() from=from.clone()/> }}
+                    </div>
+                    <div class=place(Part::Reactions)>{reactions_view}</div>
+                    <div class=place(Part::Thread)>{thread_view}</div>
                 </div>
             </div>
             {actions}
@@ -364,6 +462,40 @@ pub(super) fn MessageRow(
                 <ReactionPicker msg=msg/>
             </Show>
         </div>
+    }
+}
+
+/// The name of a message's author, as far as they are known.
+fn author_name(author: Option<&User>) -> String {
+    author
+        .filter(|u| !u.display_name.trim().is_empty())
+        .map_or_else(|| tr().user.to_owned(), |u| u.display_name.clone())
+}
+
+/// The class of the element a part of a message is in: a place in the grid of a look, no box of its own in Mostik's.
+fn place(part: Part) -> String {
+    format!("msg-part {}", part_class(part))
+}
+
+/// The grounds a look has under the parts of a row.
+fn panels(form: &Form) -> impl IntoView + use<> {
+    (0..form.panels)
+        .map(|k| view! { <i class=format!("msg-panel p{k}") aria-hidden="true"></i> })
+        .collect_view()
+}
+
+/// The mark by an own message a look has. One without it has its place: it may come as the message is read, and moves
+/// nothing.
+#[component]
+fn Check(mark: Memo<Option<Mark>>) -> impl IntoView {
+    move || {
+        let (icon, read) = match mark.get().unwrap_or_default() {
+            Mark::None => return view! { <span class="msg-tick"></span> }.into_any(),
+            Mark::One => (I::Check, false),
+            Mark::Two => (I::CheckCheck, true),
+        };
+        view! { <span class="msg-tick" role="img" aria-label=tr().tick(read)><Icon icon=icon size=14/></span> }
+            .into_any()
     }
 }
 
@@ -466,6 +598,7 @@ fn time_tip_text(c: Ctx, msg: &Message) -> String {
             count,
             recent,
             everyone,
+            ..
         }) if count > 0 => {
             let (others, names) = c.snap.with_untracked(|s| {
                 // The members besides the author; unknown while the chat has not said.
@@ -563,7 +696,7 @@ pub(super) fn ForwardedBlock(f: Forwarded) -> impl IntoView {
                 id: &me_id.0,
                 name: &me_name,
             };
-            names.with(|n| n.with(|who| render_text(&text, who, me, false)))
+            render_by_names(&text, names, me, false)
         }
     });
     let ts = f.ts;
@@ -611,13 +744,43 @@ fn MediaView(media: Media) -> impl IntoView {
 #[component]
 fn StickerView(sticker: Sticker) -> impl IntoView {
     let c = ctx();
-    let inline = c.settings.with_untracked(|s| s.inline_media);
-    match sticker.url("middle") {
-        Some(src) if c.live && inline => {
-            view! { <img class="sticker" src=src alt=tr().sticker title=tr().sticker loading="lazy"/> }.into_any()
+    move || {
+        let picture = match sticker_picture(c, &sticker) {
+            Some(StickerPicture::Image(src)) => {
+                view! { <img class="sticker" src=src alt=tr().sticker title=tr().sticker loading="lazy"/> }.into_any()
+            }
+            Some(StickerPicture::Demo) => {
+                view! { <span class="sticker stand-in" title=tr().sticker>{crate::stickers::demo_glyph(&sticker)}</span> }
+                    .into_any()
+            }
+            None => return view! { <div class="msg-text sticker-word">{format!("🖼 {}", tr().sticker)}</div> }.into_any(),
+        };
+        if sticker.sendable() && !c.snap.with_untracked(|s| s.stickers.disabled) {
+            let set_id = sticker.set_id.clone();
+            view! { <button class="sticker-open" title=tr().sticker_pack aria-label=tr().sticker_pack on:click=move |e| {
+                e.stop_propagation();
+                c.sticker_preview.set(Some(set_id.clone()));
+            }>{picture}</button> }
+            .into_any()
+        } else {
+            picture
         }
-        _ if !c.live => view! { <div class="sticker stand-in" title=tr().sticker>"🐱"</div> }.into_any(),
-        _ => view! { <div class="msg-text sticker-word">{format!("🖼 {}", tr().sticker)}</div> }.into_any(),
+    }
+}
+
+enum StickerPicture {
+    Image(String),
+    Demo,
+}
+
+/// The look and the view must agree on whether a sticker is shown as a picture.
+fn sticker_picture(c: Ctx, sticker: &Sticker) -> Option<StickerPicture> {
+    if !c.inline_media.get() {
+        None
+    } else if c.live {
+        sticker.url("middle").map(StickerPicture::Image)
+    } else {
+        Some(StickerPicture::Demo)
     }
 }
 
@@ -774,10 +937,6 @@ pub(super) fn human_size(bytes: u64) -> String {
 fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoView {
     let c = ctx();
     (!list.is_empty()).then(|| {
-        let inline = c.settings.with_untracked(|s| s.inline_media);
-        // Videos follow the setting as it changes: a player is not left in a message after it is
-        // turned off. A memo of its own, so that other settings do not make the players anew.
-        let inline_videos = Memo::new(move |_| c.settings.with(|s| s.inline_media));
         let pictures: std::sync::Arc<[Shown]> = list
             .iter()
             .filter(|a| a.kind == AttachmentKind::Image)
@@ -793,17 +952,25 @@ fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoVie
                 index: n,
             }))
         };
+        move || {
+        let inline = c.inline_media.get();
         let mut picture = 0;
         let mut next_picture = move || {
             picture += 1;
             picture - 1
         };
         let (images, files): (Vec<_>, Vec<_>) = list
-            .into_iter()
+            .iter()
+            .cloned()
             .partition(|a| a.kind == AttachmentKind::Image && inline);
         let single = images.len() == 1;
+        // A look may have a grid for so many of them.
+        let class = match images.len() {
+            0 | 1 => "images".to_owned(),
+            n => format!("images n{n}"),
+        };
         view! {
-            <div class="images">
+            <div class=class>
                 {images.into_iter().map(|a| {
                     let (n, open) = (next_picture(), open.clone());
                     // Original proportions, at most 360×240 (a single image) or 160×160 (a gallery).
@@ -852,14 +1019,15 @@ fn Attachments(list: Vec<Attachment>, from: (UserId, Timestamp)) -> impl IntoVie
                 }
                 // A video plays in the message, as in Slack; with pictures shown as links, it is a file.
                 if super::video::is_video(&a) {
-                    return (move || if inline_videos.get() {
+                    return if inline {
                         view! { <super::video::VideoCard file=a.clone()/> }.into_any()
                     } else {
-                        file_card(c, a.clone()).into_any()
-                    }).into_any();
+                        file_card(c, a).into_any()
+                    };
                 }
                 file_card(c, a).into_any()
             }).collect_view()}
+        }
         }
     })
 }
@@ -988,10 +1156,6 @@ pub(super) fn message_menu_items(
             {may_edit.then(|| view! {
                 <button class="menu-icon-item" on:click=move |_| {
                     close_menus(c);
-                    // The edit before it is still on its way: this one would undo it.
-                    if ops::edit_saving(c, &m_edit) {
-                        return;
-                    }
                     c.editing_in_thread.set(in_pane);
                     c.editing.set(Some(m_edit.clone()));
                 }>{menu_item(I::Pencil, tr().edit)}</button>
@@ -1012,6 +1176,26 @@ fn menu_item(icon: I, label: &'static str) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_sticker_uses_the_media_slot_and_respects_inline_images() {
+        let c = ops::test_ctx();
+        provide_context(c);
+        let out: ops::Outgoing = serde_json::from_value(serde_json::json!({
+            "id": "a", "chat": "chat", "text": "", "text_part": 0,
+            "sticker": {"id": "pack/1", "set_id": "pack"}, "attempts": 1, "ts": 1, "options": {}
+        }))
+        .unwrap();
+        let render = || outgoing_content(c, out.clone(), "Me", None).to_html();
+        c.settings.update(|s| s.inline_media = true);
+        let shown = render();
+        let (_, media) = shown.split_once(&place(Part::Voice)).unwrap();
+        let (media, _) = media.split_once(&place(Part::Files)).unwrap();
+        assert!(media.contains("sticker-open") && media.contains("stand-in"));
+        c.settings.update(|s| s.inline_media = false);
+        let hidden = render();
+        assert!(hidden.contains("sticker-word") && !hidden.contains("sticker-open"));
+    }
 
     #[test]
     fn pending_row_tracks_its_id_through_updates_and_removals() {
@@ -1240,25 +1424,72 @@ fn OutgoingRow(id: String) -> impl IntoView {
     let c = ctx();
     let me = c.snap.with_untracked(|s| s.user(&s.me).cloned());
     let name = me.as_ref().map(|u| u.display_name.clone()).unwrap_or_default();
-    let face = me.map(|u| view! { <Avatar user=u size=36/> });
     let row = outgoing_row(c.outbox, id);
+    let chat = row.with_untracked(|out| out.as_ref().map(|out| out.chat.clone()));
+    let chat = chat.unwrap_or_else(|| c.current.get_untracked());
+    let direct = c.snap.with_untracked(|s| look::is_direct(s, &chat));
+    let drawn = Memo::new(move |_| {
+        let content = row.with(|out| match out {
+            Some(out) if out.text.trim().is_empty() => {
+                if out.sticker.as_ref().is_some_and(|s| sticker_picture(c, s).is_some()) {
+                    Content::Pictures
+                } else {
+                    Content::Other
+                }
+            }
+            _ => Content::Words,
+        });
+        Drawn::sending(c.look.with(|l| l.now.clone()), direct).row(false, true, true, content)
+    });
+    let form = Memo::new(move |_| drawn.with(|r| r.as_ref().map(Row::form)));
+    let face = move || {
+        let size = form.with(|f| f.as_ref().map_or(Some(36), |f| f.face))?;
+        me.clone().map(|u| view! { <Avatar user=u size=u32::from(size)/> })
+    };
     view! {
-        <div class="msg outgoing">
+        <div class=move || format!("msg outgoing{}", drawn.with(|r| r.as_ref().map(Row::class)).unwrap_or_default())>
+            {move || form.with(|f| f.as_ref().map(panels))}
             <div class="msg-row">
                 <div class="msg-gutter">{face}</div>
-                {move || row.get().map(|out| outgoing_content(c, out, &name))}
+                {move || row.get().map(|out| form.with(|f| outgoing_content(c, out, &name, f.as_ref())))}
             </div>
         </div>
     }
 }
 
-fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + use<> {
+fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str, form: Option<&Form>) -> impl IntoView + use<> {
     let is_text = out.is_text();
     let failed = out.failed;
-    let status = match &failed {
-        Some(_) => view! { <span class="out-status failed">{tr().not_sent}</span> }.into_any(),
-        None => view! { <span class="out-status">{tr().sending}</span> }.into_any(),
+    let (class, status) = match &failed {
+        Some(_) => ("out-status failed", tr().not_sent),
+        None => ("out-status", tr().sending),
     };
+    let status = move || view! { <span class=class>{status}</span> };
+    // In a look what became of it is in place of the time.
+    let me = c.snap.with_untracked(|s| s.me.0.clone());
+    let lines = |spot| {
+        let form = form?;
+        Some(form.drawn(spot, |piece| match piece {
+            Piece::Name { authors } => {
+                let color = look::author_class(&me, if authors { form.names } else { 0 });
+                view! { <span class=format!("msg-author{color}")>{name.to_owned()}</span> }.into_any()
+            }
+            Piece::Time { .. } => status().into_any(),
+            Piece::Check => ().into_any(),
+        }))
+    };
+    let head = match form {
+        None => {
+            let head =
+                view! { <div class="msg-head"><span class="msg-author">{name.to_owned()}</span>{status()}</div> };
+            head.into_any()
+        }
+        Some(f) => {
+            let said = (!f.named()).then(|| view! { <span class="sr-only">{name.to_owned()}</span> });
+            view! { {said}{lines(Spot::Cell)} }.into_any()
+        }
+    };
+    let (lead, tail) = (lines(Spot::Lead), lines(Spot::Tail));
     let text = (!out.text.trim().is_empty()).then(|| {
         let who = c.snap.with_untracked(|s| s.mention_names());
         let me = c.snap.with_untracked(|s| s.me.clone());
@@ -1340,13 +1571,12 @@ fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str) -> impl IntoView + u
     });
     view! {
         <div class="msg-content">
-            <div class="msg-head">
-                <span class="msg-author">{name.to_owned()}</span>
-                {status}
-            </div>
-            {text}
-            <div class="attachments">{files}</div>
-            {actions}
+            {head}
+            <div class=place(Part::Text)>{lead}{text}{tail}</div>
+            <div class=place(Part::Voice)>{out.sticker.map(|sticker| view! { <StickerView sticker/> })}</div>
+            <div class=place(Part::Files)>{(!files.is_empty()).then(|| view! { <div class="attachments">{files}</div> })}</div>
+            // There is no thread yet: its place is the last.
+            <div class=place(Part::Thread)>{actions}</div>
         </div>
     }
 }

@@ -231,16 +231,24 @@ pub fn EmojiPicker(
     /// "Add emoji" at the bottom, as in Slack: opens the "Add custom emoji" dialog.
     #[prop(optional)]
     can_add: bool,
+    #[prop(default=None)] on_sticker: Option<Callback<mostik_core::Sticker>>,
+    #[prop(optional, into)] blocked: Signal<bool>,
 ) -> impl IntoView {
+    let stickers = RwSignal::new(false);
     let custom = custom.filter(|s| !s.emoji.is_empty());
     let all = StoredValue::new(items(source, custom.as_ref()));
-    let recent = load_recent(source);
     let query = RwSignal::new(String::new());
     let hover: RwSignal<Option<(Glyph, String)>> = RwSignal::new(None);
     // An own custom emoji the user asked to delete (right click), waiting for confirmation.
     let deleting: RwSignal<Option<ce::CustomEmoji>> = RwSignal::new(None);
     let busy = RwSignal::new(false);
     let ctx = expect_context::<crate::app::Ctx>();
+    // The organization's disableRecentStickersAndEmoji: no recent emoji shown ([`remember`] keeps none).
+    let recent = if super::recent_hidden() {
+        vec![]
+    } else {
+        load_recent(source)
+    };
     let me = StoredValue::new(ctx.snap.with_untracked(|s| s.me.clone()));
     let service_chat = StoredValue::new(custom.as_ref().map(|s| s.chat_id.clone()));
     let body = NodeRef::<html::Div>::new();
@@ -252,7 +260,9 @@ pub fn EmojiPicker(
         }
     });
     Effect::new(move |_| {
-        if let Some(el) = search.get() {
+        if !stickers.get()
+            && let Some(el) = search.get()
+        {
             let _ = el.focus();
         }
     });
@@ -276,6 +286,7 @@ pub fn EmojiPicker(
             .filter_map(|k| all.iter().find(|i| &i.key == k).cloned())
             .collect()
     });
+    let has_recent = !recent_items.is_empty();
 
     let pick = move |key: String| {
         remember(source, &key);
@@ -403,40 +414,54 @@ pub fn EmojiPicker(
         <div class="ep-backdrop" on:click=move |_| on_close.run(()) on:contextmenu=move |e| { e.prevent_default(); on_close.run(()); }></div>
         <div class="emoji-picker" style:left=left style:top=top on:click=|e| e.stop_propagation()
             on:contextmenu=|e| { e.prevent_default(); e.stop_propagation(); }>
-            <div class="ep-search">
-                <input node_ref=search class="text-input" placeholder=match source { Source::Text => tr().search_emoji, Source::Reactions => tr().search_reactions }
-                    prop:value=move || query.get()
-                    on:input=move |e| query.set(event_target_value(&e))
-                    on:keydown=move |e| if e.key() == "Escape" { e.stop_propagation(); on_close.run(()); }/>
-            </div>
-            <div class="ep-tabs">
-                <button title=tr().frequently_used on:click=move |_| jump("recent".into())>"🕘"</button>
-                {tabs.into_iter().enumerate().map(|(i, t)| {
-                    let title = tab_titles.get(i).copied().unwrap_or_default();
-                    view! { <button title=title on:click=move |_| jump(i.to_string())>{t.view("ep-tab-img")}</button> }
-                }).collect_view()}
-            </div>
-            <div class="ep-body" node_ref=body on:mouseleave=move |_| hover.set(None)>{grid}</div>
-            <div class="ep-foot">
-                {move || match (deleting.get(), hover.get()) {
-                    (Some(e), _) => {
-                        let gone = e.clone();
-                        view! {
-                            <span class="ep-big">{Glyph::Image(e.clone()).view("ep-big-img")}</span>
-                            <span class="ep-name">{tr().emoji_delete_ask(&e.name)}</span>
-                            <button class="btn small" on:click=move |_| deleting.set(None)>{tr().cancel}</button>
-                            <button class="btn small danger" disabled=move || busy.get() on:click=move |_| delete(gone.clone())>{tr().delete}</button>
-                        }.into_any()
-                    }
-                    (None, Some((glyph, name))) => view! { <span class="ep-big">{glyph.view("ep-big-img")}</span><span class="ep-name">{format!(":{name}:")}</span> }.into_any(),
-                    (None, None) => view! { <span class="ep-big">"🙂"</span><span class="ep-name muted">{tr().pick_emoji}</span> }.into_any(),
-                }}
-                {can_add.then(|| view! {
-                    <button class="btn small ep-add" on:click=move |_| {
-                        on_close.run(());
-                        ctx.adding_emoji.set(true);
-                    }>{tr().add_emoji}</button>
-                })}
+            {on_sticker.map(|_| view! {
+                <div class="ep-switch">
+                    <button aria-pressed=move || (!stickers.get()).to_string()
+                        on:click=move |_| stickers.set(false)>{tr().emoji_btn}</button>
+                    <button aria-pressed=move || stickers.get().to_string()
+                        on:click=move |_| stickers.set(true)>{tr().stickers}</button>
+                </div>
+            })}
+            {move || on_sticker.filter(|_| stickers.get()).map(|pick| view! { <crate::stickers::Picker pick blocked=blocked.get()/> })}
+            <div class="ep-emoji" hidden=move || stickers.get()>
+                <div class="ep-search">
+                    <input node_ref=search class="text-input" placeholder=match source { Source::Text => tr().search_emoji, Source::Reactions => tr().search_reactions }
+                        prop:value=move || query.get()
+                        on:input=move |e| query.set(event_target_value(&e))
+                        on:keydown=move |e| if e.key() == "Escape" { e.stop_propagation(); on_close.run(()); }/>
+                </div>
+                <div class="ep-tabs">
+                    {has_recent.then(|| view! {
+                        <button title=tr().frequently_used on:click=move |_| jump("recent".into())>"🕘"</button>
+                    })}
+                    {tabs.into_iter().enumerate().map(|(i, t)| {
+                        let title = tab_titles.get(i).copied().unwrap_or_default();
+                        view! { <button title=title on:click=move |_| jump(i.to_string())>{t.view("ep-tab-img")}</button> }
+                    }).collect_view()}
+                </div>
+                <div class="ep-body" node_ref=body on:mouseleave=move |_| hover.set(None)>{grid}</div>
+                <div class="ep-foot" class:asks=move || deleting.with(Option::is_some)>
+                    {move || match (deleting.get(), hover.get()) {
+                        (Some(e), _) => {
+                            let gone = e.clone();
+                            view! {
+                                <span class="ep-big">{Glyph::Image(e.clone()).view("ep-big-img")}</span>
+                                <span class="ep-name">{tr().emoji_delete_ask(&e.name)}</span>
+                                <button class="btn small" on:click=move |_| deleting.set(None)>{tr().cancel}</button>
+                                <button class="btn small danger" disabled=move || busy.get() on:click=move |_| delete(gone.clone())>{tr().delete}</button>
+                            }.into_any()
+                        }
+                        (None, Some((glyph, name))) => view! { <span class="ep-big">{glyph.view("ep-big-img")}</span><span class="ep-name">{format!(":{name}:")}</span> }.into_any(),
+                        (None, None) => view! { <span class="ep-big">"🙂"</span><span class="ep-name muted">{tr().pick_emoji}</span> }.into_any(),
+                    }}
+                    // Out of the way of the question and its buttons.
+                    {move || (can_add && deleting.with(Option::is_none)).then(|| view! {
+                        <button class="btn small ep-add" on:click=move |_| {
+                            on_close.run(());
+                            ctx.adding_emoji.set(true);
+                        }>{tr().add_emoji}</button>
+                    })}
+                </div>
             </div>
         </div>
     }

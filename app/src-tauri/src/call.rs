@@ -509,7 +509,11 @@ pub async fn open(
             Ok(())
         })
         .await?;
-        return if current.url == url { Ok(()) } else { Err(BUSY.into()) };
+        return if same_meeting(&current.url, url) {
+            Ok(())
+        } else {
+            Err(BUSY.into())
+        };
     }
     open_locked(app, url, info, (jar, owner), None, (session, &cancel)).await
 }
@@ -523,7 +527,11 @@ pub async fn open_already(app: &AppHandle, url: &str) -> Option<Result<(), Strin
     let _opening = state.opening.lock().await;
     let (current, handle) = current(app)?;
     imp::focus(app, &handle).await;
-    Some(if current.url == url { Ok(()) } else { Err(BUSY.into()) })
+    Some(if same_meeting(&current.url, url) {
+        Ok(())
+    } else {
+        Err(BUSY.into())
+    })
 }
 
 /// What a chat call opens with: its link, the session cookies and, for a call with a person the
@@ -778,8 +786,8 @@ async fn open_locked(
     }
     // Declined while the window was opening: the push came before the call had a window.
     let gone = state.ended.lock().is_ok_and(|mut ended| take_ended(&mut ended, url));
-    if gone {
-        close_ended_call(app, url);
+    if gone && let Some(call) = state.active.lock().ok().and_then(|mut a| take_ended_call(&mut a, url)) {
+        close_ended_call(app, &call);
     }
     Ok(())
 }
@@ -896,33 +904,38 @@ pub fn close(app: &AppHandle) {
 /// Telemost says the call with a person at `url` has ended: declined, not answered or hung up on
 /// the other side. Its window closes, as there is no one left to talk to; nothing goes back.
 pub fn ended_elsewhere(app: &AppHandle, url: &str) {
-    if !close_ended_call(app, url) {
-        // Maybe the call whose window is opening now: it closes once it opens.
-        let state = app.state::<CallState>();
-        if let Ok(mut ended) = state.ended.lock() {
+    let state = app.state::<CallState>();
+    let call = {
+        let Ok(mut active) = state.active.lock() else { return };
+        let call = take_ended_call(&mut active, url);
+        // Maybe the call whose window is opening now: it closes once it opens. Noted with the calls still held: a
+        // window that comes up right now looks for it after that.
+        if call.is_none()
+            && let Ok(mut ended) = state.ended.lock()
+        {
             if ended.len() >= ENDED_KEPT {
                 ended.remove(0);
             }
             ended.push(url.to_owned());
         }
+        call
+    };
+    if let Some(call) = call {
+        close_ended_call(app, &call);
     }
 }
 
-fn close_ended_call(app: &AppHandle, url: &str) -> bool {
-    let state = app.state::<CallState>();
-    let active = state.active.lock().ok().and_then(|mut a| {
-        // A call in a direct chat, however the user came to it.
-        let ours = a
-            .as_ref()
-            .is_some_and(|a| a.info.chat_id.as_ref().is_some_and(ChatId::is_personal) && same_meeting(&a.url, url));
-        if ours { a.take() } else { None }
-    });
-    let Some(active) = active else { return false };
+/// The open call, if it is the one with a person at `url`: it is no more.
+fn take_ended_call(active: &mut Option<Active>, url: &str) -> Option<Active> {
+    // A call in a direct chat, however the user came to it.
+    active.take_if(|a| a.info.chat_id.as_ref().is_some_and(ChatId::is_personal) && same_meeting(&a.url, url))
+}
+
+fn close_ended_call(app: &AppHandle, active: &Active) {
     eprintln!("call: the call has ended on the other side, closing the window");
     imp::close(app, &active.handle);
     let _ = app.emit(CALL_EVENT, None::<CallInfo>);
     crate::backend::clear_meeting_status_later(app.clone());
-    true
 }
 
 fn take_ended(ended: &mut Vec<String>, url: &str) -> bool {
@@ -931,7 +944,7 @@ fn take_ended(ended: &mut Vec<String>, url: &str) -> bool {
     ended.len() != before
 }
 
-/// Whether two links are of the same meeting: the same number, whichever Telemost host.
+/// Whether two links are of the same meeting: the same link, or the same number, whichever Telemost host.
 fn same_meeting(a: &str, b: &str) -> bool {
     let key = |url: &str| {
         let u = Url::parse(url).ok().filter(|_| is_meeting_url(url))?;
@@ -940,7 +953,7 @@ fn same_meeting(a: &str, b: &str) -> bool {
             .find_map(|p| u.path().strip_prefix(p))?;
         Some(id.trim_end_matches('/').to_owned()).filter(|id| !id.is_empty())
     };
-    key(a).is_some_and(|k| key(b) == Some(k))
+    a == b || key(a).is_some_and(|k| key(b) == Some(k))
 }
 
 /// The user has left the call: a call with a person ends for them too.
@@ -4331,18 +4344,20 @@ mod tests {
             "https://telemost.yandex.ru/j/123",
             "https://telemost.yandex.ru/j/1234"
         ));
+        // The same link, whatever it is.
+        assert!(same_meeting("http://127.0.0.1/j/1", "http://127.0.0.1/j/1"));
         assert!(!same_meeting(
             "https://telemost.yandex.ru/j/",
-            "https://telemost.yandex.ru/j/"
+            "https://telemost.360.yandex.ru/j/"
         ));
-        assert!(!same_meeting("not a link", "not a link"));
+        assert!(!same_meeting("not a link", "no link either"));
         assert!(!same_meeting(
             "https://telemost.yandex.ru/j/123",
             "https://example.com/j/123"
         ));
         assert!(!same_meeting(
             "http://telemost.yandex.ru/j/123",
-            "http://telemost.yandex.ru/j/123"
+            "https://telemost.yandex.ru/j/123"
         ));
     }
 

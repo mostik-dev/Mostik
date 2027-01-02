@@ -15,7 +15,7 @@ use wasm_bindgen::closure::Closure;
 use crate::i18n::Lang;
 #[cfg(feature = "demo")]
 use crate::ops;
-use crate::settings::Settings;
+use crate::settings::{Settings, Titlebar};
 use crate::{bridge, folders, hidden, order, storage, time};
 
 use super::preferences::PrefTab;
@@ -89,12 +89,14 @@ pub struct Ctx {
     /// Whether the edit was opened in the thread pane: a thread's parent shows both in the chat
     /// and on top of the pane, and only one of them opens the editor.
     pub editing_in_thread: RwSignal<bool>,
-    /// The messages whose edit is on its way ([`crate::ops::edit_saving`]).
-    pub saving_edits: RwSignal<HashSet<(ChatId, Timestamp)>>,
+    /// The messages whose edit is on its way, with the text it saves as the editor showed it: another editor of the
+    /// message opens with it ([`crate::ops::edit_text`]).
+    pub saving_edits: RwSignal<HashMap<(ChatId, Timestamp), String>>,
     pub confirm_delete: RwSignal<Option<Message>>,
     /// Channel the user is about to leave from the sidebar menu: waits for confirmation.
     pub confirm_leave: RwSignal<Option<ChatId>>,
-    pub picker: RwSignal<Option<(ChatId, Timestamp)>>,
+    /// The message whose reaction picker is open, and whether in the thread pane: a thread's parent is also in the feed.
+    pub picker: RwSignal<Option<(ChatId, Timestamp, bool)>>,
     /// Where to open the reaction picker: the top right corner of the clicked button.
     pub picker_at: RwSignal<(f64, f64)>,
     /// Right-click menu (as in Slack, at the cursor).
@@ -147,6 +149,8 @@ pub struct Ctx {
     /// The "Browse channels" dialog.
     pub browsing: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
+    /// The title bar mode the running window was created with, once the backend has told it.
+    pub window_frame: RwSignal<Option<Titlebar>>,
     pub status_dialog: RwSignal<bool>,
     /// Files attached to each composer (picked in the dialog, dropped or pasted), by chat and the
     /// thread's parent (`None` for the chat's own field): a file attached in one chat or thread
@@ -225,6 +229,8 @@ pub struct Ctx {
     pub custom: RwSignal<Vec<mostik_core::custom_emoji::EmojiSet>>,
     /// The "Add custom emoji" dialog, opened from the emoji picker as in Slack.
     pub adding_emoji: RwSignal<bool>,
+    pub sticker_catalog: RwSignal<crate::ops::stickers::Catalog>,
+    pub sticker_preview: RwSignal<Option<String>>,
     /// The own message whose readers and reactions the "Who read it" window shows.
     pub audience: RwSignal<Option<Message>>,
     /// The voice message playing or paused.
@@ -233,6 +239,18 @@ pub struct Ctx {
     pub voice_clock: RwSignal<f64>,
     /// The installed plugins, as the backend last told.
     pub plugins: RwSignal<bridge::PluginsState>,
+    /// The look of the messages, once the plugin the user turned on for it has told ([`super::look`]); without one, it is
+    /// Mostik's own.
+    pub look: RwSignal<super::asked::Got<std::sync::Arc<bridge::Look>>>,
+    /// What is behind them ([`super::backdrop`]).
+    pub backdrop: RwSignal<super::asked::Got<super::backdrop::Backdrop>>,
+    /// The colours of the theme on the page, for the plugins of these: read once one is turned on.
+    pub theme: RwSignal<Option<bridge::scene::Theme>>,
+    /// The system asks for less motion.
+    pub calm: RwSignal<bool>,
+    /// Whether the pictures and videos of messages are shown in the feed: followed on its own, so that no other setting builds
+    /// them anew.
+    pub inline_media: Memo<bool>,
     /// The plugin whose own chat [`ViewMode::PluginChat`] shows, and how many times a plugin's chat
     /// changed: what shows one reads it again.
     pub plugin_chat: RwSignal<Option<String>>,
@@ -571,22 +589,35 @@ fn apply_mode(st: &Settings) {
     }
 }
 
-/// With "same as system" the colour mode follows the system's as it changes, while the owner lives.
-pub(super) fn follow_system_mode(settings: RwSignal<Settings>) {
-    let Some(system) = crate::settings::system_dark() else {
-        return;
-    };
-    let changed = Closure::<dyn Fn()>::new(move || settings.with_untracked(apply_mode));
-    if system
-        .add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())
-        .is_ok()
-    {
-        let listener = SendWrapper::new((system, changed));
-        on_cleanup(move || {
-            let (system, changed) = listener.take();
-            let _ = system.remove_event_listener_with_callback("change", changed.as_ref().unchecked_ref());
+/// What follows the system as it changes, while the owner lives: with "same as system" the colour mode, and how much
+/// moves behind the messages.
+pub(super) fn follow_system(c: Ctx) {
+    c.calm.set(crate::settings::less_motion());
+    let follow = |query: Option<web_sys::MediaQueryList>| {
+        let Some(query) = query else {
+            return;
+        };
+        let changed = Closure::<dyn Fn()>::new(move || {
+            c.settings.with_untracked(apply_mode);
+            if c.calm.get_untracked() != crate::settings::less_motion() {
+                c.calm.set(crate::settings::less_motion());
+            }
+            super::painted::paint_soon(c);
+            super::backdrop::play(c);
         });
-    }
+        if query
+            .add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            let listener = SendWrapper::new((query, changed));
+            on_cleanup(move || {
+                let (query, changed) = listener.take();
+                let _ = query.remove_event_listener_with_callback("change", changed.as_ref().unchecked_ref());
+            });
+        }
+    };
+    follow(crate::settings::system_dark());
+    follow(crate::settings::motion_query());
 }
 
 /// Language, time format, theme and colour mode go onto the document root.
@@ -596,6 +627,11 @@ pub(super) fn apply_settings(st: &Settings) {
     if let Some(root) = document().document_element() {
         let _ = root.set_attribute("lang", st.lang.code());
         let _ = root.set_attribute("data-theme", &st.theme);
+        let style = wasm_bindgen::JsCast::unchecked_ref::<web_sys::HtmlElement>(&root).style();
+        let _ = style.set_property(
+            "--traffic-lights-left",
+            &format!("{:.1}px", super::titlebar::traffic_lights_left(st.zoom)),
+        );
     }
     apply_mode(st);
     // Zoom: in the app it is the webview zoom (mouse coordinates stay correct), in the demo it is CSS zoom.
@@ -743,6 +779,7 @@ pub(super) fn empty_snapshot() -> Snapshot {
         deleted: vec![],
         folders: vec![],
         thread_mutings: Default::default(),
+        stickers: Default::default(),
         paused: None,
     }
 }

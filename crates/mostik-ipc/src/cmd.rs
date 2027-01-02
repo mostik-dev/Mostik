@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use mostik_core::custom_emoji::EmojiSet;
 use mostik_core::scheduled::{ScheduledHint, ScheduledId, ScheduledMessage};
+use mostik_core::stickers::{StickerList, StickerPack};
 use mostik_core::{
     Chat, ChatFolder, ChatId, ChatMember, Message, NotifyLevel, PresenceInfo, Timestamp, UnreadBadge, UserId,
 };
@@ -95,6 +96,22 @@ pub struct ThreadReadArgs {
 }
 
 // Messages.
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendStickerArgs {
+    pub send: TextSend,
+    pub chat_id: ChatId,
+    pub thread: Option<Timestamp>,
+    pub sticker: mostik_core::Sticker,
+    pub reply: Option<ReplyRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerPackArgs {
+    pub id: String,
+    pub add: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -442,6 +459,10 @@ pub const NETWORK: &str = "network: ";
 /// What an error says when Telemost's answer is not one of its usual: `<method>: HTTP <status>`, or the
 /// method and what is wrong with the answer, follow.
 pub const BAD_RESPONSE: &str = "bad server response: ";
+
+/// The session ended while something was under way; the login screen comes next. After a file's name, as the
+/// others are, when it was being uploaded.
+pub const SESSION_EXPIRED: &str = "session expired: please sign in again";
 
 /// A download that got nothing for too long.
 pub const DOWNLOAD_STALLED: &str = "the download stalled";
@@ -793,6 +814,21 @@ pub struct PrefsArgs {
     /// macOS always hides it).
     #[serde(default)]
     pub close_to_tray: bool,
+    /// How the main window is framed; applied on the next start.
+    #[serde(default)]
+    pub titlebar: Titlebar,
+}
+
+/// How the main window is framed, from "Preferences".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Titlebar {
+    /// The desktop's native title bar/frame.
+    #[default]
+    System,
+    /// The title bar is drawn with the app: without the native frame on Linux and Windows, over
+    /// the native traffic lights on macOS.
+    Custom,
 }
 
 /// The tray icon from "Preferences".
@@ -887,6 +923,32 @@ pub struct DeleteEmojiArgs {
 #[serde(rename_all = "camelCase")]
 pub struct PluginIdArgs {
     pub id: String,
+}
+
+/// What a plugin's look of the messages is computed for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLookArgs {
+    pub id: String,
+    /// The approval of it the page knows ([`PluginInfo::install`](crate::plugins::PluginInfo::install)).
+    pub install: u64,
+    pub theme: mostik_plugin_api::scene::Theme,
+    /// The language of the page: the backend is told of another one apart.
+    pub lang: mostik_plugin_api::Lang,
+}
+
+/// What a plugin's backdrop is computed for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginBackdropArgs {
+    pub id: String,
+    /// The approval of it the page knows ([`PluginInfo::install`](crate::plugins::PluginInfo::install)).
+    pub install: u64,
+    pub theme: mostik_plugin_api::scene::Theme,
+    /// The system asks for less motion.
+    pub calm: bool,
+    /// As in [`PluginLookArgs`].
+    pub lang: mostik_plugin_api::Lang,
 }
 
 /// Mostik's catalog of reviewed plugins: as read before, or `refresh`ed from the network now.
@@ -1228,6 +1290,10 @@ commands! {
 
     // Messages.
     SendMessage = "send_message", SendArgs => crate::SentText;
+    SendSticker = "send_sticker", SendStickerArgs => Sent;
+    StickerPacks = "sticker_packs", Vec<String> => Vec<StickerPack>;
+    GetStickerList = "get_sticker_list", () => Option<StickerList>;
+    SetStickerPack = "set_sticker_pack", StickerPackArgs => StickerList;
     EditMessage = "edit_message", EditArgs => ();
     DeleteMessage = "delete_message", MsgArgs => ();
     /// Who read an own message and who reacted to it.
@@ -1327,6 +1393,8 @@ commands! {
     // Preferences, notifications and the window.
     SetPreferences = "set_preferences", PrefsArgs => ();
     TestNotification = "test_notification", SoundArgs => ();
+    /// The title bar mode the running main window was created with.
+    WindowFrame = "window_frame", () => Titlebar;
     SetWindowTitle = "set_window_title", TitleArgs => ();
     SetUnreadBadge = "set_unread_badge", BadgeArgs => ();
     SetZoom = "set_zoom", ZoomArgs => ();
@@ -1376,6 +1444,10 @@ commands! {
     PluginAudit = "plugin_audit", () => Vec<crate::plugins::AuditEntry>;
     RunPluginCommand = "run_plugin_command", PluginCommandArgs => ();
     RunPluginAction = "run_plugin_action", PluginActionArgs => ();
+    /// How the plugin draws the messages of the chats.
+    PluginLook = "plugin_look", PluginLookArgs => mostik_plugin_api::Look;
+    /// What the plugin has behind the messages now; none for the theme's own ground.
+    PluginBackdrop = "plugin_backdrop", PluginBackdropArgs => mostik_plugin_api::Backdrop;
     PluginChat = "plugin_chat", PluginIdArgs => crate::plugins::PluginChat;
     PluginChatSend = "plugin_chat_send", PluginChatSendArgs => crate::plugins::PluginChat;
     PluginChatPress = "plugin_chat_press", PluginChatPressArgs => crate::plugins::PluginChat;
@@ -1447,12 +1519,19 @@ mod tests {
             tray_icon: TrayIcon::App,
             spell_check: true,
             close_to_tray: true,
+            titlebar: Titlebar::Custom,
         };
         pinned(
             args,
             json!({ "notify": "direct", "preview": true, "lang": "en", "sound": "bell", "trayIcon": "app", "spellCheck": true,
-                    "closeToTray": true }),
+                    "closeToTray": true, "titlebar": "custom" }),
         );
+        let old: PrefsArgs = serde_json::from_value(json!({
+            "notify": "all", "preview": true, "lang": "ru", "sound": "bell",
+            "trayIcon": "white", "spellCheck": true, "closeToTray": false,
+        }))
+        .unwrap();
+        assert_eq!(old.titlebar, Titlebar::System);
         let args = ThreadReadArgs {
             chat_id: ChatId("c1".into()),
             parent: 1,

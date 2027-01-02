@@ -1,7 +1,7 @@
 //! Cached sender avatars for notification images.
 //!
 //! The avatar URL is public (`files.messenger.yandex.net/<id>?size=small`, as in the UI). A photo is
-//! fetched at most once, validated as an image, and written atomically into `app_cache_dir/avatars`
+//! fetched at most once, decoded, and written atomically as a small PNG into `app_cache_dir/avatars`
 //! for the notification's image path; failures leave the notification with the app icon instead.
 
 use std::collections::HashMap;
@@ -15,6 +15,9 @@ use tauri::{AppHandle, Manager};
 
 /// Notification avatars need only a small picture; a larger response is refused.
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Side of a cached photo in pixels: the largest a notification draws it, on a HiDPI screen too.
+const SIDE: u32 = 128;
 
 /// How much disk space the notification avatar cache may use. Older files are deleted when a new
 /// photo makes it exceed this.
@@ -49,7 +52,7 @@ fn cache_path(app: &AppHandle, id: &str) -> Option<std::path::PathBuf> {
     crate::folders::make(&dir).ok()?;
     let digest = Sha256::digest(id.as_bytes());
     let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    Some(dir.join(format!("{name}.img")))
+    Some(dir.join(format!("{name}.png")))
 }
 
 fn lock_for(id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -89,14 +92,9 @@ fn client() -> Option<Client> {
         .clone()
 }
 
-/// Cached path of avatar `id`, if it was downloaded before.
-pub(super) fn cached_path(app: &AppHandle, id: &str) -> Option<String> {
-    let path = cache_path(app, id)?;
-    path.is_file().then(|| path.to_string_lossy().into_owned())
-}
-
-/// Local path of avatar `id` in the notification cache, downloading it if needed.
-pub(super) async fn path(app: &AppHandle, id: &str) -> Option<String> {
+/// Local path of avatar `id` in the notification cache, downloading it if needed. A photo that comes
+/// after session `session` has ended is not kept: the sign-out has emptied the cache.
+pub(super) async fn path(app: &AppHandle, id: &str, session: u64) -> Option<String> {
     let path = cache_path(app, id)?;
     if path.is_file() {
         return Some(path.to_string_lossy().into_owned());
@@ -112,9 +110,15 @@ pub(super) async fn path(app: &AppHandle, id: &str) -> Option<String> {
         return None;
     }
     let response = client()?.get(url).send().await.ok()?;
-    let bytes = read_image(response, MAX_BYTES).await?;
+    let bytes = read_body(response, MAX_BYTES).await?;
+    let photo = tauri::async_runtime::spawn_blocking(move || as_png(&bytes))
+        .await
+        .ok()??;
+    if !super::session_goes_on(app, session) {
+        return None;
+    }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &bytes).ok()?;
+    std::fs::write(&tmp, &photo).ok()?;
     if std::fs::rename(&tmp, &path).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return None;
@@ -125,8 +129,14 @@ pub(super) async fn path(app: &AppHandle, id: &str) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
-/// Reads an avatar response, stopping as soon as it is over `max` bytes or is not an image.
-async fn read_image(mut response: reqwest::Response, max: u64) -> Option<Vec<u8>> {
+/// The photo as a small PNG, whatever format it came in: Windows tells the format by the file's extension.
+/// `None` for what is not an image.
+fn as_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    super::files::thumbnail(std::io::Cursor::new(bytes), bytes.len() as u64, SIDE)
+}
+
+/// Reads an avatar response, stopping as soon as it is over `max` bytes.
+async fn read_body(mut response: reqwest::Response, max: u64) -> Option<Vec<u8>> {
     if !response.status().is_success() || response.content_length().is_some_and(|len| len > max) {
         return None;
     }
@@ -136,9 +146,6 @@ async fn read_image(mut response: reqwest::Response, max: u64) -> Option<Vec<u8>
             return None;
         }
         bytes.extend_from_slice(&chunk);
-    }
-    if bytes.is_empty() || image::guess_format(&bytes).is_err() {
-        return None;
     }
     Some(bytes)
 }
@@ -162,7 +169,7 @@ fn prune_cache(dir: &Path, keep: &Path, max_bytes: u64) {
                 return None;
             }
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("img") {
+            if path.extension().and_then(|e| e.to_str()) != Some("png") {
                 return None;
             }
             let meta = entry.metadata().ok()?;
@@ -248,32 +255,32 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert!(read_image(response, 16).await.is_none());
+        assert!(read_body(response, 16).await.is_none());
         task.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn a_response_that_is_not_an_image_is_refused() {
-        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec();
-        let (url, task) = serve(response).await;
-        let response = Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get(url)
-            .send()
-            .await
+    #[test]
+    fn a_photo_is_kept_as_a_small_png_and_what_is_no_image_is_refused() {
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(400, 200)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
             .unwrap();
-        assert!(read_image(response, 100).await.is_none());
-        task.await.unwrap();
+        let png = as_png(jpeg.get_ref()).unwrap();
+        assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+        let photo = image::load_from_memory(&png).unwrap();
+        assert_eq!((photo.width(), photo.height()), (SIDE, SIDE / 2));
+        // Neither a page of an error, nor the start of a picture with nothing after it.
+        assert!(as_png(b"<html>not found</html>").is_none());
+        assert!(as_png(&jpeg.get_ref()[..20]).is_none());
+        assert!(as_png(b"").is_none());
     }
 
     #[test]
     fn cache_pruning_removes_oldest_files_and_keeps_the_new_one() {
         let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("old.img");
-        let keep = dir.path().join("keep.img");
-        let newest = dir.path().join("newest.img");
+        let old = dir.path().join("old.png");
+        let keep = dir.path().join("keep.png");
+        let newest = dir.path().join("newest.png");
         for (path, seconds) in [(&old, 1), (&keep, 2), (&newest, 3)] {
             std::fs::write(path, [0u8; 4]).unwrap();
             let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();

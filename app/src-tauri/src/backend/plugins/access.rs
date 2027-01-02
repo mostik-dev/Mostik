@@ -1032,6 +1032,19 @@ fn still_there(giving: &mut Vec<Giving>, departed: &Departed) {
     giving.retain(|g| !g.is_empty());
 }
 
+/// How many of the rights `held` stay when `giving` is given: those it takes the place of go, of a chat itself and
+/// of the chats of a section, one of `sections`.
+fn staying<'a>(giving: &[Giving], held: impl Iterator<Item = &'a Grant>, sections: &[Section]) -> usize {
+    held.filter(|g| match g.section {
+        None => !giving.iter().any(|x| x.in_place_of(g.right, &g.chat)),
+        Some(number) => !sections
+            .iter()
+            .filter(|s| s.number == number)
+            .any(|s| giving.iter().any(|x| x.in_place_of_section(s.right, &s.section))),
+    })
+    .count()
+}
+
 /// The chats the answer of a window decides about, by the numbers of `sections` as they are now: of those it was
 /// about, as they were in `of`, the chats it named (`pending`) that wait there still and did not leave since.
 fn decided(
@@ -1288,7 +1301,11 @@ pub async fn grant_plugin_chats(
         let now = Instant::now();
         let replaced = |g: &Grant| g.section.is_none() && giving.iter().any(|x| x.in_place_of(g.right, &g.chat));
         let section_replaced = |s: &SectionRef, r: ChatRight| giving.iter().any(|x| x.in_place_of_section(r, s));
-        let others = inner.held(&id, generation, install).filter(|g| !replaced(g)).count();
+        let others = staying(
+            &giving,
+            inner.held(&id, generation, install),
+            inner.sections.get(&id).map_or(&[][..], Vec::as_slice),
+        );
         let new: usize = giving.iter().map(Giving::named).sum();
         let sections_now = inner.sections.get(&id).into_iter().flatten();
         let sections_left = sections_now
@@ -1536,10 +1553,6 @@ async fn answer(
         {
             return Err(changed_meanwhile(app));
         }
-        let held = inner.held(id, generation, install).count();
-        if allow && held + pending.len() * of.len() > MAX_GRANTS {
-            return Err(too_many(app));
-        }
         // Those the window named, of the sections it was about, when they are in it yet.
         // And of each right those it named for that right: more may wait for it since. One that left and came
         // back meanwhile waits anew. Once for all: what is written is what is given.
@@ -1549,6 +1562,10 @@ async fn answer(
             &pending,
             &state.plugins.departed,
         );
+        let held = inner.held(id, generation, install).count();
+        if allow && held + decided.values().map(BTreeSet::len).sum::<usize>() > MAX_GRANTS {
+            return Err(too_many(app));
+        }
         let mut record = inner.entry(id).map(|e| e.record.clone()).ok_or("the plugin is off")?;
         for s in inner
             .sections
@@ -2140,6 +2157,34 @@ mod tests {
         departed.note(vec![(section_ref(), "a".into())]);
         let left = decided(&sections, &of, &named, &departed);
         assert_eq!(left, BTreeMap::from([(shown.number, set(&["b"]))]));
+    }
+
+    /// A right given anew takes the place of the one before it, for a section of all its chats: they are not
+    /// counted twice against the limit.
+    #[test]
+    fn what_is_given_anew_is_not_counted_twice() {
+        let mut inner = Inner::default();
+        let reading = section(ChatRight::Read, &["a", "b"]);
+        inner.sections.insert("p".into(), vec![reading.clone()]);
+        inner.grants.insert(
+            "p".into(),
+            vec![grant("a", ChatRight::Ask), grant("c", ChatRight::Read)],
+        );
+        inner.spread("p", "k", |c| Some(c.to_uppercase()));
+        let left = |giving: &[Giving]| staying(giving, inner.held("p", 3, 7), &inner.sections["p"]);
+        assert_eq!(left(&[]), 4);
+        let anew = |right, chats: &[&str], sections: &[&Section]| Giving {
+            right,
+            hours: Some(1),
+            chats: chats.iter().map(|c| ((*c).to_owned(), String::new())).collect(),
+            sections: sections
+                .iter()
+                .map(|s| (s.section.clone(), String::new(), s.chats.clone()))
+                .collect(),
+        };
+        assert_eq!(left(&[anew(ChatRight::Read, &[], &[&reading])]), 2);
+        assert_eq!(left(&[anew(ChatRight::Read, &["c"], &[])]), 3);
+        assert_eq!(left(&[anew(ChatRight::Ask, &["a"], &[&reading])]), 3);
     }
 
     #[test]

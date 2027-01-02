@@ -295,6 +295,7 @@ pub struct PageParams {
     /// The organization's flag `enableDelayedMessages`: Telemost schedules messages ("Send
     /// later"). `None` when the page does not say.
     pub scheduling: Option<bool>,
+    pub stickers: mostik_core::stickers::StickerSettings,
 }
 
 /// The raw scalar, including any quotes, up to the next field or end of the object.
@@ -335,27 +336,49 @@ fn parse_page_params(html: &str) -> Result<PageParams, WebError> {
                 .to_owned(),
         ),
     };
+    let flags = page_flags(html);
+    let override_ids = flag_values(&flags, "sticker_packs")
+        .filter_map(Value::as_str)
+        .find(|s| !s.trim().is_empty())
+        .and_then(|s| crate::stickers::ids(s.split(',').map(str::trim)));
     Ok(PageParams {
         puid: puid.to_owned(),
         service_id,
         logged_in,
-        scheduling: page_flag(html, "enableDelayedMessages"),
+        scheduling: page_flag(&flags, "enableDelayedMessages"),
+        stickers: mostik_core::stickers::StickerSettings {
+            disabled: page_flag(&flags, "disableStikers") == Some(true),
+            hide_recent: page_flag(&flags, "disableRecentStickersAndEmoji") == Some(true),
+            override_ids,
+            ..Default::default()
+        },
     })
 }
 
-/// A feature flag of the organization as the web client reads it: of `globalParams.flags`, its
-/// `runtime` over its `experiments` over its `base`, each as `true`/`false` or `"1"`/`"0"`. `None`
-/// when the page has no such object or none of them has the flag.
-fn page_flag(html: &str, key: &str) -> Option<bool> {
-    let layers = ["runtime", "experiments", "base"];
-    let flags = html.match_indices("\"flags\":").find_map(|(at, field)| {
-        let value = serde_json::Deserializer::from_str(&html[at + field.len()..])
-            .into_iter::<Value>()
-            .next()?
-            .ok()?;
-        layers.iter().any(|l| value.get(l).is_some()).then_some(value)
-    })?;
-    layers.iter().find_map(|layer| match flags.get(layer)?.get(key)? {
+/// Parse the page flags once, before looking up boolean and string settings.
+fn page_flags(html: &str) -> Value {
+    html.match_indices("\"flags\":")
+        .find_map(|(at, field)| {
+            let value = serde_json::Deserializer::from_str(&html[at + field.len()..])
+                .into_iter::<Value>()
+                .next()?
+                .ok()?;
+            FLAG_LAYERS.iter().any(|l| value.get(l).is_some()).then_some(value)
+        })
+        .unwrap_or_default()
+}
+
+/// The web client's precedence, highest first.
+const FLAG_LAYERS: [&str; 3] = ["runtime", "experiments", "base"];
+
+fn flag_values<'a>(flags: &'a Value, key: &'a str) -> impl Iterator<Item = &'a Value> {
+    FLAG_LAYERS
+        .into_iter()
+        .filter_map(move |layer| flags.get(layer)?.get(key))
+}
+
+fn page_flag(flags: &Value, key: &str) -> Option<bool> {
+    flag_values(flags, key).find_map(|v| match v {
         Value::Bool(on) => Some(*on),
         Value::String(s) if s == "1" => Some(true),
         Value::String(s) if s == "0" => Some(false),
@@ -1117,6 +1140,42 @@ impl WebClient {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| WebError::BadResponse(format!("add_files: no file {}", error_code(&v))))
+    }
+
+    /// One bounded batch. No session cookies or CSRF token go to the public catalogue.
+    pub async fn sticker_packs(&self, ids: &[String]) -> Result<Vec<mostik_core::stickers::StickerPack>, WebError> {
+        let url = reqwest::Url::parse(&service_url(&format!("https://{FILES_HOST}/stickers/packs")))
+            .map_err(|e| WebError::BadResponse(e.to_string()))?;
+        self.sticker_batch(url, ids).await
+    }
+
+    async fn sticker_batch(
+        &self,
+        mut url: reqwest::Url,
+        ids: &[String],
+    ) -> Result<Vec<mostik_core::stickers::StickerPack>, WebError> {
+        let invalid = || WebError::BadResponse("invalid sticker catalogue".into());
+        if ids.is_empty() || ids.len() > mostik_core::stickers::BATCH {
+            return Err(invalid());
+        }
+        let ids = crate::stickers::ids(ids.iter().map(String::as_str)).ok_or_else(invalid)?;
+        for id in &ids {
+            url.query_pairs_mut().append_pair("id", id);
+        }
+        let resp = self
+            .http
+            .get(url)
+            .headers(self.anonymous_headers())
+            .timeout(RPC_TIMEOUT)
+            .send_retrying()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        if !resp.status().is_success() {
+            return Err(WebError::BadResponse(format!("stickers: HTTP {}", resp.status())));
+        }
+        let body = response_text(resp, 4 * 1024 * 1024).await?;
+        let data = serde_json::from_str(&body).map_err(|_| invalid())?;
+        crate::stickers::catalogue(&data, &ids).ok_or_else(invalid)
     }
 
     /// All the synced settings (`get_buckets` from version 0); [`crate::convert::bucket`] finds
@@ -2170,6 +2229,45 @@ mod tests {
     }
 
     #[test]
+    fn sticker_flags_respect_layer_priority() {
+        let html = r#"{"puid":1,"loggedIn":true,"flags":{"runtime":{"disableStikers":"1","sticker_packs":"x,y,x"},"base":{"disableStikers":false,"disableRecentStickersAndEmoji":true}}}"#;
+        let settings = parse_page_params(html).unwrap().stickers;
+        assert!(settings.disabled && settings.hide_recent);
+        assert_eq!(settings.ids().unwrap(), ["x", "y"]);
+    }
+
+    #[tokio::test]
+    async fn sticker_catalogue_uses_repeated_encoded_ids_without_credentials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/stickers/packs", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let body = r#"{"status":"ok","data":[{"id":"a&b","stickers":[{"id":"st/1"}]}]}"#;
+            socket
+                .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let mut web = client();
+        web.jar.set_cookie(FILES_HOST, "/", "Session_id=test; Secure");
+        let packs = web
+            .sticker_batch(url.parse().unwrap(), &["a&b".into(), "second".into(), "a&b".into()])
+            .await
+            .unwrap();
+        let request = server.await.unwrap();
+        assert!(request.starts_with("GET /stickers/packs?id=a%26b&id=second HTTP/"));
+        assert!(!request.to_ascii_lowercase().contains("cookie:"));
+        assert!(!request.to_ascii_lowercase().contains("csrf"));
+        assert_eq!(packs[0].stickers[0].id, "st/1");
+    }
+
+    #[test]
     fn parses_global_params() {
         let html = r#"<script>window.globalParams={"serviceId":"abc-1","puid":"1130000000001","loggedIn":true,"x":null}</script>"#;
         assert_eq!(
@@ -2179,6 +2277,7 @@ mod tests {
                 service_id: Some("abc-1".into()),
                 logged_in: true,
                 scheduling: None,
+                stickers: Default::default(),
             }
         );
         let numeric = r#"{"puid":1130000000001,"loggedIn":false}"#;

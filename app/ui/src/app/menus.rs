@@ -20,32 +20,68 @@ use super::org::{ORG_KEY, current_org, in_current_org, org_avatar, org_name};
 use super::sidebar::section_icon;
 use super::state::{Ctx, CtxMenu, CtxTarget, DetailsTab, FolderEdit, NewChannel, close_menus, ctx};
 
-/// How much room a submenu needs to the right of its menu; with less it opens to the left.
-const SUBMENU_ROOM: f64 = 240.0;
+/// How far menus stay from the edges of the window.
+const MENU_MARGIN: f64 = 4.0;
 
-/// A `node_ref` for the items of a submenu: opened low in the window, they move up to stay inside
-/// it, as a filter or "Move to…" list hanging below the bottom edge could not be picked from.
-pub(super) fn fitted_submenu() -> NodeRef<html::Div> {
+/// Width and height of the window.
+fn window_size() -> (f64, f64) {
+    let win = window();
+    let px = |v: Result<wasm_bindgen::JsValue, _>| v.ok().and_then(|v| v.as_f64()).unwrap_or(f64::MAX);
+    (px(win.inner_width()), px(win.inner_height()))
+}
+
+/// Where a submenu of size `size` opens for the row of its menu that spans `row` (left, right, top): beside the
+/// menu, to the left of it with no room to the right, with its first item, `lead` below its top edge, level with the
+/// row; low in the window it moves up to stay inside, as a list hanging below the bottom edge could not be picked from.
+fn submenu_place(row: (f64, f64, f64), size: (f64, f64), lead: f64, window: (f64, f64)) -> (f64, f64) {
+    let (left, right, top) = row;
+    let x = if right + size.0 > window.0 - MENU_MARGIN {
+        (left - size.0).max(MENU_MARGIN)
+    } else {
+        right
+    };
+    let y = (top - lead).min(window.1 - MENU_MARGIN - size.1).max(MENU_MARGIN);
+    (x, y)
+}
+
+/// A `node_ref` for the items of a submenu, which puts them in their place ([`submenu_place`]). In the window, not in
+/// the menu: a menu taller than the window scrolls, and what is inside it would be cut off at its edge.
+fn fitted_submenu() -> NodeRef<html::Div> {
     let node = NodeRef::<html::Div>::new();
     Effect::new(move |_| {
         let Some(el) = node.get() else { return };
-        let vh = window()
-            .inner_height()
-            .ok()
-            .and_then(|v| v.as_f64())
-            .unwrap_or(f64::MAX);
+        let Some(row) = el.parent_element().map(|p| p.get_bounding_client_rect()) else {
+            return;
+        };
         let rect = el.get_bounding_client_rect();
-        let over = rect.bottom() - (vh - 4.0);
-        if over > 0.0 {
-            let shift = over.min((rect.top() - 4.0).max(0.0));
-            let top = format!("{}px", f64::from(el.offset_top()) - shift);
-            let _ = web_sys::HtmlElement::style(&el).set_property("top", &top);
-        }
+        let lead = el
+            .first_element_child()
+            .map_or(0.0, |item| item.get_bounding_client_rect().top() - rect.top());
+        let (x, y) = submenu_place(
+            (row.left(), row.right(), row.top()),
+            (rect.width(), rect.height()),
+            lead,
+            window_size(),
+        );
+        let style = web_sys::HtmlElement::style(&el);
+        let _ = style.set_property("left", &format!("{x}px"));
+        let _ = style.set_property("top", &format!("{y}px"));
     });
     node
 }
 
-/// Right-click menu. Opens at the cursor and never leaves the window.
+/// A menu taller than the window has been scrolled: a submenu open beside a row of it has lost its place, and closes.
+#[derive(Clone, Copy)]
+struct MenuScrolled(Trigger);
+
+/// For the `on:scroll` of a menu whose items have submenus.
+pub(super) fn closes_submenus() -> impl Fn(ev::Event) + Copy {
+    let scrolled = Trigger::new();
+    provide_context(MenuScrolled(scrolled));
+    move |_| scrolled.notify()
+}
+
+/// Right-click menu. Opens at the cursor and never leaves the window; taller than the window, it scrolls.
 #[component]
 pub(super) fn ContextMenu(menu: CtxMenu) -> impl IntoView {
     let c = ctx();
@@ -57,31 +93,25 @@ pub(super) fn ContextMenu(menu: CtxMenu) -> impl IntoView {
     let center = matches!(menu.target, CtxTarget::DayJump(_));
     // "Send later" opens above the arrow at the bottom of the window, its right edge at the arrow's.
     let above = matches!(menu.target, CtxTarget::SendLater(_));
-    // Near the right edge of the window the submenus open to the left.
-    let subs_left = RwSignal::new(false);
     Effect::new(move |_| {
         let Some(el) = node.get() else { return };
         let (w, h) = (el.offset_width() as f64, el.offset_height() as f64);
-        let win = window();
-        let vw = win.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(f64::MAX);
-        let vh = win.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(f64::MAX);
+        let (vw, vh) = window_size();
         let x = if center {
-            (menu.x - w / 2.0).min(vw - w - 4.0).max(4.0)
-        } else if end || above || menu.x + w > vw - 4.0 {
-            (menu.x - w).max(4.0)
+            (menu.x - w / 2.0).min(vw - w - MENU_MARGIN).max(MENU_MARGIN)
+        } else if end || above || menu.x + w > vw - MENU_MARGIN {
+            (menu.x - w).max(MENU_MARGIN)
         } else {
             menu.x
         };
         let y = if above {
-            (menu.y - h).max(4.0)
-        } else if menu.y + h > vh - 4.0 {
-            (vh - h - 4.0).max(4.0)
+            (menu.y - h).max(MENU_MARGIN)
         } else {
-            menu.y
+            menu.y.min(vh - h - MENU_MARGIN).max(MENU_MARGIN)
         };
         pos.set((x, y));
-        subs_left.set(vw - (x + w) < SUBMENU_ROOM);
     });
+    let scrolled = closes_submenus();
     let items = match menu.target {
         CtxTarget::Message {
             msg,
@@ -114,9 +144,9 @@ pub(super) fn ContextMenu(menu: CtxMenu) -> impl IntoView {
         } => spelling_menu_items(c, field, word, was, at, fixes).into_any(),
     };
     view! {
-        <div class="popover menu ctx-menu" class:subs-left=subs_left class:header-menu=end class:day-menu=center node_ref=node
+        <div class="popover menu ctx-menu" class:header-menu=end class:day-menu=center node_ref=node
             style:left=move || format!("{}px", pos.get().0) style:top=move || format!("{}px", pos.get().1)
-            on:contextmenu=|e| e.prevent_default()>
+            on:contextmenu=|e| e.prevent_default() on:scroll=scrolled>
             {items}
         </div>
     }
@@ -327,26 +357,6 @@ fn section_menu_items(c: Ctx, id: String) -> impl IntoView {
     }
 }
 
-/// A submenu row: the name, the current value on the right and the choices on hover.
-fn choice_submenu(
-    label: &'static str,
-    value: Signal<&'static str>,
-    items: impl Fn() -> AnyView + Copy + Send + Sync + 'static,
-) -> impl IntoView {
-    let open = RwSignal::new(false);
-    view! {
-        <div class="me-sub" on:mouseenter=move |_| open.set(true) on:mouseleave=move |_| open.set(false)>
-            <button class="me-sub-btn" on:click=move |_| open.set(true)>
-                <span>{label}</span>
-                <span class="menu-value">{value}<Icon icon=I::ChevronRight size=14/></span>
-            </button>
-            <Show when=move || open.get()>
-                <div class="me-submenu" node_ref=fitted_submenu()>{items()}</div>
-            </Show>
-        </div>
-    }
-}
-
 /// A radio item of a submenu: a tick at the current value.
 fn radio_item(
     c: Ctx,
@@ -395,19 +405,13 @@ fn sort_items(c: Ctx) -> AnyView {
 }
 
 fn filter_submenu(c: Ctx) -> impl IntoView {
-    choice_submenu(
-        tr().filter,
-        Signal::derive(move || tr().sidebar_filter(c.settings.with(|s| s.sidebar_filter))),
-        move || filter_items(c),
-    )
+    let now = Signal::derive(move || tr().sidebar_filter(c.settings.with(|s| s.sidebar_filter)));
+    submenu(tr().filter, Some(now), move || filter_items(c))
 }
 
 fn sort_submenu(c: Ctx) -> impl IntoView {
-    choice_submenu(
-        tr().sort,
-        Signal::derive(move || tr().sidebar_sort(c.settings.with(|s| s.sidebar_sort))),
-        move || sort_items(c),
-    )
+    let now = Signal::derive(move || tr().sidebar_sort(c.settings.with(|s| s.sidebar_sort)));
+    submenu(tr().sort, Some(now), move || sort_items(c))
 }
 
 /// Opens a menu at the bottom left corner of the clicked element.
@@ -518,26 +522,22 @@ fn organization_menu_items(c: Ctx) -> impl IntoView {
 }
 
 fn sidebar_menu_items(c: Ctx) -> impl IntoView {
-    let sub_open = RwSignal::new(false);
     let pick = move |f: fn(&mut Settings)| {
         close_menus(c);
         c.settings.update(f);
     };
+    let filter_and_sort = move || {
+        view! {
+            <div class="menu-label">{tr().filter_by}</div>
+            {filter_items(c)}
+            <div class="menu-sep"></div>
+            <div class="menu-label">{tr().sort_by}</div>
+            {sort_items(c)}
+        }
+        .into_any()
+    };
     view! {
-        <div class="me-sub" on:mouseenter=move |_| sub_open.set(true) on:mouseleave=move |_| sub_open.set(false)>
-            <button class="me-sub-btn" on:click=move |_| sub_open.set(true)>
-                <span>{tr().filter_and_sort}</span><Icon icon=I::ChevronRight size=14/>
-            </button>
-            <Show when=move || sub_open.get()>
-                <div class="me-submenu" node_ref=fitted_submenu()>
-                    <div class="menu-label">{tr().filter_by}</div>
-                    {filter_items(c)}
-                    <div class="menu-sep"></div>
-                    <div class="menu-label">{tr().sort_by}</div>
-                    {sort_items(c)}
-                </div>
-            </Show>
-        </div>
+        {submenu(tr().filter_and_sort, None, filter_and_sort)}
         <div class="menu-sep"></div>
         {move || if c.settings.with(|s| s.hide_muted) {
             view! { <button on:click=move |_| pick(|s| s.hide_muted = false)>{tr().show_muted}</button> }.into_any()
@@ -685,8 +685,8 @@ fn header_menu_items(c: Ctx, id: ChatId) -> impl IntoView {
     };
     let leave_id = id.clone();
     view! {
-        {submenu(tr().channel_details, details)}
-        {submenu(tr().copy_menu, copy)}
+        {submenu(tr().channel_details, None, details)}
+        {submenu(tr().copy_menu, None, copy)}
         {move_to_section_items(c, id, tr().move_channel)}
         <div class="menu-sep"></div>
         <button class="danger" on:click=move |_| {
@@ -697,13 +697,37 @@ fn header_menu_items(c: Ctx, id: ChatId) -> impl IntoView {
     .into_any()
 }
 
-/// A submenu row: the name, and its items on hover.
-fn submenu(label: &'static str, items: impl Fn() -> AnyView + Clone + Send + Sync + 'static) -> impl IntoView {
+/// A submenu row: the name, the current value on the right if it has one, and its items on hover. By the keys it opens
+/// on Enter and closes as the focus leaves it.
+pub(super) fn submenu(
+    label: &'static str,
+    value: Option<Signal<&'static str>>,
+    items: impl Fn() -> AnyView + Clone + Send + Sync + 'static,
+) -> impl IntoView {
     let open = RwSignal::new(false);
+    let node = NodeRef::<html::Div>::new();
+    if let Some(MenuScrolled(scrolled)) = use_context() {
+        Effect::new(move |_| {
+            scrolled.track();
+            open.set(false);
+        });
+    }
+    let leave = move |e: ev::FocusEvent| {
+        // None is a click on what takes no focus, in the submenu itself too.
+        let to = e
+            .related_target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Node>(t).ok());
+        if let (Some(to), Some(el)) = (to, node.get_untracked())
+            && !el.contains(Some(&to))
+        {
+            open.set(false);
+        }
+    };
     view! {
-        <div class="me-sub" on:mouseenter=move |_| open.set(true) on:mouseleave=move |_| open.set(false)>
+        <div class="me-sub" node_ref=node on:mouseenter=move |_| open.set(true) on:mouseleave=move |_| open.set(false) on:focusout=leave>
             <button class="me-sub-btn" on:click=move |_| open.set(true)>
-                <span>{label}</span><Icon icon=I::ChevronRight size=14/>
+                <span>{label}</span>
+                <span class="menu-value">{value}<Icon icon=I::ChevronRight size=14/></span>
             </button>
             <Show when=move || open.get()>
                 <div class="me-submenu" node_ref=fitted_submenu()>{items.clone()}</div>
@@ -724,7 +748,6 @@ enum MoveTo {
 /// order with their icons, except the one the chat is in, then a new section. "Starred" stars the
 /// chat, another section takes a starred chat out of "Starred".
 fn move_to_section_items(c: Ctx, id: ChatId, label: &'static str) -> impl IntoView {
-    let sub_open = RwSignal::new(false);
     let home = c
         .snap
         .with_untracked(|s| s.chat(&id).map(Chat::home_section))
@@ -791,32 +814,41 @@ fn move_to_section_items(c: Ctx, id: ChatId, label: &'static str) -> impl IntoVi
             .map(|(to, icon, emoji, name)| item(to.clone(), *icon, emoji.clone(), name.clone()))
             .collect_view()
     };
-    view! {
-        <div class="me-sub" on:mouseenter=move |_| sub_open.set(true) on:mouseleave=move |_| sub_open.set(false)>
-            <button class="me-sub-btn" on:click=move |_| sub_open.set(true)>
-                <span>{label}</span><Icon icon=I::ChevronRight size=14/>
+    submenu(label, None, move || {
+        let id = id.clone();
+        view! {
+            <div class="menu-label">{tr().move_to}</div>
+            {items()}
+            <div class="menu-sep"></div>
+            <button class="menu-icon-item" on:click=move |_| {
+                close_menus(c);
+                c.folder_edit.set(Some(FolderEdit::New(Some(id.clone()))));
+            }>
+                <span class="menu-section-icon"><Icon icon=I::Plus size=16/></span>
+                <span>{tr().new_section_item}</span>
             </button>
-            <Show when=move || sub_open.get()>
-                <div class="me-submenu" node_ref=fitted_submenu()>
-                    <div class="menu-label">{tr().move_to}</div>
-                    {items.clone()}
-                    <div class="menu-sep"></div>
-                    <button class="menu-icon-item" on:click={
-                        let id = id.clone();
-                        move |_| { close_menus(c); c.folder_edit.set(Some(FolderEdit::New(Some(id.clone())))); }
-                    }>
-                        <span class="menu-section-icon"><Icon icon=I::Plus size=16/></span>
-                        <span>{tr().new_section_item}</span>
-                    </button>
-                </div>
-            </Show>
-        </div>
-    }
+        }
+        .into_any()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A submenu opens beside its menu, level with its row, and stays inside the window: to the left with no room to
+    /// the right, higher when it would hang below the bottom edge, from the top edge when it is as tall as the window.
+    #[test]
+    fn a_submenu_stays_inside_the_window() {
+        let place = |row, size| submenu_place(row, size, 9.0, (1000.0, 600.0));
+        assert_eq!(place((100.0, 320.0, 200.0), (200.0, 150.0)), (320.0, 191.0));
+        assert_eq!(place((700.0, 920.0, 200.0), (200.0, 150.0)), (500.0, 191.0));
+        assert_eq!(place((100.0, 320.0, 500.0), (200.0, 150.0)), (320.0, 446.0));
+        assert_eq!(place((100.0, 320.0, 500.0), (200.0, 592.0)), (320.0, 4.0));
+        assert_eq!(place((100.0, 320.0, 2.0), (200.0, 150.0)), (320.0, 4.0));
+        // No room on either side: from the left edge.
+        assert_eq!(place((100.0, 900.0, 200.0), (200.0, 150.0)), (4.0, 191.0));
+    }
 
     #[test]
     fn mark_all_read_leaves_what_the_section_does_not_show() {

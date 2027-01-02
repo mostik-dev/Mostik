@@ -177,7 +177,14 @@ pub(super) fn ScheduledList() -> impl IntoView {
     let c = ctx();
     later::open_list(c);
     on_cleanup(move || later::close_list(c));
-    let list = Memo::new(move |_| c.scheduled.with(|s| s.all()));
+    // Keyed by chat and id: a row stays with its message when others come or go before it,
+    // and its buttons act on it only.
+    let list = Memo::new(move |_| {
+        c.scheduled.with(|s| {
+            let all = s.all().into_iter();
+            all.map(|m| (m.chat_id.clone(), m.id.clone())).collect::<Vec<_>>()
+        })
+    });
     let loading = Memo::new(move |_| c.scheduled.with(|s| !s.loading.is_empty()));
     let failures = Memo::new(move |_| {
         c.scheduled.with(|s| {
@@ -217,14 +224,11 @@ pub(super) fn ScheduledList() -> impl IntoView {
             }
             .into_any();
         }
-        // Keyed by chat and id: a row stays with its message when others come or go before it,
-        // and its buttons act on it only.
-        let keys = move || list.get().into_iter().map(|m| (m.chat_id, m.id)).collect::<Vec<_>>();
         let row = move |(chat, id): (ChatId, ScheduledId)| {
             let m = Memo::new(move |_| c.scheduled.with(|s| s.message(&chat, &id)));
             move || m.get().map(|m| scheduled_row(c, m, go))
         };
-        let rows = view! { <For each=keys key=|k| k.clone() children=row/> };
+        let rows = view! { <For each=move || list.get() key=|k| k.clone() children=row/> };
         view! {
             {problems}
             {rows}

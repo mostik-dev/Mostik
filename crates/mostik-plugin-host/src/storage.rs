@@ -40,17 +40,19 @@ impl PluginStorage {
     /// Sets (`Some`) or removes (`None`) a value, within the quotas: a key of 1 to
     /// [`MAX_STORAGE_KEY`] bytes, a value of at most [`MAX_STORAGE_VALUE`], at most
     /// [`MAX_STORAGE_KEYS`] keys and [`MAX_STORAGE_BYTES`] in all as the file has them (JSON, where
-    /// a control character takes six bytes). A refused change changes nothing.
-    pub fn set(&mut self, key: &str, value: Option<&str>) -> Result<(), String> {
+    /// a control character takes six bytes). A refused change changes nothing. Returns whether anything changed.
+    pub fn set(&mut self, key: &str, value: Option<&str>) -> Result<bool, String> {
         if key.is_empty() || key.len() > MAX_STORAGE_KEY {
             return Err("bad key".into());
         }
         let Some(value) = value else {
-            self.values.remove(key);
-            return Ok(());
+            return Ok(self.values.remove(key).is_some());
         };
         if value.len() > MAX_STORAGE_VALUE {
             return Err(format!("a value is over {MAX_STORAGE_VALUE} bytes"));
+        }
+        if self.get(key) == Some(value) {
+            return Ok(false);
         }
         let mut next = self.values.clone();
         next.insert(key.to_owned(), value.to_owned());
@@ -63,7 +65,7 @@ impl PluginStorage {
             return Err(format!("the storage is over {MAX_STORAGE_BYTES} bytes"));
         }
         *self = next;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -74,7 +76,9 @@ mod tests {
     #[test]
     fn values_stay_within_the_quotas() {
         let mut s = PluginStorage::default();
-        assert_eq!(s.set("a", Some("1")), Ok(()));
+        assert_eq!(s.set("a", Some("1")), Ok(true));
+        assert_eq!(s.set("a", Some("1")), Ok(false));
+        assert_eq!(s.set("none", None), Ok(false));
         assert_eq!(s.get("a"), Some("1"));
         assert!(s.set("", Some("1")).is_err());
         assert!(s.set(&"k".repeat(MAX_STORAGE_KEY + 1), Some("1")).is_err());

@@ -24,7 +24,7 @@ const SIDE: u32 = 128;
 const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The only host avatars may be loaded from, including after redirects.
-const PHOTO_HOST: &str = "files.messenger.yandex.net";
+const PHOTO_HOST: &str = mostik_core::PUBLIC_FILES_HOST;
 
 fn avatar_url(id: &str) -> Option<String> {
     let url = mostik_core::photo_url(id, "small")?;

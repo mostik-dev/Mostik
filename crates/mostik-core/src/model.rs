@@ -486,6 +486,10 @@ pub struct Sticker {
     pub set_id: String,
 }
 
+/// Telemost's public file host: sender photos, stickers and reaction pictures, no login needed. The one
+/// place it is named, for the interface that shows them and the backend that fetches photos.
+pub const PUBLIC_FILES_HOST: &str = "files.messenger.yandex.net";
+
 /// Address of a picture on Telemost's public file host: a sender photo or a sticker, by its
 /// `AvatarId` or sticker `id` and `size` (`small`, `middle`). `None` for an id or size that is not
 /// a plain path, so it cannot lead elsewhere.
@@ -494,7 +498,7 @@ pub fn photo_url(id: &str, size: &str) -> Option<String> {
         !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     };
     (id.len() <= 256 && id.split('/').all(plain) && plain(size))
-        .then(|| format!("https://files.messenger.yandex.net/{id}?size={size}"))
+        .then(|| format!("https://{PUBLIC_FILES_HOST}/{id}?size={size}"))
 }
 
 impl Sticker {

@@ -261,7 +261,7 @@ pub(super) fn avatar_url(id: &str, size: u32) -> String {
         .ok()
         .and_then(|value| value.as_string())
     {
-        return url.replacen("https://files.messenger.yandex.net", &base, 1);
+        return url.replacen(&format!("https://{}", mostik_core::PUBLIC_FILES_HOST), &base, 1);
     }
     url
 }

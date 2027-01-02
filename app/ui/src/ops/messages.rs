@@ -570,12 +570,17 @@ fn escaped_text(c: Ctx, text: &str) -> String {
 /// The first of the command answer and the author's echo confirms a part. A late echo after a
 /// timeout may also confirm an unchanged retry in the composer.
 pub(super) fn acknowledge(c: Ctx, key: &DraftKey, payload: &str) {
-    if let Some(sticker) = c
-        .outbox
-        .with_untracked(|o| o.iter().find(|m| m.matches(key, payload)).map(|m| m.sticker.clone()))
-    {
+    if let Some((sticker, voice)) = c.outbox.with_untracked(|o| {
+        o.iter()
+            .find(|m| m.matches(key, payload))
+            .map(|m| (m.sticker.clone(), m.voice.as_ref().map(|v| v.id)))
+    }) {
         if let Some(sticker) = sticker {
             super::stickers::remember(c, sticker);
+        }
+        // Confirmed by its echo or the history, the command's answer lost: the backend forgets it too.
+        if let Some(id) = voice {
+            super::recording::forget(c, id);
         }
         let upload_id = c
             .outbox
@@ -1132,6 +1137,16 @@ pub fn forget_outgoing(c: Ctx, gone: impl Fn(&ChatId, Option<Timestamp>) -> bool
     });
     for id in voices.into_iter().flatten() {
         super::recording::forget(c, id);
+    }
+    let recording_gone = c.recording.with_untracked(|r| {
+        r.as_ref().is_some_and(|r| match &r.key {
+            DraftKey::Chat(chat) => gone(chat, None),
+            DraftKey::Thread(chat, parent) => gone(chat, Some(*parent)),
+            DraftKey::Edit(..) => false,
+        })
+    });
+    if recording_gone {
+        super::recording::cancel(c);
     }
     if c.outbox.with_untracked(Vec::is_empty) {
         return;

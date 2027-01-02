@@ -156,18 +156,15 @@ pub(super) fn handle_incoming(
                     _ => {}
                 }
             }
+            // Learnt as it comes, also for a message held for its chat: a later one may bring newer.
+            if let LiveEvent::Upsert { author, .. } = &ev {
+                learn_author(shared, author.as_ref());
+            }
             if !early && waits_for_chat(app, shared, &ev) {
                 return;
             }
-            if let LiveEvent::Upsert {
-                message,
-                mentioned,
-                author,
-                ..
-            } = &ev
-            {
+            if let LiveEvent::Upsert { message, mentioned, .. } = &ev {
                 learn_mentions(app, shared, message, mentioned);
-                learn_author(shared, author.as_ref());
             }
             if let LiveEvent::Upsert {
                 message,
@@ -699,7 +696,6 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
         } = &ev
         {
             learn_mentions(&app, &shared, message, mentioned);
-            learn_author(&shared, author.as_ref());
             // Read on another device while its chat was being fetched.
             let read = reads.iter().any(|(thread, mark)| {
                 *thread == message.thread_parent && super::reaches(*mark, (message.ts, message.seq_no))

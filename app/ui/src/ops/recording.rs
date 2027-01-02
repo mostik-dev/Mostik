@@ -43,8 +43,6 @@ pub fn start(c: Ctx, key: DraftKey) {
     if !can_start(c) {
         return;
     }
-    // The backend stops the voice message playing: its player stops too.
-    c.voice.set(None);
     c.recording.set(Some(Recording {
         key: key.clone(),
         ms: 0,
@@ -56,6 +54,8 @@ pub fn start(c: Ctx, key: DraftKey) {
         let result = bridge::start_recording().await;
         match result {
             Ok(()) => {
+                // The backend stopped the voice message playing: its player stops too.
+                c.voice.set(None);
                 let mut stop_now = false;
                 c.recording.update(|r| {
                     if let Some(r) = r.as_mut().filter(|r| r.key == key) {
@@ -127,6 +127,10 @@ pub fn stop(c: Ctx) {
         match result {
             Ok(Some(voice)) if voice.duration_ms < SHORTEST_MS => {
                 let _ = bridge::discard_recording(voice.id).await;
+            }
+            Ok(Some(voice)) if c.snap.with_untracked(|s| s.chat(key.chat()).is_none()) => {
+                // Its chat is gone (the user was removed from it meanwhile).
+                forget(c, voice.id);
             }
             Ok(Some(voice)) => {
                 // The one kept in the field before gives way to it.

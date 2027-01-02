@@ -187,6 +187,8 @@ fn PrefNotifications() -> impl IntoView {
     // The system hides the example in its "Do not disturb" without a word: the page says so for it.
     let sent = RwSignal::new(false);
     let waiting = StoredValue::new(None::<TimeoutHandle>);
+    // Only the answer to the latest example counts.
+    let asked = StoredValue::new(0u64);
     // A sound is heard as it will be, with a notification.
     let choose = move |id: String| {
         c.settings.update(|s| s.sound.clone_from(&id));
@@ -199,10 +201,21 @@ fn PrefNotifications() -> impl IntoView {
             return;
         }
         let example = move || {
+            let mine = asked.try_update_value(|n| {
+                *n += 1;
+                *n
+            });
             spawn_local(async move {
-                match bridge::test_notification(&id).await {
+                let result = bridge::test_notification(&id).await;
+                if asked.try_get_value() != mine {
+                    return;
+                }
+                match result {
                     Ok(()) => _ = sent.try_set(true),
-                    Err(e) => c.error.set(Some(e)),
+                    Err(e) => {
+                        sent.try_set(false);
+                        c.error.set(Some(e));
+                    }
                 }
             });
         };

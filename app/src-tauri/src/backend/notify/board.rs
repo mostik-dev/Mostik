@@ -11,11 +11,17 @@ pub(super) struct Board {
     shown: HashMap<String, Mark>,
     /// The messages whose notifications wait for a photo, as they came.
     waiting: Vec<(String, Mark)>,
+    /// How far each conversation is read: a notification of a message read already, the read having come
+    /// before it (a chat fetched while it was read elsewhere), is not shown.
+    read: HashMap<String, Mark>,
 }
 
 impl Board {
     /// The notification of message `at` of `conversation` is to show later: [`Board::take`] tells if it still is.
     pub(super) fn wait(&mut self, conversation: &str, at: Mark) {
+        if self.read.get(conversation).is_some_and(|read| reaches(*read, at)) {
+            return;
+        }
         self.waiting.push((conversation.to_owned(), at));
     }
 
@@ -32,6 +38,10 @@ impl Board {
 
     /// The user has read `conversation` up to `mark`. Returns whether its notification is to close.
     pub(super) fn read(&mut self, conversation: &str, mark: Mark) -> bool {
+        let known = self.read.entry(conversation.to_owned()).or_insert(mark);
+        if reaches(mark, *known) {
+            *known = mark;
+        }
         self.waiting.retain(|(c, at)| c != conversation || !reaches(mark, *at));
         let read = self.shown.get(conversation).is_some_and(|at| reaches(mark, *at));
         if read {
@@ -57,6 +67,17 @@ mod tests {
         assert!(!board.read("a", (60, 6)));
         // Another chat's own.
         assert!(board.read("b", (60, 6)));
+    }
+
+    /// A message read before its notification is asked for is not shown; a later one is.
+    #[test]
+    fn a_message_read_before_its_notification_is_not_shown() {
+        let mut board = Board::default();
+        assert!(!board.read("a", (50, 5)));
+        board.wait("a", (50, 5));
+        assert!(!board.take("a", (50, 5)));
+        board.wait("a", (60, 6));
+        assert!(board.take("a", (60, 6)));
     }
 
     #[test]

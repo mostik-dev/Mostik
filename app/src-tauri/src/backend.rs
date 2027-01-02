@@ -245,7 +245,8 @@ impl Shared {
     fn read_held(&mut self, chat: &ChatId, thread: Option<Timestamp>, mark: Mark) {
         let pending = &self.pending;
         self.read_while_pending.retain(|(c, _), _| pending.contains_key(c));
-        if !self.pending.contains_key(&chat.0) {
+        // A mark that says not how far would take every message held, also ones that come after it.
+        if !self.pending.contains_key(&chat.0) || mark == (0, 0) {
             return;
         }
         let kept = self.read_while_pending.entry((chat.0.clone(), thread)).or_insert(mark);

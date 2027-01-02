@@ -214,7 +214,32 @@ fn reveal_editor(area: &web_sys::HtmlElement) {
 fn RecordingBar(key: DraftKey) -> impl IntoView {
     let c = ctx();
     // Out of sight with its field (another chat, the files or pins of this one): the recording stops.
-    on_cleanup(move || ops::recording::left(c, &key));
+    {
+        let key = key.clone();
+        on_cleanup(move || ops::recording::left(c, &key));
+    }
+    // Or hidden by the layout: a thread or a profile over the chat in a narrow window.
+    let bar = NodeRef::<leptos::html::Div>::new();
+    let check = move || {
+        let key = key.clone();
+        request_animation_frame(move || {
+            let hidden = bar
+                .try_get_untracked()
+                .flatten()
+                .is_some_and(|el| el.get_client_rects().length() == 0);
+            if hidden {
+                ops::recording::left(c, &key);
+            }
+        });
+    };
+    {
+        let check = check.clone();
+        Effect::new(move |_| {
+            c.panes.track();
+            check();
+        });
+    }
+    super::scoped_window_listener(ev::resize, move |_| check());
     let ms = move || c.recording.with(|r| r.as_ref().map_or(0, |r| r.ms));
     let waiting = move || c.recording.with(|r| r.as_ref().is_none_or(|r| r.waiting));
     let bars = move || {
@@ -232,7 +257,7 @@ fn RecordingBar(key: DraftKey) -> impl IntoView {
             .collect_view()
     };
     view! {
-        <div class="rec-bar" role="status" aria-label=tr().voice_recording>
+        <div class="rec-bar" node_ref=bar role="status" aria-label=tr().voice_recording>
             <span class="rec-dot" aria-hidden="true"></span>
             <span class="rec-time">{move || super::voice::clock(ms())}</span>
             <div class="rec-wave" aria-hidden="true">{bars}</div>
@@ -541,11 +566,13 @@ fn MessageField(thread: bool) -> impl IntoView {
         }
         let typed = draft.get_untracked().trim().to_owned();
         let with_files = ops::has_attachments(c, &c.current.get_untracked(), parent());
-        if running_here.get_untracked() || scheduling_here.get_untracked() {
+        // Nothing goes while a voice message is being recorded or stopped for this field: the one kept there
+        // is about to give way to it.
+        if running_here.get_untracked() || scheduling_here.get_untracked() || recording_here.get_untracked() {
             return;
         }
-        // A recorded voice message goes first, with the reply and the options; the text and files follow it.
-        let mut voice_sent = false;
+        // A recorded voice message goes first, with the reply and the options; the text and files follow it,
+        // with the same options.
         if let Some(key) = field_key.get_untracked()
             && voice_here.with_untracked(Option::is_some)
         {
@@ -554,7 +581,14 @@ fn MessageField(thread: bool) -> impl IntoView {
                 .with_untracked(|d| d.get(&key).map(|d| d.options))
                 .unwrap_or_default();
             let (silent, important) = (can_silent.get_untracked(), can_important.get_untracked());
-            voice_sent = ops::send_voice(c, &key, allowed_options(options, silent, important));
+            ops::send_voice(c, &key, allowed_options(options, silent, important));
+            // Sent alone, as a message is: its options are over.
+            if typed.is_empty() && !with_files {
+                drafts::change_options(c, &key, |o| {
+                    o.silent = false;
+                    o.important = false;
+                });
+            }
         }
         if typed.is_empty() && !with_files {
             return;
@@ -605,10 +639,6 @@ fn MessageField(thread: bool) -> impl IntoView {
             if !with_text {
                 // They follow the text, which has the reply and notifies.
                 sent.reply = None;
-                sent.options.follows = true;
-            }
-            // After the voice message, which notified.
-            if voice_sent {
                 sent.options.follows = true;
             }
             // Another chat may be open by now (see `ops::scheduled::send_field`).

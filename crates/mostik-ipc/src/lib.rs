@@ -276,6 +276,16 @@ pub struct RecordedVoice {
     pub levels: Vec<u8>,
 }
 
+/// A voice message sent: as [`Sent`], with the file Telemost keeps it in, for its player until the echo
+/// comes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentVoice {
+    pub ts: Timestamp,
+    pub seq_no: u64,
+    pub file_id: String,
+}
+
 /// Maximum attachments in one message or composer draft.
 pub const ATTACHMENTS_PER_MESSAGE: usize = 10;
 

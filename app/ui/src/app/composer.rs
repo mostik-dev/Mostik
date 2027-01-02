@@ -211,8 +211,10 @@ fn reveal_editor(area: &web_sys::HtmlElement) {
 /// The bar over a field while a voice message is recorded for it, as Slack shows a clip being recorded: the
 /// time, the loudness as it comes, "Delete recording" and "Done".
 #[component]
-fn RecordingBar() -> impl IntoView {
+fn RecordingBar(key: DraftKey) -> impl IntoView {
     let c = ctx();
+    // Out of sight with its field (another chat, the files or pins of this one): the recording stops.
+    on_cleanup(move || ops::recording::left(c, &key));
     let ms = move || c.recording.with(|r| r.as_ref().map_or(0, |r| r.ms));
     let waiting = move || c.recording.with(|r| r.as_ref().is_none_or(|r| r.waiting));
     let bars = move || {
@@ -542,11 +544,17 @@ fn MessageField(thread: bool) -> impl IntoView {
         if running_here.get_untracked() || scheduling_here.get_untracked() {
             return;
         }
-        // A recorded voice message goes first, with the reply; the text and files follow it.
+        // A recorded voice message goes first, with the reply and the options; the text and files follow it.
+        let mut voice_sent = false;
         if let Some(key) = field_key.get_untracked()
             && voice_here.with_untracked(Option::is_some)
         {
-            ops::send_voice(c, &key);
+            let options = c
+                .drafts
+                .with_untracked(|d| d.get(&key).map(|d| d.options))
+                .unwrap_or_default();
+            let (silent, important) = (can_silent.get_untracked(), can_important.get_untracked());
+            voice_sent = ops::send_voice(c, &key, allowed_options(options, silent, important));
         }
         if typed.is_empty() && !with_files {
             return;
@@ -597,6 +605,10 @@ fn MessageField(thread: bool) -> impl IntoView {
             if !with_text {
                 // They follow the text, which has the reply and notifies.
                 sent.reply = None;
+                sent.options.follows = true;
+            }
+            // After the voice message, which notified.
+            if voice_sent {
                 sent.options.follows = true;
             }
             // Another chat may be open by now (see `ops::scheduled::send_field`).
@@ -789,9 +801,7 @@ fn MessageField(thread: bool) -> impl IntoView {
                 </For>
                 {move || reply.get().map(|r| view! { <ReplyBar target=r/> })}
                 <crate::stickers::Suggestions bar=sticker_bar/>
-                <Show when=move || recording_here.get()>
-                    <RecordingBar/>
-                </Show>
+                {move || recording_here.get().then(|| field_key.get_untracked().map(|key| view! { <RecordingBar key/> }))}
                 {move || voice_here.get().map(|v| {
                     let voice = ops::recording::as_voice(&v);
                     view! {

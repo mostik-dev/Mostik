@@ -162,19 +162,32 @@ async fn send_part(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, St
         };
         local(sent, String::new())
     } else if let Some(voice) = &out.voice {
-        let sent = if c.live {
-            bridge::send_voice(mostik_ipc::cmd::SendVoiceArgs {
+        // The file Telemost keeps it in: the recording itself is forgotten once sent.
+        let (sent, file_id) = if c.live {
+            let sent = bridge::send_voice(mostik_ipc::cmd::SendVoiceArgs {
                 send,
                 chat_id: chat.clone(),
                 thread,
                 recording: voice.id,
                 reply: reply_ref,
+                options,
             })
-            .await?
+            .await?;
+            (
+                bridge::Sent {
+                    ts: sent.ts,
+                    seq_no: sent.seq_no,
+                },
+                sent.file_id,
+            )
         } else {
-            demo()
+            (demo(), super::recording::file_id(voice.id))
         };
-        local(sent, String::new())
+        let mut message = local(sent, String::new());
+        if let Some(Media::Voice(v)) = message.media.as_mut() {
+            v.file_id = file_id;
+        }
+        message
     } else {
         let text = out
             .parts
@@ -331,7 +344,7 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
 
 /// Sends the voice message kept in field `key`, with the field's reply. The text stays for the caller to
 /// send after it.
-pub fn send_voice(c: Ctx, key: &DraftKey) -> bool {
+pub fn send_voice(c: Ctx, key: &DraftKey, options: bridge::SendOptions) -> bool {
     let thread = match key {
         DraftKey::Chat(_) => None,
         DraftKey::Thread(_, parent) => Some(*parent),
@@ -341,7 +354,7 @@ pub fn send_voice(c: Ctx, key: &DraftKey) -> bool {
         return false;
     };
     let reply = drafts::take_sticker_reply(c, key);
-    let out = Outgoing::voice(
+    let mut out = Outgoing::voice(
         format!("up-{:x}", super::random_u64()),
         now_mcs(),
         key.chat().clone(),
@@ -349,6 +362,7 @@ pub fn send_voice(c: Ctx, key: &DraftKey) -> bool {
         voice,
         reply,
     );
+    out.options = options;
     super::dates::to_recent_for(c, &out.chat, out.thread);
     super::threads::to_latest_for(c, &out.chat, out.thread);
     start_send(c, out);
@@ -1106,6 +1120,18 @@ pub fn forget_outgoing(c: Ctx, gone: impl Fn(&ChatId, Option<Timestamp>) -> bool
     });
     for file in removed.into_iter().flatten() {
         forget_attachment(c, file.path);
+    }
+    let voices = c.pending_voice.try_update(|all| {
+        all.extract_if(|key, _| match key {
+            DraftKey::Chat(chat) => gone(chat, None),
+            DraftKey::Thread(chat, parent) => gone(chat, Some(*parent)),
+            DraftKey::Edit(..) => false,
+        })
+        .map(|(_, voice)| voice.id)
+        .collect::<Vec<_>>()
+    });
+    for id in voices.into_iter().flatten() {
+        super::recording::forget(c, id);
     }
     if c.outbox.with_untracked(Vec::is_empty) {
         return;

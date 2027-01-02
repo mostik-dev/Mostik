@@ -28,6 +28,8 @@ pub struct Recording {
     pub levels: Vec<u8>,
     /// Asked to start or to stop, the backend not answered yet.
     pub waiting: bool,
+    /// Its field went out of sight while it was starting: it stops once started.
+    pub stop_when_started: bool,
 }
 
 /// Whether a voice message can be recorded now: in the app, and none is being recorded.
@@ -35,32 +37,63 @@ pub fn can_start(c: Ctx) -> bool {
     c.live && c.recording.with_untracked(Option::is_none)
 }
 
-/// Starts recording a voice message for field `key`. One already kept there gives way to it.
+/// Starts recording a voice message for field `key`. One already kept there stays until the new one is
+/// done: a recording given up or failed takes nothing away.
 pub fn start(c: Ctx, key: DraftKey) {
     if !can_start(c) {
         return;
     }
-    discard(c, &key);
+    // The backend stops the voice message playing: its player stops too.
+    c.voice.set(None);
     c.recording.set(Some(Recording {
         key: key.clone(),
         ms: 0,
         levels: Vec::new(),
         waiting: true,
+        stop_when_started: false,
     }));
     spawn_local(async move {
         let result = bridge::start_recording().await;
         match result {
-            Ok(()) => c.recording.update(|r| {
-                if let Some(r) = r.as_mut().filter(|r| r.key == key) {
-                    r.waiting = false;
+            Ok(()) => {
+                let mut stop_now = false;
+                c.recording.update(|r| {
+                    if let Some(r) = r.as_mut().filter(|r| r.key == key) {
+                        r.waiting = false;
+                        stop_now = r.stop_when_started;
+                    }
+                });
+                if stop_now {
+                    stop(c);
                 }
-            }),
+            }
             Err(e) => {
                 c.recording.set(None);
-                crate::ops::failed(c, tr().err_recording, e);
+                let why = if e == mostik_ipc::cmd::RECORDINGS_FULL {
+                    tr().voice_too_many.to_owned()
+                } else {
+                    e
+                };
+                crate::ops::failed(c, tr().err_recording, why);
             }
         }
     });
+}
+
+/// The field of the recording went out of sight (another chat, the files or pins of this one): the
+/// recording stops and waits in its field, so the microphone is not left on out of sight.
+pub fn left(c: Ctx, key: &DraftKey) {
+    let starting = c.recording.try_update(|r| match r.as_mut() {
+        Some(r) if r.key == *key && r.waiting => {
+            r.stop_when_started = true;
+            Some(true)
+        }
+        Some(r) if r.key == *key => Some(false),
+        _ => None,
+    });
+    if starting.flatten() == Some(false) {
+        stop(c);
+    }
 }
 
 /// The loudness the backend heard.
@@ -96,9 +129,10 @@ pub fn stop(c: Ctx) {
                 let _ = bridge::discard_recording(voice.id).await;
             }
             Ok(Some(voice)) => {
-                c.pending_voice.update(|all| {
-                    all.insert(key, voice);
-                });
+                // The one kept in the field before gives way to it.
+                if let Some(old) = c.pending_voice.try_update(|all| all.insert(key, voice)).flatten() {
+                    forget(c, old.id);
+                }
             }
             Ok(None) => {}
             Err(e) => crate::ops::failed(c, tr().err_recording, e),
@@ -166,24 +200,6 @@ pub fn as_voice(v: &RecordedVoice) -> mostik_core::Voice {
     }
 }
 
-/// Another chat or thread opened while recording: the recording stops and stays in its field, so the
-/// microphone is not left on out of sight.
-pub fn watch(c: Ctx) {
-    Effect::new(move |_| {
-        let (chat, thread) = (c.current.get(), c.thread.get());
-        // The chat's field is in sight in its chat, a thread's field while its thread is open.
-        let away = c.recording.with_untracked(|r| {
-            r.as_ref().is_some_and(|r| match &r.key {
-                DraftKey::Chat(of) => *of != chat,
-                key => *key != DraftKey::field(chat.clone(), thread),
-            })
-        });
-        if away {
-            stop(c);
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +213,7 @@ mod tests {
             ms: 0,
             levels: Vec::new(),
             waiting: false,
+            stop_when_started: false,
         }));
         for i in 0..(LIVE_BARS as u64 + 5) {
             level(c, RecordingLevel { level: 20, ms: i * 60 });

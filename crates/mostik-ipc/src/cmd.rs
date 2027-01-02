@@ -106,6 +106,8 @@ pub struct SendVoiceArgs {
     pub thread: Option<Timestamp>,
     pub recording: u64,
     pub reply: Option<ReplyRef>,
+    #[serde(default)]
+    pub options: SendOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +486,8 @@ pub const NOT_RETURNED: &str = "Telemost did not return ";
 /// How an error starts when Telemost refused a request; `: ` and Telemost's own words follow, when
 /// it gave any.
 pub const REQUEST_REJECTED: &str = "Telemost rejected the request";
+/// `start_recording`: as many recordings wait unsent as are kept; one of them is to be sent or removed first.
+pub const RECORDINGS_FULL: &str = "too many voice messages wait to be sent";
 /// `set_preferences`: all else applied, the title bar mode for the next start could not be saved.
 pub const FRAME_NOT_SAVED: &str = "the window title bar mode could not be saved";
 
@@ -1305,7 +1309,7 @@ commands! {
     SendMessage = "send_message", SendArgs => crate::SentText;
     SendSticker = "send_sticker", SendStickerArgs => Sent;
     /// Uploads a recorded voice message and sends it; the recording is forgotten once it is sent.
-    SendVoice = "send_voice", SendVoiceArgs => Sent;
+    SendVoice = "send_voice", SendVoiceArgs => crate::SentVoice;
     StickerPacks = "sticker_packs", Vec<String> => Vec<StickerPack>;
     GetStickerList = "get_sticker_list", () => Option<StickerList>;
     SetStickerPack = "set_sticker_pack", StickerPackArgs => StickerList;

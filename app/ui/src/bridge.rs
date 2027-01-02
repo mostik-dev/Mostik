@@ -462,7 +462,7 @@ pub async fn discard_recording(id: u64) -> Result<(), String> {
 }
 
 /// Uploads a kept recording and sends it as a voice message.
-pub async fn send_voice(args: cmd::SendVoiceArgs) -> Result<Sent, String> {
+pub async fn send_voice(args: cmd::SendVoiceArgs) -> Result<mostik_ipc::SentVoice, String> {
     call::<cmd::SendVoice>(args).await
 }
 

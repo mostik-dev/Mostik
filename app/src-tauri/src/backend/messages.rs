@@ -527,9 +527,15 @@ pub async fn send_voice(
     if let Some(reply) = args.reply {
         msg = wire::with_reply(msg, &target, reply.ts, reply.quote.as_deref());
     }
+    let (notify, important) = sending_options(args.options, !args.options.follows);
+    let msg = wire::with_options(msg, notify, important);
     let sent = sent_from_reply(&push(&live, msg).await?)?;
     super::voice::forget_recording(args.recording);
-    Ok(sent)
+    Ok(mostik_ipc::SentVoice {
+        ts: sent.ts,
+        seq_no: sent.seq_no,
+        file_id,
+    })
 }
 
 /// Edits the text of a message. `whole`: the message has images, files, forwarded messages or the

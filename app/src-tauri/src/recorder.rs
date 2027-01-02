@@ -30,8 +30,9 @@ pub const LEVELS: usize = 200;
 const LEVEL_EVERY: usize = 3;
 /// How long a stop waits for the recording thread.
 const STOP_WAIT: Duration = Duration::from_secs(5);
-/// A WAV file that stands for the microphone: for checks on a machine without one, such as the test
-/// copy on a display of its own.
+/// A WAV file that stands for the microphone, in debug builds only: for checks on a machine without one,
+/// such as the test copy on a display of its own.
+#[cfg(debug_assertions)]
 const TEST_INPUT: &str = "MOSTIK_VOICE_INPUT";
 
 /// A finished recording, ready to upload and to listen to.
@@ -171,6 +172,7 @@ static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 fn open_input() -> Result<(Box<dyn Iterator<Item = f32> + Send>, bool), String> {
     let mono = NonZero::<u16>::MIN;
     let rate = NonZero::new(RATE).unwrap_or(NonZero::<u32>::MIN);
+    #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os(TEST_INPUT) {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let decoder = rodio::Decoder::try_from(file).map_err(|e| e.to_string())?;
@@ -224,7 +226,10 @@ pub fn start(level: impl Fn(u8, u64) + Send + 'static, limit: impl FnOnce() + Se
                     return;
                 }
             };
-            let _ = opened_tx.send(Ok(()));
+            // Nobody waits any more: the microphone took too long to open, and the recording was given up.
+            if opened_tx.send(Ok(())).is_err() {
+                return;
+            }
             let started = Instant::now();
             let mut loudest = 0u8;
             let mut frames = 0usize;
@@ -267,7 +272,11 @@ pub fn start(level: impl Fn(u8, u64) + Send + 'static, limit: impl FnOnce() + Se
     match opened_rx.recv_timeout(STOP_WAIT) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return Err(e),
-        Err(_) => return Err("the microphone did not open".into()),
+        Err(_) => {
+            // The thread stops as soon as the microphone opens, if it ever does.
+            stop.store(true, Ordering::SeqCst);
+            return Err("the microphone did not open".into());
+        }
     }
     *active = Some(Active {
         stop,

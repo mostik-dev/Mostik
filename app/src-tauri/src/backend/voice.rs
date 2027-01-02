@@ -19,8 +19,9 @@ pub const RECORDING_LIMIT_EVENT: &str = "mostik://recording-limit";
 /// The voice message a recording plays as before it is sent: `rec:<id>`.
 const RECORDING_PREFIX: &str = "rec:";
 
-/// How many recordings are kept for sending: one in each field, more than anyone keeps.
-const KEPT_RECORDINGS: usize = 8;
+/// How many recordings may wait to be sent: one in each field, more than anyone keeps. None is dropped to
+/// make room (it would still show in its field): a new one is refused instead.
+const KEPT_RECORDINGS: usize = 32;
 
 /// The recordings not sent yet, the latest last, each with the session it was made in.
 static RECORDINGS: Mutex<Vec<(u64, u64, Arc<Recording>)>> = Mutex::new(Vec::new());
@@ -40,8 +41,6 @@ fn keep_recording(generation: u64, recording: Recording) -> u64 {
     let id = NEXT_RECORDING.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut all) = RECORDINGS.lock() {
         all.push((generation, id, Arc::new(recording)));
-        let over = all.len().saturating_sub(KEPT_RECORDINGS);
-        all.drain(..over);
     }
     id
 }
@@ -125,6 +124,9 @@ pub(super) fn forget() {
 /// Starts recording a voice message, stopping the one playing.
 #[tauri::command]
 pub fn start_recording(app: AppHandle) -> Result<Out<cmd::StartRecording>, String> {
+    if RECORDINGS.lock().map_err(|e| e.to_string())?.len() >= KEPT_RECORDINGS {
+        return Err(cmd::RECORDINGS_FULL.into());
+    }
     CLICKS.fetch_add(1, Ordering::SeqCst);
     voice::stop();
     let levels = app.clone();

@@ -304,7 +304,6 @@ pub fn App() -> impl IntoView {
         });
     }
     Effect::new(move |_| titlebar::mark_document(c));
-    ops::recording::watch(c);
     // The reactions picker of a pane replaced by another (a thread by a profile) is gone with it; its
     // state must not come back with the pane nor take the next Esc.
     Effect::new(move |was: Option<Vec<Pane>>| {

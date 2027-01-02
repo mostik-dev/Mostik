@@ -778,7 +778,10 @@ fn sticker_picture(c: Ctx, sticker: &Sticker) -> Option<StickerPicture> {
     if !c.inline_media.get() {
         None
     } else if c.live {
-        sticker.url("middle").map(StickerPicture::Image)
+        sticker
+            .url("middle")
+            .map(super::avatar::public_file)
+            .map(StickerPicture::Image)
     } else {
         Some(StickerPicture::Demo)
     }

@@ -701,9 +701,9 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
             learn_mentions(&app, &shared, message, mentioned);
             learn_author(&shared, author.as_ref());
             // Read on another device while its chat was being fetched.
-            let read = reads
-                .iter()
-                .any(|(thread, mark)| *thread == message.thread_parent && super::reaches(*mark, (message.ts, message.seq_no)));
+            let read = reads.iter().any(|(thread, mark)| {
+                *thread == message.thread_parent && super::reaches(*mark, (message.ts, message.seq_no))
+            });
             if !read {
                 notify_pushed(&app, &shared, message, author.as_ref(), *alert, *changed);
             }

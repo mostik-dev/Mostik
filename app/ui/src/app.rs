@@ -63,7 +63,7 @@ use crate::settings::Settings;
 use crate::{bridge, folders, hidden, ops, order, storage};
 
 // Paths the rest of the UI uses as `crate::app::…`.
-pub(crate) use avatar::{Avatar, display_title};
+pub(crate) use avatar::{Avatar, display_title, public_file};
 pub(crate) use downloads::progress as download_progress;
 #[cfg(test)]
 pub(crate) use feed::just_sent;

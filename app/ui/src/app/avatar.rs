@@ -255,7 +255,12 @@ pub(super) fn availability_label(u: &User) -> &'static str {
 /// Photo URL by `AvatarId`: the public file host of the Messenger (`publicAvatarUrl`).
 pub(super) fn avatar_url(id: &str, size: u32) -> String {
     let size = if size > 48 { "middle" } else { "small" };
-    let url = mostik_core::photo_url(id, size).unwrap_or_default();
+    public_file(mostik_core::photo_url(id, size).unwrap_or_default())
+}
+
+/// A picture on the public file host (a photo, a sticker). A debug build on the stand takes it from the
+/// stand, so nothing leaves the machine.
+pub(crate) fn public_file(url: String) -> String {
     #[cfg(debug_assertions)]
     if let Some(base) = js_sys::Reflect::get(&js_sys::global(), &"__MOSTIK_STAND_ORIGIN__".into())
         .ok()

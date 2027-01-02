@@ -25,7 +25,7 @@ fn picture(c: Ctx, item: &Sticker, alt: &str) -> AnyView {
     if !c.live {
         return view! { <span aria-hidden="true">{demo_glyph(item)}</span> }.into_any();
     }
-    let src = item.url("small");
+    let src = item.url("small").map(crate::app::public_file);
     view! {<img src=src loading="lazy" decoding="async" alt=alt.to_owned()/>}.into_any()
 }
 

@@ -343,10 +343,16 @@ mod tests {
             let (_serving, asking) = (serving.unwrap(), asking.unwrap());
 
             let mut shown = AllShown::new();
-            show(&asking, "", notice("chat:a", "one", 1), None, &mut shown).await.unwrap();
-            show(&asking, "", notice("chat:b", "other", 2), None, &mut shown).await.unwrap();
+            show(&asking, "", notice("chat:a", "one", 1), None, &mut shown)
+                .await
+                .unwrap();
+            show(&asking, "", notice("chat:b", "other", 2), None, &mut shown)
+                .await
+                .unwrap();
             assert_eq!(asked(), ["show 1 one, replaces 0", "show 2 other, replaces 0"]);
-            show(&asking, "", notice("chat:a", "two", 3), None, &mut shown).await.unwrap();
+            show(&asking, "", notice("chat:a", "two", 3), None, &mut shown)
+                .await
+                .unwrap();
             assert_eq!(asked(), ["show 3 two, replaces 0", "close 1"]);
             assert_eq!(shown.len(), 2);
             assert_eq!(shown[&3].extra, extra(3));

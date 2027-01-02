@@ -103,7 +103,7 @@
 .add-people-row .dm-name { color: var(--text-strong); font-weight: 700; }
 .modal-backdrop.nested { z-index: 11; background: rgba(0, 0, 0, 0.3); }
 /* Tall with "Choose date and time…" and its calendar: scrolls within the window. */
-.modal.status-dialog { max-height: calc(100vh - 32px); overflow-y: auto; }
+.modal.status-dialog { max-height: calc(100vh - 32px - var(--frame-top, 0px)); overflow-y: auto; }
 .status-until { display: flex; gap: 8px; }
 .status-until .pref-select { min-width: 0; }
 .status-day { flex: 1; text-align: left; cursor: pointer; }

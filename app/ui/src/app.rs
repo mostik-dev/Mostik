@@ -40,6 +40,7 @@ mod sight;
 mod state;
 mod text;
 mod timers;
+mod titlebar;
 mod topbar;
 mod typing;
 mod unread;
@@ -94,6 +95,7 @@ use state::{
     DraftsTab, Drag, MAIN_MIN, RAIL_W, SIDEBAR_RANGE, THREAD_MIN, apply_settings, close_menus, ctx, empty_snapshot,
     follow_system, pane_layout, set_locale, store_width, stored_width,
 };
+use titlebar::{TitleBarStrip, is_custom};
 use topbar::TopBar;
 pub(crate) use views::on_resize;
 use views::{DraftsView, ThreadPane, ThreadsView};
@@ -199,6 +201,7 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         pane_under: pane.under,
         browsing: RwSignal::new(false),
         settings,
+        window_frame: RwSignal::new(None),
         status_dialog: RwSignal::new(false),
         pending_files: RwSignal::new(std::collections::HashMap::new()),
         sending: RwSignal::new(HashSet::new()),
@@ -290,6 +293,14 @@ pub fn App() -> impl IntoView {
     painted::paint_as_it_changes(c);
     look::ask_as_it_changes(c);
     backdrop::ask_as_it_changes(c);
+    if live {
+        spawn_local(async move {
+            if let Ok(frame) = bridge::window_frame().await {
+                c.window_frame.set(Some(frame));
+            }
+        });
+    }
+    Effect::new(move |_| titlebar::mark_document(c));
     // Preferences: save, apply the language, time format and theme, and pass them to the backend.
     Effect::new(move |_| {
         let st = c.settings.get();
@@ -701,7 +712,8 @@ pub fn App() -> impl IntoView {
             .and_then(|el| el.closest(sel).ok().flatten())
             .is_some()
     };
-    scoped_window_listener(ev::mousedown, move |e| {
+    // Capture phase: the drag region of the in-app title bar stops clicks before they bubble.
+    scoped_window_listener_capture(ev::mousedown, move |e| {
         if !inside(&e, ".ctx-menu") {
             c.ctx_menu.set(None);
         }
@@ -863,8 +875,12 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn Splash(text: &'static str) -> impl IntoView {
+    let c = ctx();
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="splash">
                 <div class="spinner"></div>
                 <p>{text}</p>
@@ -884,6 +900,9 @@ fn LoginScreen(reason: Option<String>, can_retry: bool) -> impl IntoView {
     };
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>
@@ -924,6 +943,9 @@ fn OfflineScreen() -> impl IntoView {
     });
     view! {
         <div class="window center">
+            <Show when=move || is_custom(c)>
+                <TitleBarStrip/>
+            </Show>
             <div class="login-card">
                 <img class="login-logo" src="app-icon.png" alt=""/>
                 <h1>{tr().app_name}</h1>
@@ -1050,4 +1072,30 @@ where
 {
     let handle = leptos::__reexports::send_wrapper::SendWrapper::new(window_event_listener(event, cb));
     on_cleanup(move || handle.take().remove());
+}
+
+/// A window event listener in the capture phase: it sees presses before the drag region stops them.
+pub(crate) fn scoped_window_listener_capture<E: ev::EventDescriptor + 'static>(
+    event: E,
+    cb: impl Fn(E::EventType) + 'static,
+) where
+    E::EventType: wasm_bindgen::JsCast,
+{
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast as _;
+        let name = event.name().to_string();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            cb(event.unchecked_into::<E::EventType>());
+        });
+        let _ = window().add_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        let handle = leptos::__reexports::send_wrapper::SendWrapper::new((closure, name));
+        on_cleanup(move || {
+            let (closure, name) = handle.take();
+            let _ =
+                window().remove_event_listener_with_callback_and_bool(&name, closure.as_ref().unchecked_ref(), true);
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (event, cb);
 }

@@ -814,6 +814,21 @@ pub struct PrefsArgs {
     /// macOS always hides it).
     #[serde(default)]
     pub close_to_tray: bool,
+    /// How the main window is framed; applied on the next start.
+    #[serde(default)]
+    pub titlebar: Titlebar,
+}
+
+/// How the main window is framed, from "Preferences".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Titlebar {
+    /// The desktop's native title bar/frame.
+    #[default]
+    System,
+    /// The title bar is drawn with the app: without the native frame on Linux and Windows, over
+    /// the native traffic lights on macOS.
+    Custom,
 }
 
 /// The tray icon from "Preferences".
@@ -1378,6 +1393,8 @@ commands! {
     // Preferences, notifications and the window.
     SetPreferences = "set_preferences", PrefsArgs => ();
     TestNotification = "test_notification", SoundArgs => ();
+    /// The title bar mode the running main window was created with.
+    WindowFrame = "window_frame", () => Titlebar;
     SetWindowTitle = "set_window_title", TitleArgs => ();
     SetUnreadBadge = "set_unread_badge", BadgeArgs => ();
     SetZoom = "set_zoom", ZoomArgs => ();
@@ -1502,12 +1519,19 @@ mod tests {
             tray_icon: TrayIcon::App,
             spell_check: true,
             close_to_tray: true,
+            titlebar: Titlebar::Custom,
         };
         pinned(
             args,
             json!({ "notify": "direct", "preview": true, "lang": "en", "sound": "bell", "trayIcon": "app", "spellCheck": true,
-                    "closeToTray": true }),
+                    "closeToTray": true, "titlebar": "custom" }),
         );
+        let old: PrefsArgs = serde_json::from_value(json!({
+            "notify": "all", "preview": true, "lang": "ru", "sound": "bell",
+            "trayIcon": "white", "spellCheck": true, "closeToTray": false,
+        }))
+        .unwrap();
+        assert_eq!(old.titlebar, Titlebar::System);
         let args = ThreadReadArgs {
             chat_id: ChatId("c1".into()),
             parent: 1,

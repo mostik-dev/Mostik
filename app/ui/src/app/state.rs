@@ -15,7 +15,7 @@ use wasm_bindgen::closure::Closure;
 use crate::i18n::Lang;
 #[cfg(feature = "demo")]
 use crate::ops;
-use crate::settings::Settings;
+use crate::settings::{Settings, Titlebar};
 use crate::{bridge, folders, hidden, order, storage, time};
 
 use super::preferences::PrefTab;
@@ -149,6 +149,8 @@ pub struct Ctx {
     /// The "Browse channels" dialog.
     pub browsing: RwSignal<bool>,
     pub settings: RwSignal<Settings>,
+    /// The title bar mode the running window was created with, once the backend has told it.
+    pub window_frame: RwSignal<Option<Titlebar>>,
     pub status_dialog: RwSignal<bool>,
     /// Files attached to each composer (picked in the dialog, dropped or pasted), by chat and the
     /// thread's parent (`None` for the chat's own field): a file attached in one chat or thread
@@ -625,6 +627,11 @@ pub(super) fn apply_settings(st: &Settings) {
     if let Some(root) = document().document_element() {
         let _ = root.set_attribute("lang", st.lang.code());
         let _ = root.set_attribute("data-theme", &st.theme);
+        let style = wasm_bindgen::JsCast::unchecked_ref::<web_sys::HtmlElement>(&root).style();
+        let _ = style.set_property(
+            "--traffic-lights-left",
+            &format!("{:.1}px", super::titlebar::traffic_lights_left(st.zoom)),
+        );
     }
     apply_mode(st);
     // Zoom: in the app it is the webview zoom (mouse coordinates stay correct), in the demo it is CSS zoom.

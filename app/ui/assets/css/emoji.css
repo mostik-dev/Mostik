@@ -1,5 +1,5 @@
 /* ── Emoji picker, as in Slack ──────────────────────────────────── */
-.ep-backdrop { position: fixed; inset: 0; z-index: 40; }
+.ep-backdrop { position: fixed; inset: var(--frame-top, 0px) 0 0 0; z-index: 40; }
 .emoji-picker {
   position: fixed;
   z-index: 41;
@@ -207,7 +207,7 @@
 .thread-new { color: var(--badge); font-weight: 700; }
 
 /* Composer picker and the pack opened from a received sticker. */
-.emoji-picker { max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); }
+.emoji-picker { max-width: calc(100vw - 16px); max-height: calc(100vh - 16px - var(--frame-top, 0px)); }
 .ep-emoji:not([hidden]), .stk-picker { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .ep-switch { display: flex; flex: none; padding: 0 12px; border-bottom: 1px solid var(--border-soft); }
 .ep-switch button {
@@ -297,7 +297,7 @@
 .modal.stk-modal {
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100vh - 32px - var(--frame-top, 0px));
   width: min(440px, calc(100vw - 32px));
   overflow-wrap: anywhere;
 }

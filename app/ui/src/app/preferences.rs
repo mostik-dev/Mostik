@@ -10,7 +10,7 @@ use crate::icons::{I, Icon};
 use crate::keys::{self, Action};
 use crate::modal::Modal;
 use crate::settings::{
-    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, TrayIcon, on_mac,
+    ColorMode, NotifyMode, OWN_THEMES, Settings, SidebarFilter, SidebarSort, THEMES, Titlebar, TrayIcon, on_mac,
 };
 use crate::{bridge, ops};
 
@@ -19,6 +19,7 @@ use super::org::current_org;
 use super::plugin_page::PrefPluginPage;
 use super::plugins::{PrefPlugins, has_page, icon_of};
 use super::state::{Ctx, ctx};
+use super::titlebar::restart_note;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum PrefTab {
@@ -258,6 +259,16 @@ fn PrefAppearance() -> impl IntoView {
                 }).collect_view()}
             </div>
             {checkbox(c, tr().p_close_to_tray, |s| s.close_to_tray, |s, v| s.close_to_tray = v)}
+        })}
+        {c.live.then(|| view! {
+            <h3 class="pref-h">{tr().p_titlebar}</h3>
+            <div class="pref-row">
+                {radio(c, "titlebar", tr().titlebar_system, Titlebar::System, |s| s.titlebar, |s, v| s.titlebar = v)}
+                {radio(c, "titlebar", tr().titlebar_custom, Titlebar::Custom, |s| s.titlebar, |s, v| s.titlebar = v)}
+            </div>
+            <Show when=move || restart_note(c.window_frame.get(), c.settings.with(|s| s.titlebar))>
+                <p class="pref-hint">{tr().titlebar_restart}</p>
+            </Show>
         })}
     }
 }

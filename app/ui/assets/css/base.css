@@ -53,10 +53,15 @@
   --important-bg: rgba(43, 172, 118, 0.08);
 
   --topbar-h: 40px;
+  /* An in-app title bar is part of the window: overlays start below it, leaving its drag area and
+     controls reachable. */
+  --frame-top: 0px;
   --rail-w: 70px;
   --sidebar-w: 270px;
   --thread-w: 400px;
 }
+
+:root[data-titlebar="custom"], :root[data-titlebar="overlay"] { --frame-top: var(--topbar-h); }
 
 * { box-sizing: border-box; }
 
@@ -95,6 +100,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 }
 
 .window {
+  position: relative;
   height: 100vh;
   display: flex;
   flex-direction: column;

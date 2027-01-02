@@ -1573,7 +1573,10 @@ fn outgoing_content(c: Ctx, out: ops::Outgoing, name: &str, form: Option<&Form>)
         <div class="msg-content">
             {head}
             <div class=place(Part::Text)>{lead}{text}{tail}</div>
-            <div class=place(Part::Voice)>{out.sticker.map(|sticker| view! { <StickerView sticker/> })}</div>
+            <div class=place(Part::Voice)>
+                {out.sticker.map(|sticker| view! { <StickerView sticker/> })}
+                {out.voice.as_ref().map(|v| view! { <super::voice::VoiceCard voice=ops::recording::as_voice(v)/> })}
+            </div>
             <div class=place(Part::Files)>{(!files.is_empty()).then(|| view! { <div class="attachments">{files}</div> })}</div>
             // There is no thread yet: its place is the last.
             <div class=place(Part::Thread)>{actions}</div>

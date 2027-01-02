@@ -512,7 +512,10 @@ pub async fn send_voice(
     let live = live(&state).await?;
     let mut web = live.web.clone_light();
     let bytes = bytes::Bytes::from(recording.ogg.clone());
-    let file_id = web.upload_voice(&target, bytes).await.map_err(|e| super::web_error(&app, e))?;
+    let file_id = web
+        .upload_voice(&target, bytes)
+        .await
+        .map_err(|e| super::web_error(&app, e))?;
     let mut msg = wire::voice(
         &target,
         &args.send.payload(0),

@@ -264,6 +264,8 @@ pub(crate) fn new_ctx(live: bool, win_w: f64, now: f64) -> Ctx {
         audience: RwSignal::new(None),
         voice: RwSignal::new(None),
         voice_clock: RwSignal::new(0.0),
+        recording: RwSignal::new(None),
+        pending_voice: RwSignal::new(Default::default()),
         plugins: RwSignal::new(Default::default()),
         look: RwSignal::default(),
         backdrop: RwSignal::default(),
@@ -302,6 +304,7 @@ pub fn App() -> impl IntoView {
         });
     }
     Effect::new(move |_| titlebar::mark_document(c));
+    ops::recording::watch(c);
     // The reactions picker of a pane replaced by another (a thread by a profile) is gone with it; its
     // state must not come back with the pane nor take the next Esc.
     Effect::new(move |was: Option<Vec<Pane>>| {

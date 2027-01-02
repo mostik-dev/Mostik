@@ -131,7 +131,11 @@ async fn send_part(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, St
         forwarded: vec![],
         call: None,
         system: None,
-        media: out.sticker.clone().map(Media::Sticker),
+        media: out
+            .sticker
+            .clone()
+            .map(Media::Sticker)
+            .or_else(|| out.voice.as_ref().map(|v| Media::Voice(super::recording::as_voice(v)))),
         personal_mention: false,
         reads: None,
     };
@@ -151,6 +155,20 @@ async fn send_part(c: Ctx, out: &Outgoing, send: TextSend) -> Result<Message, St
                 thread,
                 reply: reply_ref,
                 sticker: sticker.clone(),
+            })
+            .await?
+        } else {
+            demo()
+        };
+        local(sent, String::new())
+    } else if let Some(voice) = &out.voice {
+        let sent = if c.live {
+            bridge::send_voice(mostik_ipc::cmd::SendVoiceArgs {
+                send,
+                chat_id: chat.clone(),
+                thread,
+                recording: voice.id,
+                reply: reply_ref,
             })
             .await?
         } else {
@@ -209,6 +227,10 @@ pub struct Outgoing {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticker: Option<Sticker>,
+    /// A recorded voice message. The backend keeps its file while the app runs only: not saved
+    /// across restarts.
+    #[serde(skip)]
+    pub voice: Option<mostik_ipc::RecordedVoice>,
     #[serde(skip)]
     pub files: Vec<OutFile>,
     /// First unsent text part, or zero for a sticker. None for the upload stage, including its captions.
@@ -281,6 +303,7 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
     let out = Outgoing {
         id,
         sticker: None,
+        voice: None,
         text_part: text_first.then_some(part),
         parts,
         chat,
@@ -304,6 +327,32 @@ pub fn send(c: Ctx, chat: ChatId, text: String, thread: Option<Timestamp>, draft
         captioned: false,
     };
     start_send(c, out);
+}
+
+/// Sends the voice message kept in field `key`, with the field's reply. The text stays for the caller to
+/// send after it.
+pub fn send_voice(c: Ctx, key: &DraftKey) -> bool {
+    let thread = match key {
+        DraftKey::Chat(_) => None,
+        DraftKey::Thread(_, parent) => Some(*parent),
+        DraftKey::Edit(..) => return false,
+    };
+    let Some(voice) = super::recording::take(c, key) else {
+        return false;
+    };
+    let reply = drafts::take_sticker_reply(c, key);
+    let out = Outgoing::voice(
+        format!("up-{:x}", super::random_u64()),
+        now_mcs(),
+        key.chat().clone(),
+        thread,
+        voice,
+        reply,
+    );
+    super::dates::to_recent_for(c, &out.chat, out.thread);
+    super::threads::to_latest_for(c, &out.chat, out.thread);
+    start_send(c, out);
+    true
 }
 
 /// Send the sticker by itself. Only the reply belongs to this send. In particular
@@ -354,6 +403,7 @@ fn invitation(id: String, ts: Timestamp, chat: ChatId, text: String, tag: super:
         id,
         text_part: Some(0),
         sticker: None,
+        voice: None,
         parts: VecDeque::from([text.clone()]),
         chat,
         thread: None,
@@ -695,7 +745,7 @@ fn confirm_failed(c: Ctx, key: &DraftKey, sent: &[String]) {
 fn confirm(c: Ctx, key: &DraftKey, sent: &[String], in_feed: bool) {
     loop {
         let row = c.outbox.with_untracked(|rows| {
-            let waiting = |m: &&Outgoing| m.failed.is_some() || (in_feed && m.sticker.is_some());
+            let waiting = |m: &&Outgoing| m.failed.is_some() || (in_feed && (m.sticker.is_some() || m.voice.is_some()));
             let rows = rows.iter().filter(|m| m.key() == *key).filter(waiting);
             rows.filter_map(|m| m.found_in(sent)).next()
         });
@@ -775,6 +825,36 @@ impl Outgoing {
             chat,
             thread,
             sticker: Some(sticker),
+            voice: None,
+            reply,
+            text: String::new(),
+            files: vec![],
+            text_part: Some(0),
+            parts: VecDeque::new(),
+            failed: None,
+            attempts: 1,
+            options: Default::default(),
+            picked: Default::default(),
+            invite: None,
+            captioned: false,
+        }
+    }
+
+    fn voice(
+        id: String,
+        ts: Timestamp,
+        chat: ChatId,
+        thread: Option<Timestamp>,
+        voice: mostik_ipc::RecordedVoice,
+        reply: Option<ReplyTarget>,
+    ) -> Self {
+        Self {
+            id,
+            ts,
+            chat,
+            thread,
+            sticker: None,
+            voice: Some(voice),
             reply,
             text: String::new(),
             files: vec![],
@@ -791,7 +871,7 @@ impl Outgoing {
 
     /// Freeze mention ids and split once, before the first push. Older saved drafts have no parts.
     fn prepare_parts(&mut self, wire: impl FnOnce(&str) -> String, names: impl FnOnce() -> markup::MentionNames) {
-        if self.sticker.is_some() || !self.parts.is_empty() {
+        if self.sticker.is_some() || self.voice.is_some() || !self.parts.is_empty() {
             return;
         }
         let text = wire(&self.text);
@@ -841,7 +921,8 @@ impl Outgoing {
     pub fn saved_texts(outbox: &[Self]) -> Vec<Self> {
         outbox
             .iter()
-            .filter(|m| m.invite.is_none() && (m.sticker.is_some() || !m.text.trim().is_empty()))
+            // A voice message is not kept: its file is gone with the app.
+            .filter(|m| m.invite.is_none() && m.voice.is_none() && (m.sticker.is_some() || !m.text.trim().is_empty()))
             .cloned()
             .map(Self::without_files)
             .collect()
@@ -884,7 +965,7 @@ impl Outgoing {
 
     /// Whether it is a text by itself.
     pub fn is_text(&self) -> bool {
-        self.sticker.is_none() && self.text_part.is_some() && self.files.is_empty()
+        self.sticker.is_none() && self.voice.is_none() && self.text_part.is_some() && self.files.is_empty()
     }
 
     /// Whether it can go back into its field: a text by itself, and nothing there now.
@@ -902,6 +983,9 @@ impl Outgoing {
         self.failed.as_ref()?;
         if self.sticker.is_some() {
             return Some(tr().sticker.into());
+        }
+        if self.voice.is_some() {
+            return Some(tr().voice_message.into());
         }
         let files = self
             .files
@@ -995,6 +1079,9 @@ pub fn drop_upload(c: Ctx, id: &str) {
 }
 
 fn discard(c: Ctx, gone: Outgoing) {
+    if let Some(voice) = &gone.voice {
+        super::recording::forget(c, voice.id);
+    }
     if gone.text_part.is_some() && gone.files.is_empty() {
         return;
     }
@@ -2061,6 +2148,7 @@ mod tests {
         Outgoing {
             id: "one".into(),
             sticker: None,
+            voice: None,
             text_part: Some(0),
             parts: ["same".into()].into(),
             chat: ChatId("c".into()),

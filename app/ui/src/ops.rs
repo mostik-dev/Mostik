@@ -10,6 +10,8 @@ mod links;
 mod messages;
 mod nav;
 mod people;
+pub(crate) mod recording;
+pub use recording::Recording;
 mod plugins;
 pub(crate) mod scheduled;
 mod session;
@@ -40,7 +42,7 @@ pub use messages::{
     Aside, EditBase, KeptUnread, Outgoing, Picks, ReplyTarget, attach_files, attach_picked, can_edit_failed,
     cancel_file, delete, detach_file, drop_upload, edit, edit_failed, edit_text, forget_outgoing, forward,
     has_attachments, mark_unread, names_another, on_their_way, picked_error, pin_message, remove_failed_file,
-    retry_upload, send, send_sticker, sent_aside, start_reply, toggle_important, toggle_reaction, typing,
+    retry_upload, send, send_sticker, send_voice, sent_aside, start_reply, toggle_important, toggle_reaction, typing,
     upload_progress,
 };
 pub use nav::{

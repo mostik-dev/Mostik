@@ -671,6 +671,11 @@ pub fn subscribe(c: Ctx) {
             crate::app::voice_ended(c, &v.file_id)
         })
         .await;
+        bridge::listen(bridge::RECORDING_EVENT, move |heard: mostik_ipc::RecordingLevel| {
+            super::recording::level(c, heard)
+        })
+        .await;
+        bridge::listen(bridge::RECORDING_LIMIT_EVENT, move |_: ()| super::recording::stop(c)).await;
         bridge::listen(bridge::RING_EVENT, move |ring: Option<bridge::Ring>| {
             heard.set(true);
             c.ring.set(ring)

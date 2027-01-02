@@ -132,7 +132,10 @@ impl Encoder {
     /// Encodes the frame, filled up with silence, and ends the page where `end` says.
     fn encode(&mut self, end: PacketWriteEndInfo) -> Result<(), String> {
         self.frame.resize(FRAME, 0.0);
-        let n = self.opus.encode(&self.frame, FRAME, &mut self.packet).map_err(str::to_owned)?;
+        let n = self
+            .opus
+            .encode(&self.frame, FRAME, &mut self.packet)
+            .map_err(str::to_owned)?;
         self.frame.clear();
         // Where the sound ends after this packet, counting the pre-skip; the last one says where the
         // sound really ends, so the silence added to its frame is not played.
@@ -171,7 +174,10 @@ fn open_input() -> Result<(Box<dyn Iterator<Item = f32> + Send>, bool), String> 
     if let Some(path) = std::env::var_os(TEST_INPUT) {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let decoder = rodio::Decoder::try_from(file).map_err(|e| e.to_string())?;
-        return Ok((Box::new(rodio::source::UniformSourceIterator::new(decoder, mono, rate)), true));
+        return Ok((
+            Box::new(rodio::source::UniformSourceIterator::new(decoder, mono, rate)),
+            true,
+        ));
     }
     let mic = rodio::microphone::MicrophoneBuilder::new()
         .default_device()
@@ -182,16 +188,16 @@ fn open_input() -> Result<(Box<dyn Iterator<Item = f32> + Send>, bool), String> 
         .prefer_sample_rates([rate])
         .open_stream()
         .map_err(|e| e.to_string())?;
-    Ok((Box::new(rodio::source::UniformSourceIterator::new(mic, mono, rate)), false))
+    Ok((
+        Box::new(rodio::source::UniformSourceIterator::new(mic, mono, rate)),
+        false,
+    ))
 }
 
 /// Starts recording from the microphone on a thread of its own. `level` hears the loudness (0 to 15)
 /// and the length so far, several times a second; `limit` runs when the recording reaches
 /// [`MAX_MS`] or its sound ends, and then waits for [`stop`] to be taken.
-pub fn start(
-    level: impl Fn(u8, u64) + Send + 'static,
-    limit: impl FnOnce() + Send + 'static,
-) -> Result<(), String> {
+pub fn start(level: impl Fn(u8, u64) + Send + 'static, limit: impl FnOnce() + Send + 'static) -> Result<(), String> {
     let mut active = ACTIVE.lock().map_err(|e| e.to_string())?;
     if active.is_some() {
         return Err("already recording".into());

@@ -239,6 +239,10 @@ pub struct Ctx {
     pub voice: RwSignal<Option<super::voice::VoiceNow>>,
     /// Ticks while a voice message plays, to move its player on.
     pub voice_clock: RwSignal<f64>,
+    /// The voice message being recorded, and for which field.
+    pub recording: RwSignal<Option<crate::ops::Recording>>,
+    /// Recorded voice messages waiting in their fields to be sent.
+    pub pending_voice: RwSignal<std::collections::HashMap<super::drafts::DraftKey, mostik_ipc::RecordedVoice>>,
     /// The installed plugins, as the backend last told.
     pub plugins: RwSignal<bridge::PluginsState>,
     /// The look of the messages, once the plugin the user turned on for it has told ([`super::look`]); without one, it is

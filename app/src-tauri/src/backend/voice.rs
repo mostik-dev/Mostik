@@ -31,7 +31,9 @@ static NEXT_RECORDING: AtomicU64 = AtomicU64::new(1);
 /// Recording `id` of session `generation`, if it is still kept.
 pub(super) fn recording(generation: u64, id: u64) -> Option<Arc<Recording>> {
     let all = RECORDINGS.lock().ok()?;
-    all.iter().find(|(g, i, _)| *g == generation && *i == id).map(|(.., r)| r.clone())
+    all.iter()
+        .find(|(g, i, _)| *g == generation && *i == id)
+        .map(|(.., r)| r.clone())
 }
 
 fn keep_recording(generation: u64, recording: Recording) -> u64 {

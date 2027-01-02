@@ -436,6 +436,36 @@ pub async fn stop_voice() -> Result<Option<u64>, String> {
     call::<cmd::StopVoice>(()).await
 }
 
+/// The loudness of the voice message being recorded: [`mostik_ipc::RecordingLevel`].
+pub const RECORDING_EVENT: &str = "mostik://recording";
+/// The recording reached Telemost's ten minutes: it is to be stopped.
+pub const RECORDING_LIMIT_EVENT: &str = "mostik://recording-limit";
+
+/// Starts recording a voice message from the microphone.
+pub async fn start_recording() -> Result<(), String> {
+    call::<cmd::StartRecording>(()).await
+}
+
+/// Stops the recording; the backend keeps it for listening (`rec:<id>`) and sending.
+pub async fn stop_recording() -> Result<Option<mostik_ipc::RecordedVoice>, String> {
+    call::<cmd::StopRecording>(()).await
+}
+
+/// Stops the recording and throws it away.
+pub async fn cancel_recording() -> Result<(), String> {
+    call::<cmd::CancelRecording>(()).await
+}
+
+/// Forgets a kept recording that will not be sent.
+pub async fn discard_recording(id: u64) -> Result<(), String> {
+    call::<cmd::DiscardRecording>(id).await
+}
+
+/// Uploads a kept recording and sends it as a voice message.
+pub async fn send_voice(args: cmd::SendVoiceArgs) -> Result<Sent, String> {
+    call::<cmd::SendVoice>(args).await
+}
+
 /// Application window title (document.title does not affect the window in WebKitGTK).
 pub async fn set_window_title(title: &str) -> Result<(), String> {
     call::<cmd::SetWindowTitle>(cmd::TitleArgs { title: title.into() }).await

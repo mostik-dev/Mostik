@@ -591,14 +591,8 @@ pub fn EmojiButton(
             let original = expected.clone();
             let chat = c.current.get_untracked();
             let thread = c.thread.get_untracked();
-            // A pane opened or closed, as a profile that covers the chat in a narrow window, closes it too.
-            let panes = c.panes.get_untracked();
             Effect::new(move |_| {
-                if c.current.get() != chat
-                    || c.thread.get() != thread
-                    || c.panes.with(|p| *p != panes)
-                    || stickers.and_then(|to| to.get()) != original
-                {
+                if c.current.get() != chat || c.thread.get() != thread || stickers.and_then(|to| to.get()) != original {
                     picker.set(None);
                 }
             });

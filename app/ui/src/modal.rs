@@ -68,12 +68,17 @@ pub fn mark_overlay() {
 /// A part of the page kept, not closed, while hidden: channel details and the dialogs opened from them
 /// under a profile opened from them.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct HiddenPart(Signal<bool>);
 
 /// While `hidden` holds, the dialogs made under this owner, nested ones too, do not cover the window.
 pub fn hide_overlays_while(hidden: Signal<bool>) {
     provide_context(HiddenPart(hidden));
+}
+
+/// Whether the dialog made here is in a part kept hidden just now: its keys are not for it then.
+pub fn kept_hidden() -> impl Fn() -> bool + Copy {
+    let part = use_context::<HiddenPart>();
+    move || part.is_some_and(|HiddenPart(hidden)| hidden.get_untracked())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -132,9 +137,15 @@ pub fn holds_focus() -> bool {
     top_holder().is_some()
 }
 
-/// Whether a dialog that holds the focus lies over `el`, which is not in it.
+/// Whether a dialog or the image viewer on screen lies over `el`, which is not in it. Preferences too, which
+/// do not hold the focus.
 pub fn covers(el: &web_sys::Node) -> bool {
-    top_holder().is_some_and(|top| !top.contains(Some(el)))
+    let Ok(all) = document().query_selector_all(".modal-backdrop, .viewer") else {
+        return false;
+    };
+    (0..all.length())
+        .filter_map(|i| all.item(i)?.dyn_into::<Element>().ok())
+        .any(|over| over.get_client_rects().length() > 0 && !over.contains(Some(el)))
 }
 
 /// Whether a dialog (any of [`Modal`]), the image viewer or an emoji picker is open over the window: what

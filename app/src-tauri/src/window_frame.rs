@@ -81,7 +81,10 @@ fn save_path(path: &Path, titlebar: Titlebar) -> std::io::Result<()> {
         crate::folders::make(parent)?;
     }
     let stored = Stored { titlebar };
-    std::fs::write(path, serde_json::to_vec(&stored)?)
+    // Whole or not at all: a write cut short (a full disk) leaves the last saved mode.
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, serde_json::to_vec(&stored)?)?;
+    std::fs::rename(&part, path)
 }
 
 /// The title bar mode saved for the next start; System when missing or unreadable.

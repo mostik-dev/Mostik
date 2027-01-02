@@ -247,8 +247,15 @@ pub fn EmojiPicker(
     let ctx = expect_context::<crate::app::Ctx>();
     // The top bar's buttons would open their dialogs under it.
     crate::modal::mark_overlay();
-    // A narrower window may hide the pane it was opened in, and it would go on covering the top bar.
+    // A narrower window or another pane, as a profile over the chat, may hide what it was opened in; it would
+    // go on covering the top bar.
     crate::app::scoped_window_listener(leptos::ev::resize, move |_| on_close.run(()));
+    let panes = ctx.panes.get_untracked();
+    Effect::new(move |_| {
+        if ctx.panes.with(|p| *p != panes) {
+            on_close.run(());
+        }
+    });
     // The organization's disableRecentStickersAndEmoji: no recent emoji shown ([`remember`] keeps none).
     let recent = if super::recent_hidden() {
         vec![]

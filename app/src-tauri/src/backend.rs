@@ -124,6 +124,9 @@ struct Shared {
     /// Events of chats that are not in the list yet, held until the chat itself is fetched, so
     /// the UI gets the chat first and then its messages in order.
     pending: BTreeMap<String, Vec<LiveEvent>>,
+    /// How far the user read, on another device, chats (and their threads) whose messages are held in
+    /// [`Shared::pending`]: those messages come to the UI, but notify no one.
+    read_while_pending: BTreeMap<(String, Option<Timestamp>), Mark>,
     /// How many times the user left each chat over this connection: a fetch of a chat begun before
     /// that does not bring it back.
     departures: BTreeMap<String, u64>,
@@ -235,6 +238,20 @@ impl Shared {
             return None;
         }
         self.pending.remove(id)
+    }
+
+    /// The user read chat `chat` (or its thread of `thread`) up to `mark` on another device: messages held
+    /// for it while it is fetched come without a notification. Marks of chats no longer waited for go.
+    fn read_held(&mut self, chat: &ChatId, thread: Option<Timestamp>, mark: Mark) {
+        let pending = &self.pending;
+        self.read_while_pending.retain(|(c, _), _| pending.contains_key(c));
+        if !self.pending.contains_key(&chat.0) {
+            return;
+        }
+        let kept = self.read_while_pending.entry((chat.0.clone(), thread)).or_insert(mark);
+        if reaches(mark, *kept) {
+            *kept = mark;
+        }
     }
 
     /// Records the names of `users`; a stand-in name is no name.
@@ -722,6 +739,25 @@ fn rpc_ok(v: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat read on another device while its messages wait for it to be fetched: the latest mark is kept,
+    /// and only for a chat that is waited for.
+    #[test]
+    fn marks_read_while_a_chat_is_fetched() {
+        let mut sh = Shared::default();
+        let a = ChatId("a".into());
+        sh.read_held(&a, None, (20, 2));
+        assert!(sh.read_while_pending.is_empty());
+        sh.pending.insert("a".into(), vec![]);
+        sh.read_held(&a, None, (20, 2));
+        sh.read_held(&a, None, (10, 1));
+        sh.read_held(&a, Some(5), (30, 3));
+        assert_eq!(sh.read_while_pending.get(&("a".into(), None)), Some(&(20, 2)));
+        assert_eq!(sh.read_while_pending.get(&("a".into(), Some(5))), Some(&(30, 3)));
+        sh.pending.clear();
+        sh.read_held(&ChatId("b".into()), None, (1, 1));
+        assert!(sh.read_while_pending.is_empty());
+    }
 
     #[test]
     fn a_read_marker_reads_what_is_not_after_it() {

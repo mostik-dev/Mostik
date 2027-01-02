@@ -23,7 +23,7 @@ pub(super) fn run(app: &AppHandle, mut requests: UnboundedReceiver<Request>) -> 
     while let Some(request) = requests.blocking_recv() {
         // What is asked of the system about the sound may take a while: not on the main thread.
         let sound = match &request {
-            Request::Show(notice, _) => sound(&notice.sound),
+            Request::Show(notice, ..) => sound(&notice.sound),
             Request::Close(_) => None,
         };
         let handle = app.clone();
@@ -32,7 +32,13 @@ pub(super) fn run(app: &AppHandle, mut requests: UnboundedReceiver<Request>) -> 
             CENTER.with(|center| {
                 let center = center.get_or_init(|| Center::new(handle, main));
                 match request {
-                    Request::Show(notice, photo) => center.show(notice, photo, sound),
+                    Request::Show(notice, photo, told) => {
+                        center.show(notice, photo, sound);
+                        // The system says nothing of a notification it does not show.
+                        if let Some(told) = told {
+                            let _ = told.send(Ok(()));
+                        }
+                    }
                     Request::Close(conversation) => center.close(&conversation),
                 }
             });

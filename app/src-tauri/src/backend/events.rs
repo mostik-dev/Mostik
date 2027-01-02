@@ -159,8 +159,15 @@ pub(super) fn handle_incoming(
             if !early && waits_for_chat(app, shared, &ev) {
                 return;
             }
-            if let LiveEvent::Upsert { message, mentioned, .. } = &ev {
+            if let LiveEvent::Upsert {
+                message,
+                mentioned,
+                author,
+                ..
+            } = &ev
+            {
                 learn_mentions(app, shared, message, mentioned);
+                learn_author(shared, author.as_ref());
             }
             if let LiveEvent::Upsert {
                 message,
@@ -262,6 +269,7 @@ fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: serde_json::Value
         }
         LiveEvent::Seen { chat_id, seq_no, ts } => {
             sh.early.retain(|e| !e.read(chat_id, None, *seq_no, *ts));
+            sh.read_held(chat_id, None, (*ts, *seq_no));
             return false;
         }
         LiveEvent::ThreadSeen {
@@ -271,6 +279,7 @@ fn note_early(shared: &StdMutex<Shared>, ev: &LiveEvent, body: serde_json::Value
             ts,
         } => {
             sh.early.retain(|e| !e.read(chat_id, Some(*parent), *seq_no, *ts));
+            sh.read_held(chat_id, Some(*parent), (*ts, *seq_no));
             return false;
         }
         _ => return false,
@@ -669,8 +678,14 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
         for ev in &held {
             emit_live(&app, sh.connection, ev.clone());
         }
-        held
+        let reads: Vec<_> = sh
+            .read_while_pending
+            .extract_if(.., |(chat, _), _| *chat == chat_id)
+            .map(|((_, thread), mark)| (thread, mark))
+            .collect();
+        (held, reads)
     };
+    let (held, reads) = held;
     // It may be in a section a plugin has access to.
     super::plugins::note_chat(&app);
     for ev in held {
@@ -684,8 +699,23 @@ async fn add_chat(app: AppHandle, shared: Arc<StdMutex<Shared>>, chat_id: String
         } = &ev
         {
             learn_mentions(&app, &shared, message, mentioned);
-            notify_pushed(&app, &shared, message, author.as_ref(), *alert, *changed);
+            learn_author(&shared, author.as_ref());
+            // Read on another device while its chat was being fetched.
+            let read = reads
+                .iter()
+                .any(|(thread, mark)| *thread == message.thread_parent && super::reaches(*mark, (message.ts, message.seq_no)));
+            if !read {
+                notify_pushed(&app, &shared, message, author.as_ref(), *alert, *changed);
+            }
         }
+    }
+}
+
+/// The name and photo a pushed message brings of its author: the next notification of theirs shows them,
+/// also one pushed without them.
+fn learn_author(shared: &StdMutex<Shared>, author: Option<&User>) {
+    if let (Some(author), Ok(mut sh)) = (author, shared.lock()) {
+        sh.learn_names(std::iter::once(author));
     }
 }
 

@@ -553,7 +553,7 @@ fn notification_icon(app: &AppHandle) -> Option<String> {
 
 /// Shows an example of a notification with the sound just chosen in the preferences.
 #[tauri::command]
-pub fn test_notification(
+pub async fn test_notification(
     app: AppHandle,
     args: Args<cmd::TestNotification>,
 ) -> Result<Out<cmd::TestNotification>, String> {
@@ -571,7 +571,7 @@ pub fn test_notification(
         extra: serde_json::Map::new(),
         conversation: "example".to_owned(),
     };
-    worker::show(&app, notice, None).map_err(|e| {
+    worker::show_and_wait(&app, notice).await.map_err(|e| {
         format!(
             "{}: {e}",
             text(

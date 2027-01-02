@@ -27,9 +27,15 @@ pub(super) fn run(app: &AppHandle, mut requests: UnboundedReceiver<Request>) -> 
     let id = HSTRING::from(if built { POWERSHELL } else { &app.config().identifier });
     while let Some(request) = requests.blocking_recv() {
         match request {
-            Request::Show(notice, photo) => {
-                if let Err(e) = show(app, &id, notice, photo) {
-                    eprintln!("notification not shown: {e}");
+            Request::Show(notice, photo, told) => {
+                let result = show(app, &id, notice, photo).map_err(|e| e.to_string());
+                match told {
+                    Some(told) => drop(told.send(result)),
+                    None => {
+                        if let Err(e) = result {
+                            eprintln!("notification not shown: {e}");
+                        }
+                    }
                 }
             }
             // An error when the user has dismissed it already.

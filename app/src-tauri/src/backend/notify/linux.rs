@@ -55,7 +55,17 @@ async fn serve(app: &AppHandle, mut requests: UnboundedReceiver<Request>) -> zbu
                 None => return Ok(()),
             },
             request = requests.recv() => match request {
-                Some(Request::Show(notice, photo)) => show(&connection, &icon, notice, photo, &mut shown).await,
+                Some(Request::Show(notice, photo, told)) => {
+                    let result = show(&connection, &icon, notice, photo, &mut shown).await;
+                    match told {
+                        Some(told) => drop(told.send(result)),
+                        None => {
+                            if let Err(e) = result {
+                                eprintln!("notification not shown: {e}");
+                            }
+                        }
+                    }
+                }
                 Some(Request::Close(conversation)) => close(&connection, &conversation, &mut shown).await,
                 None => return Ok(()),
             },
@@ -117,7 +127,13 @@ fn on_signal(
 
 /// Shows `notice` and closes the notification its conversation had. Not by `replaces_id`: a server may then change the
 /// old one where it is, and Plasma does not bring one back that has left the screen.
-async fn show(connection: &zbus::Connection, icon: &str, notice: Notice, photo: Option<String>, shown: &mut AllShown) {
+async fn show(
+    connection: &zbus::Connection,
+    icon: &str,
+    notice: Notice,
+    photo: Option<String>,
+    shown: &mut AllShown,
+) -> Result<(), String> {
     match notify(connection, icon, &notice, photo).await {
         Ok((server_id, own_sound)) => {
             close(connection, &notice.conversation, shown).await;
@@ -131,8 +147,9 @@ async fn show(connection: &zbus::Connection, icon: &str, notice: Notice, photo: 
             if own_sound {
                 crate::sound::play(&sound);
             }
+            Ok(())
         }
-        Err(e) => eprintln!("notification not shown: {e}"),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -326,10 +343,10 @@ mod tests {
             let (_serving, asking) = (serving.unwrap(), asking.unwrap());
 
             let mut shown = AllShown::new();
-            show(&asking, "", notice("chat:a", "one", 1), None, &mut shown).await;
-            show(&asking, "", notice("chat:b", "other", 2), None, &mut shown).await;
+            show(&asking, "", notice("chat:a", "one", 1), None, &mut shown).await.unwrap();
+            show(&asking, "", notice("chat:b", "other", 2), None, &mut shown).await.unwrap();
             assert_eq!(asked(), ["show 1 one, replaces 0", "show 2 other, replaces 0"]);
-            show(&asking, "", notice("chat:a", "two", 3), None, &mut shown).await;
+            show(&asking, "", notice("chat:a", "two", 3), None, &mut shown).await.unwrap();
             assert_eq!(asked(), ["show 3 two, replaces 0", "close 1"]);
             assert_eq!(shown.len(), 2);
             assert_eq!(shown[&3].extra, extra(3));

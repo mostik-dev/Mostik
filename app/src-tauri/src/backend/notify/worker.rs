@@ -13,9 +13,13 @@ use super::macos as system;
 #[cfg(target_os = "windows")]
 use super::windows as system;
 
+/// Told whether the system showed a notification: for the example in the preferences.
+pub(super) type Shown = tokio::sync::oneshot::Sender<Result<(), String>>;
+
 pub(super) enum Request {
-    /// With the sender's photo, a file. Takes the place of the notification its conversation has.
-    Show(Notice, Option<String>),
+    /// With the sender's photo, a file. Takes the place of the notification its conversation has. `Shown`
+    /// hears whether the system showed it.
+    Show(Notice, Option<String>, Option<Shown>),
     /// The notification of this conversation, if there is one.
     Close(String),
 }
@@ -23,7 +27,21 @@ pub(super) enum Request {
 static WORKER: StdMutex<Option<UnboundedSender<Request>>> = StdMutex::new(None);
 
 pub(super) fn show(app: &AppHandle, notice: Notice, photo: Option<String>) -> Result<(), String> {
-    let request = Request::Show(notice, photo);
+    queue(app, Request::Show(notice, photo, None))
+}
+
+/// Shows `notice` and waits for the system to say whether it did.
+pub(super) async fn show_and_wait(app: &AppHandle, notice: Notice) -> Result<(), String> {
+    let (shown, heard) = tokio::sync::oneshot::channel();
+    queue(app, Request::Show(notice, None, Some(shown)))?;
+    match tokio::time::timeout(std::time::Duration::from_secs(10), heard).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("the notification thread stopped".into()),
+        Err(_) => Err("no answer".into()),
+    }
+}
+
+fn queue(app: &AppHandle, request: Request) -> Result<(), String> {
     let mut slot = WORKER.lock().unwrap_or_else(PoisonError::into_inner);
     let request = match slot.as_ref() {
         Some(worker) => match worker.send(request) {

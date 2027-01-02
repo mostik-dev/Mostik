@@ -359,6 +359,7 @@ pub async fn set_preferences(s: &crate::settings::Settings) -> Result<(), String
             Titlebar::System => cmd::Titlebar::System,
             Titlebar::Custom => cmd::Titlebar::Custom,
         },
+        status_schedule: s.status_schedule.clone(),
     };
     call::<cmd::SetPreferences>(args).await
 }

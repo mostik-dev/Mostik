@@ -52,6 +52,7 @@ pub fn set_preferences(
         spell_check,
         close_to_tray,
         titlebar,
+        status_schedule,
     } = args;
     let english = lang == "en";
     if let Some(main) = app.get_webview_window("main") {
@@ -77,8 +78,11 @@ pub fn set_preferences(
             sound,
             tray_icon,
             close_to_tray,
+            status_schedule,
         };
     }
+    // The schedule may have changed, or arrived for the first time after launch.
+    super::status_schedule::wake(&app);
     if restyle {
         let _ = crate::badge::restyle(&app);
     }

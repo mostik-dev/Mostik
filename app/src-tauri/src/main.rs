@@ -557,6 +557,7 @@ fn main() {
             backend::plugins::watch_throttle(app.handle());
             backend::plugins::catalog::start(app.handle());
             backend::plugins::chat::start_scheduler(app.handle());
+            backend::status_schedule::start(app.handle());
             update::start(app.handle());
             Ok(())
         })

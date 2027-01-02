@@ -174,6 +174,17 @@ pub async fn set_status(
         duration,
     } = args;
     let live = live(&state).await?;
+    send_status(&live, availability, &emoji, &text, duration).await
+}
+
+/// Sends the user's availability, custom status and optional timer over `live`.
+pub(super) async fn send_status(
+    live: &Live,
+    availability: u64,
+    emoji: &str,
+    text: &str,
+    duration: Option<u64>,
+) -> Result<(), String> {
     // As the official web client does: "Do not disturb" also turns notifications off
     // (`NotificationMode` 1), on every device of the user.
     let dnd = availability == mostik_core::Availability::DoNotDisturb.code();
@@ -185,7 +196,7 @@ pub async fn set_status(
         status["Duration"] = json!(d);
     }
     // Telemost answers with the `status` bucket, which says whether notifications are paused.
-    push(&live, json!({ "UserStatus": status })).await?;
+    push(live, json!({ "UserStatus": status })).await?;
     Ok(())
 }
 

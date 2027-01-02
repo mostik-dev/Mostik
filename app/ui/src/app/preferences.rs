@@ -225,6 +225,128 @@ fn PrefNotifications() -> impl IntoView {
         </select>
         <p class="pref-hint">{tr().p_notify_explain}</p>
         {move || sent.get().then(|| view! { <p class="pref-hint" role="status">{tr().p_example_sent}</p> })}
+        <h3 class="pref-h">{tr().p_status_schedule}</h3>
+        <PrefStatusSchedule/>
+    }
+}
+
+/// "HH:MM" for an `<input type="time">` from minutes since midnight.
+fn clock_value(minute: u16) -> String {
+    let minute = minute % 1440;
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+/// Minutes since midnight from an `<input type="time">` value.
+fn parse_clock(value: &str) -> Option<u16> {
+    let (h, m) = value.split_once(':')?;
+    let h: u16 = h.parse().ok()?;
+    let m: u16 = m.parse().ok()?;
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// Automatic status: when it turns on, when it clears, on which weekdays and what it says.
+#[component]
+fn PrefStatusSchedule() -> impl IntoView {
+    let c = ctx();
+    let on = move |e: ev::Event| {
+        let enabled = event_target_checked(&e);
+        c.settings.update(|s| {
+            if enabled && s.status_schedule.emoji.is_empty() && s.status_schedule.text.is_empty() {
+                s.status_schedule.emoji = "🌙".into();
+                s.status_schedule.text = tr().p_schedule_default.into();
+            }
+            s.status_schedule.enabled = enabled;
+        });
+    };
+    let set_start = move |e: ev::Event| {
+        if let Some(minute) = parse_clock(&event_target_value(&e)) {
+            c.settings.update(|s| s.status_schedule.start_minute = minute);
+        }
+    };
+    let set_end = move |e: ev::Event| {
+        if let Some(minute) = parse_clock(&event_target_value(&e)) {
+            c.settings.update(|s| s.status_schedule.end_minute = minute);
+        }
+    };
+    let set_emoji = move |e: ev::Event| {
+        let value = event_target_value(&e);
+        c.settings.update(|s| s.status_schedule.emoji = value);
+    };
+    let set_text = move |e: ev::Event| {
+        let value = event_target_value(&e);
+        c.settings.update(|s| s.status_schedule.text = value);
+    };
+    let set_dnd = move |e: ev::Event| {
+        let on = event_target_checked(&e);
+        c.settings.update(|s| s.status_schedule.dnd = on);
+    };
+    view! {
+        <label class="pref-check">
+            <input type="checkbox" prop:checked=move || c.settings.with(|s| s.status_schedule.enabled)
+                on:change=on/>
+            <span>{tr().p_schedule_enable}</span>
+        </label>
+        <Show when=move || c.settings.with(|s| s.status_schedule.enabled)>
+            <div class="pref-schedule">
+                <div class="pref-schedule-times">
+                    <label>
+                        <span>{tr().p_schedule_start}</span>
+                        <input class="pref-select" type="time"
+                            prop:value=move || clock_value(c.settings.with(|s| s.status_schedule.start_minute))
+                            on:change=set_start/>
+                    </label>
+                    <label>
+                        <span>{tr().p_schedule_end}</span>
+                        <input class="pref-select" type="time"
+                            prop:value=move || clock_value(c.settings.with(|s| s.status_schedule.end_minute))
+                            on:change=set_end/>
+                    </label>
+                </div>
+                <div class="pref-schedule-label">{tr().p_schedule_days}</div>
+                <div class="pref-schedule-days">
+                    {tr().weekdays_short.into_iter().enumerate().map(|(i, day)| {
+                        let bit = 1u8 << i;
+                        view! {
+                            <label class="pref-day">
+                                <input type="checkbox"
+                                    prop:checked=move || c.settings.with(|s| s.status_schedule.days & bit != 0)
+                                    on:change=move |e| {
+                                        let on = event_target_checked(&e);
+                                        c.settings.update(|s| {
+                                            if on {
+                                                s.status_schedule.days |= bit;
+                                            } else {
+                                                s.status_schedule.days &= !bit;
+                                            }
+                                        });
+                                    }/>
+                                <span>{day}</span>
+                            </label>
+                        }
+                    }).collect_view()}
+                </div>
+                <div class="pref-schedule-label">{tr().p_schedule_status}</div>
+                <div class="pref-schedule-status">
+                    <input class="text-input pref-schedule-emoji" type="text" maxlength="16"
+                        aria-label=tr().p_schedule_emoji
+                        prop:value=move || c.settings.with(|s| s.status_schedule.emoji.clone())
+                        on:change=set_emoji/>
+                    <input class="text-input" type="text" maxlength="100"
+                        placeholder=tr().p_schedule_placeholder
+                        prop:value=move || c.settings.with(|s| s.status_schedule.text.clone())
+                        on:change=set_text/>
+                </div>
+                <label class="pref-check">
+                    <input type="checkbox" prop:checked=move || c.settings.with(|s| s.status_schedule.dnd)
+                        on:change=set_dnd/>
+                    <span>{tr().p_schedule_dnd}</span>
+                </label>
+                {move || (c.settings.with(|s| s.status_schedule.days & 0x7f) == 0).then(|| view! {
+                    <p class="pref-hint flush">{tr().p_schedule_no_days}</p>
+                })}
+                <p class="pref-hint flush">{tr().p_schedule_hint}</p>
+            </div>
+        </Show>
     }
 }
 
@@ -952,5 +1074,20 @@ fn ShortcutKeys(
         {move || refused.get().filter(|(a, _)| *a == action).map(|(_, why)| view! {
             <div class="shortcut-refused">{why}</div>
         })}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clock_value, parse_clock};
+
+    #[test]
+    fn schedule_times_round_trip_through_the_time_field() {
+        for minute in [0, 9 * 60 + 5, 19 * 60, 23 * 60 + 59] {
+            assert_eq!(parse_clock(&clock_value(minute)), Some(minute));
+        }
+        assert_eq!(parse_clock("24:00"), None);
+        assert_eq!(parse_clock("12:60"), None);
+        assert_eq!(parse_clock(""), None);
     }
 }

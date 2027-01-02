@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use mostik_ipc::cmd::StatusSchedule;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
@@ -103,6 +104,8 @@ pub struct Settings {
     /// The user's own keys of shortcuts, by [`crate::keys::Action::id`]; an action without an
     /// entry has its standard keys.
     pub shortcuts: BTreeMap<String, String>,
+    /// Status that turns on and clears by itself on selected weekdays, in local time.
+    pub status_schedule: StatusSchedule,
 }
 
 /// How the main window is framed; System is the native title bar.
@@ -195,6 +198,7 @@ impl Default for Settings {
             close_to_tray: false,
             titlebar: Titlebar::System,
             shortcuts: BTreeMap::new(),
+            status_schedule: StatusSchedule::default(),
         }
     }
 }

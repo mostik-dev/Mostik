@@ -6,6 +6,19 @@
 .pref-radio, .pref-check { display: flex; align-items: center; gap: 10px; margin-top: 10px; cursor: pointer; }
 .pref-radio input, .pref-check input { width: 16px; height: 16px; accent-color: var(--highlight); }
 .pref-row { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+/* Automatic status: its times, weekdays and what it says, indented under its switch. */
+.pref-schedule { margin: 8px 0 0 26px; }
+.pref-schedule-times { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 10px; }
+.pref-schedule-times label { display: flex; align-items: center; gap: 8px; }
+.pref-schedule-times .pref-select { margin-top: 0; min-width: 0; width: 116px; }
+.pref-schedule-label { margin-top: 12px; font-size: 13px; font-weight: 700; color: var(--text-muted); }
+.pref-schedule-days { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pref-day { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+.pref-day input { width: 14px; height: 14px; margin: 0; accent-color: var(--highlight); }
+.pref-schedule-status { display: flex; gap: 8px; margin-top: 6px; }
+.pref-schedule-status .text-input { flex: 1; min-width: 0; }
+.pref-schedule-emoji { flex: none; width: 48px; text-align: center; }
+.pref-schedule .pref-check { margin-top: 10px; }
 /* A plugin's choice: its title, then its values. */
 .pref-choice { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
 .pref-choice .pref-select { margin-top: 0; min-width: 160px; }

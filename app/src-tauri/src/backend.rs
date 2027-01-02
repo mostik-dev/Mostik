@@ -38,6 +38,7 @@ pub mod report;
 pub mod scheduled;
 pub mod service;
 pub mod speller;
+pub mod status_schedule;
 pub mod threads;
 pub mod video;
 pub mod voice;
@@ -334,6 +335,8 @@ pub struct Prefs {
     pub tray_icon: TrayIcon,
     /// Closing the main window hides it to the tray (Linux and Windows).
     pub close_to_tray: bool,
+    /// Automatic status by schedule, in local time.
+    pub status_schedule: mostik_ipc::cmd::StatusSchedule,
 }
 
 impl Default for Prefs {
@@ -352,6 +355,7 @@ impl Default for Prefs {
                 TrayIcon::App
             },
             close_to_tray: false,
+            status_schedule: mostik_ipc::cmd::StatusSchedule::default(),
         }
     }
 }
@@ -406,6 +410,8 @@ pub struct AppState {
     heartbeat_running: AtomicBool,
     /// The main window got the focus (see [`presence::window_focused`]).
     window_focused: tokio::sync::Notify,
+    /// The scheduled status task and what it last applied.
+    pub schedule: status_schedule::ScheduleState,
     diag_events: Arc<AtomicUsize>,
     pub service: service::State,
     /// What the connection that went down had seen, until a new one is up (see [`notify::Gap`]).

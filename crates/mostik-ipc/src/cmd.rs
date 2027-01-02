@@ -797,6 +797,39 @@ pub struct AnswerArgs {
 
 // Preferences, notifications and the window.
 
+/// A status that turns on and clears by itself on selected weekdays, in local time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StatusSchedule {
+    pub enabled: bool,
+    /// Minutes from local midnight when the status turns on, 0–1439.
+    pub start_minute: u16,
+    /// Minutes from local midnight when the status ends, 0–1439. When it is not after the start,
+    /// the status lasts until the end time of the next selected weekday: Friday evening lasts
+    /// until Monday morning.
+    pub end_minute: u16,
+    /// Weekdays the status turns on: bit 0 is Monday, bit 6 Sunday.
+    pub days: u8,
+    pub emoji: String,
+    pub text: String,
+    /// Turn notifications off ("Do not disturb") while the status is on.
+    pub dnd: bool,
+}
+
+impl Default for StatusSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_minute: 19 * 60,
+            end_minute: 10 * 60,
+            days: 0b0001_1111,
+            emoji: "🌙".into(),
+            text: String::new(),
+            dnd: true,
+        }
+    }
+}
+
 /// What the backend needs from "Preferences": notifications, previews, language and sound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -819,6 +852,9 @@ pub struct PrefsArgs {
     /// How the main window is framed; applied on the next start.
     #[serde(default)]
     pub titlebar: Titlebar,
+    /// Automatic status by schedule, in local time.
+    #[serde(default)]
+    pub status_schedule: StatusSchedule,
 }
 
 /// How the main window is framed, from "Preferences".
@@ -1522,11 +1558,26 @@ mod tests {
             spell_check: true,
             close_to_tray: true,
             titlebar: Titlebar::Custom,
+            status_schedule: StatusSchedule::default(),
         };
         pinned(
             args,
             json!({ "notify": "direct", "preview": true, "lang": "en", "sound": "bell", "trayIcon": "app", "spellCheck": true,
-                    "closeToTray": true, "titlebar": "custom" }),
+                    "closeToTray": true, "titlebar": "custom", "statusSchedule": { "enabled": false,
+                    "startMinute": 1140, "endMinute": 600, "days": 31, "emoji": "🌙", "text": "", "dnd": true } }),
+        );
+        pinned(
+            StatusSchedule {
+                enabled: true,
+                start_minute: 19 * 60,
+                end_minute: 10 * 60,
+                days: 0b0001_1111,
+                emoji: "🌙".into(),
+                text: "Сплю".into(),
+                dnd: true,
+            },
+            json!({ "enabled": true, "startMinute": 1140, "endMinute": 600, "days": 31,
+                    "emoji": "🌙", "text": "Сплю", "dnd": true }),
         );
         let old: PrefsArgs = serde_json::from_value(json!({
             "notify": "all", "preview": true, "lang": "ru", "sound": "bell",

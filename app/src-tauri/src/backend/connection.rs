@@ -229,6 +229,7 @@ async fn install(
         });
     }
     start_heartbeat(app);
+    super::status_schedule::wake(app);
     service::start(app.clone(), live);
     Installed::Yes
 }

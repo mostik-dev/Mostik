@@ -31,7 +31,6 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
-use tauri_plugin_notification::NotificationExt;
 
 /// Shows, unminimizes and focuses the main window.
 pub(crate) fn show_main(app: &AppHandle) {
@@ -42,35 +41,29 @@ pub(crate) fn show_main(app: &AppHandle) {
 
 /// A click on a message notification shows the main window on that message (see
 /// [`webview::raise`] for how it gets in front, or asks for attention where it cannot).
-fn open_from_notification(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.notification().on_action(move |performed| {
-        if performed.action_id() != "tap" {
-            return;
-        }
-        // Of a plugin's own chat: that chat.
-        let plugin = performed
-            .notification()
-            .and_then(|n| n.extra().get("plugin")?.as_str().map(str::to_owned));
-        if let Some(plugin_id) = plugin {
-            let app = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                show_main(&app);
-                let _ = app.emit(
-                    backend::plugins::PLUGINS_EVENT,
-                    mostik_ipc::plugins::PluginEvent::OpenChat { plugin_id },
-                );
-            });
-            return;
-        }
-        let Some(target) = performed.notification().and_then(|n| backend::open_target(n.extra())) else {
-            return;
-        };
-        let app = handle.clone();
+pub(crate) fn notification_tapped(app: &AppHandle, extra: &serde_json::Map<String, serde_json::Value>) {
+    // Of a plugin's own chat: that chat.
+    let plugin = extra.get("plugin").and_then(|v| v.as_str()).map(str::to_owned);
+    if let Some(plugin_id) = plugin {
+        let handle = app.clone();
+        let runner = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            show_main(&app);
-            let _ = app.emit(backend::OPEN_EVENT, &target);
+            show_main(&runner);
+            let _ = runner.emit(
+                backend::plugins::PLUGINS_EVENT,
+                mostik_ipc::plugins::PluginEvent::OpenChat { plugin_id },
+            );
         });
+        return;
+    }
+    let Some(target) = backend::open_target(extra) else {
+        return;
+    };
+    let handle = app.clone();
+    let runner = handle.clone();
+    let _ = handle.run_on_main_thread(move || {
+        show_main(&runner);
+        let _ = runner.emit(backend::OPEN_EVENT, &target);
     });
 }
 
@@ -401,7 +394,6 @@ fn main() {
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     builder
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(backend::AppState::default())
@@ -557,9 +549,6 @@ fn main() {
                     .permission("core:event:allow-emit"),
             )?;
             create_main_window(app.handle())?;
-            // Before anything can notify: clicks are reported only for notifications shown
-            // after a handler exists.
-            open_from_notification(app.handle());
             // The tray is optional: without an app indicator in the desktop environment we simply run without it.
             if let Err(e) = setup_tray(app.handle()) {
                 eprintln!("tray icon unavailable: {e}");

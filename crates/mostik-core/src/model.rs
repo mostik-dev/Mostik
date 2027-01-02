@@ -486,19 +486,23 @@ pub struct Sticker {
     pub set_id: String,
 }
 
+/// Address of a picture on Telemost's public file host: a sender photo or a sticker, by its
+/// `AvatarId` or sticker `id` and `size` (`small`, `middle`). `None` for an id or size that is not
+/// a plain path, so it cannot lead elsewhere.
+pub fn photo_url(id: &str, size: &str) -> Option<String> {
+    let plain = |s: &str| {
+        !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    (id.len() <= 256 && id.split('/').all(plain) && plain(size))
+        .then(|| format!("https://files.messenger.yandex.net/{id}?size={size}"))
+}
+
 impl Sticker {
     /// The picture of the sticker at `size` (`small`, `middle`), as the web client loads it:
     /// `https://files.messenger.yandex.net/<id>?size=<size>`, no login needed. `None` for an id
     /// that is not a plain path, so it cannot lead elsewhere.
     pub fn url(&self, size: &str) -> Option<String> {
-        let plain = |s: &str| {
-            !s.is_empty()
-                && s != "."
-                && s != ".."
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        };
-        (self.id.len() <= 256 && self.id.split('/').all(plain) && plain(size))
-            .then(|| format!("https://files.messenger.yandex.net/{}?size={size}", self.id))
+        photo_url(&self.id, size)
     }
 }
 

@@ -514,8 +514,11 @@ const PREVIEW_PIXELS: u64 = 40_000_000;
 // Only one full-size photo in memory at once, off the async runtime.
 static THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-/// Read the header before decoding. A 64 px PNG covers the 32 px card on a HiDPI screen.
-fn thumbnail(mut source: impl std::io::BufRead + std::io::Seek, size: u64) -> Option<Vec<u8>> {
+/// Side of a preview: a 64 px PNG covers the 32 px card on a HiDPI screen.
+const PREVIEW_SIDE: u32 = 64;
+
+/// A picture of `size` bytes as a PNG that fits `side` by `side`. Reads the header before decoding.
+pub(super) fn thumbnail(mut source: impl std::io::BufRead + std::io::Seek, size: u64, side: u32) -> Option<Vec<u8>> {
     if size > mostik_ipc::THUMB_MAX {
         return None;
     }
@@ -536,7 +539,7 @@ fn thumbnail(mut source: impl std::io::BufRead + std::io::Seek, size: u64) -> Op
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut thumb = image::DynamicImage::from_decoder(decoder).ok()?.thumbnail(64, 64);
+    let mut thumb = image::DynamicImage::from_decoder(decoder).ok()?.thumbnail(side, side);
     // Rotate the small image so a quarter turn never needs a second full-size buffer.
     thumb.apply_orientation(orientation);
     let mut png = std::io::Cursor::new(Vec::new());
@@ -570,7 +573,7 @@ async fn serve_thumbnail(file: SelectedFile) -> Result<(bytes::Bytes, String), S
     let data = file.read(mostik_ipc::THUMB_MAX).await.map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        thumbnail(std::io::Cursor::new(&data), data.len() as u64)
+        thumbnail(std::io::Cursor::new(&data), data.len() as u64, PREVIEW_SIDE)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2522,7 +2525,7 @@ mod tests {
             } else {
                 (64, 32)
             };
-            let png = thumbnail(Cursor::new(&data), data.len() as u64).unwrap();
+            let png = thumbnail(Cursor::new(&data), data.len() as u64, PREVIEW_SIDE).unwrap();
             let thumb = image::load_from_memory(&png).unwrap();
             assert_eq!((thumb.width(), thumb.height()), expected, "{format:?}");
         }
@@ -2561,11 +2564,11 @@ mod tests {
         png[20..24].copy_from_slice(&10000u32.to_be_bytes());
         assert_eq!(imagesize::blob_size(&png).unwrap().width, 10000);
         let mut source = std::io::Cursor::new(png);
-        assert!(thumbnail(&mut source, mostik_ipc::THUMB_MAX + 1).is_none());
+        assert!(thumbnail(&mut source, mostik_ipc::THUMB_MAX + 1, PREVIEW_SIDE).is_none());
         assert_eq!(source.position(), 0);
-        assert!(thumbnail(&mut source, 65536).is_none());
+        assert!(thumbnail(&mut source, 65536, PREVIEW_SIDE).is_none());
         assert!(source.position() < 65536);
-        assert!(thumbnail(std::io::Cursor::new(b"broken"), 6).is_none());
+        assert!(thumbnail(std::io::Cursor::new(b"broken"), 6, PREVIEW_SIDE).is_none());
     }
 
     /// A file saved before a restart is found again while it is in its place, for its account
